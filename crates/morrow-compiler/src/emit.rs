@@ -1,10 +1,1305 @@
-use morrow_bytecode::{Program, ProgramBuilder};
-use morrow_core::SourceSet;
+//! Canonical, unoptimized lowering of [`HirProgram`] into an MRBC [`Program`].
+//!
+//! Fuel and peak memory are observable, so every port must lower exactly like this.
+//!
+//! - Every expression pushes exactly one value; expression statements `Pop` it. A `Unit`
+//!   mutating method used as a statement (`xs.push(v)`) pushes nothing.
+//! - Emission tracks reachability: after `Ret`, `Trap`, or `Jump`, nothing is emitted until a
+//!   label that some jump targets is bound. `Ret` always executes with exactly one value on
+//!   the stack (`return` pops pending operands before evaluating its value).
+//! - `break`/`continue` pop pending operands down to the loop's base height before jumping.
+//! - Hidden temporaries live in slots after `HirFn::local_count` and are reused in LIFO
+//!   order. Loop snapshots and owned `match` scrutinees are released (`Unit; Store`) when
+//!   the construct finishes.
+//! - Place mutation (`a.b[i] = v`, `xs.push(v)`) moves the root out with `Take`, walks the
+//!   path with `FieldTake`/`ListTake`/`MapTake`, mutates, unwinds with
+//!   `FieldSet`/`ListSet`/`MapInsert`, then `Store`s the root. Index operands of interior
+//!   steps are duplicated into hidden temporaries for the unwind. If any operand reads or
+//!   writes the root binding or contains `break`/`continue`, all operands are evaluated
+//!   into hidden temporaries first (in source order) and then moved back with `Take`.
 
-use crate::hir::HirProgram;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use morrow_bytecode::{ConstValue, DebugEntry, FuncDesc, Op, Program, encode_inst, pack_variant};
+use morrow_core::{SourceSet, Span, TrapKind, TypeRef, compute_line_col};
+use morrow_syntax::{AssignOp, BinOp, UnaryOp};
+
+use crate::hir::{
+    HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirMatchArm, HirMutOp,
+    HirPattern, HirPatternKind, HirProgram, HirStmt, HirStmtKind,
+};
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.
-#[allow(clippy::missing_const_for_fn)]
-pub fn emit(_hir: &HirProgram, _sources: &SourceSet) -> Program {
-    ProgramBuilder::new().build()
+pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
+    let mut pool = Pool::default();
+    let mut code: Vec<u32> = Vec::new();
+    let mut funcs: Vec<FuncDesc> = Vec::with_capacity(hir.funcs.len());
+    let mut debug_entries: Vec<DebugEntry> = Vec::new();
+    let bad_bytecode = encode_inst(Op::Trap, TrapKind::BadBytecode.code()).unwrap_or(0);
+
+    for (idx, func) in hir.funcs.iter().enumerate() {
+        let func_idx = u32::try_from(idx).unwrap_or(u32::MAX);
+        let mut emitter = FnEmitter::new(&mut pool, func.local_count);
+        emitter.emit_fn(func);
+        let out = emitter.finish();
+        let code_start = u32::try_from(code.len()).unwrap_or(u32::MAX);
+        let code_len = u32::try_from(out.code.len()).unwrap_or(u32::MAX);
+        code.extend(
+            out.code
+                .iter()
+                .map(|&(op, operand)| encode_inst(op, operand).unwrap_or(bad_bytecode)),
+        );
+        funcs.push(FuncDesc {
+            name: func.name.clone(),
+            is_export: func.is_export,
+            sig: func.sig.clone(),
+            local_count: out.local_count,
+            max_stack: out.max_stack,
+            code_start,
+            code_len,
+        });
+        for (pc, span) in out.debug {
+            let pos = sources
+                .get_by_id(span.source)
+                .map(|file| compute_line_col(&file.text, span.start))
+                .unwrap_or_default();
+            debug_entries.push(DebugEntry {
+                func_idx,
+                pc,
+                source_id: span.source.0,
+                byte_start: span.start,
+                byte_end: span.end,
+                line: pos.line,
+                col: pos.col,
+            });
+        }
+    }
+
+    Program {
+        strings: pool.strings,
+        consts: pool.consts,
+        types: hir.types.clone(),
+        externs: hir.externs.clone(),
+        funcs,
+        code,
+        debug_sources: sources.files().iter().map(|f| f.name.clone()).collect(),
+        debug_entries,
+    }
+}
+
+fn len_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Deduplicated string and constant pools, filled in first-use order.
+#[derive(Debug, Default)]
+struct Pool {
+    strings: Vec<String>,
+    string_idx: BTreeMap<String, u32>,
+    consts: Vec<ConstValue>,
+    ints: BTreeMap<i64, u32>,
+    floats: BTreeMap<u64, u32>,
+    strs: BTreeMap<u32, u32>,
+}
+
+impl Pool {
+    fn string(&mut self, value: &str) -> u32 {
+        if let Some(idx) = self.string_idx.get(value) {
+            return *idx;
+        }
+        let idx = len_u32(self.strings.len());
+        self.strings.push(String::from(value));
+        self.string_idx.insert(String::from(value), idx);
+        idx
+    }
+
+    fn push_const(&mut self, value: ConstValue) -> u32 {
+        let idx = len_u32(self.consts.len());
+        self.consts.push(value);
+        idx
+    }
+
+    fn int(&mut self, value: i64) -> u32 {
+        if let Some(idx) = self.ints.get(&value) {
+            return *idx;
+        }
+        let idx = self.push_const(ConstValue::Int(value));
+        self.ints.insert(value, idx);
+        idx
+    }
+
+    fn float(&mut self, value: f64) -> u32 {
+        let canonical = morrow_core::canonicalize_float(value).unwrap_or(0.0);
+        let bits = canonical.to_bits();
+        if let Some(idx) = self.floats.get(&bits) {
+            return *idx;
+        }
+        let idx = self.push_const(ConstValue::Float(canonical));
+        self.floats.insert(bits, idx);
+        idx
+    }
+
+    fn str_const(&mut self, value: &str) -> u32 {
+        let str_idx = self.string(value);
+        if let Some(idx) = self.strs.get(&str_idx) {
+            return *idx;
+        }
+        let idx = self.push_const(ConstValue::String(str_idx));
+        self.strs.insert(str_idx, idx);
+        idx
+    }
+}
+
+/// Fixed `(pops, pushes)` stack effect of an opcode (variable-arity opcodes use explicit counts).
+const fn effect(op: Op) -> (u32, u32) {
+    match op {
+        Op::Nop | Op::Jump | Op::Trap => (0, 0),
+        // Variable-arity opcodes (`Concat`, `Make*`, calls) pass explicit counts through
+        // `FnEmitter::raw`; this default only covers the fixed pushers.
+        Op::Unit
+        | Op::True
+        | Op::False
+        | Op::Const
+        | Op::Load
+        | Op::Take
+        | Op::Concat
+        | Op::MakeRecord
+        | Op::MakeVariant
+        | Op::MakeList
+        | Op::MakeMap
+        | Op::Call
+        | Op::CallHost
+        | Op::Builtin => (0, 1),
+        Op::Pop | Op::Store | Op::Ret | Op::JumpIfFalse | Op::JumpIfTrue => (1, 0),
+        Op::Dup | Op::FieldTake | Op::IsVariant | Op::VariantGet | Op::ListPop => (1, 2),
+        Op::AddI
+        | Op::SubI
+        | Op::MulI
+        | Op::DivI
+        | Op::RemI
+        | Op::LtI
+        | Op::LeI
+        | Op::AddF
+        | Op::SubF
+        | Op::MulF
+        | Op::DivF
+        | Op::LtF
+        | Op::LeF
+        | Op::Eq
+        | Op::LtS
+        | Op::LeS
+        | Op::FieldSet
+        | Op::ListGet
+        | Op::ListPush
+        | Op::MapGet => (2, 1),
+        Op::NegI | Op::NegF | Op::Not | Op::ToDisplay | Op::FieldGet | Op::ListLen | Op::MapLen => {
+            (1, 1)
+        }
+        Op::ListSet | Op::MapInsert => (3, 1),
+        Op::ListTake | Op::MapTake | Op::MapRemove | Op::MapEntryAt => (2, 2),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Label {
+    pc: Option<u32>,
+    height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LoopCtx {
+    brk: usize,
+    cont: usize,
+    base: u32,
+}
+
+/// Where a pattern test reads its value from.
+#[derive(Debug, Clone, Copy)]
+enum Src {
+    /// Shared scrutinee slot, read with `Load` (tested by several arms).
+    Shared(u32),
+    /// Single-use hidden temporary, moved out with `Take`.
+    Once(u32),
+}
+
+/// Final operation applied to a place.
+#[derive(Debug, Clone, Copy)]
+enum FinalOp<'h> {
+    Assign(AssignOp, &'h HirExpr),
+    Mut(&'h HirMutOp),
+}
+
+struct FnOutput {
+    code: Vec<(Op, u32)>,
+    local_count: u32,
+    max_stack: u32,
+    debug: Vec<(u32, Span)>,
+}
+
+struct FnEmitter<'p> {
+    pool: &'p mut Pool,
+    code: Vec<(Op, u32)>,
+    labels: Vec<Label>,
+    fixups: Vec<(usize, usize)>,
+    height: u32,
+    max_stack: u32,
+    reachable: bool,
+    next_temp: u32,
+    max_locals: u32,
+    loops: Vec<LoopCtx>,
+    span: Span,
+    debug: Vec<(u32, Span)>,
+}
+
+impl<'p> FnEmitter<'p> {
+    fn new(pool: &'p mut Pool, local_count: u32) -> Self {
+        Self {
+            pool,
+            code: Vec::new(),
+            labels: Vec::new(),
+            fixups: Vec::new(),
+            height: 0,
+            max_stack: 0,
+            reachable: true,
+            next_temp: local_count,
+            max_locals: local_count,
+            loops: Vec::new(),
+            span: Span::default(),
+            debug: Vec::new(),
+        }
+    }
+
+    fn finish(mut self) -> FnOutput {
+        for (code_idx, label) in core::mem::take(&mut self.fixups) {
+            let target = self.labels.get(label).and_then(|l| l.pc).unwrap_or(0);
+            if let Some(inst) = self.code.get_mut(code_idx) {
+                inst.1 = target;
+            }
+        }
+        FnOutput {
+            code: self.code,
+            local_count: self.max_locals,
+            max_stack: self.max_stack,
+            debug: self.debug,
+        }
+    }
+
+    // ----- primitives ---------------------------------------------------------------------
+
+    fn pc(&self) -> u32 {
+        len_u32(self.code.len())
+    }
+
+    const fn at(&mut self, span: Span) {
+        self.span = span;
+    }
+
+    fn raw(&mut self, op: Op, operand: u32, pops: u32, pushes: u32) {
+        if !self.reachable {
+            return;
+        }
+        if self.debug.last().map(|(_, s)| *s) != Some(self.span) {
+            let pc = self.pc();
+            self.debug.push((pc, self.span));
+        }
+        self.code.push((op, operand));
+        self.height = self.height.saturating_sub(pops).saturating_add(pushes);
+        self.max_stack = self.max_stack.max(self.height);
+        if matches!(op, Op::Ret | Op::Trap | Op::Jump) {
+            self.reachable = false;
+        }
+    }
+
+    fn op(&mut self, op: Op) {
+        self.op1(op, 0);
+    }
+
+    fn op1(&mut self, op: Op, operand: u32) {
+        let (pops, pushes) = effect(op);
+        self.raw(op, operand, pops, pushes);
+    }
+
+    fn new_label(&mut self) -> usize {
+        self.labels.push(Label::default());
+        self.labels.len().saturating_sub(1)
+    }
+
+    fn bind(&mut self, label: usize) {
+        let pc = self.pc();
+        let reachable = self.reachable;
+        let height = self.height;
+        let Some(entry) = self.labels.get_mut(label) else {
+            return;
+        };
+        entry.pc = Some(pc);
+        match entry.height {
+            Some(h) if !reachable => {
+                self.height = h;
+                self.reachable = true;
+            }
+            None if reachable => entry.height = Some(height),
+            _ => {}
+        }
+    }
+
+    fn jump(&mut self, op: Op, label: usize) {
+        if !self.reachable {
+            return;
+        }
+        let (pops, pushes) = effect(op);
+        self.raw(op, 0, pops, pushes);
+        self.fixups.push((self.code.len().saturating_sub(1), label));
+        let height = self.height;
+        if let Some(entry) = self.labels.get_mut(label) {
+            entry.height.get_or_insert(height);
+        }
+    }
+
+    fn pop_to(&mut self, base: u32) {
+        while self.reachable && self.height > base {
+            self.op(Op::Pop);
+        }
+    }
+
+    const fn mark(&self) -> u32 {
+        self.next_temp
+    }
+
+    const fn release(&mut self, mark: u32) {
+        self.next_temp = mark;
+    }
+
+    fn temp(&mut self) -> u32 {
+        let slot = self.next_temp;
+        self.next_temp = self.next_temp.saturating_add(1);
+        self.max_locals = self.max_locals.max(self.next_temp);
+        slot
+    }
+
+    fn push_int(&mut self, value: i64) {
+        if self.reachable {
+            let idx = self.pool.int(value);
+            self.op1(Op::Const, idx);
+        }
+    }
+
+    fn push_float(&mut self, value: f64) {
+        if self.reachable {
+            let idx = self.pool.float(value);
+            self.op1(Op::Const, idx);
+        }
+    }
+
+    fn push_str(&mut self, value: &str) {
+        if self.reachable {
+            let idx = self.pool.str_const(value);
+            self.op1(Op::Const, idx);
+        }
+    }
+
+    // ----- functions, blocks, statements --------------------------------------------------
+
+    fn emit_fn(&mut self, func: &HirFn) {
+        self.at(func.body.span);
+        self.emit_block(&func.body);
+        self.at(func.body.span);
+        self.op(Op::Ret);
+    }
+
+    fn emit_block(&mut self, block: &HirBlock) {
+        for stmt in &block.stmts {
+            if !self.reachable {
+                return;
+            }
+            self.emit_stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            self.emit_expr(tail);
+        } else {
+            self.at(block.span);
+            self.op(Op::Unit);
+        }
+    }
+
+    fn emit_stmt(&mut self, stmt: &HirStmt) {
+        self.at(stmt.span);
+        match &stmt.kind {
+            HirStmtKind::Let { slot, value } => {
+                self.emit_expr(value);
+                self.at(stmt.span);
+                match slot {
+                    Some(slot) => self.op1(Op::Store, *slot),
+                    None => self.op(Op::Pop),
+                }
+            }
+            HirStmtKind::Assign { target, op, value } => {
+                self.emit_place(target, FinalOp::Assign(*op, value), false);
+            }
+            HirStmtKind::ForList {
+                item_slot,
+                list,
+                body,
+            } => self.emit_for_collection(list, *item_slot, None, body, stmt.span),
+            HirStmtKind::ForMap {
+                key_slot,
+                val_slot,
+                map,
+                body,
+            } => self.emit_for_collection(map, *key_slot, Some(*val_slot), body, stmt.span),
+            HirStmtKind::ForRange {
+                var_slot,
+                start,
+                end,
+                body,
+            } => self.emit_for_range(*var_slot, start, end, body, stmt.span),
+            HirStmtKind::While { cond, body } => {
+                let base = self.height;
+                let head = self.new_label();
+                let end = self.new_label();
+                self.bind(head);
+                self.emit_expr(cond);
+                self.at(stmt.span);
+                self.jump(Op::JumpIfFalse, end);
+                self.emit_loop_body(body, end, head, base);
+                self.at(stmt.span);
+                self.jump(Op::Jump, head);
+                self.bind(end);
+            }
+            HirStmtKind::Break | HirStmtKind::Continue => {
+                let Some(ctx) = self.loops.last().copied() else {
+                    self.op1(Op::Trap, TrapKind::BadBytecode.code());
+                    return;
+                };
+                self.pop_to(ctx.base);
+                let target = if matches!(stmt.kind, HirStmtKind::Break) {
+                    ctx.brk
+                } else {
+                    ctx.cont
+                };
+                self.jump(Op::Jump, target);
+            }
+            HirStmtKind::Return(value) => {
+                self.pop_to(0);
+                match value {
+                    Some(value) => self.emit_expr(value),
+                    None => self.op(Op::Unit),
+                }
+                self.at(stmt.span);
+                self.op(Op::Ret);
+            }
+            HirStmtKind::Expr(expr) => {
+                if let HirExprKind::MutMethod { target, op } = &expr.kind
+                    && expr.ty == TypeRef::Unit
+                {
+                    self.emit_place(target, FinalOp::Mut(op), false);
+                    return;
+                }
+                self.emit_expr(expr);
+                self.at(stmt.span);
+                self.op(Op::Pop);
+            }
+        }
+    }
+
+    fn emit_loop_body(&mut self, body: &HirBlock, brk: usize, cont: usize, base: u32) {
+        self.loops.push(LoopCtx { brk, cont, base });
+        self.emit_block(body);
+        self.at(body.span);
+        self.op(Op::Pop);
+        self.loops.pop();
+    }
+
+    /// `for x in list` / `for k, v in map` over a hidden snapshot with a hidden index.
+    fn emit_for_collection(
+        &mut self,
+        source: &HirExpr,
+        first_slot: u32,
+        val_slot: Option<u32>,
+        body: &HirBlock,
+        span: Span,
+    ) {
+        let (len_op, get_op) = if val_slot.is_some() {
+            (Op::MapLen, Op::MapEntryAt)
+        } else {
+            (Op::ListLen, Op::ListGet)
+        };
+        let mark = self.mark();
+        let base = self.height;
+        self.emit_expr(source);
+        self.at(span);
+        let snap = self.temp();
+        let idx = self.temp();
+        self.op1(Op::Store, snap);
+        self.push_int(0);
+        self.op1(Op::Store, idx);
+        let head = self.new_label();
+        let cont = self.new_label();
+        let end = self.new_label();
+        self.bind(head);
+        self.op1(Op::Load, idx);
+        self.op1(Op::Load, snap);
+        self.op(len_op);
+        self.op(Op::LtI);
+        self.jump(Op::JumpIfFalse, end);
+        self.op1(Op::Load, snap);
+        self.op1(Op::Load, idx);
+        self.op(get_op);
+        if let Some(val_slot) = val_slot {
+            self.op1(Op::Store, val_slot);
+        }
+        self.op1(Op::Store, first_slot);
+        self.emit_loop_body(body, end, cont, base);
+        self.bind(cont);
+        self.at(span);
+        self.op1(Op::Load, idx);
+        self.push_int(1);
+        self.op(Op::AddI);
+        self.op1(Op::Store, idx);
+        self.jump(Op::Jump, head);
+        self.bind(end);
+        self.op(Op::Unit);
+        self.op1(Op::Store, snap);
+        self.release(mark);
+    }
+
+    /// `for i in lo..hi`: `lo` goes straight into the loop variable, `hi` into a hidden slot.
+    fn emit_for_range(
+        &mut self,
+        var_slot: u32,
+        start: &HirExpr,
+        end_expr: &HirExpr,
+        body: &HirBlock,
+        span: Span,
+    ) {
+        let mark = self.mark();
+        let base = self.height;
+        self.emit_expr(start);
+        self.at(span);
+        self.op1(Op::Store, var_slot);
+        self.emit_expr(end_expr);
+        self.at(span);
+        let end_slot = self.temp();
+        self.op1(Op::Store, end_slot);
+        let head = self.new_label();
+        let cont = self.new_label();
+        let exit = self.new_label();
+        self.bind(head);
+        self.op1(Op::Load, var_slot);
+        self.op1(Op::Load, end_slot);
+        self.op(Op::LtI);
+        self.jump(Op::JumpIfFalse, exit);
+        self.emit_loop_body(body, exit, cont, base);
+        self.bind(cont);
+        self.at(span);
+        self.op1(Op::Load, var_slot);
+        self.push_int(1);
+        self.op(Op::AddI);
+        self.op1(Op::Store, var_slot);
+        self.jump(Op::Jump, head);
+        self.bind(exit);
+        self.release(mark);
+    }
+
+    // ----- expressions --------------------------------------------------------------------
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_expr(&mut self, expr: &HirExpr) {
+        if !self.reachable {
+            return;
+        }
+        let span = expr.span;
+        self.at(span);
+        match &expr.kind {
+            HirExprKind::Unit => self.op(Op::Unit),
+            HirExprKind::Bool(true) => self.op(Op::True),
+            HirExprKind::Bool(false) => self.op(Op::False),
+            HirExprKind::Int(n) => self.push_int(*n),
+            HirExprKind::Float(f) => self.push_float(*f),
+            HirExprKind::String(s) => self.push_str(s),
+            HirExprKind::FString(parts) => {
+                if parts.is_empty() {
+                    self.push_str("");
+                    return;
+                }
+                for part in parts {
+                    self.emit_expr(part);
+                    if part.ty != TypeRef::String {
+                        self.at(part.span);
+                        self.op(Op::ToDisplay);
+                    }
+                }
+                self.at(span);
+                let n = len_u32(parts.len());
+                self.raw(Op::Concat, n, n, 1);
+            }
+            HirExprKind::Local(slot) => self.op1(Op::Load, *slot),
+            HirExprKind::List(items) => {
+                for item in items {
+                    self.emit_expr(item);
+                }
+                self.at(span);
+                let n = len_u32(items.len());
+                self.raw(Op::MakeList, n, n, 1);
+            }
+            HirExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    self.emit_expr(key);
+                    self.emit_expr(value);
+                }
+                self.at(span);
+                let n = len_u32(entries.len());
+                self.raw(Op::MakeMap, n, n.saturating_mul(2), 1);
+            }
+            HirExprKind::RecordInit { type_id, fields } => {
+                for field in fields {
+                    self.emit_expr(field);
+                }
+                self.at(span);
+                self.raw(
+                    Op::MakeRecord,
+                    u32::from(type_id.0),
+                    len_u32(fields.len()),
+                    1,
+                );
+            }
+            HirExprKind::VariantInit {
+                type_id,
+                variant_idx,
+                args,
+            } => {
+                for arg in args {
+                    self.emit_expr(arg);
+                }
+                self.at(span);
+                self.raw(
+                    Op::MakeVariant,
+                    pack_variant(type_id.0, *variant_idx),
+                    len_u32(args.len()),
+                    1,
+                );
+            }
+            HirExprKind::Unary { op, expr: inner } => {
+                self.emit_expr(inner);
+                self.at(span);
+                let opcode = match (op, &inner.ty) {
+                    (UnaryOp::Not, _) => Op::Not,
+                    (UnaryOp::Neg, TypeRef::Float) => Op::NegF,
+                    (UnaryOp::Neg, _) => Op::NegI,
+                };
+                self.op(opcode);
+            }
+            HirExprKind::Binary { op, left, right } => self.emit_binary(*op, left, right, span),
+            HirExprKind::FieldGet { target, field_idx } => {
+                self.emit_expr(target);
+                self.at(span);
+                self.op1(Op::FieldGet, *field_idx);
+            }
+            HirExprKind::ListLen(target) => {
+                self.emit_expr(target);
+                self.at(span);
+                self.op(Op::ListLen);
+            }
+            HirExprKind::MapLen(target) => {
+                self.emit_expr(target);
+                self.at(span);
+                self.op(Op::MapLen);
+            }
+            HirExprKind::ListGet { target, index } => {
+                self.emit_expr(target);
+                self.emit_expr(index);
+                self.at(span);
+                self.op(Op::ListGet);
+            }
+            HirExprKind::MapGet { target, key } => {
+                self.emit_expr(target);
+                self.emit_expr(key);
+                self.at(span);
+                self.op(Op::MapGet);
+            }
+            HirExprKind::CallFn { func_idx, args } => {
+                for arg in args {
+                    self.emit_expr(arg);
+                }
+                self.at(span);
+                self.raw(Op::Call, *func_idx, len_u32(args.len()), 1);
+            }
+            HirExprKind::CallExtern { extern_idx, args } => {
+                for arg in args {
+                    self.emit_expr(arg);
+                }
+                self.at(span);
+                self.raw(Op::CallHost, *extern_idx, len_u32(args.len()), 1);
+            }
+            HirExprKind::CallBuiltin { builtin, args } => {
+                for arg in args {
+                    self.emit_expr(arg);
+                }
+                self.at(span);
+                self.raw(Op::Builtin, builtin.id(), len_u32(args.len()), 1);
+            }
+            HirExprKind::MutMethod { target, op } => {
+                self.emit_place(target, FinalOp::Mut(op), true);
+            }
+            HirExprKind::TryOption(inner) => self.emit_try(inner, 0, span),
+            HirExprKind::TryResult(inner) => self.emit_try(inner, 1, span),
+            HirExprKind::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                self.emit_expr(cond);
+                self.at(span);
+                let else_label = self.new_label();
+                let end = self.new_label();
+                self.jump(Op::JumpIfFalse, else_label);
+                self.emit_block(then_block);
+                self.at(span);
+                self.jump(Op::Jump, end);
+                self.bind(else_label);
+                match else_expr {
+                    Some(else_expr) => self.emit_expr(else_expr),
+                    None => self.op(Op::Unit),
+                }
+                self.bind(end);
+            }
+            HirExprKind::Match { scrutinee, arms } => self.emit_match(scrutinee, arms, span),
+            HirExprKind::Block(block) => self.emit_block(block),
+        }
+    }
+
+    fn emit_binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr, span: Span) {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            self.emit_expr(left);
+            self.at(span);
+            let end = self.new_label();
+            self.op(Op::Dup);
+            let jump = if op == BinOp::And {
+                Op::JumpIfFalse
+            } else {
+                Op::JumpIfTrue
+            };
+            self.jump(jump, end);
+            self.op(Op::Pop);
+            self.emit_expr(right);
+            self.bind(end);
+            return;
+        }
+        self.emit_expr(left);
+        self.emit_expr(right);
+        self.at(span);
+        let ty = &left.ty;
+        let (int_op, float_op, string_op) = match op {
+            BinOp::Add => (Op::AddI, Op::AddF, Op::Concat),
+            BinOp::Sub => (Op::SubI, Op::SubF, Op::Nop),
+            BinOp::Mul => (Op::MulI, Op::MulF, Op::Nop),
+            BinOp::Div => (Op::DivI, Op::DivF, Op::Nop),
+            BinOp::Rem => (Op::RemI, Op::Nop, Op::Nop),
+            BinOp::Lt | BinOp::GtEq => (Op::LtI, Op::LtF, Op::LtS),
+            BinOp::LtEq | BinOp::Gt => (Op::LeI, Op::LeF, Op::LeS),
+            BinOp::Eq | BinOp::NotEq | BinOp::And | BinOp::Or | BinOp::Range => {
+                (Op::Eq, Op::Eq, Op::Eq)
+            }
+        };
+        let opcode = match ty {
+            TypeRef::Int => int_op,
+            TypeRef::Float => float_op,
+            TypeRef::String => string_op,
+            _ => Op::Eq,
+        };
+        if opcode == Op::Concat {
+            self.raw(Op::Concat, 2, 2, 1);
+        } else {
+            self.op(opcode);
+        }
+        if matches!(op, BinOp::Gt | BinOp::GtEq | BinOp::NotEq) {
+            self.op(Op::Not);
+        }
+    }
+
+    /// `inner?`: return the `None`/`Err` wrapper unchanged, otherwise unwrap payload 0.
+    fn emit_try(&mut self, inner: &HirExpr, fail_variant: u32, span: Span) {
+        self.emit_expr(inner);
+        self.at(span);
+        let ok = self.new_label();
+        self.op1(Op::IsVariant, fail_variant);
+        self.jump(Op::JumpIfFalse, ok);
+        let mark = self.mark();
+        if self.height > 1 {
+            let saved = self.temp();
+            self.op1(Op::Store, saved);
+            self.pop_to(0);
+            self.op1(Op::Take, saved);
+        }
+        self.op(Op::Ret);
+        self.release(mark);
+        self.bind(ok);
+        let mark = self.mark();
+        let payload = self.temp();
+        self.op1(Op::VariantGet, 0);
+        self.op1(Op::Store, payload);
+        self.op(Op::Pop);
+        self.op1(Op::Take, payload);
+        self.release(mark);
+    }
+
+    fn emit_match(&mut self, scrutinee: &HirExpr, arms: &[HirMatchArm], span: Span) {
+        let mark = self.mark();
+        let (scrut_slot, owned) = if let HirExprKind::Local(slot) = scrutinee.kind {
+            (slot, false)
+        } else {
+            self.emit_expr(scrutinee);
+            self.at(span);
+            let slot = self.temp();
+            self.op1(Op::Store, slot);
+            (slot, true)
+        };
+        let end = self.new_label();
+        for arm in arms {
+            self.at(arm.span);
+            let fail = self.new_label();
+            let fail_pop = self.new_label();
+            let arm_mark = self.mark();
+            self.emit_pattern(&arm.pattern, Src::Shared(scrut_slot), fail, fail_pop);
+            self.emit_expr(&arm.body);
+            self.at(arm.span);
+            self.jump(Op::Jump, end);
+            self.release(arm_mark);
+            self.bind(fail_pop);
+            self.op(Op::Pop);
+            self.bind(fail);
+        }
+        self.at(span);
+        self.op1(Op::Trap, TrapKind::BadBytecode.code());
+        self.bind(end);
+        if owned {
+            self.op(Op::Unit);
+            self.op1(Op::Store, scrut_slot);
+        }
+        self.release(mark);
+    }
+
+    fn load_src(&mut self, src: Src) {
+        match src {
+            Src::Shared(slot) => self.op1(Op::Load, slot),
+            Src::Once(slot) => self.op1(Op::Take, slot),
+        }
+    }
+
+    /// Test `pattern` against `src`, binding variables on success. Failing tests jump to
+    /// `fail` at the arm's base height, or to `fail_pop` with the tested variant still pushed.
+    fn emit_pattern(&mut self, pattern: &HirPattern, src: Src, fail: usize, fail_pop: usize) {
+        self.at(pattern.span);
+        match &pattern.kind {
+            HirPatternKind::Wildcard => {}
+            HirPatternKind::Binding(slot) => {
+                self.load_src(src);
+                self.op1(Op::Store, *slot);
+            }
+            HirPatternKind::Bool(value) => {
+                self.load_src(src);
+                if !*value {
+                    self.op(Op::Not);
+                }
+                self.jump(Op::JumpIfFalse, fail);
+            }
+            HirPatternKind::Int(value) => {
+                self.load_src(src);
+                self.push_int(*value);
+                self.op(Op::Eq);
+                self.jump(Op::JumpIfFalse, fail);
+            }
+            HirPatternKind::String(value) => {
+                self.load_src(src);
+                self.push_str(value);
+                self.op(Op::Eq);
+                self.jump(Op::JumpIfFalse, fail);
+            }
+            HirPatternKind::Variant {
+                variant_idx, args, ..
+            } => {
+                self.load_src(src);
+                self.op1(Op::IsVariant, u32::from(*variant_idx));
+                self.jump(Op::JumpIfFalse, fail_pop);
+                let mut nested: Vec<(&HirPattern, u32)> = Vec::new();
+                for (idx, arg) in args.iter().enumerate() {
+                    match &arg.kind {
+                        HirPatternKind::Wildcard => {}
+                        HirPatternKind::Binding(slot) => {
+                            self.op1(Op::VariantGet, len_u32(idx));
+                            self.op1(Op::Store, *slot);
+                        }
+                        _ => {
+                            let temp = self.temp();
+                            self.op1(Op::VariantGet, len_u32(idx));
+                            self.op1(Op::Store, temp);
+                            nested.push((arg, temp));
+                        }
+                    }
+                }
+                self.op(Op::Pop);
+                for (arg, temp) in nested {
+                    self.emit_pattern(arg, Src::Once(temp), fail, fail_pop);
+                }
+            }
+        }
+    }
+
+    // ----- place mutation -----------------------------------------------------------------
+
+    fn arith(&mut self, op: AssignOp, ty: &TypeRef) {
+        let float = *ty == TypeRef::Float;
+        let opcode = match op {
+            AssignOp::Assign => return,
+            AssignOp::AddAssign if *ty == TypeRef::String => {
+                self.raw(Op::Concat, 2, 2, 1);
+                return;
+            }
+            AssignOp::AddAssign if float => Op::AddF,
+            AssignOp::AddAssign => Op::AddI,
+            AssignOp::SubAssign if float => Op::SubF,
+            AssignOp::SubAssign => Op::SubI,
+            AssignOp::MulAssign if float => Op::MulF,
+            AssignOp::MulAssign => Op::MulI,
+            AssignOp::DivAssign if float => Op::DivF,
+            AssignOp::DivAssign => Op::DivI,
+            AssignOp::RemAssign => Op::RemI,
+        };
+        self.op(opcode);
+    }
+
+    fn emit_operand(&mut self, expr: &HirExpr, pre: &[u32], cursor: &mut usize) {
+        if pre.is_empty() {
+            self.emit_expr(expr);
+            return;
+        }
+        if let Some(slot) = pre.get(*cursor) {
+            self.op1(Op::Take, *slot);
+        }
+        *cursor = cursor.saturating_add(1);
+    }
+
+    /// `Store tv; Take saved; Take tv; <set_op>` — rebuild `container[saved] = top`.
+    fn reinsert(&mut self, saved: u32, set_op: Op) {
+        let value = self.temp();
+        self.op1(Op::Store, value);
+        self.op1(Op::Take, saved);
+        self.op1(Op::Take, value);
+        self.op(set_op);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_place(&mut self, place: &HirLValue, fin: FinalOp<'_>, want_value: bool) {
+        if !self.reachable {
+            return;
+        }
+        let root = place.root_slot;
+        if let (true, FinalOp::Assign(op, value)) = (place.steps.is_empty(), fin) {
+            if op != AssignOp::Assign {
+                self.at(place.span);
+                self.op1(Op::Load, root);
+            }
+            self.emit_expr(value);
+            self.at(place.span);
+            self.arith(op, &place.ty);
+            self.op1(Op::Store, root);
+            return;
+        }
+
+        let mark = self.mark();
+        let mut operands: Vec<&HirExpr> = Vec::new();
+        for step in &place.steps {
+            match step {
+                HirLValueStep::Field { .. } => {}
+                HirLValueStep::ListIndex { index, .. } => operands.push(index),
+                HirLValueStep::MapIndex { key, .. } => operands.push(key),
+            }
+        }
+        match fin {
+            FinalOp::Assign(_, value) | FinalOp::Mut(HirMutOp::ListPush(value)) => {
+                operands.push(value);
+            }
+            FinalOp::Mut(HirMutOp::ListPop) => {}
+            FinalOp::Mut(HirMutOp::ListSet { index, value }) => {
+                operands.push(index);
+                operands.push(value);
+            }
+            FinalOp::Mut(HirMutOp::MapInsert { key, value }) => {
+                operands.push(key);
+                operands.push(value);
+            }
+            FinalOp::Mut(HirMutOp::MapRemove { key }) => operands.push(key),
+        }
+        let hazard = operands.iter().any(|e| hazard_expr(e, root));
+        let mut pre: Vec<u32> = Vec::new();
+        if hazard {
+            for operand in &operands {
+                self.emit_expr(operand);
+                self.at(place.span);
+                let slot = self.temp();
+                self.op1(Op::Store, slot);
+                pre.push(slot);
+            }
+        }
+        let mut cursor = 0usize;
+
+        self.at(place.span);
+        self.op1(Op::Take, root);
+        let (nav, last) = match fin {
+            FinalOp::Assign(..) => match place.steps.split_last() {
+                Some((last, nav)) => (nav, Some(last)),
+                None => (&place.steps[..], None),
+            },
+            FinalOp::Mut(_) => (&place.steps[..], None),
+        };
+        let mut saved: Vec<Option<u32>> = Vec::with_capacity(nav.len());
+        for step in nav {
+            match step {
+                HirLValueStep::Field {
+                    field_idx, span, ..
+                } => {
+                    self.at(*span);
+                    self.op1(Op::FieldTake, *field_idx);
+                    saved.push(None);
+                }
+                HirLValueStep::ListIndex { index, span, .. } => {
+                    self.emit_operand(index, &pre, &mut cursor);
+                    self.at(*span);
+                    let slot = self.temp();
+                    self.op(Op::Dup);
+                    self.op1(Op::Store, slot);
+                    self.op(Op::ListTake);
+                    saved.push(Some(slot));
+                }
+                HirLValueStep::MapIndex { key, span, .. } => {
+                    self.emit_operand(key, &pre, &mut cursor);
+                    self.at(*span);
+                    let slot = self.temp();
+                    self.op(Op::Dup);
+                    self.op1(Op::Store, slot);
+                    self.op(Op::MapTake);
+                    saved.push(Some(slot));
+                }
+            }
+        }
+
+        let mut result: Option<u32> = None;
+        match fin {
+            FinalOp::Assign(op, value) => match last {
+                Some(HirLValueStep::Field {
+                    field_idx, span, ..
+                }) => {
+                    if op != AssignOp::Assign {
+                        self.at(*span);
+                        self.op1(Op::FieldTake, *field_idx);
+                    }
+                    self.emit_operand(value, &pre, &mut cursor);
+                    self.at(*span);
+                    self.arith(op, &place.ty);
+                    self.op1(Op::FieldSet, *field_idx);
+                }
+                Some(
+                    step @ (HirLValueStep::ListIndex { span, .. }
+                    | HirLValueStep::MapIndex { span, .. }),
+                ) => {
+                    let (index, take_op, set_op) = match step {
+                        HirLValueStep::ListIndex { index, .. } => {
+                            (index, Op::ListTake, Op::ListSet)
+                        }
+                        HirLValueStep::MapIndex { key, .. } => (key, Op::MapTake, Op::MapInsert),
+                        HirLValueStep::Field { .. } => return,
+                    };
+                    self.emit_operand(index, &pre, &mut cursor);
+                    self.at(*span);
+                    if op == AssignOp::Assign {
+                        self.emit_operand(value, &pre, &mut cursor);
+                        self.at(*span);
+                        self.op(set_op);
+                    } else {
+                        let saved_index = self.temp();
+                        self.op(Op::Dup);
+                        self.op1(Op::Store, saved_index);
+                        self.op(take_op);
+                        self.emit_operand(value, &pre, &mut cursor);
+                        self.at(*span);
+                        self.arith(op, &place.ty);
+                        self.reinsert(saved_index, set_op);
+                    }
+                }
+                None => {}
+            },
+            FinalOp::Mut(mut_op) => match mut_op {
+                HirMutOp::ListPush(value) => {
+                    self.emit_operand(value, &pre, &mut cursor);
+                    self.at(place.span);
+                    self.op(Op::ListPush);
+                }
+                HirMutOp::ListPop => {
+                    self.at(place.span);
+                    self.op(Op::ListPop);
+                    let slot = self.temp();
+                    self.op1(Op::Store, slot);
+                    result = Some(slot);
+                }
+                HirMutOp::ListSet { index, value } => {
+                    self.emit_operand(index, &pre, &mut cursor);
+                    self.emit_operand(value, &pre, &mut cursor);
+                    self.at(place.span);
+                    self.op(Op::ListSet);
+                }
+                HirMutOp::MapInsert { key, value } => {
+                    self.emit_operand(key, &pre, &mut cursor);
+                    self.emit_operand(value, &pre, &mut cursor);
+                    self.at(place.span);
+                    self.op(Op::MapInsert);
+                }
+                HirMutOp::MapRemove { key } => {
+                    self.emit_operand(key, &pre, &mut cursor);
+                    self.at(place.span);
+                    self.op(Op::MapRemove);
+                    let slot = self.temp();
+                    self.op1(Op::Store, slot);
+                    result = Some(slot);
+                }
+            },
+        }
+
+        for (step, saved_slot) in nav.iter().zip(saved).rev() {
+            match (step, saved_slot) {
+                (
+                    HirLValueStep::Field {
+                        field_idx, span, ..
+                    },
+                    _,
+                ) => {
+                    self.at(*span);
+                    self.op1(Op::FieldSet, *field_idx);
+                }
+                (HirLValueStep::ListIndex { span, .. }, Some(slot)) => {
+                    self.at(*span);
+                    self.reinsert(slot, Op::ListSet);
+                }
+                (HirLValueStep::MapIndex { span, .. }, Some(slot)) => {
+                    self.at(*span);
+                    self.reinsert(slot, Op::MapInsert);
+                }
+                (_, None) => {}
+            }
+        }
+        self.at(place.span);
+        self.op1(Op::Store, root);
+        if want_value {
+            match result {
+                Some(slot) => self.op1(Op::Take, slot),
+                None => self.op(Op::Unit),
+            }
+        }
+        self.release(mark);
+    }
+}
+
+// ----- hazard analysis for place mutation ---------------------------------------------------
+
+/// Whether evaluating `expr` after moving `slot` out could observe or disturb it: any read or
+/// write of `slot`, or any `break`/`continue` (which would skip storing the root back).
+fn hazard_expr(expr: &HirExpr, slot: u32) -> bool {
+    let any = |items: &[HirExpr]| items.iter().any(|e| hazard_expr(e, slot));
+    match &expr.kind {
+        HirExprKind::Unit
+        | HirExprKind::Bool(_)
+        | HirExprKind::Int(_)
+        | HirExprKind::Float(_)
+        | HirExprKind::String(_) => false,
+        HirExprKind::Local(s) => *s == slot,
+        HirExprKind::FString(items)
+        | HirExprKind::List(items)
+        | HirExprKind::RecordInit { fields: items, .. }
+        | HirExprKind::VariantInit { args: items, .. }
+        | HirExprKind::CallFn { args: items, .. }
+        | HirExprKind::CallExtern { args: items, .. }
+        | HirExprKind::CallBuiltin { args: items, .. } => any(items),
+        HirExprKind::Map(entries) => entries
+            .iter()
+            .any(|(k, v)| hazard_expr(k, slot) || hazard_expr(v, slot)),
+        HirExprKind::Unary { expr: inner, .. }
+        | HirExprKind::FieldGet { target: inner, .. }
+        | HirExprKind::ListLen(inner)
+        | HirExprKind::MapLen(inner)
+        | HirExprKind::TryOption(inner)
+        | HirExprKind::TryResult(inner) => hazard_expr(inner, slot),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::ListGet {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::MapGet {
+            target: left,
+            key: right,
+        } => hazard_expr(left, slot) || hazard_expr(right, slot),
+        HirExprKind::MutMethod { target, op } => {
+            hazard_place(target, slot)
+                || match &**op {
+                    HirMutOp::ListPush(value) => hazard_expr(value, slot),
+                    HirMutOp::ListPop => false,
+                    HirMutOp::ListSet { index, value } => {
+                        hazard_expr(index, slot) || hazard_expr(value, slot)
+                    }
+                    HirMutOp::MapInsert { key, value } => {
+                        hazard_expr(key, slot) || hazard_expr(value, slot)
+                    }
+                    HirMutOp::MapRemove { key } => hazard_expr(key, slot),
+                }
+        }
+        HirExprKind::If {
+            cond,
+            then_block,
+            else_expr,
+        } => {
+            hazard_expr(cond, slot)
+                || hazard_block(then_block, slot)
+                || else_expr.as_ref().is_some_and(|e| hazard_expr(e, slot))
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            hazard_expr(scrutinee, slot) || arms.iter().any(|arm| hazard_expr(&arm.body, slot))
+        }
+        HirExprKind::Block(block) => hazard_block(block, slot),
+    }
+}
+
+fn hazard_block(block: &HirBlock, slot: u32) -> bool {
+    block.stmts.iter().any(|s| hazard_stmt(s, slot))
+        || block.tail.as_ref().is_some_and(|t| hazard_expr(t, slot))
+}
+
+fn hazard_place(place: &HirLValue, slot: u32) -> bool {
+    place.root_slot == slot
+        || place.steps.iter().any(|step| match step {
+            HirLValueStep::Field { .. } => false,
+            HirLValueStep::ListIndex { index, .. } => hazard_expr(index, slot),
+            HirLValueStep::MapIndex { key, .. } => hazard_expr(key, slot),
+        })
+}
+
+fn hazard_stmt(stmt: &HirStmt, slot: u32) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Let { value, .. } | HirStmtKind::Expr(value) => hazard_expr(value, slot),
+        HirStmtKind::Assign { target, value, .. } => {
+            hazard_place(target, slot) || hazard_expr(value, slot)
+        }
+        HirStmtKind::ForList {
+            list: iter, body, ..
+        }
+        | HirStmtKind::ForMap {
+            map: iter, body, ..
+        }
+        | HirStmtKind::While { cond: iter, body } => {
+            hazard_expr(iter, slot) || hazard_block(body, slot)
+        }
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        } => hazard_expr(start, slot) || hazard_expr(end, slot) || hazard_block(body, slot),
+        HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::Return(value) => value.as_ref().is_some_and(|v| hazard_expr(v, slot)),
+    }
 }
