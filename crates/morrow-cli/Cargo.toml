@@ -1,0 +1,19 @@
+[package]
+name = "morrow-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI runner, checker, formatter, and disassembler for Morrow"
+
+[[bin]]
+name = "morrow"
+path = "src/main.rs"
+
+[dependencies]
+morrow.workspace = true
+morrow-syntax.workspace = true
+
+[lints]
+workspace = true

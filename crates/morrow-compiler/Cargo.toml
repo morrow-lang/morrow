@@ -1,0 +1,16 @@
+[package]
+name = "morrow-compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Module resolver, bidirectional typechecker, and MRBC bytecode emitter for Morrow"
+
+[dependencies]
+morrow-bytecode.workspace = true
+morrow-core.workspace = true
+morrow-syntax.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "morrow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
+
+[features]
+default = ["compiler"]
+compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
+
+[dependencies]
+morrow-bytecode.workspace = true
+morrow-compiler = { workspace = true, optional = true }
+morrow-core.workspace = true
+morrow-syntax = { workspace = true, optional = true }
+morrow-vm.workspace = true
+
+[lints]
+workspace = true

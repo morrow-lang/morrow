@@ -1,0 +1,11 @@
+[package]
+name = "morrow-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core sans-I/O types, diagnostics, limits, and deterministic cost formulas for Morrow"
+
+[lints]
+workspace = true

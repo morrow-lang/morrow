@@ -1,0 +1,21 @@
+[package]
+name = "morrow-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared conformance corpus runner and deterministic simulation testing harness"
+publish = false
+
+[dependencies]
+morrow.workspace = true
+morrow-bytecode.workspace = true
+morrow-core.workspace = true
+morrow-syntax.workspace = true
+
+[dev-dependencies]
+morrow-ffi.workspace = true
+
+[lints]
+workspace = true

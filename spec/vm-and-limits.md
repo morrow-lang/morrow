@@ -1,0 +1,108 @@
+# Morrow v0.1 VM Semantics, Determinism & Resource Limits
+
+## 1. Deterministic Value Semantics
+
+### `Int` (`i64`)
+- `+`, `-`, `*`, and unary `-` check for overflow and trap with `IntegerOverflow`.
+- `/` truncates toward zero. `%` takes the sign of the dividend.
+- Division or remainder by `0` traps with `DivisionByZero`.
+- `i64::MIN / -1` traps with `IntegerOverflow`; `i64::MIN % -1` evaluates to `0`.
+
+### `Float` (`f64`, finite-only)
+- Allowed operations: `+`, `-`, `*`, `/`, unary `-`, `<`, `<=`, `abs`, `floor`, `ceil`, `round`, `trunc`, `sqrt`.
+- After every arithmetic operation, builtin, literal parse, or host boundary import:
+  - If `!x.is_finite()` (NaN or ±Infinity), trap with `FloatNotFinite` (or reject at host boundary).
+  - If `x == 0.0`, normalize `-0.0` to `+0.0` (`0x0000_0000_0000_0000`).
+- Every float value has a single canonical bit representation. `==` is reflexive and `<` is a strict total order.
+- `Float.to_int()` truncates toward zero and traps with `IntegerOverflow` if out of `i64` range (`< -9223372036854775808.0` or `>= 9223372036854775808.0`).
+- Formatting (`ToDisplay` / `Float.to_string()`): shortest round-trip decimal representation; integer-valued floats always include `.0` (e.g. `1.0`, `0.0`).
+- Ports must disable FMA contraction (`-ffp-contract=off` in C/Zig).
+
+### `Map<K, V>`
+- Keys are restricted to `Int` (numeric order) or `String` (unsigned UTF-8 byte order).
+- Stored as a flat sorted vector of `(key, value)` pairs; lookup uses binary search.
+- Equal maps always iterate and export in the exact same order regardless of insertion history.
+
+### `String`
+- Immutable valid UTF-8 byte sequence (embedded NUL permitted).
+- Ordering (`<`, `<=`) and equality compare unsigned bytes.
+- `byte_len()` returns byte length; `char_len()` counts Unicode scalar values.
+- `slice(lo, hi)` takes byte offsets and returns `None` if `lo < 0`, `hi < lo`, `hi > byte_len`, or either offset is not a UTF-8 char boundary.
+- `trim()`, `to_ascii_lower()`, `to_ascii_upper()` are ASCII-only (no Unicode version tables).
+
+## 2. Reference-Counted Copy-On-Write Arena
+
+Every runtime `Value` is a 16-byte `Copy` tagged value:
+- Inline scalars: `Unit`, `Bool(bool)`, `Int(i64)`, `Float(f64)`, `ConstStr(u32)` (index into immutable program string pool; 0 run memory), `EmptyVariant { type_id, variant_idx }` (0 run memory).
+- Heap handle: `HeapRef(u32)` indexing an arena slot with an explicit `rc: u32` and `HeapObject`:
+  - `String(String)`
+  - `List(Vec<Value>)`
+  - `Map(Vec<(Value, Value)>)` (sorted)
+  - `Record { type_id: u16, fields: Vec<Value> }`
+  - `Variant { type_id: u16, variant_idx: u8, fields: Vec<Value> }`
+
+Ownership rules:
+- `Load` and `Dup` increment `rc`.
+- `Take` moves a local onto the stack and writes `Unit` into the local without changing `rc`.
+- `Store` writes the top of stack into a local and decrements the overwritten local's `rc`.
+- Mutating opcodes (`FieldSet`, `FieldTake`, `ListSet`, `ListTake`, `ListPush`, `ListPop`, `MapInsert`, `MapTake`, `MapRemove`) mutate in place when `rc == 1`, or shallow-copy into a newly allocated slot (`rc = 1`, retaining children) when `rc > 1`.
+- When `rc` drops to `0`, the object's logical bytes are credited back, children are released iteratively (no native recursion), and the slot returns to the arena free list.
+- **Invariant:** After every completed or trapped run, the VM releases all remaining frame/stack values so `heap.live_objects() == 0` and `heap.live_bytes() == 0`.
+
+## 3. Logical Memory Accounting (Version 1)
+
+Memory limits are enforced against deterministic logical byte sizes (`u64`), independent of host allocator metadata or pointer width:
+
+| Entity | Logical Bytes |
+| --- | --- |
+| Scalar, `ConstStr`, payload-free variant | `0` |
+| Runtime `String` | `16 + byte_len` |
+| `List` | `16 + 16 * len` |
+| `Map` | `16 + 40 * len` |
+| `Record` or payload-bearing `Variant` | `16 + 16 * field_count` |
+| Call frame | `32 + 16 * (local_count + max_stack)` |
+
+- **Charge before allocate:** Before any allocation or collection growth, if `live_bytes + delta > limits.memory_bytes`, trap with `OutOfMemory` immediately without mutating state.
+- Within an instruction, new output objects are charged before input objects are released, making `mem_peak` deterministic across all ports.
+- Entry arguments are imported and charged when the call starts; the root frame stays charged until return.
+
+## 4. Fuel Schedule (Version 1)
+
+Fuel is a `u64` budget per invocation. Every operation charges fuel **before** performing work. If `fuel_used + cost > limits.fuel`, the VM sets `fuel_used = limits.fuel` and traps with `OutOfFuel`.
+
+Helper functions:
+- `alloc_fuel(bytes) = ceil(bytes / 64)` (minimum 1 when `bytes > 0`, 0 when `bytes == 0`)
+- `work_fuel(bytes) = ceil(bytes / 64)` (minimum 1 when `bytes > 0`, 0 when `bytes == 0`)
+- `log2_ceil(n) = if n <= 1 { 1 } else { 64 - (n - 1).leading_zeros() }`
+
+| Operation | Fuel Cost |
+| --- | --- |
+| Every dispatched instruction (base) | `1` |
+| Any heap allocation or COW shallow copy of size `S` | `+ alloc_fuel(S)` |
+| `Call` | `+ alloc_fuel(frame_bytes)` |
+| `Concat(n)` | `+ alloc_fuel(result_bytes)` |
+| `Eq` (structural) | `+ 1` per node visited + `work_fuel(min(len_a, len_b))` per string pair (never short-circuits on pointer identity!) |
+| `LtS`, `LeS` | `+ work_fuel(min(len_a, len_b))` |
+| `MapGet`, `MapTake` | `+ log2_ceil(len) * key_cost` (`1` for `Int`, `1 + work_fuel(key_bytes)` for `String`) |
+| `MapInsert`, `MapRemove` | `+ lookup_cost + ceil(len / 4)` |
+| `CallHost` | `+ 1 + work_fuel(args_logical_bytes)` before call, plus any fuel charged by host via `HostCtx::charge_fuel`, plus `1 + work_fuel(result_logical_bytes)` on return |
+| Builtins (`String`, `List`, `Map`, etc.) | Exact deterministic formulas defined in `morrow_core::costs` (single source of truth) |
+
+## 5. Trap Model
+
+Traps are terminal and uncatchable in v0.1. Every `Trap` carries:
+- `kind: TrapKind` (stable `u32` code shared with `morrow.h`):
+  - `1 = OutOfFuel`
+  - `2 = OutOfMemory`
+  - `3 = CallDepthExceeded`
+  - `4 = IntegerOverflow`
+  - `5 = DivisionByZero`
+  - `6 = FloatNotFinite`
+  - `7 = IndexOutOfBounds`
+  - `8 = KeyNotFound`
+  - `9 = HostError`
+  - `10 = HostTypeMismatch`
+  - `11 = BadBytecode`
+- `message: String`
+- `frames: Vec<TrapFrame>` (innermost to outermost, capped at 32 frames, plus `omitted_frames: u32`)
+- `stats: RunStats { fuel_used, mem_peak }`

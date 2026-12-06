@@ -1,7 +1,41 @@
+[tools]
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.143"
+zig = "0.16.0"
+
 [tasks.decisions]
 description = "Validate vrdx decision records"
 run = "vrdx validate --json"
 
+[tasks.fmt]
+description = "Format Rust source"
+run = "cargo fmt --all"
+
 [tasks.check]
-description = "Run repository checks"
+description = "Run formatting, compilation, lints, tests, and decision checks"
 depends = ["decisions"]
+run = [
+  "cargo fmt --all -- --check",
+  "cargo check --workspace --all-targets --all-features",
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "cargo nextest run --workspace --all-features",
+  "cargo test --workspace --all-features --doc",
+]
+
+[tasks.test]
+description = "Run workspace unit, integration, and doc tests"
+run = [
+  "cargo nextest run --workspace --all-features",
+  "cargo test --workspace --all-features --doc",
+]
+
+[tasks.build]
+description = "Build release binaries and C FFI library"
+run = "cargo build --release -p morrow-cli -p morrow-ffi"
+
+[tasks.clean]
+description = "Remove all local build output in target/"
+run = "cargo clean"
+
+[tasks."clean-debug"]
+description = "Remove debug builds and test binaries; keep release builds"
+run = "cargo clean --profile dev"

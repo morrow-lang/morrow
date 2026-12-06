@@ -1,0 +1,70 @@
+//! Public Rust embedding facade for Morrow v0.1.
+
+pub mod linker;
+pub mod typed;
+
+use std::sync::Arc;
+
+pub use linker::{CallError, Instance, LinkError, Linker};
+pub use morrow_bytecode::{DecodeError, Program, decode, disassemble, encode, validate};
+pub use morrow_core::{
+    CompileLimits, Diagnostic, ExternSig, FieldDef, FnSig, HostError, HostValue, Limits, LineCol,
+    MapKey, MapKeyType, RunStats, Severity, SourceError, SourceFile, SourceId, SourceSet, Span,
+    Trap, TrapFrame, TrapKind, TypeDef, TypeId, TypeRef, TypeTable, VariantDef, canonicalize_float,
+    diagnostics_to_json, format_float_canonical,
+};
+pub use morrow_vm::{Host, HostCtx, NoopHost, Outcome, Vm};
+pub use typed::{FromValue, IntoValue, ValueConversionError};
+
+/// Compile a `SourceSet` starting at `root_module` into an immutable, verified `Program`.
+#[cfg(feature = "compiler")]
+pub fn compile(
+    sources: &SourceSet,
+    root_module: &str,
+    limits: &CompileLimits,
+) -> Result<Arc<Program>, Vec<Diagnostic>> {
+    let program = morrow_compiler::compile_sources(sources, root_module, limits)?;
+    validate(&program).map_err(|err| {
+        vec![Diagnostic::error(
+            "E0900",
+            Span::new(SourceId(0), 0, 0),
+            format!("internal bytecode validation failed: {err}"),
+        )]
+    })?;
+    Ok(Arc::new(program))
+}
+
+/// Compile a single named Morrow source module with default compile limits.
+#[cfg(feature = "compiler")]
+pub fn compile_single(name: &str, source: &str) -> Result<Arc<Program>, Vec<Diagnostic>> {
+    let mut sources = SourceSet::new();
+    if let Err(err) = sources.add(name, source) {
+        return Err(vec![Diagnostic::error(
+            "E0002",
+            Span::new(SourceId(0), 0, 0),
+            err.to_string(),
+        )]);
+    }
+    compile(&sources, name, &CompileLimits::default())
+}
+
+/// Typecheck a `SourceSet` without emitting bytecode.
+#[cfg(feature = "compiler")]
+pub fn check(
+    sources: &SourceSet,
+    root_module: &str,
+    limits: &CompileLimits,
+) -> Result<(), Vec<Diagnostic>> {
+    morrow_compiler::check_sources(sources, root_module, limits).map(|_| ())
+}
+
+/// Format a single Morrow source file canonically.
+#[cfg(feature = "compiler")]
+pub fn format_source(source: &str) -> Result<String, Vec<Diagnostic>> {
+    morrow_syntax::format_source(SourceId(0), source, &CompileLimits::default())
+}
+
+/// Load and validate a compiled `MRBC` bytecode image.
+pub fn load_program(bytes: &[u8]) -> Result<Arc<Program>, DecodeError> {
+    decode(bytes).map(Arc::new)
+}

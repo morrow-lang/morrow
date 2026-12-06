@@ -1,0 +1,321 @@
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use morrow_core::Span;
+
+/// Parsed Morrow module.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Module {
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+/// Top-level declaration item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Import(ImportDecl),
+    Const(ConstDecl),
+    Record(RecordDecl),
+    Enum(EnumDecl),
+    Fn(FnDecl),
+    ExternFn(ExternFnDecl),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportDecl {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstLit {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Option<TypeExpr>,
+    pub value: ConstLit,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantDecl {
+    pub name: String,
+    pub payload: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FnDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternFnDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// Syntactic type expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeExprKind {
+    Named {
+        module: Option<String>,
+        name: String,
+    },
+    List(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    Option(Box<TypeExpr>),
+    Result(Box<TypeExpr>, Box<TypeExpr>),
+}
+
+/// Brace-delimited block containing statements and an optional tail expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+    RemAssign,
+}
+
+/// Target of an assignment statement (`x`, `x.f`, `x[i].f`, etc.).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LValue {
+    pub root: String,
+    pub root_span: Span,
+    pub steps: Vec<LValueStep>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LValueStep {
+    Field { name: String, span: Span },
+    Index { index: Expr, span: Span },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    Let {
+        mutable: bool,
+        name: String,
+        ty: Option<TypeExpr>,
+        value: Expr,
+    },
+    Assign {
+        target: LValue,
+        op: AssignOp,
+        value: Expr,
+    },
+    For {
+        var: String,
+        var2: Option<String>,
+        iter: Expr,
+        body: Block,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Break,
+    Continue,
+    Return(Option<Expr>),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    And,
+    Or,
+    Range,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StringPart {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternKind {
+    Wildcard,
+    Binding(String),
+    Bool(bool),
+    Int(i64),
+    String(String),
+    /// Enum variant pattern: `Some(x)`, `None`, `Ok(v)`, `Err(e)`, `Kind::Branch`, `mod.Kind::Branch(a, b)`.
+    Variant {
+        module: Option<String>,
+        enum_name: Option<String>,
+        variant_name: String,
+        args: Vec<Pattern>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    FString(Vec<StringPart>),
+    List(Vec<Expr>),
+    Map(Vec<(Expr, Expr)>),
+    Ident(String),
+    /// Qualified enum variant without call parens (`Kind::Branch`, `mod.Kind::Branch`).
+    VariantPath {
+        module: Option<String>,
+        enum_name: String,
+        variant_name: String,
+    },
+    /// Record literal with named fields: `Point(x: 1, y: 2)` or `mod.Point(x: 1, y: 2)`.
+    RecordInit {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Expr, Span)>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Field {
+        target: Box<Expr>,
+        field: String,
+        field_span: Span,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// Function call (`foo(a, b)`), module function call (`mod.foo(a)`),
+    /// prelude constructor (`Some(x)`, `Ok(x)`, `Err(e)`), or enum constructor (`Step::Cargo(x)`).
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    /// Dot method call (`xs.push(v)`, `s.starts_with(p)`).
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        method_span: Span,
+        args: Vec<Expr>,
+    },
+    Try(Box<Expr>),
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_expr: Option<Box<Expr>>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    Block(Block),
+}

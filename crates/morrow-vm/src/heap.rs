@@ -1,0 +1,494 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+use morrow_bytecode::Program;
+use morrow_core::costs::{
+    alloc_fuel, list_logical_bytes, map_logical_bytes, record_logical_bytes, string_logical_bytes,
+};
+use morrow_core::{Limits, RunStats, TrapKind};
+
+/// Runtime 16-byte `Copy` tagged value.
+#[derive(Debug, Clone, Copy)]
+pub enum Value {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    /// Index into `Program::strings` (zero run memory).
+    ConstStr(u32),
+    /// Payload-free enum variant (zero run memory).
+    EmptyVariant {
+        type_id: u16,
+        variant_idx: u8,
+    },
+    /// Handle into `Heap::slots`.
+    HeapRef(u32),
+}
+
+/// Heap-allocated object stored in the reference-counted COW arena.
+#[derive(Debug, Clone)]
+pub enum HeapObj {
+    String(String),
+    List(Vec<Value>),
+    Map(Vec<(Value, Value)>),
+    Record {
+        type_id: u16,
+        fields: Vec<Value>,
+    },
+    Variant {
+        type_id: u16,
+        variant_idx: u8,
+        fields: Vec<Value>,
+    },
+}
+
+impl HeapObj {
+    pub fn logical_bytes(&self) -> u64 {
+        match self {
+            Self::String(s) => string_logical_bytes(u64::try_from(s.len()).unwrap_or(u64::MAX)),
+            Self::List(xs) => list_logical_bytes(u64::try_from(xs.len()).unwrap_or(u64::MAX)),
+            Self::Map(entries) => {
+                map_logical_bytes(u64::try_from(entries.len()).unwrap_or(u64::MAX))
+            }
+            Self::Record { fields, .. } | Self::Variant { fields, .. } => {
+                record_logical_bytes(u64::try_from(fields.len()).unwrap_or(u64::MAX))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Slot {
+    rc: u32,
+    logical_bytes: u64,
+    obj: HeapObj,
+}
+
+/// Deterministic fuel and logical memory meter.
+#[derive(Debug, Clone, Copy)]
+pub struct Meter {
+    fuel_limit: u64,
+    fuel_used: u64,
+    mem_limit: u64,
+    mem_live: u64,
+    mem_peak: u64,
+}
+
+impl Meter {
+    pub const fn new(limits: Limits) -> Self {
+        Self {
+            fuel_limit: limits.fuel,
+            fuel_used: 0,
+            mem_limit: limits.memory_bytes,
+            mem_live: 0,
+            mem_peak: 0,
+        }
+    }
+
+    pub const fn reset(&mut self, limits: Limits) {
+        self.fuel_limit = limits.fuel;
+        self.fuel_used = 0;
+        self.mem_limit = limits.memory_bytes;
+        self.mem_live = 0;
+        self.mem_peak = 0;
+    }
+
+    /// Charge `amount` fuel before performing work.
+    pub const fn charge_fuel(&mut self, amount: u64) -> Result<(), TrapKind> {
+        let next = self.fuel_used.checked_add(amount);
+        match next {
+            Some(total) if total <= self.fuel_limit => {
+                self.fuel_used = total;
+                Ok(())
+            }
+            _ => {
+                self.fuel_used = self.fuel_limit;
+                Err(TrapKind::OutOfFuel)
+            }
+        }
+    }
+
+    /// Reserve `bytes` logical memory before allocation.
+    pub const fn reserve_mem(&mut self, bytes: u64) -> Result<(), TrapKind> {
+        let next = self.mem_live.checked_add(bytes);
+        match next {
+            Some(total) if total <= self.mem_limit => {
+                self.mem_live = total;
+                if total > self.mem_peak {
+                    self.mem_peak = total;
+                }
+                Ok(())
+            }
+            _ => Err(TrapKind::OutOfMemory),
+        }
+    }
+
+    /// Credit back `bytes` logical memory when an object or frame is released.
+    pub const fn release_mem(&mut self, bytes: u64) {
+        self.mem_live = self.mem_live.saturating_sub(bytes);
+    }
+
+    pub const fn live_bytes(&self) -> u64 {
+        self.mem_live
+    }
+
+    pub const fn stats(&self) -> RunStats {
+        RunStats {
+            fuel_used: self.fuel_used,
+            mem_peak: self.mem_peak,
+        }
+    }
+}
+
+/// Reference-counted copy-on-write arena heap with exact logical byte accounting.
+#[derive(Debug, Clone)]
+pub struct Heap {
+    slots: Vec<Option<Slot>>,
+    free_list: Vec<u32>,
+    live_objects: u64,
+    pub meter: Meter,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new(Limits::default())
+    }
+}
+
+impl Heap {
+    pub const fn new(limits: Limits) -> Self {
+        Self {
+            slots: Vec::new(),
+            free_list: Vec::new(),
+            live_objects: 0,
+            meter: Meter::new(limits),
+        }
+    }
+
+    /// Clear all arena storage and reset the meter for a fresh VM invocation.
+    pub fn reset(&mut self, limits: Limits) {
+        self.slots.clear();
+        self.free_list.clear();
+        self.live_objects = 0;
+        self.meter.reset(limits);
+    }
+
+    pub const fn live_objects(&self) -> u64 {
+        self.live_objects
+    }
+
+    pub const fn live_bytes(&self) -> u64 {
+        self.meter.live_bytes()
+    }
+
+    /// Charge fuel + logical memory and insert a new object with `rc = 1`.
+    pub fn alloc(&mut self, obj: HeapObj) -> Result<Value, TrapKind> {
+        let bytes = obj.logical_bytes();
+        self.meter.charge_fuel(alloc_fuel(bytes))?;
+        self.meter.reserve_mem(bytes)?;
+        let slot = Slot {
+            rc: 1,
+            logical_bytes: bytes,
+            obj,
+        };
+        let idx = if let Some(free_idx) = self.free_list.pop() {
+            let slot_pos = usize::try_from(free_idx).map_err(|_| TrapKind::OutOfMemory)?;
+            let target = self.slots.get_mut(slot_pos).ok_or(TrapKind::BadBytecode)?;
+            *target = Some(slot);
+            free_idx
+        } else {
+            let next_idx = u32::try_from(self.slots.len()).map_err(|_| TrapKind::OutOfMemory)?;
+            self.slots.push(Some(slot));
+            next_idx
+        };
+        self.live_objects = self.live_objects.saturating_add(1);
+        Ok(Value::HeapRef(idx))
+    }
+
+    /// Allocate a runtime UTF-8 string.
+    pub fn alloc_string(&mut self, s: String) -> Result<Value, TrapKind> {
+        self.alloc(HeapObj::String(s))
+    }
+
+    /// Allocate a runtime list (takes ownership of element values).
+    pub fn alloc_list(&mut self, items: Vec<Value>) -> Result<Value, TrapKind> {
+        self.alloc(HeapObj::List(items))
+    }
+
+    /// Allocate a runtime sorted map (takes ownership of entry values).
+    pub fn alloc_map(&mut self, entries: Vec<(Value, Value)>) -> Result<Value, TrapKind> {
+        self.alloc(HeapObj::Map(entries))
+    }
+
+    /// Allocate a nominal record (takes ownership of field values).
+    pub fn alloc_record(&mut self, type_id: u16, fields: Vec<Value>) -> Result<Value, TrapKind> {
+        self.alloc(HeapObj::Record { type_id, fields })
+    }
+
+    /// Allocate a variant (inline `EmptyVariant` if `fields` is empty).
+    pub fn alloc_variant(
+        &mut self,
+        type_id: u16,
+        variant_idx: u8,
+        fields: Vec<Value>,
+    ) -> Result<Value, TrapKind> {
+        if fields.is_empty() {
+            Ok(Value::EmptyVariant {
+                type_id,
+                variant_idx,
+            })
+        } else {
+            self.alloc(HeapObj::Variant {
+                type_id,
+                variant_idx,
+                fields,
+            })
+        }
+    }
+
+    /// Increment reference count for `HeapRef` values; no-op for inline values.
+    pub fn retain(&mut self, val: Value) -> Result<(), TrapKind> {
+        if let Value::HeapRef(idx) = val {
+            let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
+            let slot = self
+                .slots
+                .get_mut(slot_pos)
+                .and_then(Option::as_mut)
+                .ok_or(TrapKind::BadBytecode)?;
+            slot.rc = slot.rc.checked_add(1).ok_or(TrapKind::OutOfMemory)?;
+        }
+        Ok(())
+    }
+
+    /// Iteratively decrement reference counts and reclaim zero-ref objects without native recursion.
+    pub fn release(&mut self, root: Value) {
+        let mut work = Vec::new();
+        work.push(root);
+        while let Some(val) = work.pop() {
+            let Value::HeapRef(idx) = val else {
+                continue;
+            };
+            let Ok(slot_pos) = usize::try_from(idx) else {
+                continue;
+            };
+            let Some(slot_opt) = self.slots.get_mut(slot_pos) else {
+                continue;
+            };
+            let should_free = if let Some(slot) = slot_opt.as_mut() {
+                slot.rc = slot.rc.saturating_sub(1);
+                slot.rc == 0
+            } else {
+                false
+            };
+            if should_free && let Some(freed) = slot_opt.take() {
+                self.meter.release_mem(freed.logical_bytes);
+                self.live_objects = self.live_objects.saturating_sub(1);
+                self.free_list.push(idx);
+                match freed.obj {
+                    HeapObj::String(_) => {}
+                    HeapObj::List(items)
+                    | HeapObj::Record { fields: items, .. }
+                    | HeapObj::Variant { fields: items, .. } => {
+                        for child in items {
+                            if matches!(child, Value::HeapRef(_)) {
+                                work.push(child);
+                            }
+                        }
+                    }
+                    HeapObj::Map(entries) => {
+                        for (k, v) in entries {
+                            if matches!(k, Value::HeapRef(_)) {
+                                work.push(k);
+                            }
+                            if matches!(v, Value::HeapRef(_)) {
+                                work.push(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Borrow an arena object by `HeapRef` index.
+    pub fn get(&self, idx: u32) -> Result<&HeapObj, TrapKind> {
+        let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
+        self.slots
+            .get(slot_pos)
+            .and_then(Option::as_ref)
+            .map(|s| &s.obj)
+            .ok_or(TrapKind::BadBytecode)
+    }
+
+    /// Read the reference count of a heap object.
+    pub fn rc(&self, idx: u32) -> Result<u32, TrapKind> {
+        let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
+        self.slots
+            .get(slot_pos)
+            .and_then(Option::as_ref)
+            .map(|s| s.rc)
+            .ok_or(TrapKind::BadBytecode)
+    }
+
+    /// Borrow a string value whether it resides in the program constant pool or runtime heap.
+    pub fn str_ref<'a>(&'a self, val: Value, program: &'a Program) -> Result<&'a str, TrapKind> {
+        match val {
+            Value::ConstStr(id) => {
+                let idx = usize::try_from(id).map_err(|_| TrapKind::BadBytecode)?;
+                program
+                    .strings
+                    .get(idx)
+                    .map(String::as_str)
+                    .ok_or(TrapKind::BadBytecode)
+            }
+            Value::HeapRef(idx) => match self.get(idx)? {
+                HeapObj::String(s) => Ok(s.as_str()),
+                _ => Err(TrapKind::BadBytecode),
+            },
+            _ => Err(TrapKind::BadBytecode),
+        }
+    }
+
+    /// Ensure a `HeapRef` has `rc == 1` (copy-on-write). If `rc > 1`, charges fuel + memory,
+    /// allocates a shallow clone with retained children, decrements the old slot's `rc`, and
+    /// returns the new unique `HeapRef` index.
+    pub fn make_unique(&mut self, val: Value) -> Result<u32, TrapKind> {
+        let Value::HeapRef(idx) = val else {
+            return Err(TrapKind::BadBytecode);
+        };
+        if self.rc(idx)? == 1 {
+            return Ok(idx);
+        }
+        let cloned = self.get(idx)?.clone();
+        // Retain children before allocating so the cloned container owns its own references.
+        match &cloned {
+            HeapObj::String(_) => {}
+            HeapObj::List(items)
+            | HeapObj::Record { fields: items, .. }
+            | HeapObj::Variant { fields: items, .. } => {
+                for &child in items {
+                    self.retain(child)?;
+                }
+            }
+            HeapObj::Map(entries) => {
+                for &(k, v) in entries {
+                    self.retain(k)?;
+                    self.retain(v)?;
+                }
+            }
+        }
+        let new_val = match self.alloc(cloned) {
+            Ok(v) => v,
+            Err(trap) => {
+                // Allocation failed before inserting into arena; undo child retains cleanly.
+                // Note: since `cloned` was moved into `alloc`, we re-read the original slot
+                // (still alive with rc > 1) and release one reference per child.
+                let orig_children = self.get(idx)?.clone();
+                match orig_children {
+                    HeapObj::String(_) => {}
+                    HeapObj::List(items)
+                    | HeapObj::Record { fields: items, .. }
+                    | HeapObj::Variant { fields: items, .. } => {
+                        for child in items {
+                            self.release(child);
+                        }
+                    }
+                    HeapObj::Map(entries) => {
+                        for (k, v) in entries {
+                            self.release(k);
+                            self.release(v);
+                        }
+                    }
+                }
+                return Err(trap);
+            }
+        };
+        // Release the caller's old shared reference (output allocated before input released!).
+        self.release(val);
+        match new_val {
+            Value::HeapRef(new_idx) => Ok(new_idx),
+            _ => Err(TrapKind::BadBytecode),
+        }
+    }
+
+    /// Mutably access a unique (`rc == 1`) heap object and reconcile logical byte delta.
+    pub fn mutate_unique<R, F>(&mut self, idx: u32, delta_bytes: i64, f: F) -> Result<R, TrapKind>
+    where
+        F: FnOnce(&mut HeapObj) -> Result<R, TrapKind>,
+    {
+        if self.rc(idx)? != 1 {
+            return Err(TrapKind::BadBytecode);
+        }
+        if delta_bytes > 0 {
+            let inc = u64::try_from(delta_bytes).map_err(|_| TrapKind::OutOfMemory)?;
+            self.meter.reserve_mem(inc)?;
+        }
+        let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
+        let slot = self
+            .slots
+            .get_mut(slot_pos)
+            .and_then(Option::as_mut)
+            .ok_or(TrapKind::BadBytecode)?;
+        let result = f(&mut slot.obj);
+        match result {
+            Ok(val) => {
+                let new_bytes = slot.obj.logical_bytes();
+                let old_bytes = slot.logical_bytes;
+                if delta_bytes <= 0 && new_bytes < old_bytes {
+                    self.meter.release_mem(old_bytes.saturating_sub(new_bytes));
+                }
+                slot.logical_bytes = new_bytes;
+                Ok(val)
+            }
+            Err(trap) => {
+                if delta_bytes > 0
+                    && let Ok(inc) = u64::try_from(delta_bytes)
+                {
+                    self.meter.release_mem(inc);
+                }
+                Err(trap)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::String;
+    use alloc::vec;
+
+    #[test]
+    fn rc_cow_and_memory_reclamation() {
+        let mut heap = Heap::new(Limits {
+            fuel: 1000,
+            memory_bytes: 1024,
+            call_depth: 16,
+        });
+        let s = heap.alloc_string(String::from("hello")).unwrap();
+        let list = heap.alloc_list(vec![s]).unwrap();
+        assert_eq!(heap.live_objects(), 2);
+        // Retain list (rc = 2), then make_unique forces COW clone
+        heap.retain(list).unwrap();
+        let unique_idx = heap.make_unique(list).unwrap();
+        assert_eq!(heap.live_objects(), 3);
+        assert_eq!(heap.rc(unique_idx).unwrap(), 1);
+        // Release both handles -> arena completely empty
+        heap.release(list);
+        heap.release(Value::HeapRef(unique_idx));
+        assert_eq!(heap.live_objects(), 0);
+        assert_eq!(heap.live_bytes(), 0);
+    }
+
+    #[test]
+    fn oom_rejects_before_allocation() {
+        let mut heap = Heap::new(Limits {
+            fuel: 1000,
+            memory_bytes: 20,
+            call_depth: 16,
+        });
+        let err = heap.alloc_string(String::from("123456")).unwrap_err();
+        assert_eq!(err, TrapKind::OutOfMemory);
+        assert_eq!(heap.live_objects(), 0);
+        assert_eq!(heap.live_bytes(), 0);
+    }
+}

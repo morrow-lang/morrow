@@ -1,0 +1,45 @@
+[package]
+name = "morrow-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "C99 ABI static and shared library for embedding Morrow in C, Zig, and Go"
+
+[lib]
+name = "morrow_ffi"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+default = ["compiler"]
+compiler = ["morrow/compiler"]
+
+[dependencies]
+morrow = { workspace = true, default-features = false }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"

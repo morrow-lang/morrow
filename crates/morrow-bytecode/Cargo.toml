@@ -1,0 +1,14 @@
+[package]
+name = "morrow-bytecode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MRBC v1 bytecode format, instruction ISA, verifier, and disassembler for Morrow"
+
+[dependencies]
+morrow-core.workspace = true
+
+[lints]
+workspace = true
