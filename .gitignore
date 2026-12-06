@@ -1,0 +1,24 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Zig
+.zig-cache/
+zig-out/
+
+# C / C++
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+
+# Go
+/go/bin/
+
+# OS & editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
