@@ -17,18 +17,31 @@
 //!   steps are duplicated into hidden temporaries for the unwind. If any operand reads or
 //!   writes the root binding or contains `break`/`continue`, all operands are evaluated
 //!   into hidden temporaries first (in source order) and then moved back with `Take`.
+//! - Inline lambda combinators never allocate closures: list combinators run a snapshot loop
+//!   (hidden snapshot and index slots) that stores each element into the lambda's parameter
+//!   slot and evaluates the body in place; `Option`/`Result` combinators branch on
+//!   `IsVariant` and leave a non-matching wrapper on the stack unchanged.
+//! - `let ... else` and `if let` arrive as two-arm `match`es. A guarded arm evaluates its
+//!   guard after binding; on failure it resets the arm's bindings to `Unit` and falls through.
+//! - `for i in a..=b` tests `a <= b` once, then exits after the iteration where `i == b`,
+//!   so it never increments past `b` (no overflow at `i64::MAX`).
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use morrow_bytecode::{ConstValue, DebugEntry, FuncDesc, Op, Program, encode_inst, pack_variant};
-use morrow_core::{SourceSet, Span, TrapKind, TypeRef, compute_line_col};
+use morrow_bytecode::{
+    BuiltinId, ConstValue, DebugEntry, FuncDesc, Op, Program, TestDesc, encode_inst, pack_variant,
+};
+use morrow_core::{
+    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeRef, compute_line_col,
+};
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
 use crate::hir::{
-    HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirMatchArm, HirMutOp,
-    HirPattern, HirPatternKind, HirProgram, HirStmt, HirStmtKind,
+    HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind, HirMatchArm,
+    HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirResultHofKind, HirStmt,
+    HirStmtKind,
 };
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.
@@ -86,8 +99,16 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
         code,
         debug_sources: sources.files().iter().map(|f| f.name.clone()).collect(),
         debug_entries,
-        type_refs: Vec::new(),
-        tests: Vec::new(),
+        type_refs: pool.type_refs,
+        tests: hir
+            .tests
+            .iter()
+            .map(|test| TestDesc {
+                name: test.name.clone(),
+                func_idx: test.func_idx,
+                mocks: test.mocks.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -104,6 +125,8 @@ struct Pool {
     ints: BTreeMap<i64, u32>,
     floats: BTreeMap<u64, u32>,
     strs: BTreeMap<u32, u32>,
+    /// JSON codec target types, in first-use order.
+    type_refs: Vec<TypeRef>,
 }
 
 impl Pool {
@@ -141,6 +164,14 @@ impl Pool {
         let idx = self.push_const(ConstValue::Float(canonical));
         self.floats.insert(bits, idx);
         idx
+    }
+
+    fn type_ref(&mut self, ty: &TypeRef) -> u32 {
+        if let Some(idx) = self.type_refs.iter().position(|t| t == ty) {
+            return len_u32(idx);
+        }
+        self.type_refs.push(ty.clone());
+        len_u32(self.type_refs.len().saturating_sub(1))
     }
 
     fn str_const(&mut self, value: &str) -> u32 {
@@ -238,6 +269,41 @@ enum Src {
 enum FinalOp<'h> {
     Assign(AssignOp, &'h HirExpr),
     Mut(&'h HirMutOp),
+}
+
+/// Labels and hidden index slot of a snapshot loop opened by `FnEmitter::loop_head`.
+#[derive(Debug, Clone, Copy)]
+struct SnapLoop {
+    idx: u32,
+    head: usize,
+    next: usize,
+    end: usize,
+}
+
+/// Every slot bound by `pattern`, in binding order.
+fn pattern_bindings(pattern: &HirPattern, out: &mut Vec<u32>) {
+    match &pattern.kind {
+        HirPatternKind::Binding(slot) => out.push(*slot),
+        HirPatternKind::Variant { args, .. } => {
+            for arg in args {
+                pattern_bindings(arg, out);
+            }
+        }
+        HirPatternKind::Record { fields, .. } => {
+            for (_, field) in fields {
+                pattern_bindings(field, out);
+            }
+        }
+        HirPatternKind::Or(alts) => {
+            for alt in alts {
+                pattern_bindings(alt, out);
+            }
+        }
+        HirPatternKind::Wildcard
+        | HirPatternKind::Bool(_)
+        | HirPatternKind::Int(_)
+        | HirPatternKind::String(_) => {}
+    }
 }
 
 struct FnOutput {
@@ -432,6 +498,7 @@ impl<'p> FnEmitter<'p> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn emit_stmt(&mut self, stmt: &HirStmt) {
         self.at(stmt.span);
         match &stmt.kind {
@@ -450,24 +517,53 @@ impl<'p> FnEmitter<'p> {
                 item_slot,
                 list,
                 body,
-            } => self.emit_for_collection(list, *item_slot, None, body, stmt.span),
+            } => self.emit_for_collection(list, *item_slot, None, None, body, stmt.span),
+            HirStmtKind::ForListIndexed {
+                index_slot,
+                item_slot,
+                list,
+                body,
+            } => {
+                self.emit_for_collection(
+                    list,
+                    *item_slot,
+                    None,
+                    Some(*index_slot),
+                    body,
+                    stmt.span,
+                );
+            }
             HirStmtKind::ForMap {
                 key_slot,
                 val_slot,
                 map,
                 body,
-            } => self.emit_for_collection(map, *key_slot, Some(*val_slot), body, stmt.span),
+            } => self.emit_for_collection(map, *key_slot, Some(*val_slot), None, body, stmt.span),
             HirStmtKind::ForRange {
                 var_slot,
                 start,
                 end,
                 body,
             } => self.emit_for_range(*var_slot, start, end, body, stmt.span),
-            HirStmtKind::ForListIndexed { .. }
-            | HirStmtKind::ForRangeInclusive { .. }
-            | HirStmtKind::Assert { .. }
-            | HirStmtKind::AssertEq { .. } => {
-                self.op1(Op::Trap, TrapKind::BadBytecode.code());
+            HirStmtKind::ForRangeInclusive {
+                var_slot,
+                start,
+                end,
+                body,
+            } => self.emit_for_range_inclusive(*var_slot, start, end, body, stmt.span),
+            HirStmtKind::Assert { cond } => {
+                self.emit_expr(cond);
+                self.at(stmt.span);
+                let ok = self.new_label();
+                self.jump(Op::JumpIfTrue, ok);
+                self.op1(Op::Trap, TrapKind::AssertionFailed.code());
+                self.bind(ok);
+            }
+            HirStmtKind::AssertEq { left, right } => {
+                self.emit_expr(left);
+                self.emit_expr(right);
+                self.at(stmt.span);
+                self.op(Op::AssertEq);
             }
             HirStmtKind::While { cond, body } => {
                 let base = self.height;
@@ -526,12 +622,14 @@ impl<'p> FnEmitter<'p> {
         self.loops.pop();
     }
 
-    /// `for x in list` / `for k, v in map` over a hidden snapshot with a hidden index.
+    /// `for x in list` / `for i, x in list` / `for k, v in map` over a hidden snapshot. The
+    /// index is hidden, except that `for i, x` counts in the (immutable) slot of `i` itself.
     fn emit_for_collection(
         &mut self,
         source: &HirExpr,
         first_slot: u32,
         val_slot: Option<u32>,
+        index_slot: Option<u32>,
         body: &HirBlock,
         span: Span,
     ) {
@@ -545,7 +643,7 @@ impl<'p> FnEmitter<'p> {
         self.emit_expr(source);
         self.at(span);
         let snap = self.temp();
-        let idx = self.temp();
+        let idx = index_slot.unwrap_or_else(|| self.temp());
         self.op1(Op::Store, snap);
         self.push_int(0);
         self.op1(Op::Store, idx);
@@ -615,6 +713,328 @@ impl<'p> FnEmitter<'p> {
         self.jump(Op::Jump, head);
         self.bind(exit);
         self.release(mark);
+    }
+
+    /// `for i in lo..=hi`: enter only if `lo <= hi`, and exit after the `i == hi` iteration
+    /// instead of comparing `i + 1`, so `hi == i64::MAX` cannot overflow.
+    fn emit_for_range_inclusive(
+        &mut self,
+        var_slot: u32,
+        start: &HirExpr,
+        end_expr: &HirExpr,
+        body: &HirBlock,
+        span: Span,
+    ) {
+        let mark = self.mark();
+        let base = self.height;
+        self.emit_expr(start);
+        self.at(span);
+        self.op1(Op::Store, var_slot);
+        self.emit_expr(end_expr);
+        self.at(span);
+        let end_slot = self.temp();
+        self.op1(Op::Store, end_slot);
+        let head = self.new_label();
+        let cont = self.new_label();
+        let exit = self.new_label();
+        self.op1(Op::Load, var_slot);
+        self.op1(Op::Load, end_slot);
+        self.op(Op::LeI);
+        self.jump(Op::JumpIfFalse, exit);
+        self.bind(head);
+        self.emit_loop_body(body, exit, cont, base);
+        self.bind(cont);
+        self.at(span);
+        self.op1(Op::Load, var_slot);
+        self.op1(Op::Load, end_slot);
+        self.op(Op::Eq);
+        self.jump(Op::JumpIfTrue, exit);
+        self.op1(Op::Load, var_slot);
+        self.push_int(1);
+        self.op(Op::AddI);
+        self.op1(Op::Store, var_slot);
+        self.jump(Op::Jump, head);
+        self.bind(exit);
+        self.release(mark);
+    }
+
+    // ----- inline combinators -------------------------------------------------------------
+
+    /// Store the list on top of the stack into a fresh hidden snapshot slot.
+    fn snapshot(&mut self) -> u32 {
+        let snap = self.temp();
+        self.op1(Op::Store, snap);
+        snap
+    }
+
+    /// Release a snapshot slot (`Unit; Store`).
+    fn clear(&mut self, slot: u32) {
+        self.op(Op::Unit);
+        self.op1(Op::Store, slot);
+    }
+
+    /// Open a loop over `snap` that stores each element into `item_slot`.
+    fn loop_head(&mut self, snap: u32, item_slot: u32) -> SnapLoop {
+        let idx = self.temp();
+        self.push_int(0);
+        self.op1(Op::Store, idx);
+        let lp = SnapLoop {
+            idx,
+            head: self.new_label(),
+            next: self.new_label(),
+            end: self.new_label(),
+        };
+        self.bind(lp.head);
+        self.op1(Op::Load, idx);
+        self.op1(Op::Load, snap);
+        self.op(Op::ListLen);
+        self.op(Op::LtI);
+        self.jump(Op::JumpIfFalse, lp.end);
+        self.op1(Op::Load, snap);
+        self.op1(Op::Load, idx);
+        self.op(Op::ListGet);
+        self.op1(Op::Store, item_slot);
+        lp
+    }
+
+    /// Close a loop opened by [`Self::loop_head`]: advance the index and jump back.
+    fn loop_tail(&mut self, lp: SnapLoop) {
+        self.bind(lp.next);
+        self.op1(Op::Load, lp.idx);
+        self.push_int(1);
+        self.op(Op::AddI);
+        self.op1(Op::Store, lp.idx);
+        self.jump(Op::Jump, lp.head);
+        self.bind(lp.end);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn emit_list_hof(&mut self, list: &HirExpr, kind: &HirListHofKind, span: Span) {
+        let mark = self.mark();
+        self.emit_expr(list);
+        self.at(span);
+        let snap = self.snapshot();
+        match kind {
+            HirListHofKind::Map { item_slot, body }
+            | HirListHofKind::FlatMap { item_slot, body } => {
+                let out = self.temp();
+                self.raw(Op::MakeList, 0, 0, 1);
+                self.op1(Op::Store, out);
+                let lp = self.loop_head(snap, *item_slot);
+                self.op1(Op::Take, out);
+                self.emit_expr(body);
+                self.at(span);
+                if matches!(kind, HirListHofKind::Map { .. }) {
+                    self.op(Op::ListPush);
+                } else {
+                    self.builtin(BuiltinId::ListConcat);
+                }
+                self.op1(Op::Store, out);
+                self.loop_tail(lp);
+                self.op1(Op::Take, out);
+                self.clear(snap);
+            }
+            HirListHofKind::Filter { item_slot, body } => {
+                let out = self.temp();
+                self.raw(Op::MakeList, 0, 0, 1);
+                self.op1(Op::Store, out);
+                let lp = self.loop_head(snap, *item_slot);
+                self.emit_expr(body);
+                self.at(span);
+                self.jump(Op::JumpIfFalse, lp.next);
+                self.op1(Op::Take, out);
+                self.op1(Op::Load, *item_slot);
+                self.op(Op::ListPush);
+                self.op1(Op::Store, out);
+                self.loop_tail(lp);
+                self.op1(Op::Take, out);
+                self.clear(snap);
+            }
+            HirListHofKind::Fold {
+                init,
+                acc_slot,
+                item_slot,
+                body,
+            } => {
+                self.emit_expr(init);
+                self.at(span);
+                self.op1(Op::Store, *acc_slot);
+                let lp = self.loop_head(snap, *item_slot);
+                self.emit_expr(body);
+                self.at(span);
+                self.op1(Op::Store, *acc_slot);
+                self.loop_tail(lp);
+                self.op1(Op::Take, *acc_slot);
+                self.clear(snap);
+            }
+            HirListHofKind::Any { item_slot, body }
+            | HirListHofKind::All { item_slot, body }
+            | HirListHofKind::Find { item_slot, body } => {
+                let res = self.temp();
+                let (skip_op, store_found): (Op, fn(&mut Self, u32)) = match kind {
+                    HirListHofKind::Any { .. } => {
+                        self.op(Op::False);
+                        (Op::JumpIfFalse, |e, _| e.op(Op::True))
+                    }
+                    HirListHofKind::All { .. } => {
+                        self.op(Op::True);
+                        (Op::JumpIfTrue, |e, _| e.op(Op::False))
+                    }
+                    _ => {
+                        self.raw(Op::MakeVariant, pack_variant(OPTION_TYPE_ID.0, 0), 0, 1);
+                        (Op::JumpIfFalse, |e, item| {
+                            e.op1(Op::Load, item);
+                            e.raw(Op::MakeVariant, pack_variant(OPTION_TYPE_ID.0, 1), 1, 1);
+                        })
+                    }
+                };
+                self.op1(Op::Store, res);
+                let lp = self.loop_head(snap, *item_slot);
+                self.emit_expr(body);
+                self.at(span);
+                self.jump(skip_op, lp.next);
+                store_found(self, *item_slot);
+                self.op1(Op::Store, res);
+                self.jump(Op::Jump, lp.end);
+                self.loop_tail(lp);
+                self.op1(Op::Take, res);
+                self.clear(snap);
+            }
+            HirListHofKind::SortByKey { item_slot, body } => {
+                let keys = self.temp();
+                self.raw(Op::MakeList, 0, 0, 1);
+                self.op1(Op::Store, keys);
+                let lp = self.loop_head(snap, *item_slot);
+                self.op1(Op::Take, keys);
+                self.emit_expr(body);
+                self.at(span);
+                self.op(Op::ListPush);
+                self.op1(Op::Store, keys);
+                self.loop_tail(lp);
+                self.op1(Op::Take, snap);
+                self.op1(Op::Take, keys);
+                self.builtin(BuiltinId::ListSortByKeys);
+            }
+            HirListHofKind::GroupBy { item_slot, body } => {
+                let out = self.temp();
+                let key = self.temp();
+                let bucket = self.temp();
+                self.raw(Op::MakeMap, 0, 0, 1);
+                self.op1(Op::Store, out);
+                let lp = self.loop_head(snap, *item_slot);
+                self.emit_expr(body);
+                self.at(span);
+                self.op1(Op::Store, key);
+                // Move the existing bucket out of the map so the push mutates it in place.
+                self.op1(Op::Take, out);
+                self.op1(Op::Load, key);
+                self.op(Op::MapRemove);
+                let fresh = self.new_label();
+                let insert = self.new_label();
+                self.op1(Op::IsVariant, 1);
+                self.jump(Op::JumpIfFalse, fresh);
+                self.op1(Op::VariantGet, 0);
+                self.op1(Op::Store, bucket);
+                self.op(Op::Pop);
+                self.op1(Op::Take, bucket);
+                self.op1(Op::Load, *item_slot);
+                self.op(Op::ListPush);
+                self.jump(Op::Jump, insert);
+                self.bind(fresh);
+                self.op(Op::Pop);
+                self.op1(Op::Load, *item_slot);
+                self.raw(Op::MakeList, 1, 1, 1);
+                self.bind(insert);
+                self.op1(Op::Store, bucket);
+                self.op1(Op::Take, key);
+                self.op1(Op::Take, bucket);
+                self.op(Op::MapInsert);
+                self.op1(Op::Store, out);
+                self.loop_tail(lp);
+                self.op1(Op::Take, out);
+                self.clear(snap);
+            }
+        }
+        self.release(mark);
+    }
+
+    /// Unwrap payload 0 of the wrapper on top of the stack into `slot`, consuming the wrapper.
+    fn unwrap_into(&mut self, slot: u32) {
+        self.op1(Op::VariantGet, 0);
+        self.op1(Op::Store, slot);
+        self.op(Op::Pop);
+    }
+
+    fn emit_option_hof(&mut self, opt: &HirExpr, kind: &HirOptionHofKind, span: Span) {
+        self.emit_expr(opt);
+        self.at(span);
+        let end = self.new_label();
+        match kind {
+            HirOptionHofKind::Map { val_slot, body }
+            | HirOptionHofKind::AndThen { val_slot, body } => {
+                // `None` is the same value for every payload type, so it passes through.
+                self.op1(Op::IsVariant, 1);
+                self.jump(Op::JumpIfFalse, end);
+                self.unwrap_into(*val_slot);
+                self.emit_expr(body);
+                self.at(span);
+                if matches!(kind, HirOptionHofKind::Map { .. }) {
+                    self.raw(Op::MakeVariant, pack_variant(OPTION_TYPE_ID.0, 1), 1, 1);
+                }
+            }
+            HirOptionHofKind::OkOr { err } => {
+                let mark = self.mark();
+                self.emit_expr(err);
+                self.at(span);
+                let err_slot = self.temp();
+                let val = self.temp();
+                self.op1(Op::Store, err_slot);
+                let none = self.new_label();
+                self.op1(Op::IsVariant, 1);
+                self.jump(Op::JumpIfFalse, none);
+                self.unwrap_into(val);
+                self.op1(Op::Take, val);
+                self.raw(Op::MakeVariant, pack_variant(RESULT_TYPE_ID.0, 0), 1, 1);
+                self.clear(err_slot);
+                self.jump(Op::Jump, end);
+                self.bind(none);
+                self.op(Op::Pop);
+                self.op1(Op::Take, err_slot);
+                self.raw(Op::MakeVariant, pack_variant(RESULT_TYPE_ID.0, 1), 1, 1);
+                self.release(mark);
+            }
+        }
+        self.bind(end);
+    }
+
+    fn emit_result_hof(&mut self, res: &HirExpr, kind: &HirResultHofKind, span: Span) {
+        self.emit_expr(res);
+        self.at(span);
+        let end = self.new_label();
+        // The non-matching variant is the same value under the new type and passes through.
+        let (tested, slot, body, wrap) = match kind {
+            HirResultHofKind::Map { val_slot, body } => (0, *val_slot, body, Some(0)),
+            HirResultHofKind::MapErr { err_slot, body } => (1, *err_slot, body, Some(1)),
+            HirResultHofKind::AndThen { val_slot, body } => (0, *val_slot, body, None),
+        };
+        self.op1(Op::IsVariant, tested);
+        self.jump(Op::JumpIfFalse, end);
+        self.unwrap_into(slot);
+        self.emit_expr(body);
+        self.at(span);
+        if let Some(variant) = wrap {
+            self.raw(
+                Op::MakeVariant,
+                pack_variant(RESULT_TYPE_ID.0, variant),
+                1,
+                1,
+            );
+        }
+        self.bind(end);
+    }
+
+    fn builtin(&mut self, id: BuiltinId) {
+        self.raw(Op::Builtin, id.id(), id.arity(), 1);
     }
 
     // ----- expressions --------------------------------------------------------------------
@@ -757,15 +1177,34 @@ impl<'p> FnEmitter<'p> {
             HirExprKind::MutMethod { target, op } => {
                 self.emit_place(target, FinalOp::Mut(op), true);
             }
-            HirExprKind::RecordUpdate { .. }
-            | HirExprKind::ListHof { .. }
-            | HirExprKind::OptionHof { .. }
-            | HirExprKind::ResultHof { .. }
-            | HirExprKind::JsonDecode { .. }
-            | HirExprKind::JsonEncode { .. }
-            | HirExprKind::Digest { .. } => {
-                self.op1(Op::Trap, TrapKind::BadBytecode.code());
-                self.op(Op::Unit);
+            HirExprKind::RecordUpdate {
+                base, overrides, ..
+            } => {
+                self.emit_expr(base);
+                for (field_idx, value) in overrides {
+                    self.emit_expr(value);
+                    self.at(span);
+                    self.op1(Op::FieldSet, *field_idx);
+                }
+            }
+            HirExprKind::ListHof { list, kind } => self.emit_list_hof(list, kind, span),
+            HirExprKind::OptionHof { opt, kind } => self.emit_option_hof(opt, kind, span),
+            HirExprKind::ResultHof { res, kind } => self.emit_result_hof(res, kind, span),
+            HirExprKind::JsonDecode { target_ty, input } => {
+                self.emit_expr(input);
+                self.at(span);
+                let idx = self.pool.type_ref(target_ty);
+                self.op1(Op::JsonDecode, idx);
+            }
+            HirExprKind::JsonEncode { value_ty, value }
+            | HirExprKind::Digest { value_ty, value } => {
+                self.emit_expr(value);
+                self.at(span);
+                let idx = self.pool.type_ref(value_ty);
+                self.op1(Op::JsonEncode, idx);
+                if matches!(expr.kind, HirExprKind::Digest { .. }) {
+                    self.builtin(BuiltinId::StringSha256);
+                }
             }
             HirExprKind::TryOption(inner) => self.emit_try(inner, 0, span),
             HirExprKind::TryResult(inner) => self.emit_try(inner, 1, span),
@@ -890,10 +1329,31 @@ impl<'p> FnEmitter<'p> {
             let fail_pop = self.new_label();
             let arm_mark = self.mark();
             self.emit_pattern(&arm.pattern, Src::Shared(scrut_slot), fail, fail_pop);
+            let mut guard_reset: Option<(usize, Vec<u32>)> = None;
+            if let Some(guard) = &arm.guard {
+                self.emit_expr(guard);
+                self.at(arm.span);
+                let mut bound = Vec::new();
+                pattern_bindings(&arm.pattern, &mut bound);
+                if bound.is_empty() {
+                    self.jump(Op::JumpIfFalse, fail);
+                } else {
+                    let reset = self.new_label();
+                    self.jump(Op::JumpIfFalse, reset);
+                    guard_reset = Some((reset, bound));
+                }
+            }
             self.emit_expr(&arm.body);
             self.at(arm.span);
             self.jump(Op::Jump, end);
             self.release(arm_mark);
+            if let Some((reset, bound)) = guard_reset {
+                self.bind(reset);
+                for slot in bound {
+                    self.clear(slot);
+                }
+                self.jump(Op::Jump, fail);
+            }
             self.bind(fail_pop);
             self.op(Op::Pop);
             self.bind(fail);
@@ -920,10 +1380,50 @@ impl<'p> FnEmitter<'p> {
     fn emit_pattern(&mut self, pattern: &HirPattern, src: Src, fail: usize, fail_pop: usize) {
         self.at(pattern.span);
         match &pattern.kind {
-            HirPatternKind::Wildcard | HirPatternKind::Record { .. } | HirPatternKind::Or(_) => {}
+            HirPatternKind::Wildcard => {}
             HirPatternKind::Binding(slot) => {
                 self.load_src(src);
                 self.op1(Op::Store, *slot);
+            }
+            HirPatternKind::Record { fields, .. } => {
+                // Several fields may read the value, so a single-use source is read shared.
+                let (Src::Shared(slot) | Src::Once(slot)) = src;
+                for (field_idx, sub) in fields {
+                    match &sub.kind {
+                        HirPatternKind::Wildcard => {}
+                        HirPatternKind::Binding(target) => {
+                            self.op1(Op::Load, slot);
+                            self.op1(Op::FieldGet, *field_idx);
+                            self.op1(Op::Store, *target);
+                        }
+                        _ => {
+                            self.op1(Op::Load, slot);
+                            self.op1(Op::FieldGet, *field_idx);
+                            let temp = self.temp();
+                            self.op1(Op::Store, temp);
+                            self.emit_pattern(sub, Src::Once(temp), fail, fail_pop);
+                        }
+                    }
+                }
+            }
+            HirPatternKind::Or(alts) => {
+                // Alternatives bind nothing; each re-reads the value until one matches.
+                let (Src::Shared(slot) | Src::Once(slot)) = src;
+                let shared = Src::Shared(slot);
+                let matched = self.new_label();
+                if let Some((last, init)) = alts.split_last() {
+                    for alt in init {
+                        let alt_fail = self.new_label();
+                        let alt_fail_pop = self.new_label();
+                        self.emit_pattern(alt, shared, alt_fail, alt_fail_pop);
+                        self.jump(Op::Jump, matched);
+                        self.bind(alt_fail_pop);
+                        self.op(Op::Pop);
+                        self.bind(alt_fail);
+                    }
+                    self.emit_pattern(last, shared, fail, fail_pop);
+                }
+                self.bind(matched);
             }
             HirPatternKind::Bool(value) => {
                 self.load_src(src);
@@ -953,9 +1453,7 @@ impl<'p> FnEmitter<'p> {
                 let mut nested: Vec<(&HirPattern, u32)> = Vec::new();
                 for (idx, arg) in args.iter().enumerate() {
                     match &arg.kind {
-                        HirPatternKind::Wildcard
-                        | HirPatternKind::Record { .. }
-                        | HirPatternKind::Or(_) => {}
+                        HirPatternKind::Wildcard => {}
                         HirPatternKind::Binding(slot) => {
                             self.op1(Op::VariantGet, len_u32(idx));
                             self.op1(Op::Store, *slot);
@@ -1233,6 +1731,7 @@ impl<'p> FnEmitter<'p> {
 
 /// Whether evaluating `expr` after moving `slot` out could observe or disturb it: any read or
 /// write of `slot`, or any `break`/`continue` (which would skip storing the root back).
+#[allow(clippy::too_many_lines)]
 fn hazard_expr(expr: &HirExpr, slot: u32) -> bool {
     let any = |items: &[HirExpr]| items.iter().any(|e| hazard_expr(e, slot));
     match &expr.kind {
@@ -1257,7 +1756,10 @@ fn hazard_expr(expr: &HirExpr, slot: u32) -> bool {
         | HirExprKind::ListLen(inner)
         | HirExprKind::MapLen(inner)
         | HirExprKind::TryOption(inner)
-        | HirExprKind::TryResult(inner) => hazard_expr(inner, slot),
+        | HirExprKind::TryResult(inner)
+        | HirExprKind::JsonDecode { input: inner, .. }
+        | HirExprKind::JsonEncode { value: inner, .. }
+        | HirExprKind::Digest { value: inner, .. } => hazard_expr(inner, slot),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::ListGet {
             target: left,
@@ -1291,16 +1793,49 @@ fn hazard_expr(expr: &HirExpr, slot: u32) -> bool {
                 || else_expr.as_ref().is_some_and(|e| hazard_expr(e, slot))
         }
         HirExprKind::Match { scrutinee, arms } => {
-            hazard_expr(scrutinee, slot) || arms.iter().any(|arm| hazard_expr(&arm.body, slot))
+            hazard_expr(scrutinee, slot)
+                || arms.iter().any(|arm| {
+                    hazard_expr(&arm.body, slot)
+                        || arm.guard.as_ref().is_some_and(|g| hazard_expr(g, slot))
+                })
         }
         HirExprKind::Block(block) => hazard_block(block, slot),
-        HirExprKind::RecordUpdate { .. }
-        | HirExprKind::ListHof { .. }
-        | HirExprKind::OptionHof { .. }
-        | HirExprKind::ResultHof { .. }
-        | HirExprKind::JsonDecode { .. }
-        | HirExprKind::JsonEncode { .. }
-        | HirExprKind::Digest { .. } => true,
+        HirExprKind::RecordUpdate {
+            base, overrides, ..
+        } => hazard_expr(base, slot) || overrides.iter().any(|(_, v)| hazard_expr(v, slot)),
+        HirExprKind::ListHof { list, kind } => {
+            hazard_expr(list, slot)
+                || match kind {
+                    HirListHofKind::Fold { init, body, .. } => {
+                        hazard_expr(init, slot) || hazard_expr(body, slot)
+                    }
+                    HirListHofKind::Map { body, .. }
+                    | HirListHofKind::Filter { body, .. }
+                    | HirListHofKind::Any { body, .. }
+                    | HirListHofKind::All { body, .. }
+                    | HirListHofKind::Find { body, .. }
+                    | HirListHofKind::FlatMap { body, .. }
+                    | HirListHofKind::SortByKey { body, .. }
+                    | HirListHofKind::GroupBy { body, .. } => hazard_expr(body, slot),
+                }
+        }
+        HirExprKind::OptionHof { opt, kind } => {
+            hazard_expr(opt, slot)
+                || match kind {
+                    HirOptionHofKind::Map { body, .. } | HirOptionHofKind::AndThen { body, .. } => {
+                        hazard_expr(body, slot)
+                    }
+                    HirOptionHofKind::OkOr { err } => hazard_expr(err, slot),
+                }
+        }
+        HirExprKind::ResultHof { res, kind } => {
+            hazard_expr(res, slot)
+                || match kind {
+                    HirResultHofKind::Map { body, .. }
+                    | HirResultHofKind::MapErr { body, .. }
+                    | HirResultHofKind::AndThen { body, .. } => hazard_expr(body, slot),
+                }
+        }
     }
 }
 
@@ -1327,6 +1862,9 @@ fn hazard_stmt(stmt: &HirStmt, slot: u32) -> bool {
         HirStmtKind::ForList {
             list: iter, body, ..
         }
+        | HirStmtKind::ForListIndexed {
+            list: iter, body, ..
+        }
         | HirStmtKind::ForMap {
             map: iter, body, ..
         }
@@ -1335,13 +1873,15 @@ fn hazard_stmt(stmt: &HirStmt, slot: u32) -> bool {
         }
         HirStmtKind::ForRange {
             start, end, body, ..
+        }
+        | HirStmtKind::ForRangeInclusive {
+            start, end, body, ..
         } => hazard_expr(start, slot) || hazard_expr(end, slot) || hazard_block(body, slot),
-        HirStmtKind::Break
-        | HirStmtKind::Continue
-        | HirStmtKind::ForListIndexed { .. }
-        | HirStmtKind::ForRangeInclusive { .. }
-        | HirStmtKind::Assert { .. }
-        | HirStmtKind::AssertEq { .. } => true,
+        HirStmtKind::Assert { cond } => hazard_expr(cond, slot),
+        HirStmtKind::AssertEq { left, right } => {
+            hazard_expr(left, slot) || hazard_expr(right, slot)
+        }
+        HirStmtKind::Break | HirStmtKind::Continue => true,
         HirStmtKind::Return(value) => value.as_ref().is_some_and(|v| hazard_expr(v, slot)),
     }
 }

@@ -9,7 +9,8 @@
 //! 2. [`collect_globals`] registers every top-level item in one per-module namespace,
 //!    resolves record fields, enum payloads, function and extern signatures, and constants,
 //!    rejects recursive types (`E0110`), overly deep types (`E0111`), and invalid map keys
-//!    (`E0205`).
+//!    (`E0205`). Record field default literals are checked against their field types
+//!    (`E0200`) and kept in [`Globals::field_defaults`].
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -262,6 +263,9 @@ pub struct Globals<'a> {
     /// `false` for externs whose signature failed to resolve.
     pub extern_ok: Vec<bool>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
+    /// Validated default literal of every record field (indexed like the user type table;
+    /// enums and fields without a default hold `None`).
+    pub field_defaults: Vec<Vec<Option<ConstLit>>>,
     pub max_type_depth: u32,
     /// Exact nesting depth of each user type (`None` for recursive types).
     type_depths: Vec<Option<u32>>,
@@ -387,6 +391,14 @@ impl Globals<'_> {
 
     pub fn display(&self, ty: &TypeRef) -> String {
         ty.display_with(&self.table)
+    }
+
+    /// Validated default literal of field `field` of record `id`, if it declares one.
+    pub fn field_default(&self, id: TypeId, field: usize) -> Option<&ConstLit> {
+        self.field_defaults
+            .get(type_index(id)?)
+            .and_then(|fields| fields.get(field))
+            .and_then(Option::as_ref)
     }
 }
 
@@ -681,13 +693,16 @@ pub fn collect_globals<'a>(
 
     // Pass 2: resolve record fields and enum variants.
     let mut defs: Vec<TypeDef> = Vec::with_capacity(pending_types.len());
+    let mut field_defaults: Vec<Vec<Option<ConstLit>>> = Vec::with_capacity(pending_types.len());
     {
         let scope = Registration {
             graph: &graph,
             items: &items,
         };
         for pending in &pending_types {
-            defs.push(resolve_type_def(&scope, pending, diags));
+            let (def, defaults) = resolve_type_def(&scope, pending, diags);
+            defs.push(def);
+            field_defaults.push(defaults);
         }
     }
 
@@ -747,6 +762,7 @@ pub fn collect_globals<'a>(
         externs: Vec::new(),
         extern_ok: Vec::new(),
         consts: Vec::new(),
+        field_defaults,
         max_type_depth: limits.max_type_depth,
         type_depths,
     };
@@ -796,15 +812,17 @@ fn next_type_id(count: usize) -> Option<TypeId> {
     USER_TYPE_START.checked_add(idx).map(TypeId)
 }
 
+/// Resolve one record or enum definition, plus the validated default of every record field.
 fn resolve_type_def(
     scope: &Registration<'_, '_>,
     pending: &PendingType<'_>,
     diags: &mut Diags<'_>,
-) -> TypeDef {
+) -> (TypeDef, Vec<Option<ConstLit>>) {
     match pending.item {
         Item::Record(decl) => {
             let mut seen = BTreeSet::new();
             let mut fields = Vec::with_capacity(decl.fields.len());
+            let mut defaults = Vec::with_capacity(decl.fields.len());
             for field in &decl.fields {
                 if !seen.insert(field.name.as_str()) {
                     diags.error(
@@ -817,17 +835,24 @@ fn resolve_type_def(
                     );
                     continue;
                 }
-                let ty = resolve_type_in(scope, pending.module, &field.ty, diags)
-                    .unwrap_or(TypeRef::Unit);
+                let resolved = resolve_type_in(scope, pending.module, &field.ty, diags);
+                let default = match (&field.default, &resolved) {
+                    (Some(lit), Some(ty)) => check_field_default(lit, ty, field, diags),
+                    _ => None,
+                };
+                defaults.push(default);
                 fields.push(FieldDef {
                     name: field.name.clone(),
-                    ty,
+                    ty: resolved.unwrap_or(TypeRef::Unit),
                 });
             }
-            TypeDef::Record {
-                name: pending.name.clone(),
-                fields,
-            }
+            (
+                TypeDef::Record {
+                    name: pending.name.clone(),
+                    fields,
+                },
+                defaults,
+            )
         }
         Item::Enum(decl) => {
             let mut seen = BTreeSet::new();
@@ -863,15 +888,83 @@ fn resolve_type_def(
                     payload,
                 });
             }
-            TypeDef::Enum {
-                name: pending.name.clone(),
-                variants,
-            }
+            (
+                TypeDef::Enum {
+                    name: pending.name.clone(),
+                    variants,
+                },
+                Vec::new(),
+            )
         }
-        _ => TypeDef::Record {
-            name: pending.name.clone(),
-            fields: Vec::new(),
-        },
+        _ => (
+            TypeDef::Record {
+                name: pending.name.clone(),
+                fields: Vec::new(),
+            },
+            Vec::new(),
+        ),
+    }
+}
+
+/// Type of a scalar literal, or `None` (after reporting `E0204`) for a non-finite float.
+fn const_lit_type(
+    lit: &ConstLit,
+    span: Span,
+    what: &str,
+    diags: &mut Diags<'_>,
+) -> Option<TypeRef> {
+    Some(match lit {
+        ConstLit::Unit => TypeRef::Unit,
+        ConstLit::Bool(_) => TypeRef::Bool,
+        ConstLit::Int(_) => TypeRef::Int,
+        ConstLit::Float(f) => {
+            if !f.is_finite() {
+                diags.error("E0204", span, format!("{what} must be finite"));
+                return None;
+            }
+            TypeRef::Float
+        }
+        ConstLit::String(_) => TypeRef::String,
+    })
+}
+
+/// Validate a record field default literal against the field's declared type (`E0200`).
+fn check_field_default(
+    lit: &ConstLit,
+    ty: &TypeRef,
+    field: &morrow_syntax::FieldDecl,
+    diags: &mut Diags<'_>,
+) -> Option<ConstLit> {
+    let lit_ty = const_lit_type(lit, field.span, "float field defaults", diags)?;
+    if lit_ty != *ty {
+        diags.error(
+            "E0200",
+            field.span,
+            format!(
+                "default of field `{}` must have type `{}`, found `{}`",
+                field.name,
+                display_scalar(ty),
+                display_scalar(&lit_ty)
+            ),
+        );
+        return None;
+    }
+    Some(lit.clone())
+}
+
+/// Display name of a type in a field-default diagnostic (user types are not yet tabled).
+const fn display_scalar(ty: &TypeRef) -> &'static str {
+    match ty {
+        TypeRef::Unit => "Unit",
+        TypeRef::Bool => "Bool",
+        TypeRef::Int => "Int",
+        TypeRef::Float => "Float",
+        TypeRef::String => "String",
+        TypeRef::List(_) => "List<...>",
+        TypeRef::Map(..) => "Map<...>",
+        TypeRef::Option(_) => "Option<...>",
+        TypeRef::Result(..) => "Result<...>",
+        TypeRef::Record(_) | TypeRef::Enum(_) => "a user type",
     }
 }
 
@@ -964,19 +1057,7 @@ fn resolve_const<'a>(
     decl: &'a morrow_syntax::ConstDecl,
     diags: &mut Diags<'_>,
 ) -> Option<ConstEntry<'a>> {
-    let lit_ty = match &decl.value {
-        ConstLit::Unit => TypeRef::Unit,
-        ConstLit::Bool(_) => TypeRef::Bool,
-        ConstLit::Int(_) => TypeRef::Int,
-        ConstLit::Float(f) => {
-            if !f.is_finite() {
-                diags.error("E0204", decl.span, "float constants must be finite");
-                return None;
-            }
-            TypeRef::Float
-        }
-        ConstLit::String(_) => TypeRef::String,
-    };
+    let lit_ty = const_lit_type(&decl.value, decl.span, "float constants", diags)?;
     if let Some(ann) = &decl.ty {
         let want = globals.resolve_annotation(module, ann, diags)?;
         if want != lit_ty {

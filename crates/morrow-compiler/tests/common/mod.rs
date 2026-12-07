@@ -33,16 +33,17 @@
 use std::collections::BTreeMap;
 
 use morrow_bytecode::{BuiltinId, ConstValue, Op, Program, decode_inst, unpack_variant};
-use morrow_compiler::HirProgram;
-use morrow_compiler::check::check_parsed_modules;
+use morrow_compiler::check::{check_parsed_modules, check_parsed_modules_with_options};
 use morrow_compiler::emit::emit;
+use morrow_compiler::{CompileOptions, HirProgram};
 use morrow_core::{
     CompileLimits, Diagnostic, Severity, SourceId, SourceSet, Span, TrapKind, TypeDef, TypeId,
 };
 use morrow_syntax::{
     AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, ExternFnDecl, FieldDecl,
-    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, Module, Param, Pattern, PatternKind,
-    RecordDecl, Stmt, StmtKind, StringPart, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
+    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param, Pattern,
+    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr,
+    TypeExprKind, UnaryOp, VariantDecl,
 };
 
 // ----- AST builders --------------------------------------------------------------------------
@@ -481,6 +482,133 @@ pub fn module(items: Vec<Item>) -> Module {
     Module { items, span: sp() }
 }
 
+// ----- v0.2 AST builders ---------------------------------------------------------------------
+
+/// `|a, b| body` with unannotated parameters.
+pub fn lam(params: &[&str], body: Expr) -> Expr {
+    lam_ty(params.iter().map(|p| (*p, None)).collect(), body)
+}
+/// `|a: T, b| body` with optional parameter annotations.
+pub fn lam_ty(params: Vec<(&str, Option<TypeExpr>)>, body: Expr) -> Expr {
+    ex(ExprKind::Lambda {
+        params: params
+            .into_iter()
+            .map(|(n, t)| (n.to_owned(), t, sp()))
+            .collect(),
+        body: Box::new(body),
+    })
+}
+pub fn pipe(left: Expr, right: Expr) -> Expr {
+    ex(ExprKind::Pipe {
+        left: Box::new(left),
+        right: Box::new(right),
+    })
+}
+pub fn rec_update(name: &str, base: Expr, fields: Vec<(&str, Expr)>) -> Expr {
+    ex(ExprKind::RecordUpdate(Box::new(RecordUpdateExpr {
+        module: None,
+        name: name.to_owned(),
+        base: Box::new(base),
+        fields: fields
+            .into_iter()
+            .map(|(n, e)| (n.to_owned(), e, sp()))
+            .collect(),
+    })))
+}
+pub fn if_let(pattern: Pattern, value: Expr, then: Block, els: Option<Expr>) -> Expr {
+    ex(ExprKind::IfLet {
+        pattern: Box::new(pattern),
+        value: Box::new(value),
+        then_block: Box::new(then),
+        else_expr: els.map(Box::new),
+    })
+}
+pub fn let_else(pattern: Pattern, value: Expr, els: Block) -> Stmt {
+    stmt(StmtKind::LetElse {
+        pattern: Box::new(pattern),
+        value: Box::new(value),
+        else_block: Box::new(els),
+    })
+}
+/// `match` with optional guards: `(pattern, guard, body)`.
+pub fn match_g(scrutinee: Expr, arms: Vec<(Pattern, Option<Expr>, Expr)>) -> Expr {
+    ex(ExprKind::Match {
+        scrutinee: Box::new(scrutinee),
+        arms: arms
+            .into_iter()
+            .map(|(pattern, guard, body)| MatchArm {
+                pattern,
+                guard,
+                body,
+                span: sp(),
+            })
+            .collect(),
+    })
+}
+pub fn p_or(alts: Vec<Pattern>) -> Pattern {
+    pat(PatternKind::Or(alts))
+}
+pub fn p_rec(name: &str, fields: Vec<(&str, Pattern)>, has_rest: bool) -> Pattern {
+    pat(PatternKind::Record {
+        module: None,
+        name: name.to_owned(),
+        fields: fields
+            .into_iter()
+            .map(|(n, p)| (n.to_owned(), p, sp()))
+            .collect(),
+        has_rest,
+    })
+}
+pub fn range_incl(lo: Expr, hi: Expr) -> Expr {
+    bin(BinOp::RangeInclusive, lo, hi)
+}
+/// Record whose fields may declare default literals.
+pub fn record_defaults(
+    is_pub: bool,
+    name: &str,
+    fields: Vec<(&str, TypeExpr, Option<ConstLit>)>,
+) -> Item {
+    Item::Record(RecordDecl {
+        is_pub,
+        name: name.to_owned(),
+        fields: fields
+            .into_iter()
+            .map(|(n, ty, default)| FieldDecl {
+                name: n.to_owned(),
+                ty,
+                default,
+                span: sp(),
+            })
+            .collect(),
+        span: sp(),
+    })
+}
+pub fn test_item(name: &str, mocks: Vec<MockDecl>, body: Block) -> Item {
+    Item::Test(TestDecl {
+        name: name.to_owned(),
+        mocks,
+        body,
+        span: sp(),
+    })
+}
+pub fn mock(
+    module: Option<&str>,
+    name: &str,
+    params: Vec<(&str, Option<TypeExpr>)>,
+    body: Expr,
+) -> MockDecl {
+    MockDecl {
+        module: module.map(str::to_owned),
+        name: name.to_owned(),
+        params: params
+            .into_iter()
+            .map(|(n, t)| (n.to_owned(), t, sp()))
+            .collect(),
+        body,
+        span: sp(),
+    }
+}
+
 // ----- compile helpers -----------------------------------------------------------------------
 
 pub fn check_mods(mods: &[(&str, Module)], root: &str) -> (Option<HirProgram>, Vec<Diagnostic>) {
@@ -492,6 +620,58 @@ pub fn check_mods(mods: &[(&str, Module)], root: &str) -> (Option<HirProgram>, V
     let mut diags = Vec::new();
     let hir = check_parsed_modules(&refs, root, &CompileLimits::default(), &mut diags);
     (hir, diags)
+}
+
+/// Check with explicit `include_tests`.
+pub fn check_mods_opts(
+    mods: &[(&str, Module)],
+    root: &str,
+    include_tests: bool,
+) -> (Option<HirProgram>, Vec<Diagnostic>) {
+    let refs: Vec<(SourceId, &str, &Module)> = mods
+        .iter()
+        .enumerate()
+        .map(|(i, (name, m))| (SourceId(u32::try_from(i).unwrap()), *name, m))
+        .collect();
+    let mut diags = Vec::new();
+    let options = CompileOptions {
+        limits: CompileLimits::default(),
+        include_tests,
+    };
+    let hir = check_parsed_modules_with_options(&refs, root, &options, &mut diags);
+    (hir, diags)
+}
+
+/// Check and emit with `include_tests`; panics on errors, verifies the emitted bytecode
+/// (independent verifier and `morrow_bytecode::validate`).
+#[track_caller]
+pub fn compile_opts(mods: &[(&str, Module)], root: &str, include_tests: bool) -> Program {
+    let (hir, diags) = check_mods_opts(mods, root, include_tests);
+    let errors = error_codes(&diags);
+    assert!(errors.is_empty(), "unexpected errors: {diags:#?}");
+    let hir = hir.expect("checking succeeded");
+    let program = emit(&hir, &source_set(mods));
+    verify(&program);
+    program
+}
+
+/// Compile `main` with its `test` blocks included.
+#[track_caller]
+pub fn compile_tests(items: Vec<Item>) -> Program {
+    compile_opts(&[("main", module(items))], "main", true)
+}
+
+/// Assert that checking `main` with tests included reports `code`.
+#[track_caller]
+pub fn expect_test_error(items: Vec<Item>, code: &str) -> Vec<Diagnostic> {
+    let (hir, diags) = check_mods_opts(&[("main", module(items))], "main", true);
+    let codes = error_codes(&diags);
+    assert!(
+        codes.contains(&code),
+        "expected {code}, got {codes:?}: {diags:#?}"
+    );
+    assert!(hir.is_none(), "checking must fail when errors are reported");
+    diags
 }
 
 pub fn error_codes(diags: &[Diagnostic]) -> Vec<&'static str> {
@@ -701,6 +881,9 @@ pub fn verify(program: &Program) {
         }
         assert!(func.local_count + func.max_stack <= 4096);
     }
+    if let Err(e) = morrow_bytecode::validate(program) {
+        panic!("morrow_bytecode::validate rejected the program: {e}");
+    }
 }
 
 /// Disassemble one function as `(Op, operand)` pairs.
@@ -789,6 +972,28 @@ fn map_insert(entries: &mut Vec<(V, V)>, key: V, value: V) {
 
 fn map_find(entries: &[(V, V)], key: &V) -> Option<usize> {
     entries.binary_search_by(|(k, _)| k.key_cmp(key)).ok()
+}
+
+fn sort_cmp(a: &V, b: &V) -> std::cmp::Ordering {
+    match (a, b) {
+        (V::Int(x), V::Int(y)) => x.cmp(y),
+        (V::Float(x), V::Float(y)) => x.partial_cmp(y).unwrap(),
+        (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+        other => panic!("unsortable {other:?}"),
+    }
+}
+
+/// Minimal `*` / `?` glob matcher for the reference interpreter.
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    match (pattern.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => {
+            glob(&pattern[1..], text) || (!text.is_empty() && glob(pattern, &text[1..]))
+        }
+        (Some(b'?'), Some(_)) => glob(&pattern[1..], &text[1..]),
+        (Some(p), Some(t)) if p == t => glob(&pattern[1..], &text[1..]),
+        _ => false,
+    }
 }
 
 fn builtin(id: BuiltinId, args: Vec<V>) -> Result<V, String> {
@@ -894,6 +1099,69 @@ fn builtin(id: BuiltinId, args: Vec<V>) -> Result<V, String> {
                 _ => fallback,
             }
         }
+        B::ListConcat => match (next(), next()) {
+            (V::List(mut a), V::List(b)) => {
+                a.extend(b);
+                V::List(a)
+            }
+            other => panic!("{other:?}"),
+        },
+        B::ListSort => match next() {
+            V::List(mut xs) => {
+                xs.sort_by(sort_cmp);
+                V::List(xs)
+            }
+            other => panic!("{other:?}"),
+        },
+        B::ListSortByKeys => match (next(), next()) {
+            (V::List(xs), V::List(keys)) => {
+                assert_eq!(xs.len(), keys.len(), "sort_by_key key count");
+                let mut pairs: Vec<(V, V)> = keys.into_iter().zip(xs).collect();
+                pairs.sort_by(|a, b| sort_cmp(&a.0, &b.0));
+                V::List(pairs.into_iter().map(|(_, x)| x).collect())
+            }
+            other => panic!("{other:?}"),
+        },
+        B::ListFirst | B::ListLast => match next() {
+            V::List(xs) => {
+                let item = if id == B::ListFirst {
+                    xs.first()
+                } else {
+                    xs.last()
+                };
+                item.cloned().map_or_else(V::none, V::some)
+            }
+            other => panic!("{other:?}"),
+        },
+        B::StringStripPrefix | B::StringStripSuffix => match (next(), next()) {
+            (V::Str(s), V::Str(p)) => {
+                let out = if id == B::StringStripPrefix {
+                    s.strip_prefix(p.as_str())
+                } else {
+                    s.strip_suffix(p.as_str())
+                };
+                out.map_or_else(V::none, |t| V::some(V::s(t)))
+            }
+            other => panic!("{other:?}"),
+        },
+        B::StringFind => match (next(), next()) {
+            (V::Str(s), V::Str(p)) => s
+                .find(p.as_str())
+                .map_or_else(V::none, |i| V::some(V::Int(i as i64))),
+            other => panic!("{other:?}"),
+        },
+        B::StringLines => match next() {
+            V::Str(s) => V::List(s.lines().map(V::s).collect()),
+            other => panic!("{other:?}"),
+        },
+        B::StringMatchesGlob => match (next(), next()) {
+            (V::Str(s), V::Str(p)) => V::Bool(glob(p.as_bytes(), s.as_bytes())),
+            other => panic!("{other:?}"),
+        },
+        B::StringSha256 => match next() {
+            V::Str(s) => V::Str(morrow_core::sha256::sha256_hex(s.as_bytes())),
+            other => panic!("{other:?}"),
+        },
         other => panic!("builtin {other:?} not implemented in the test interpreter"),
     })
 }
@@ -905,9 +1173,39 @@ pub fn run_with(
     args: Vec<V>,
     host: &mut HostFn<'_>,
 ) -> Result<V, String> {
-    let (entry, desc) = program
+    let (entry, _) = program
         .find_export(name)
         .unwrap_or_else(|| panic!("export {name} not found"));
+    run_func(program, entry, args, host, &BTreeMap::new())
+}
+
+/// Run compiled test `name` with its mocks bound in place of their externs.
+pub fn run_test(program: &Program, name: &str, host: &mut HostFn<'_>) -> Result<V, String> {
+    let test = program
+        .tests
+        .iter()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| panic!("test {name} not found"));
+    let mocks: BTreeMap<u32, u32> = test.mocks.iter().copied().collect();
+    run_func(program, test.func_idx, vec![], host, &mocks)
+}
+
+/// Run test `name` with no unmocked host functions available.
+pub fn run_test_pure(program: &Program, name: &str) -> Result<V, String> {
+    let mut host =
+        |name: &str, _args: Vec<V>| -> Result<V, String> { panic!("unexpected host call {name}") };
+    run_test(program, name, &mut host)
+}
+
+/// Execute function `entry` with `args`; `mocks` maps extern indices to replacement functions.
+pub fn run_func(
+    program: &Program,
+    entry: u32,
+    args: Vec<V>,
+    host: &mut HostFn<'_>,
+    mocks: &BTreeMap<u32, u32>,
+) -> Result<V, String> {
+    let desc = &program.funcs[entry as usize];
     let mut locals = args;
     locals.resize(desc.local_count as usize, V::Unit);
     let mut frames = vec![Frame {
@@ -961,7 +1259,15 @@ pub fn run_with(
         };
         match op {
             Op::Nop => {}
-            Op::AssertEq | Op::JsonDecode | Op::JsonEncode => {
+            Op::AssertEq => {
+                let b = pop!();
+                let a = pop!();
+                if a != b {
+                    return trap(TrapKind::AssertionFailed);
+                }
+            }
+            // The typed JSON codec lives in the VM; this interpreter does not model it.
+            Op::JsonDecode | Op::JsonEncode => {
                 return Err("BadBytecode".to_owned());
             }
             Op::Unit => stack.push(V::Unit),
@@ -1005,6 +1311,20 @@ pub fn run_with(
                 assert!(frames.len() < 256, "call depth");
                 frames.push(Frame {
                     func: operand as usize,
+                    pc: 0,
+                    locals,
+                    stack: Vec::new(),
+                });
+            }
+            Op::CallHost if mocks.contains_key(&operand) => {
+                let mock_idx = mocks[&operand];
+                let callee = &program.funcs[mock_idx as usize];
+                let n = callee.sig.params.len();
+                let mut locals = stack.split_off(stack.len() - n);
+                locals.resize(callee.local_count as usize, V::Unit);
+                assert!(frames.len() < 256, "call depth");
+                frames.push(Frame {
+                    func: mock_idx as usize,
                     pc: 0,
                     locals,
                     stack: Vec::new(),
