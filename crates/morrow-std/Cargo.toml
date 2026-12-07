@@ -1,0 +1,17 @@
+[package]
+name = "morrow-std"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure deterministic standard library modules bundled as Morrow source"
+
+[dependencies]
+morrow-core.workspace = true
+
+[dev-dependencies]
+morrow.workspace = true
+
+[lints]
+workspace = true

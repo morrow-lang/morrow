@@ -17,7 +17,10 @@ use std::sync::Arc;
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{DecodeError, Program, TestDesc, decode, disassemble, encode, validate};
 #[cfg(feature = "compiler")]
-pub use morrow_compiler::CompileOptions;
+pub use morrow_compiler::{
+    Analysis, CompileOptions, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo,
+    SymbolKind, TestSymbolInfo,
+};
 pub use morrow_core::{
     Applicability, CompileLimits, DiagLabel, Diagnostic, ExternSig, FieldDef, Fix, FnSig,
     HostError, HostValue, Limits, LineCol, MapKey, MapKeyType, RenderOptions, RunStats, Severity,
@@ -52,6 +55,13 @@ pub fn compile(
     )
 }
 
+#[cfg(feature = "compiler")]
+fn with_std(sources: &SourceSet) -> SourceSet {
+    let mut augmented = sources.clone();
+    let _ = morrow_std::install(&mut augmented);
+    augmented
+}
+
 /// Compile a `SourceSet` with explicit `CompileOptions` (e.g. `include_tests: true`).
 #[cfg(feature = "compiler")]
 pub fn compile_with_options(
@@ -59,7 +69,8 @@ pub fn compile_with_options(
     root_module: &str,
     options: &CompileOptions,
 ) -> Result<Arc<Program>, Vec<Diagnostic>> {
-    let program = morrow_compiler::compile_sources_with_options(sources, root_module, options)?;
+    let augmented = with_std(sources);
+    let program = morrow_compiler::compile_sources_with_options(&augmented, root_module, options)?;
     validate(&program).map_err(|err| {
         vec![Diagnostic::error(
             "E0900",
@@ -91,7 +102,21 @@ pub fn check(
     root_module: &str,
     limits: &CompileLimits,
 ) -> Result<(), Vec<Diagnostic>> {
-    morrow_compiler::check_sources(sources, root_module, limits).map(|_| ())
+    let augmented = with_std(sources);
+    morrow_compiler::check_sources(&augmented, root_module, limits).map(|_| ())
+}
+
+/// Analyze a `SourceSet` for editor features, returning partial facts even on errors.
+#[cfg(feature = "compiler")]
+pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions) -> Analysis {
+    let augmented = with_std(sources);
+    morrow_compiler::analyze(&augmented, root_module, options)
+}
+
+/// Install the bundled `std.*` modules into `sources`, preserving existing `SourceId`s.
+#[cfg(feature = "compiler")]
+pub fn install_std(sources: &mut SourceSet) -> Result<(), SourceError> {
+    morrow_std::install(sources)
 }
 
 /// Format a single Morrow source file canonically.

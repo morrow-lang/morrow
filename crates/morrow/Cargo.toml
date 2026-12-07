@@ -9,12 +9,13 @@ description = "Embeddable, statically typed, deterministic, sandboxed scripting 
 
 [features]
 default = ["compiler"]
-compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
+compiler = ["dep:morrow-compiler", "dep:morrow-std", "dep:morrow-syntax"]
 
 [dependencies]
 morrow-bytecode.workspace = true
 morrow-compiler = { workspace = true, optional = true }
 morrow-core.workspace = true
+morrow-std = { workspace = true, optional = true }
 morrow-syntax = { workspace = true, optional = true }
 morrow-vm.workspace = true
 

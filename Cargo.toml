@@ -5,7 +5,10 @@ members = [
   "crates/morrow-syntax",
   "crates/morrow-compiler",
   "crates/morrow-vm",
+  "crates/morrow-std",
+  "crates/morrow-project",
   "crates/morrow",
+  "crates/morrow-lsp",
   "crates/morrow-ffi",
   "crates/morrow-cli",
   "crates/morrow-conformance",
@@ -30,6 +33,9 @@ morrow-bytecode = { path = "crates/morrow-bytecode" }
 morrow-syntax = { path = "crates/morrow-syntax" }
 morrow-compiler = { path = "crates/morrow-compiler" }
 morrow-vm = { path = "crates/morrow-vm" }
+morrow-std = { path = "crates/morrow-std" }
+morrow-project = { path = "crates/morrow-project" }
+morrow-lsp = { path = "crates/morrow-lsp" }
 morrow = { path = "crates/morrow" }
 morrow-ffi = { path = "crates/morrow-ffi" }
 

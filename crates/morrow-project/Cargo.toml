@@ -1,0 +1,14 @@
+[package]
+name = "morrow-project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-dependency morrow.toml manifest parser and workspace discovery"
+
+[dependencies]
+morrow-core.workspace = true
+
+[lints]
+workspace = true
