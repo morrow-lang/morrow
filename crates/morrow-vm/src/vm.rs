@@ -166,6 +166,11 @@ impl Vm {
         self.active
     }
 
+    /// Fuel and memory counters for the active (or most recent) run.
+    pub const fn stats(&self) -> RunStats {
+        self.heap.meter.stats()
+    }
+
     const fn interp<'a>(&'a mut self, program: &'a Program) -> Interp<'a> {
         let RunState {
             frames,
