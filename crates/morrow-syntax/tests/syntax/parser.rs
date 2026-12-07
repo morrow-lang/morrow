@@ -812,7 +812,6 @@ fn const_string_lists_need_annotation_and_string_elements() {
     assert!(diags[0].message.contains("plain String"), "{diags:?}");
     let diags = parse_errs("const C: List<String> = [f\"{x}\"]");
     assert_eq!(codes(&diags), vec!["E0034"]);
-    // Record field defaults stay scalar.
-    let diags = parse_errs("record R { tags: List<String> = [] }");
-    assert_eq!(codes(&diags), vec!["E0034"]);
+    // Record field defaults are expressions; the compiler restricts their forms.
+    parse_ok("record R { tags: List<String> = [] }");
 }

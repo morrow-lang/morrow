@@ -114,6 +114,14 @@
         "named": true
       },
       {
+        "type": "expect_const_declaration",
+        "named": true
+      },
+      {
+        "type": "expect_fn_declaration",
+        "named": true
+      },
+      {
         "type": "extern_function_declaration",
         "named": true
       },
@@ -614,6 +622,98 @@
       "types": [
         {
           "type": "enum_variant",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "expect_const_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "optional": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "optional_marker",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "visibility_modifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "expect_fn_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "parameters",
+            "named": true
+          }
+        ]
+      },
+      "return_type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "visibility_modifier",
           "named": true
         }
       ]
@@ -1427,6 +1527,11 @@
     }
   },
   {
+    "type": "optional_marker",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "or_pattern",
     "named": true,
     "fields": {},
@@ -2153,6 +2258,10 @@
   {
     "type": "escape_sequence",
     "named": true
+  },
+  {
+    "type": "expect",
+    "named": false
   },
   {
     "type": "extern",

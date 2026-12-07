@@ -13,11 +13,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use morrow_core::{Diagnostic, SourceId, SourceSet, Span, TypeId, TypeRef, sort_diagnostics};
+use morrow_core::{
+    Diagnostic, FnSig, SourceId, SourceSet, Span, TypeId, TypeRef, TypeTable, sort_diagnostics,
+};
 use morrow_syntax::{Item, Module, Param, TypeExpr, TypeExprKind};
 
 use crate::CompileOptions;
-use crate::check::{BindSite, BodyFacts, RefTarget, analyze_bodies};
+use crate::check::{BindSite, BodyFacts, RefTarget, analyze_bodies, lower_field_defaults};
 use crate::hir::direct_calls;
 use crate::resolve::{Diags, Globals, ItemKind, build_module_graph_with, collect_globals};
 
@@ -35,6 +37,10 @@ pub enum SymbolKind {
     Param,
     Local,
     Import,
+    /// `expect pub fn` interface contract.
+    ExpectFn,
+    /// `expect pub const` interface contract.
+    ExpectConst,
 }
 
 impl SymbolKind {
@@ -52,6 +58,8 @@ impl SymbolKind {
             Self::Param => "param",
             Self::Local => "local",
             Self::Import => "import",
+            Self::ExpectFn => "expect_fn",
+            Self::ExpectConst => "expect_const",
         }
     }
 }
@@ -111,6 +119,48 @@ pub struct ImportInfo {
     pub span: Span,
 }
 
+/// One validated `expect pub fn` interface contract: a function the guest must export.
+///
+/// Types are resolved; user types index [`Analysis::types`], which matches the type table
+/// of the program compiled from the same sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectExportInfo {
+    pub name: String,
+    /// Parameter names and resolved types, in declaration order.
+    pub params: Vec<(String, TypeRef)>,
+    /// Resolved return type (`Unit` when omitted).
+    pub ret: TypeRef,
+    /// Text of the `///` doc comment directly above the declaration, if any.
+    pub doc: Option<String>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
+impl ExpectExportInfo {
+    /// The expected export's signature.
+    pub fn sig(&self) -> FnSig {
+        FnSig {
+            params: self.params.iter().map(|(_, ty)| ty.clone()).collect(),
+            ret: self.ret.clone(),
+        }
+    }
+}
+
+/// One validated `expect pub const` interface contract: a `pub const` the guest must
+/// (or, when `optional`, may) define.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectConstInfo {
+    pub name: String,
+    /// Declared with `?`: the guest may omit the constant.
+    pub optional: bool,
+    /// Resolved type: `Unit`, `Bool`, `Int`, `Float`, `String`, or `List<String>`.
+    pub ty: TypeRef,
+    /// Text of the `///` doc comment directly above the declaration, if any.
+    pub doc: Option<String>,
+    /// Span of the whole declaration.
+    pub span: Span,
+}
+
 /// Semantic index of one module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleAnalysis {
@@ -121,6 +171,11 @@ pub struct ModuleAnalysis {
     pub expr_types: Vec<ExprTypeInfo>,
     pub tests: Vec<TestSymbolInfo>,
     pub imports: Vec<ImportInfo>,
+    /// Validated `expect pub fn` contracts, in source order (invalid ones are left out and
+    /// reported as diagnostics).
+    pub expect_exports: Vec<ExpectExportInfo>,
+    /// Validated `expect pub const` contracts, in source order.
+    pub expect_consts: Vec<ExpectConstInfo>,
 }
 
 /// Diagnostics plus the semantic index of every reachable module.
@@ -128,12 +183,21 @@ pub struct ModuleAnalysis {
 pub struct Analysis {
     pub diagnostics: Vec<Diagnostic>,
     pub modules: Vec<ModuleAnalysis>,
+    /// Resolved user types. `TypeRef::Record`/`TypeRef::Enum` ids in this analysis (such as
+    /// in [`ExpectExportInfo`]) index this table; it equals the `types` of the program
+    /// compiled from the same sources and root.
+    pub types: TypeTable,
 }
 
 impl Analysis {
     /// Index of the module with source `id`, if it was reached.
     pub fn module(&self, id: SourceId) -> Option<&ModuleAnalysis> {
         self.modules.iter().find(|m| m.source_id == id)
+    }
+
+    /// Index of the module named `name` (canonical dotted name), if it was reached.
+    pub fn module_named(&self, name: &str) -> Option<&ModuleAnalysis> {
+        self.modules.iter().find(|m| m.module_name == name)
     }
 }
 
@@ -151,6 +215,7 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
         return Analysis {
             diagnostics,
             modules: Vec::new(),
+            types: TypeTable::new(),
         };
     };
 
@@ -183,10 +248,12 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
         return Analysis {
             diagnostics,
             modules: Vec::new(),
+            types: TypeTable::new(),
         };
     };
     let globals = collect_globals(graph, limits, &mut d);
-    let bodies = analyze_bodies(&globals, &mut d, options.include_tests);
+    let mut bodies = lower_field_defaults(&globals, &mut d, true);
+    bodies.extend(analyze_bodies(&globals, &mut d, options.include_tests));
     let may_call = may_call_table(&globals, &bodies);
     let index = Indexer {
         g: &globals,
@@ -196,10 +263,12 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
     let modules = (0..globals.graph.modules.len())
         .filter_map(|m| index.module(m, &bodies))
         .collect();
+    let types = globals.table.clone();
     sort_diagnostics(&mut diagnostics);
     Analysis {
         diagnostics,
         modules,
+        types,
     }
 }
 
@@ -711,9 +780,81 @@ impl Indexer<'_, '_> {
                     name: test.name.clone(),
                     span: test.span,
                 }),
+                Item::ExpectFn(decl) => {
+                    for p in &decl.params {
+                        self.type_refs(module, &p.ty, &mut type_refs);
+                    }
+                    if let Some(t) = &decl.ret_ty {
+                        self.type_refs(module, t, &mut type_refs);
+                    }
+                    let detail = format!(
+                        "expect pub fn {}({}){}",
+                        decl.name,
+                        self.params_text(module, &decl.params),
+                        self.ret_text(module, decl.ret_ty.as_ref())
+                    );
+                    out.symbols.push(self.symbol(
+                        SymbolKind::ExpectFn,
+                        &decl.name,
+                        detail,
+                        decl.span,
+                        true,
+                    ));
+                }
+                Item::ExpectConst(decl) => {
+                    self.type_refs(module, &decl.ty, &mut type_refs);
+                    let detail = format!(
+                        "expect pub const {}{}: {}",
+                        decl.name,
+                        if decl.optional { "?" } else { "" },
+                        self.type_text(module, &decl.ty)
+                    );
+                    out.symbols.push(self.symbol(
+                        SymbolKind::ExpectConst,
+                        &decl.name,
+                        detail,
+                        decl.span,
+                        true,
+                    ));
+                }
             }
         }
         out.refs.extend(type_refs);
+    }
+
+    /// Validated interface contracts declared in `module`.
+    fn expect_contracts(&self, module: usize, out: &mut ModuleAnalysis) {
+        for entry in self.g.expect_fns.iter().filter(|e| e.module == module) {
+            if !entry.sig_ok {
+                continue;
+            }
+            let decl = entry.decl;
+            out.expect_exports.push(ExpectExportInfo {
+                name: decl.name.clone(),
+                params: decl
+                    .params
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .zip(entry.sig.params.iter().cloned())
+                    .collect(),
+                ret: entry.sig.ret.clone(),
+                doc: doc_comment(self.text(decl.span.source), decl.span.start),
+                span: decl.span,
+            });
+        }
+        for entry in self.g.expect_consts.iter().filter(|e| e.module == module) {
+            let Some(ty) = &entry.ty else {
+                continue;
+            };
+            let decl = entry.decl;
+            out.expect_consts.push(ExpectConstInfo {
+                name: decl.name.clone(),
+                optional: decl.optional,
+                ty: ty.clone(),
+                doc: doc_comment(self.text(decl.span.source), decl.span.start),
+                span: decl.span,
+            });
+        }
     }
 
     fn module(&self, module: usize, bodies: &[BodyFacts]) -> Option<ModuleAnalysis> {
@@ -726,8 +867,11 @@ impl Indexer<'_, '_> {
             expr_types: Vec::new(),
             tests: Vec::new(),
             imports: Vec::new(),
+            expect_exports: Vec::new(),
+            expect_consts: Vec::new(),
         };
         self.item_symbols(module, entry.ast, &mut out);
+        self.expect_contracts(module, &mut out);
 
         let mut types: BTreeMap<(u32, u32), String> = BTreeMap::new();
         for body in bodies.iter().filter(|b| b.module == module) {

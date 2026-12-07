@@ -34,10 +34,11 @@ use alloc::vec::Vec;
 use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, Expr, ExprKind, ExternFnDecl,
-    FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module,
-    Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart,
-    TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
+    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, ExpectConstDecl, ExpectFnDecl,
+    Expr, ExprKind, ExternFnDecl, FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep,
+    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
+    StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
+    WhileLetStmt,
 };
 use crate::lexer::lex_with_base;
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -568,7 +569,9 @@ impl<'d> Parser<'d> {
         loop {
             let kind = self.kind_at(i);
             if matches!(kind, T::Eof)
-                || (i >= min && braces == 0 && (is_item_start(kind) || self.is_test_start(i)))
+                || (i >= min
+                    && braces == 0
+                    && (is_item_start(kind) || self.is_test_start(i) || self.is_expect_start(i)))
             {
                 break;
             }
@@ -623,6 +626,15 @@ impl<'d> Parser<'d> {
             && matches!(self.kind_at(i.saturating_add(1)), T::String(_))
     }
 
+    /// Whether token `i` starts a contextual `expect pub ...` contract item.
+    ///
+    /// `expect` is not a keyword: only `expect` directly followed by `pub` at item level
+    /// starts a contract, so locals, functions, and methods named `expect` keep working.
+    fn is_expect_start(&self, i: usize) -> bool {
+        matches!(self.kind_at(i), T::Ident(name) if name == "expect")
+            && matches!(self.kind_at(i.saturating_add(1)), T::Pub)
+    }
+
     fn parse_items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         loop {
@@ -641,6 +653,9 @@ impl<'d> Parser<'d> {
 
     fn parse_item(&mut self) -> Option<Item> {
         let start = self.peek_span();
+        if self.is_expect_start(self.effective()) {
+            return self.parse_expect(start);
+        }
         let is_pub = self.eat(&T::Pub);
         match self.peek() {
             T::Import if !is_pub => self.parse_import(start).map(Item::Import),
@@ -668,6 +683,42 @@ impl<'d> Parser<'d> {
                 self.error_expected(
                     "an item (`import`, `const`, `type`, `record`, `enum`, `fn`, `extern fn`, or `test`)",
                 );
+                None
+            }
+        }
+    }
+
+    /// Parse `expect pub fn name(params) [-> Ret]` or `expect pub const NAME[?]: Type`;
+    /// the current tokens are `expect pub`.
+    fn parse_expect(&mut self, start: Span) -> Option<Item> {
+        self.bump();
+        self.bump();
+        match self.peek() {
+            T::Fn => {
+                self.bump();
+                let (name, params, ret_ty) = self.parse_signature()?;
+                Some(Item::ExpectFn(ExpectFnDecl {
+                    name,
+                    params,
+                    ret_ty,
+                    span: self.span_from(start),
+                }))
+            }
+            T::Const => {
+                self.bump();
+                let (name, _) = self.expect_ident("constant name")?;
+                let optional = self.eat(&T::Question);
+                self.expect(&T::Colon, "`:` and a type after the expected constant name")?;
+                let ty = self.parse_type()?;
+                Some(Item::ExpectConst(ExpectConstDecl {
+                    name,
+                    optional,
+                    ty,
+                    span: self.span_from(start),
+                }))
+            }
+            _ => {
+                self.error_expected("`fn` or `const` after `expect pub`");
                 None
             }
         }
@@ -831,7 +882,7 @@ impl<'d> Parser<'d> {
             p.expect(&T::Colon, "`:`")?;
             let ty = p.parse_type()?;
             let default = if p.eat(&T::Eq) {
-                Some(p.parse_const_lit()?)
+                Some(p.parse_expr()?)
             } else {
                 None
             };

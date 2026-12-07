@@ -1,0 +1,28 @@
+// Interface module: types, defaults, and `expect` contracts. The contracts emit no code
+// and do not stop plugins from importing this module.
+pub const DEFAULT_PORT = 8080
+
+pub enum Kind {
+    Text,
+    Branch,
+}
+
+pub record Plugins {
+    allow_env: List<String> = [],
+    network: Bool = false,
+}
+
+pub record Config {
+    theme: String = "default",
+    title: Option<String> = None,
+    aliases: Map<String, String> = ["g": "git"],
+    kind: Kind = Kind::Branch,
+    plugins: Plugins = Plugins(),
+    port: Int = DEFAULT_PORT,
+}
+
+/// Completion entry point every plugin exports.
+expect pub fn complete(cfg: Config) -> List<String>
+
+expect pub const NAME: String
+expect pub const COMMANDS?: List<String>

@@ -139,12 +139,12 @@ const KIND_TYPE_PARAMETER: u32 = 25;
 
 const fn completion_kind(kind: SymbolKind) -> u32 {
     match kind {
-        SymbolKind::Function | SymbolKind::ExternFn => KIND_FUNCTION,
+        SymbolKind::Function | SymbolKind::ExternFn | SymbolKind::ExpectFn => KIND_FUNCTION,
         SymbolKind::Record => KIND_STRUCT,
         SymbolKind::Enum => KIND_ENUM,
         SymbolKind::Variant => KIND_ENUM_MEMBER,
         SymbolKind::Field => KIND_FIELD,
-        SymbolKind::Const => KIND_CONSTANT,
+        SymbolKind::Const | SymbolKind::ExpectConst => KIND_CONSTANT,
         SymbolKind::TypeAlias => KIND_TYPE_PARAMETER,
         SymbolKind::Param | SymbolKind::Local => KIND_VARIABLE,
         SymbolKind::Import => KIND_MODULE,

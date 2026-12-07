@@ -3,12 +3,12 @@
 //! or-patterns, record patterns, record updates, field defaults, and test items.
 
 use morrow_core::{CompileLimits, Span};
-use morrow_syntax::{ConstLit, ExprKind, Item, PatternKind, StmtKind, TokenKind as T};
+use morrow_syntax::{ExprKind, Item, PatternKind, StmtKind, TokenKind as T};
 
 use crate::common::{
     SRC, block_sexpr, codes, expr_sexpr, expr_sexpr_with, fn_body, format_ok, kinds, lex_all,
-    mock_sexpr, module_sexpr, parse_errs, parse_ok, parse_with, pattern_sexpr, slice, span_of,
-    stmt_sexpr,
+    mock_sexpr, module_sexpr, parse_errs, parse_ok, parse_with, pattern_sexpr, sexpr, slice,
+    span_of, stmt_sexpr,
 };
 use crate::corpus::V02;
 
@@ -566,19 +566,23 @@ fn record_field_defaults() {
     let Item::Record(r) = &module.items[0] else {
         panic!()
     };
-    let defaults: Vec<Option<ConstLit>> = r.fields.iter().map(|f| f.default.clone()).collect();
+    let defaults: Vec<Option<String>> = r
+        .fields
+        .iter()
+        .map(|f| f.default.as_ref().map(sexpr))
+        .collect();
     assert_eq!(
         defaults,
         vec![
-            Some(ConstLit::String("x".to_string())),
-            Some(ConstLit::String("\\d".to_string())),
-            Some(ConstLit::Int(-4)),
-            Some(ConstLit::Float(0.5)),
-            Some(ConstLit::Float(-1.5)),
-            Some(ConstLit::Bool(true)),
-            Some(ConstLit::Bool(false)),
-            Some(ConstLit::Unit),
-            Some(ConstLit::Int(i64::MIN)),
+            Some("\"x\"".to_string()),
+            Some("\"\\\\d\"".to_string()),
+            Some("(- 4)".to_string()),
+            Some("0.5".to_string()),
+            Some("(- 1.5)".to_string()),
+            Some("true".to_string()),
+            Some("false".to_string()),
+            Some("()".to_string()),
+            Some("-9223372036854775808".to_string()),
             None,
         ]
     );
@@ -588,19 +592,41 @@ fn record_field_defaults() {
     let Item::Record(r) = &module.items[0] else {
         panic!()
     };
-    assert_eq!(r.fields[0].default, Some(ConstLit::String(String::new())));
+    assert_eq!(
+        r.fields[0].default.as_ref().map(sexpr),
+        Some("\"\"".to_string())
+    );
+}
+
+#[test]
+fn record_field_rich_defaults_parse_as_expressions() {
+    let src = "record Config {\n\
+               theme: Option<String> = None\n\
+               name: Option<String> = Some(\"x\")\n\
+               env: List<String> = []\n\
+               aliases: Map<String, String> = [\"g\": \"git\"]\n\
+               empty: Map<String, String> = [:]\n\
+               kind: Kind = Kind::Branch\n\
+               plugins: Plugins = Plugins()\n\
+               nested: Plugins = defs.Plugins(allow_env: [\"FOO\"])\n\
+               port: Int = defs.PORT\n\
+               bad: Int = 1 + 2\n\
+               }";
+    let module = parse_ok(src);
+    let Item::Record(r) = &module.items[0] else {
+        panic!()
+    };
+    assert_eq!(r.fields.len(), 10);
+    assert!(r.fields.iter().all(|f| f.default.is_some()));
 }
 
 #[test]
 fn record_field_default_errors() {
-    for (src, code) in [
-        ("record R { x: Int = 1 + 2 }", "E0030"),
-        ("record R { x: Int = y }", "E0034"),
-        ("record R { x: Int = f\"a\" }", "E0034"),
-        ("record R { x: Int = [] }", "E0034"),
-        ("record R { x: Int = }", "E0034"),
+    for src in [
+        "record R { x: Int = }",
+        "record R { x: Int = 1 +\n y: Int }",
     ] {
-        assert_eq!(codes(&parse_errs(src)), vec![code], "{src}");
+        assert!(!parse_errs(src).is_empty(), "{src}");
     }
 }
 
@@ -924,4 +950,140 @@ fn stmt_sexpr_covers_let_else() {
     let module = parse_ok(text);
     let tail = fn_body(&module).tail.as_deref().unwrap();
     assert_eq!(slice(text, tail.span), "|x| x");
+}
+
+// ----- v0.5 rich field defaults and `expect` contracts ------------------------
+
+#[test]
+fn formats_rich_record_field_defaults() {
+    assert_formats(
+        "pub record Config {\n\
+         theme: Option<String>=None\n\
+         env: List<String> =[ ]\n\
+         aliases: Map<String,String>=[\"g\":\"git\"]\n\
+         empty: Map<String, String> = [ : ]\n\
+         kind: Kind=Kind::Branch\n\
+         plugins: Plugins=Plugins( )\n\
+         more: Plugins = defs.Plugins(allow_env:[\"FOO\"])\n\
+         port: Int=-8080\n\
+         }\n",
+        "pub record Config {\n    \
+         theme: Option<String> = None,\n    \
+         env: List<String> = [],\n    \
+         aliases: Map<String, String> = [\"g\": \"git\"],\n    \
+         empty: Map<String, String> = [:],\n    \
+         kind: Kind = Kind::Branch,\n    \
+         plugins: Plugins = Plugins(),\n    \
+         more: Plugins = defs.Plugins(allow_env: [\"FOO\"]),\n    \
+         port: Int = -8080,\n\
+         }\n",
+    );
+}
+
+#[test]
+fn formats_multiline_record_field_default() {
+    assert_formats(
+        "record Config {\n\
+         plugins: Plugins = Plugins(\n\
+         allow_env: [\"FOO\"],\n\
+         network: false,\n\
+         )\n\
+         }\n",
+        "record Config {\n    \
+         plugins: Plugins = Plugins(\n        \
+         allow_env: [\"FOO\"],\n        \
+         network: false,\n    \
+         ),\n\
+         }\n",
+    );
+}
+
+#[test]
+fn parses_expect_contract_items() {
+    let src = "/// Completion entry point.\n\
+               expect pub fn complete(ctx: Context, limit: Int) -> List<Candidate>\n\
+               expect pub fn init()\n\
+               expect pub const COMMANDS?: List<String>\n\
+               expect pub const NAME: String\n";
+    let module = parse_ok(src);
+    assert_eq!(
+        module_sexpr(&module),
+        module_sexpr(&parse_ok(&format_ok(src))),
+    );
+    let Item::ExpectFn(f) = &module.items[0] else {
+        panic!("expected an expect fn, got {:?}", module.items[0])
+    };
+    assert_eq!(f.name, "complete");
+    assert_eq!(f.params.len(), 2);
+    assert!(f.ret_ty.is_some());
+    assert_eq!(
+        f.span,
+        span_of(
+            src,
+            "expect pub fn complete(ctx: Context, limit: Int) -> List<Candidate>"
+        )
+    );
+    let Item::ExpectFn(init) = &module.items[1] else {
+        panic!()
+    };
+    assert!(init.params.is_empty() && init.ret_ty.is_none());
+    let Item::ExpectConst(c) = &module.items[2] else {
+        panic!()
+    };
+    assert_eq!((c.name.as_str(), c.optional), ("COMMANDS", true));
+    assert_eq!(
+        c.span,
+        span_of(src, "expect pub const COMMANDS?: List<String>")
+    );
+    let Item::ExpectConst(c) = &module.items[3] else {
+        panic!()
+    };
+    assert_eq!((c.name.as_str(), c.optional), ("NAME", false));
+}
+
+#[test]
+fn formats_expect_contract_items() {
+    assert_formats(
+        "/// Docs stay.\nexpect  pub fn complete( ctx : Context )->List<Candidate>\n\
+         expect pub fn init()\n\
+         expect pub const COMMANDS ? : List< String >\n\
+         expect pub const NAME:String\n",
+        "/// Docs stay.\nexpect pub fn complete(ctx: Context) -> List<Candidate>\n\n\
+         expect pub fn init()\n\n\
+         expect pub const COMMANDS?: List<String>\n\n\
+         expect pub const NAME: String\n",
+    );
+}
+
+#[test]
+fn expect_stays_an_ordinary_identifier() {
+    let src = "fn expect(x: Int) -> Int { x }\n\
+               fn f(opt: Option<Int>) -> Int {\n\
+               let expect = 1\n\
+               opt.expect(\"msg\") + expect\n\
+               }\n\
+               fn g() -> Int { expect(2) }\n";
+    let module = parse_ok(src);
+    assert_eq!(module.items.len(), 3);
+    assert!(module.items.iter().all(|i| matches!(i, Item::Fn(_))));
+}
+
+#[test]
+fn expect_contract_errors() {
+    for src in [
+        "expect fn complete()",
+        "expect pub record R {}",
+        "expect pub fn complete() { 1 }",
+        "expect pub const X = 1",
+        "expect pub const X",
+    ] {
+        assert!(!parse_errs(src).is_empty(), "{src}");
+    }
+    // A broken contract recovers at the next item.
+    let (module, diags) = parse_with(
+        "expect pub record R {}\nexpect pub const X: Int\n",
+        &CompileLimits::default(),
+    );
+    assert_ne!(diags.len(), 0);
+    assert!(matches!(module.items.last(), Some(Item::ExpectConst(_))));
 }

@@ -47,6 +47,9 @@
 (extern_function_declaration
   name: (identifier) @local.definition.function)
 
+(expect_fn_declaration
+  name: (identifier) @local.definition.function)
+
 (parameter
   name: (identifier) @local.definition.parameter)
 

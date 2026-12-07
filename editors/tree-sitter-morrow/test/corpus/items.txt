@@ -222,3 +222,180 @@ fn nothing() {}
     (identifier)
     (parameters)
     (block)))
+
+================================================================================
+Rich record field defaults
+================================================================================
+
+pub record Config {
+    title: Option<String> = None,
+    greeting: Option<String> = Some("hi"),
+    env: List<String> = [],
+    aliases: Map<String, String> = ["g": "git"],
+    empty: Map<String, String> = [:],
+    kind: Kind = Kind::Branch,
+    plugins: Plugins = Plugins(),
+    nested: Plugins = defs.Plugins(allow_env: ["FOO"]),
+    port: Int = defs.PORT,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (record_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (identifier))
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (call_expression
+          (identifier)
+          (arguments
+            (string
+              (string_content)))))
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (list_expression))
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))
+        (map_expression
+          (map_entry
+            (string
+              (string_content))
+            (string
+              (string_content)))))
+      (field_declaration
+        (field_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))
+        (map_expression))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (variant_expression
+          (identifier)
+          (identifier)))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (call_expression
+          (identifier)
+          (arguments)))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (named_argument
+              (field_identifier)
+              (list_expression
+                (string
+                  (string_content)))))))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (field_expression
+          (identifier)
+          (field_identifier))))))
+
+================================================================================
+Expect contracts
+================================================================================
+
+/// Completion entry point.
+expect pub fn complete(ctx: Context, limit: Int) -> List<Candidate>
+expect pub fn init()
+expect pub const COMMANDS?: List<String>
+expect pub const NAME: zdeck.Name
+
+fn f(opt: Option<Int>) -> Int {
+    let expect = 1
+    opt.expect("msg") + expect
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (doc_comment)
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier))))
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters))
+  (expect_const_declaration
+    (visibility_modifier)
+    (identifier)
+    (optional_marker)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier))))
+  (expect_const_declaration
+    (visibility_modifier)
+    (identifier)
+    (qualified_type
+      (identifier)
+      (type_identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (expression_statement
+        (binary_expression
+          (call_expression
+            (field_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (string
+                (string_content))))
+          (identifier))))))

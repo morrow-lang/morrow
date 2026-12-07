@@ -1,0 +1,8 @@
+//! expect: diagnostics E0200
+record Config {
+    port: Int = [],
+}
+
+pub fn main() -> Int {
+    Config().port
+}

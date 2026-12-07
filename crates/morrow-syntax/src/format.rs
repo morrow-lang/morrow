@@ -193,6 +193,8 @@ const fn item_span(item: &Item) -> Span {
         Item::ExternFn(d) => d.span,
         Item::Test(d) => d.span,
         Item::TypeAlias(d) => d.span,
+        Item::ExpectFn(d) => d.span,
+        Item::ExpectConst(d) => d.span,
     }
 }
 
@@ -478,6 +480,22 @@ impl Formatter<'_> {
                 self.ret_ty(d.ret_ty.as_ref());
             }
             Item::Test(d) => self.test_decl(d),
+            Item::ExpectFn(d) => {
+                self.push("expect pub fn ");
+                self.push(&d.name);
+                let header_end = d.ret_ty.as_ref().map_or(d.span.end, |t| t.span.start);
+                self.params(&d.params, d.span.start, header_end);
+                self.ret_ty(d.ret_ty.as_ref());
+            }
+            Item::ExpectConst(d) => {
+                self.push("expect pub const ");
+                self.push(&d.name);
+                if d.optional {
+                    self.push("?");
+                }
+                self.push(": ");
+                self.type_expr(&d.ty);
+            }
         }
     }
 
@@ -635,8 +653,7 @@ impl Formatter<'_> {
             self.type_expr(&field.ty);
             if let Some(default) = &field.default {
                 self.push(" = ");
-                let text = self.const_lit_text(default, field.span);
-                self.push(&text);
+                self.expr(default, 1);
             }
             self.push(",");
             self.seq_end(&mut seq, field.span.end, 1);

@@ -86,6 +86,14 @@
 (extern_function_declaration
   name: (identifier) @function)
 
+(expect_fn_declaration
+  name: (identifier) @function)
+
+(expect_const_declaration
+  name: (identifier) @constant)
+
+(optional_marker) @punctuation.special
+
 (call_expression
   function: (identifier) @function.call)
 
@@ -200,6 +208,8 @@
 "return" @keyword.return
 
 "extern" @keyword.modifier
+
+"expect" @keyword.modifier
 
 [
   "if"

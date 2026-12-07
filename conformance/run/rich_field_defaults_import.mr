@@ -1,0 +1,31 @@
+//! lib: zdeck=rich_defaults/zdeck.mr
+//! call: main()
+//! expect: value "tokyo-night|branch|0|8080|demo"
+// Defaults resolve in the module that declares the record: `Plugins`, `Kind`, and
+// `DEFAULT_PORT` below name unrelated local items.
+import zdeck
+
+const DEFAULT_PORT = 1
+
+record Plugins {
+    other: Int,
+}
+
+enum Kind {
+    Other,
+}
+
+pub const NAME = "demo"
+
+pub fn complete(cfg: zdeck.Config) -> List<String> {
+    [cfg.theme]
+}
+
+pub fn main() -> String {
+    let c = zdeck.Config(theme: "tokyo-night")
+    let kind = match c.kind {
+        zdeck.Kind::Text => "text",
+        zdeck.Kind::Branch => "branch",
+    }
+    f"{complete(c)[0]}|{kind}|{c.plugins.allow_env.len()}|{c.port}|{NAME}"
+}

@@ -92,6 +92,8 @@ module.exports = grammar({
       $.enum_declaration,
       $.function_declaration,
       $.extern_function_declaration,
+      $.expect_fn_declaration,
+      $.expect_const_declaration,
       $.test_declaration,
     ),
 
@@ -179,6 +181,28 @@ module.exports = grammar({
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
     ),
+
+    // Contextual interface contracts: `expect` is only special before `pub` at item level.
+    expect_fn_declaration: $ => seq(
+      'expect',
+      $.visibility_modifier,
+      'fn',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      optional(seq('->', field('return_type', $._type))),
+    ),
+
+    expect_const_declaration: $ => seq(
+      'expect',
+      $.visibility_modifier,
+      'const',
+      field('name', $.identifier),
+      optional(field('optional', $.optional_marker)),
+      ':',
+      field('type', $._type),
+    ),
+
+    optional_marker: _ => '?',
 
     parameters: $ => seq('(', commaSep($.parameter), ')'),
 

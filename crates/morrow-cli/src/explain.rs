@@ -165,11 +165,17 @@ rejected instead of silently comparing a `Bool` with `c`. Combine the tests with
     },
     Entry {
         code: "E0034",
-        title: "constant value is not a literal",
-        explanation: "`const` values are evaluated without running code, so they must be a \
-Unit, Bool, Int, Float, plain String, or List<String> literal. Compute derived values in a function.",
-        broken: "const SIZES = [1, 2, 3]",
-        fixed: "const SIZE = 3",
+        title: "value is not a constant expression",
+        explanation: "`const` values and record field defaults are evaluated without running \
+code. A `const` must be a Unit, Bool, Int, Float, plain String, or List<String> literal. A \
+record field default may also be `None`, `Some(..)`, `Ok(..)`, `Err(..)`, an enum variant, a \
+list or map literal (`[]` and `[:]` take their types from the field), a nested record \
+constructor such as `Plugins()` or `Plugins(allow_env: [\"HOME\"])` (which fills its own \
+defaults), or a `const` of the declaring module or an imported module. Function calls, \
+operators, lambdas, locals, conditionals, and blocks are not allowed; compute derived values \
+in a function. An `expect pub const` must have one of the `pub const` types above.",
+        broken: "fn default_port() -> Int {\n    8080\n}\n\nrecord Config {\n    port: Int = default_port(),\n}",
+        fixed: "const DEFAULT_PORT = 8080\n\nrecord Config {\n    port: Int = DEFAULT_PORT,\n    tags: List<String> = [],\n}",
         verify: Verify::Both,
     },
     Entry {

@@ -51,11 +51,12 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 ## Layout
 
-The corpus has 114 cases: 33 `check/`, 60 `run/`, 13 `limits/`, and 8 `host/`.
+The corpus has 119 cases: 36 `check/`, 62 `run/`, 13 `limits/`, and 8 `host/`.
 
 - `check/`: syntax, resolution, type, exhaustiveness, mutability, and `?` diagnostics.
 - `run/`: arithmetic, floats, strings, lists, maps, records, enums, `match`, loops, `?`,
-  `while let`, type aliases, dotted imports, lazy combinators, and `List<String>` constants.
+  `while let`, type aliases, dotted imports, lazy combinators, `List<String>` constants,
+  and rich record field defaults.
 - `limits/`: exact fuel and peak-memory goldens and their one-short boundaries.
 - `host/`: host callbacks, host fuel charging, host errors, and host type mismatches.
 

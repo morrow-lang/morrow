@@ -1,0 +1,16 @@
+//! expect: diagnostics E0034,E0104
+// `expect pub const` types are limited to public-const types, and contract names are
+// unique per module. `expect` itself stays an ordinary identifier.
+expect pub fn complete(ctx: Int) -> List<String>
+expect pub fn complete(ctx: String)
+expect pub const LIMITS: Map<String, Int>
+expect pub const COMMANDS?: List<String>
+
+fn expect(x: Int) -> Int {
+    x
+}
+
+pub fn main() -> Int {
+    let o: Option<Int> = Some(1)
+    o.expect("set") + expect(1)
+}

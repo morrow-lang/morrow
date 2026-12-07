@@ -1,0 +1,44 @@
+//! call: main()
+//! expect: value "tokyo-night|none|git|branch|0|false|8080|3|fresh"
+// Record field defaults may be `None`, `Some(..)`, enum variants, list and map
+// literals, nested record constructors (which fill their own defaults), and constants.
+const DEFAULT_PORT = 8080
+
+enum Kind {
+    Text,
+    Branch,
+}
+
+record Plugins {
+    allow_env: List<String> = [],
+    network: Bool = false,
+}
+
+record Config {
+    theme: String = "default",
+    title: Option<String> = None,
+    greeting: Option<String> = Some("hi"),
+    aliases: Map<String, String> = ["g": "git"],
+    empty: Map<String, Int> = [:],
+    env: List<String> = ["GIT_DEFAULT_BRANCH", "HOME", "PATH"],
+    kind: Kind = Kind::Branch,
+    plugins: Plugins = Plugins(),
+    port: Int = DEFAULT_PORT,
+}
+
+pub fn main() -> String {
+    let mut c = Config(theme: "tokyo-night")
+    let title = match c.title {
+        Some(t) => t,
+        None => "none",
+    }
+    let kind = match c.kind {
+        Kind::Text => "text",
+        Kind::Branch => "branch",
+    }
+    let git = c.aliases["g"]
+    // Each construction gets its own copy of a default.
+    c.plugins.allow_env.push("FOO")
+    let fresh = if Config().plugins.allow_env.len() == 0 { "fresh" } else { "shared" }
+    f"{c.theme}|{title}|{git}|{kind}|{Config().plugins.allow_env.len()}|{c.plugins.network}|{c.port}|{c.env.len()}|{fresh}"
+}

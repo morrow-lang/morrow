@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 use morrow_syntax::{
-    BinOp, Block, ConstLit, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Pattern, PatternKind,
-    Stmt, StmtKind, StringPart, Token, TokenKind, TypeExpr, TypeExprKind, UnaryOp, format_source,
-    lex, parse,
+    BinOp, Block, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Pattern, PatternKind, Stmt,
+    StmtKind, StringPart, Token, TokenKind, TypeExpr, TypeExprKind, UnaryOp, format_source, lex,
+    parse,
 };
 
 pub const SRC: SourceId = SourceId(7);
@@ -438,16 +438,6 @@ pub fn mock_sexpr(m: &MockDecl) -> String {
     )
 }
 
-fn const_lit_sexpr(value: &ConstLit) -> String {
-    match value {
-        ConstLit::StringList(items) => format!(
-            "StringList({:?})",
-            items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>()
-        ),
-        other => format!("{other:?}"),
-    }
-}
-
 fn params_sexpr(params: &[morrow_syntax::Param]) -> String {
     params
         .iter()
@@ -502,7 +492,7 @@ pub fn module_sexpr(module: &Module) -> String {
                         type_sexpr(&f.ty),
                         f.default
                             .as_ref()
-                            .map_or_else(String::new, |d| format!(" = {}", const_lit_sexpr(d)))
+                            .map_or_else(String::new, |d| format!(" = {}", sexpr(d)))
                     ))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -531,6 +521,18 @@ pub fn module_sexpr(module: &Module) -> String {
                 d.name,
                 params_sexpr(&d.params),
                 ret_sexpr(d.ret_ty.as_ref())
+            ),
+            Item::ExpectFn(d) => format!(
+                "expect pub fn {}({}){}",
+                d.name,
+                params_sexpr(&d.params),
+                ret_sexpr(d.ret_ty.as_ref())
+            ),
+            Item::ExpectConst(d) => format!(
+                "expect pub const {}{}: {}",
+                d.name,
+                if d.optional { "?" } else { "" },
+                type_sexpr(&d.ty)
             ),
             Item::Test(d) => {
                 let mocks: Vec<String> = d.mocks.iter().map(mock_sexpr).collect();

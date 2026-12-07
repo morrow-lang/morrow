@@ -41,6 +41,18 @@
   "fn" @context
   name: (_) @name) @item
 
+(expect_fn_declaration
+  "expect" @context
+  (visibility_modifier) @context
+  "fn" @context
+  name: (_) @name) @item
+
+(expect_const_declaration
+  "expect" @context
+  (visibility_modifier) @context
+  "const" @context
+  name: (_) @name) @item
+
 (test_declaration
   "test" @context
   name: (_) @name) @item

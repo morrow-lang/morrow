@@ -575,6 +575,41 @@ pub fn record_defaults(
     name: &str,
     fields: Vec<(&str, TypeExpr, Option<ConstLit>)>,
 ) -> Item {
+    record_default_exprs(
+        is_pub,
+        name,
+        fields
+            .into_iter()
+            .map(|(n, ty, lit)| (n, ty, lit.map(const_lit_expr)))
+            .collect(),
+    )
+}
+/// Expression form of a scalar literal (field defaults are expressions).
+pub fn const_lit_expr(lit: ConstLit) -> Expr {
+    let kind = match lit {
+        ConstLit::Unit => ExprKind::Unit,
+        ConstLit::Bool(b) => ExprKind::Bool(b),
+        ConstLit::Int(n) => ExprKind::Int(n),
+        ConstLit::Float(f) => ExprKind::Float(f),
+        ConstLit::String(s) => ExprKind::String(s),
+        ConstLit::StringList(items) => ExprKind::List(
+            items
+                .into_iter()
+                .map(|i| Expr {
+                    kind: ExprKind::String(i.value),
+                    span: sp(),
+                })
+                .collect(),
+        ),
+    };
+    Expr { kind, span: sp() }
+}
+/// Record whose fields may declare default expressions.
+pub fn record_default_exprs(
+    is_pub: bool,
+    name: &str,
+    fields: Vec<(&str, TypeExpr, Option<Expr>)>,
+) -> Item {
     Item::Record(RecordDecl {
         is_pub,
         name: name.to_owned(),

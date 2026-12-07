@@ -536,12 +536,12 @@ pub fn rename(server: &Server, params: &JsonValue) -> Result<JsonValue, RpcError
 /// LSP `SymbolKind` number for a Morrow symbol kind.
 const fn lsp_symbol_kind(kind: SymbolKind) -> u32 {
     match kind {
-        SymbolKind::Function | SymbolKind::ExternFn => 12,
+        SymbolKind::Function | SymbolKind::ExternFn | SymbolKind::ExpectFn => 12,
         SymbolKind::Record => 23,
         SymbolKind::Enum => 10,
         SymbolKind::Variant => 22,
         SymbolKind::Field => 8,
-        SymbolKind::Const => 14,
+        SymbolKind::Const | SymbolKind::ExpectConst => 14,
         SymbolKind::TypeAlias => 26,
         SymbolKind::Param | SymbolKind::Local => 13,
         SymbolKind::Import => 2,
@@ -582,7 +582,9 @@ pub fn document_symbols(server: &Server, params: &JsonValue) -> Result<JsonValue
             | SymbolKind::ExternFn
             | SymbolKind::Const
             | SymbolKind::TypeAlias
-            | SymbolKind::Import => None,
+            | SymbolKind::Import
+            | SymbolKind::ExpectFn
+            | SymbolKind::ExpectConst => None,
             SymbolKind::Variant | SymbolKind::Field | SymbolKind::Param | SymbolKind::Local => {
                 continue;
             }

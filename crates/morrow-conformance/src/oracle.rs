@@ -289,7 +289,7 @@ pub fn eval_module(
             Item::Fn(f) => {
                 defs.fns.insert(f.name.as_str(), f);
             }
-            Item::ExternFn(_) | Item::Test(_) => {}
+            Item::ExternFn(_) | Item::Test(_) | Item::ExpectFn(_) | Item::ExpectConst(_) => {}
         }
     }
     let mut interp = Interp {
@@ -633,26 +633,7 @@ impl Interp<'_> {
                 module: None,
                 name,
                 fields,
-            } => {
-                let Some(decl) = self.defs.records.get(name.as_str()).copied() else {
-                    return unsupported(format!("unknown record `{name}`"));
-                };
-                let mut given: Vec<(&str, Val)> = Vec::with_capacity(fields.len());
-                for (fname, fexpr, _) in fields {
-                    given.push((fname.as_str(), self.eval(fexpr)?));
-                }
-                let mut out = Vec::with_capacity(decl.fields.len());
-                for fd in &decl.fields {
-                    let Some(pos) = given.iter().position(|(n, _)| *n == fd.name) else {
-                        return unsupported(format!("missing field `{}`", fd.name));
-                    };
-                    out.push(given.swap_remove(pos).1);
-                }
-                Ok(Val::Record {
-                    name: name.clone(),
-                    fields: out,
-                })
-            }
+            } => self.record_init(name, fields),
             ExprKind::VariantPath { .. } | ExprKind::RecordInit { .. } => {
                 unsupported("module-qualified items are not supported")
             }
@@ -813,8 +794,44 @@ impl Interp<'_> {
         Ok(out)
     }
 
+    /// `Name(field: value, ...)`: explicit fields in source order, then omitted fields from
+    /// their defaults in declaration order. Defaults are evaluated in a fresh frame, since
+    /// they can only name constants and constructors, never the caller's locals.
+    fn record_init(&mut self, name: &str, fields: &[(String, Expr, morrow_core::Span)]) -> R<Val> {
+        let Some(decl) = self.defs.records.get(name).copied() else {
+            return unsupported(format!("unknown record `{name}`"));
+        };
+        let mut given: Vec<(&str, Val)> = Vec::with_capacity(fields.len());
+        for (fname, fexpr, _) in fields {
+            given.push((fname.as_str(), self.eval(fexpr)?));
+        }
+        let mut out = Vec::with_capacity(decl.fields.len());
+        for fd in &decl.fields {
+            if let Some(pos) = given.iter().position(|(n, _)| *n == fd.name) {
+                out.push(given.swap_remove(pos).1);
+                continue;
+            }
+            let Some(default) = &fd.default else {
+                return unsupported(format!("missing field `{}`", fd.name));
+            };
+            self.frames.push(Vec::new());
+            let value = self.eval(default);
+            self.frames.pop();
+            out.push(value?);
+        }
+        Ok(Val::Record {
+            name: String::from(name),
+            fields: out,
+        })
+    }
+
     fn eval_call(&mut self, callee: &Expr, args: &[Expr]) -> R<Val> {
         match &callee.kind {
+            ExprKind::Ident(name)
+                if args.is_empty() && self.defs.records.contains_key(name.as_str()) =>
+            {
+                self.record_init(name, &[])
+            }
             ExprKind::Ident(name) => {
                 let vals = self.eval_args(args)?;
                 match (name.as_str(), vals.as_slice()) {

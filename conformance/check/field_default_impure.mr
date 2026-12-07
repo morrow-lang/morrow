@@ -1,0 +1,12 @@
+//! expect: diagnostics E0034
+fn port() -> Int {
+    8080
+}
+
+record Config {
+    port: Int = port(),
+}
+
+pub fn main() -> Int {
+    Config().port
+}

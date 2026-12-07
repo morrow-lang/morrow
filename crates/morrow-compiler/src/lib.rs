@@ -15,8 +15,8 @@ use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet, sort_diagnosti
 
 #[cfg(feature = "analysis")]
 pub use analysis::{
-    Analysis, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind,
-    TestSymbolInfo, analyze,
+    Analysis, ExpectConstInfo, ExpectExportInfo, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo,
+    SymbolInfo, SymbolKind, TestSymbolInfo, analyze,
 };
 pub use hir::HirProgram;
 

@@ -42,8 +42,8 @@ pub use morrow_bytecode::{
 pub use morrow_compiler::CompileOptions;
 #[cfg(feature = "analysis")]
 pub use morrow_compiler::{
-    Analysis, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind,
-    TestSymbolInfo,
+    Analysis, ExpectConstInfo, ExpectExportInfo, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo,
+    SymbolInfo, SymbolKind, TestSymbolInfo,
 };
 pub use morrow_core::{
     Applicability, CompileLimits, DiagLabel, Diagnostic, ExternSig, FieldDef, Fix, FnSig,
@@ -228,6 +228,7 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
             return Analysis {
                 diagnostics: err.into_diagnostics(),
                 modules: Vec::new(),
+                types: TypeTable::new(),
             };
         }
     };

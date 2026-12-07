@@ -21,6 +21,10 @@ pub enum Item {
     ExternFn(ExternFnDecl),
     Test(TestDecl),
     TypeAlias(TypeAliasDecl),
+    /// Contextual interface contract `expect pub fn name(params) [-> Ret]`.
+    ExpectFn(ExpectFnDecl),
+    /// Contextual interface contract `expect pub const NAME[?]: Type`.
+    ExpectConst(ExpectConstDecl),
 }
 
 /// Identifier with its exact source span.
@@ -134,7 +138,10 @@ pub struct ConstDecl {
 pub struct FieldDecl {
     pub name: String,
     pub ty: TypeExpr,
-    pub default: Option<ConstLit>,
+    /// Default value expression (`= ...`). The compiler accepts only pure constructor and
+    /// literal forms here (literals, `None`/`Some`/`Ok`/`Err`, enum variants, list and map
+    /// literals, nested record constructors, and `const` references).
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -184,6 +191,30 @@ pub struct ExternFnDecl {
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// Interface contract for a guest export: `expect pub fn name(params) [-> Ret]`.
+///
+/// Signature only (no body). It emits no code; tools such as `morrow bindgen` read it to
+/// generate typed invokers for the functions a guest module must export. The `///` doc
+/// comment above it is recovered from the source text like any other item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectFnDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+/// Interface contract for a guest `pub const`: `expect pub const NAME[?]: Type`.
+///
+/// `optional` is set by the `?` after the name. It emits no code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectConstDecl {
+    pub name: String,
+    pub optional: bool,
+    pub ty: TypeExpr,
     pub span: Span,
 }
 

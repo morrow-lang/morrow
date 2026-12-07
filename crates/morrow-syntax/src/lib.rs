@@ -10,10 +10,11 @@ pub mod parser;
 pub mod token;
 
 pub use ast::{
-    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, Expr, ExprKind, ExternFnDecl,
-    FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module,
-    Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart,
-    TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
+    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, ExpectConstDecl, ExpectFnDecl,
+    Expr, ExprKind, ExternFnDecl, FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep,
+    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
+    StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
+    WhileLetStmt,
 };
 #[cfg(feature = "fmt")]
 pub use format::format_source;

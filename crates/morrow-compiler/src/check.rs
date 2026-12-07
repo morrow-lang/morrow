@@ -4,6 +4,7 @@
 //!
 //! | Code | Meaning |
 //! | --- | --- |
+//! | `E0034` | Record field default is not a pure literal/constructor form, or an `expect pub const` type is not a `pub const` type. |
 //! | `E0100` | Missing module (root or import). |
 //! | `E0101` | Import cycle. |
 //! | `E0102` | Private item accessed from another module. |
@@ -58,8 +59,8 @@ use crate::hir::{
     HirResultHofKind, HirStmt, HirStmtKind, HirTest,
 };
 use crate::resolve::{
-    Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph_with, collect_globals,
-    with_suggestion,
+    DefaultState, Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph_with,
+    collect_globals, type_index, with_suggestion,
 };
 
 /// Resolve modules and bidirectionally typecheck `root_module` with explicit options.
@@ -175,6 +176,7 @@ fn check_modules(
     let mut d = Diags::new(diags, limits.max_diagnostics);
     let graph = build_module_graph_with(modules, root_module, candidates, false, &mut d)?;
     let globals = collect_globals(graph, limits, &mut d);
+    let _ = lower_field_defaults(&globals, &mut d, false);
     let mut funcs = Vec::with_capacity(globals.fns.len());
     for entry in &globals.fns {
         if !entry.sig_ok {
@@ -260,6 +262,200 @@ pub(crate) fn analyze_bodies(
         }
     }
     out
+}
+
+/// Validate and lower every declared record field default once, reporting its diagnostics
+/// at the declaration (see [`crate::resolve::FieldDefaults`]).
+///
+/// With `record`, references and expression types inside each default are recorded for
+/// editor analysis and returned as one [`BodyFacts`] per default.
+pub(crate) fn lower_field_defaults(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    record: bool,
+) -> Vec<BodyFacts> {
+    let mut out = Vec::new();
+    for (ty, fields) in g.field_defaults.decls.iter().enumerate() {
+        let Some(id) = u16::try_from(ty)
+            .ok()
+            .and_then(|i| morrow_core::USER_TYPE_START.checked_add(i))
+            .map(TypeId)
+        else {
+            continue;
+        };
+        for (field, decl) in fields.iter().enumerate() {
+            let Some((module, _)) = decl else {
+                continue;
+            };
+            let unresolved = matches!(
+                g.field_defaults.state(ty, field),
+                Some(DefaultState::Unresolved)
+            );
+            if unresolved {
+                let mut fcx = Fcx::new(g, d, *module, TypeRef::Unit);
+                let rec = fcx.lower_default(id, field, record);
+                if let Some(rec) = rec {
+                    out.push(BodyFacts {
+                        module: *module,
+                        fn_index: None,
+                        func: None,
+                        rec,
+                    });
+                }
+            } else if record {
+                // Already lowered through a nested record default: re-check only to record
+                // editor facts, discarding the (already reported) diagnostics.
+                let mut scratch = Vec::new();
+                let mut quiet = Diags::new(&mut scratch, 0);
+                let mut fcx = Fcx::new(g, &mut quiet, *module, TypeRef::Unit);
+                if let Some(rec) = fcx.recheck_default(id, field) {
+                    out.push(BodyFacts {
+                        module: *module,
+                        fn_index: None,
+                        func: None,
+                        rec,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Why `expr` is not an allowed record field default, if it is not.
+///
+/// Field defaults are restricted to pure, side-effect-free literal and constructor forms so
+/// they can be evaluated at every construction site without observable effects.
+fn default_form_error(g: &Globals<'_>, module: usize, expr: &Expr) -> Option<(Span, String)> {
+    let item_kind = |qualifier: Option<&str>, name: &str| -> Option<ItemKind> {
+        let target = match qualifier {
+            Some(q) => g.imported_module(module, q)?,
+            None => module,
+        };
+        g.items.get(target)?.get(name).map(|e| e.kind)
+    };
+    let all = |exprs: &mut dyn Iterator<Item = &Expr>| {
+        for e in exprs {
+            if let Some(err) = default_form_error(g, module, e) {
+                return Some(err);
+            }
+        }
+        None
+    };
+    let not_allowed = |what: &str| {
+        Some((
+            expr.span,
+            format!("{what} is not allowed in a record field default"),
+        ))
+    };
+    match &expr.kind {
+        ExprKind::Unit
+        | ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::String(_)
+        | ExprKind::VariantPath { .. } => None,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => None,
+        ExprKind::List(items) => all(&mut items.iter()),
+        ExprKind::Map(entries) => all(&mut entries.iter().flat_map(|(k, v)| [k, v])),
+        ExprKind::RecordInit { fields, .. } => all(&mut fields.iter().map(|(_, v, _)| v)),
+        ExprKind::Ident(name) => match (name.as_str(), item_kind(None, name)) {
+            ("None", _) | (_, Some(ItemKind::Const(_))) => None,
+            (_, Some(_)) => Some((
+                expr.span,
+                format!(
+                    "`{name}` is not a constant, so it cannot be used as a record field default"
+                ),
+            )),
+            (_, None) => Some((
+                expr.span,
+                format!(
+                    "`{name}` is not a constant in scope, so it cannot be used as a record field default"
+                ),
+            )),
+        },
+        ExprKind::Field { target, field, .. } => match &target.kind {
+            ExprKind::Ident(m) if g.imported_module(module, m).is_some() => {
+                match item_kind(Some(m), field) {
+                    Some(ItemKind::Const(_)) | None => None,
+                    Some(_) => Some((
+                        expr.span,
+                        format!(
+                            "`{m}.{field}` is not a constant, so it cannot be used as a record field default"
+                        ),
+                    )),
+                }
+            }
+            _ => not_allowed("a field access"),
+        },
+        ExprKind::Call { callee, args } => {
+            let ctor = match &callee.kind {
+                ExprKind::Ident(name) if matches!(name.as_str(), "Some" | "Ok" | "Err") => true,
+                ExprKind::VariantPath { .. } => true,
+                ExprKind::Ident(name) => record_ctor(g, item_kind(None, name)) && args.is_empty(),
+                ExprKind::Field { target, field, .. } => matches!(
+                    &target.kind,
+                    ExprKind::Ident(m) if g.imported_module(module, m).is_some()
+                        && record_ctor(g, item_kind(Some(m), field))
+                        && args.is_empty()
+                ),
+                _ => false,
+            };
+            if ctor {
+                all(&mut args.iter())
+            } else {
+                not_allowed("a function call")
+            }
+        }
+        ExprKind::Unary { .. } | ExprKind::Binary { .. } | ExprKind::Pipe { .. } => {
+            not_allowed("an operator expression")
+        }
+        ExprKind::FString(_) => not_allowed("an interpolated string"),
+        ExprKind::Lambda { .. } => not_allowed("a lambda"),
+        ExprKind::MethodCall { .. } => not_allowed("a method call"),
+        ExprKind::Index { .. } => not_allowed("indexing"),
+        ExprKind::Try(_) => not_allowed("`?`"),
+        ExprKind::RecordUpdate(_) => not_allowed("a record update"),
+        ExprKind::If { .. } | ExprKind::IfLet { .. } | ExprKind::Match { .. } => {
+            not_allowed("a conditional expression")
+        }
+        ExprKind::Block(_) => not_allowed("a block"),
+    }
+}
+
+/// Whether an item names a record (directly or through a type alias).
+fn record_ctor(g: &Globals<'_>, kind: Option<ItemKind>) -> bool {
+    match kind {
+        Some(ItemKind::Record(_)) => true,
+        Some(ItemKind::TypeAlias(idx)) => matches!(g.alias_type(idx), Some(TypeRef::Record(_))),
+        _ => false,
+    }
+}
+
+/// Give a lowered field default (and everything nested in it) the span of the construction
+/// site that omitted the field.
+fn restamp(expr: &mut HirExpr, span: Span) {
+    expr.span = span;
+    match &mut expr.kind {
+        HirExprKind::List(items)
+        | HirExprKind::RecordInit { fields: items, .. }
+        | HirExprKind::VariantInit { args: items, .. } => {
+            for item in items {
+                restamp(item, span);
+            }
+        }
+        HirExprKind::Map(entries) => {
+            for (k, v) in entries {
+                restamp(k, span);
+                restamp(v, span);
+            }
+        }
+        HirExprKind::Unary { expr: inner, .. } => restamp(inner, span),
+        _ => {}
+    }
 }
 
 /// Check every `test` block of the root module, appending test and mock functions to `funcs`.
@@ -552,6 +748,8 @@ struct Fcx<'g, 'a, 'x, 'd> {
     ret_span: Option<Span>,
     /// Editor-analysis facts, recorded only when enabled.
     rec: Option<Recorder>,
+    /// Checking a pure record field default: no locals exist and nothing is hoisted.
+    in_default: bool,
 }
 
 impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
@@ -567,7 +765,72 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             lambda_floor: None,
             ret_span: None,
             rec: None,
+            in_default: false,
         }
+    }
+
+    /// Lowered default of field `field` of record `id`, lowering it on first use.
+    ///
+    /// `None` when the field has no default or its default failed to check (already
+    /// reported at the declaration).
+    fn field_default(&mut self, id: TypeId, field: usize) -> Option<HirExpr> {
+        let ty = type_index(id)?;
+        match self.g.field_defaults.state(ty, field)? {
+            DefaultState::Done(hir) => hir,
+            // Only reachable through a recursive record, which `E0110` already rejected.
+            DefaultState::Lowering => None,
+            DefaultState::Unresolved => {
+                let (module, _) = self.g.field_defaults.decl(ty, field)?;
+                let mut fcx = Fcx::new(self.g, self.d, module, TypeRef::Unit);
+                let _ = fcx.lower_default(id, field, false);
+                match self.g.field_defaults.state(ty, field)? {
+                    DefaultState::Done(hir) => hir,
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Validate and lower the default of field `field` of record `id` in the declaring
+    /// module, memoizing the result. Returns the recorded facts when `record` is set.
+    fn lower_default(&mut self, id: TypeId, field: usize, record: bool) -> Option<Recorder> {
+        let ty = type_index(id)?;
+        let (_, expr) = self.g.field_defaults.decl(ty, field)?;
+        let want = self.record_fields(id)?.get(field)?.ty.clone();
+        self.g
+            .field_defaults
+            .set_state(ty, field, DefaultState::Lowering);
+        let hir = self.check_default(expr, &want, record);
+        self.g
+            .field_defaults
+            .set_state(ty, field, DefaultState::Done(hir));
+        self.rec.take()
+    }
+
+    /// Re-check an already lowered default only to record editor facts.
+    fn recheck_default(&mut self, id: TypeId, field: usize) -> Option<Recorder> {
+        let ty = type_index(id)?;
+        let (_, expr) = self.g.field_defaults.decl(ty, field)?;
+        let want = self.record_fields(id)?.get(field)?.ty.clone();
+        let _ = self.check_default(expr, &want, true);
+        self.rec.take()
+    }
+
+    fn check_default(&mut self, expr: &Expr, want: &TypeRef, record: bool) -> Option<HirExpr> {
+        self.in_default = true;
+        if record {
+            self.rec = Some(Recorder::default());
+        }
+        if let Some((span, message)) = default_form_error(self.g, self.module, expr) {
+            self.d.error_hint(
+                "E0034",
+                span,
+                message,
+                "a record field default must be a literal (optionally negated), `None`, `Some(..)`, `Ok(..)`, `Err(..)`, an enum variant, a list or map literal, a record constructor such as `Name()` or `Name(field: ..)`, or a `const`",
+            );
+            return None;
+        }
+        self.expr_against(expr, want).map(|ck| ck.e)
     }
 
     /// Record a reference from `span` to `target` (analysis mode only).
@@ -2351,6 +2614,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         span: Span,
     ) -> Option<Ck> {
         let fields = self.record_fields(id)?;
+        let all_defaulted = (0..fields.len()).all(|i| self.g.has_field_default(id, i));
+        if args.is_empty() && !fields.is_empty() && all_defaulted {
+            return self.record_init_of(id, name, &[], span);
+        }
         if !fields.is_empty() || !args.is_empty() {
             self.d.error_hint(
                 "E0206",
@@ -2497,7 +2764,6 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         ))
     }
 
-    #[allow(clippy::too_many_lines)]
     fn record_init(
         &mut self,
         qualifier: Option<&str>,
@@ -2506,6 +2772,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         span: Span,
     ) -> Option<Ck> {
         let id = self.resolve_record(qualifier, name, span)?;
+        self.record_init_of(id, name, fields, span)
+    }
+
+    /// Construct record `id` from named `fields`, filling omitted fields from defaults.
+    #[allow(clippy::too_many_lines)]
+    fn record_init_of(
+        &mut self,
+        id: TypeId,
+        name: &str,
+        fields: &[(String, Expr, Span)],
+        span: Span,
+    ) -> Option<Ck> {
         let decl_fields = self.record_fields(id)?;
         let mut values: Vec<Option<HirExpr>> = alloc::vec![None; decl_fields.len()];
         let mut source_order: Vec<usize> = Vec::with_capacity(fields.len());
@@ -2553,7 +2831,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let missing: Vec<&str> = decl_fields
             .iter()
             .enumerate()
-            .filter(|(i, _)| !source_order.contains(i) && self.g.field_default(id, *i).is_none())
+            .filter(|(i, _)| !source_order.contains(i) && !self.g.has_field_default(id, *i))
             .map(|(_, f)| f.name.as_str())
             .collect();
         if !missing.is_empty() {
@@ -2568,24 +2846,32 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         if !ok {
             return None;
         }
-        // Omitted fields take their declared default literal (trivial, so order-independent).
-        for (idx, (slot, field)) in values.iter_mut().zip(decl_fields).enumerate() {
-            if slot.is_none()
-                && let Some(lit) = self.g.field_default(id, idx)
-            {
-                *slot = Some(HirExpr {
-                    kind: lit_kind(lit, span),
-                    ty: field.ty.clone(),
-                    span,
-                });
+        // Omitted fields take their declared default, checked once in the declaring module.
+        let mut first_alloc_default: Option<usize> = None;
+        for idx in 0..values.len() {
+            if values.get(idx).is_some_and(Option::is_some) {
+                continue;
+            }
+            let Some(mut default) = self.field_default(id, idx) else {
+                // The default failed to check; it was reported at the declaration.
+                return None;
+            };
+            restamp(&mut default, span);
+            if !is_trivial(&default) && first_alloc_default.is_none() {
+                first_alloc_default = Some(idx);
+            }
+            if let Some(slot) = values.get_mut(idx) {
+                *slot = Some(default);
             }
         }
         let mut values: Vec<HirExpr> = values.into_iter().collect::<Option<Vec<_>>>()?;
 
-        // Fields are stored in declaration order but evaluated in source order. Trivial
-        // operands (literals and local reads) are order-independent; if the non-trivial
-        // operands appear out of declaration order, hoist them into fresh locals in source
-        // order so side effects and traps keep their written order.
+        // Fields are stored in declaration order but evaluated in source order, before any
+        // default. Trivial operands (literals and local reads) are order-independent; if the
+        // non-trivial explicit operands appear out of declaration order, or one follows an
+        // allocating default, hoist them into fresh locals in source order so side effects
+        // and traps keep their written order. Defaults are pure, so their own order (and the
+        // hoisting inside a default) never matters.
         let nontrivial: Vec<usize> = source_order
             .iter()
             .copied()
@@ -2594,9 +2880,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let in_order = nontrivial.windows(2).all(|w| match w {
             [a, b] => a < b,
             _ => true,
-        });
+        }) && first_alloc_default
+            .is_none_or(|first| nontrivial.iter().all(|idx| *idx < first));
         let ty = TypeRef::Record(id);
-        if in_order {
+        if in_order || self.in_default {
             return Some(Ck::new(
                 HirExprKind::RecordInit {
                     type_id: id,

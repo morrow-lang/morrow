@@ -26,7 +26,7 @@
 | Interpolated string | `f"hi {name}, n={x + 1}"` | `{expr}` formats `Int`, `Float`, `Bool`, or `String`. `{{` and `}}` emit literal braces. Nested strings or blocks inside `{...}` are forbidden. |
 | List | `[]`, `[1, 2, 3]` | Trailing comma allowed. |
 | Map | `[:]`, `["a": 1, "b": 2]` | Trailing comma allowed. Duplicate keys: later entry wins. |
-| Record | `Point(x: 1, y: 2)`, `Point(..base, x: 5)` | Named fields required; omitted fields with defaults take their default; `..base` copies and overrides fields. |
+| Record | `Point(x: 1, y: 2)`, `Config()`, `Point(..base, x: 5)` | Named fields required; omitted fields with defaults take their default (`Name()` when every field has one); `..base` copies and overrides fields. |
 | Enum variant | `Kind::Branch`, `Step::Cargo(flags)`, `mod.Kind::Branch` | Positional payloads. Prelude constructors `Some(x)`, `None`, `Ok(x)`, `Err(e)` require no prefix. |
 
 ## 3. Top-Level Items
@@ -35,25 +35,30 @@ Nothing executes at module load time. Every module consists of top-level items:
 
 ```ebnf
 Module       = Item* ;
-Item         = ImportDecl | ConstDecl | RecordDecl | EnumDecl | FnDecl | ExternFnDecl | TestDecl ;
+Item         = ImportDecl | ConstDecl | RecordDecl | EnumDecl | FnDecl | ExternFnDecl | TestDecl
+             | ExpectFnDecl | ExpectConstDecl ;
 
 ImportDecl   = "import" IDENT ;
 ConstDecl    = ["pub"] "const" IDENT [":" TypeExpr] "=" ConstLiteral ;
 RecordDecl   = ["pub"] "record" IDENT "{" FieldDecl* "}" ;
-FieldDecl    = IDENT ":" TypeExpr ["=" ConstLiteral] [","] ;
+FieldDecl    = IDENT ":" TypeExpr ["=" DefaultExpr] [","] ;
 EnumDecl     = ["pub"] "enum" IDENT "{" VariantDecl* "}" ;
 VariantDecl  = IDENT ["(" TypeExpr ("," TypeExpr)* [","] ")"] [","] ;
 FnDecl       = ["pub"] "fn" IDENT "(" ParamList ")" ["->" TypeExpr] Block ;
 ExternFnDecl = ["pub"] "extern" "fn" IDENT "(" ParamList ")" ["->" TypeExpr] ;
 TestDecl     = "test" STRING "{" MockDecl* Stmt* [Expr] "}" ;
 MockDecl     = "mock" [IDENT "."] IDENT "=" Lambda ;
+ExpectFnDecl    = "expect" "pub" "fn" IDENT "(" ParamList ")" ["->" TypeExpr] ;
+ExpectConstDecl = "expect" "pub" "const" IDENT ["?"] ":" TypeExpr ;
 
 ParamList    = [Param ("," Param)* [","]] ;
 Param        = IDENT ":" TypeExpr ;
 ```
 
 - `ConstLiteral` permits `Unit`, `Bool`, `Int` (including negated), `Float` (including negated), plain `String`, and `List<String>` string-list literals (root `pub const` declarations are also persisted in `MRBC v3` metadata).
-- Omitting `-> TypeExpr` on `fn` or `extern fn` means `-> Unit`.
+- `DefaultExpr` is an expression restricted to pure constructor and literal forms (`E0034` otherwise): the `ConstLiteral` scalars, `None`, `Some(e)`, `Ok(e)`, `Err(e)`, enum variants (`Kind::Text`, `mod.Kind::Text`, `Step::Run(e)`), list literals (`[]`, `["a"]`), map literals (`[:]`, `["g": "git"]`), record constructors (`Plugins()`, `Plugins(allow_env: ["FOO"])`, `mod.Plugins()`), and references to `const` items in scope (`PORT`, `defaults.PORT`). Function calls, operators, lambdas, locals, indexing, `?`, conditionals, and blocks are rejected. Each default is typechecked once against its field type in the scope of the module that declares the record, so `[]` and `[:]` take their types from the field and an importer writing `zdeck.Config()` gets defaults resolved in `zdeck`. Omitted fields are filled at every construction site; a nested record constructor fills its own omitted fields from its defaults. Explicit fields are evaluated in source order before any default; each construction gets a fresh value. Defaults compile to ordinary construction code (no bytecode format change).
+- `ExpectFnDecl` and `ExpectConstDecl` are interface contracts: an interface module states the `pub fn` exports and `pub const` values a guest module must provide (`?` marks an optional constant). `expect` is contextual, not a keyword: only `expect pub` at item level starts a contract, so locals, functions, and methods named `expect` (`opt.expect("msg")`) are unaffected. Contract types resolve in the declaring module; an `expect pub const` type must be `Unit`, `Bool`, `Int`, `Float`, `String`, or `List<String>` (`E0034`), and contract names are unique per module and kind (`E0104`). Contracts emit no code and do not register names, so importing an interface module compiles identically with or without them; tools such as `morrow bindgen` read them from the analysis (`ModuleAnalysis::expect_exports` and `expect_consts`).
+- Omitting `-> TypeExpr` on `fn`, `extern fn`, or `expect pub fn` means `-> Unit`.
 - Visibility: items are private to their module unless marked `pub`. Root module `pub fn` items are host-callable exports.
 - Modules are supplied in memory via `SourceSet` (sans-I/O). `import foo` binds qualified access `foo.item` and `foo.Enum::Variant`. Import cycles are a compile error.
 - Host interfaces are written as ordinary Morrow modules containing `pub record`, `pub enum`, and `pub extern fn` declarations.

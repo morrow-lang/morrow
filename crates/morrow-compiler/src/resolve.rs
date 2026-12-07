@@ -9,8 +9,11 @@
 //! 2. [`collect_globals`] registers every top-level item in one per-module namespace,
 //!    resolves record fields, enum payloads, function and extern signatures, and constants,
 //!    rejects recursive types (`E0110`), overly deep types (`E0111`), and invalid map keys
-//!    (`E0205`). Record field default literals are checked against their field types
-//!    (`E0200`) and kept in [`Globals::field_defaults`].
+//!    (`E0205`). Record field default expressions are kept with their declaring module in
+//!    [`Globals::field_defaults`]; the typechecker validates and lowers them once every type
+//!    and constant is known (see [`FieldDefaults`]). Contextual `expect pub fn` and
+//!    `expect pub const` interface contracts are resolved into [`Globals::expect_fns`] and
+//!    [`Globals::expect_consts`]; they emit no code.
 //!
 //! Imports may be dotted (`import a.b`) and aliased (`import a.b as c`). A module is found
 //! by its exact canonical dotted name and bound locally under the alias or its final path
@@ -29,7 +32,12 @@ use morrow_core::{
     Severity, SourceId, Span, TypeDef, TypeId, TypeRef, TypeTable, USER_TYPE_START, VariantDef,
     closest, unique_closest,
 };
-use morrow_syntax::{ConstLit, FnDecl, Item, Module, TypeAliasDecl, TypeExpr, TypeExprKind};
+use morrow_syntax::{
+    ConstLit, ExpectConstDecl, ExpectFnDecl, Expr, FnDecl, Item, Module, TypeAliasDecl, TypeExpr,
+    TypeExprKind,
+};
+
+use crate::hir::HirExpr;
 
 /// Maximum number of type aliases expanded through one another before resolution gives up.
 const MAX_ALIAS_CHAIN: usize = 64;
@@ -365,6 +373,90 @@ pub struct ConstEntry<'a> {
     pub ty: TypeRef,
 }
 
+/// Resolved `expect pub fn` interface contract (a guest export the interface requires).
+#[derive(Debug)]
+pub struct ExpectFnEntry<'a> {
+    pub module: usize,
+    pub sig: FnSig,
+    /// `false` when a parameter or return type failed to resolve (already reported).
+    pub sig_ok: bool,
+    pub decl: &'a ExpectFnDecl,
+}
+
+/// Resolved `expect pub const` interface contract.
+#[derive(Debug)]
+pub struct ExpectConstEntry<'a> {
+    pub module: usize,
+    /// Resolved type; `None` when it failed to resolve or is not a public-const type.
+    pub ty: Option<TypeRef>,
+    pub decl: &'a ExpectConstDecl,
+}
+
+/// Lowering progress of one record field default.
+#[derive(Debug, Clone)]
+pub enum DefaultState {
+    Unresolved,
+    Lowering,
+    Done(Option<HirExpr>),
+}
+
+/// Record field defaults: the declared expression (with its declaring module) and its
+/// lazily lowered, memoized HIR.
+///
+/// Each default is validated and lowered exactly once, in the scope of the module that
+/// declares the record, so diagnostics are reported at the declaration and every
+/// construction site reuses the same checked expression.
+#[derive(Debug)]
+pub struct FieldDefaults<'a> {
+    /// `(declaring module, default expression)` per user type and field (indexed like the
+    /// user type table; enums and fields without a default hold `None`).
+    pub decls: Vec<Vec<Option<(usize, &'a Expr)>>>,
+    state: RefCell<Vec<Vec<DefaultState>>>,
+}
+
+impl<'a> FieldDefaults<'a> {
+    fn new(decls: Vec<Vec<Option<(usize, &'a Expr)>>>) -> Self {
+        let state = decls
+            .iter()
+            .map(|fields| alloc::vec![DefaultState::Unresolved; fields.len()])
+            .collect();
+        Self {
+            decls,
+            state: RefCell::new(state),
+        }
+    }
+
+    /// Declared default of field `field` of user type index `ty` and its declaring module.
+    pub fn decl(&self, ty: usize, field: usize) -> Option<(usize, &'a Expr)> {
+        self.decls
+            .get(ty)
+            .and_then(|fields| fields.get(field))
+            .copied()
+            .flatten()
+    }
+
+    /// Current lowering state of a field default.
+    pub fn state(&self, ty: usize, field: usize) -> Option<DefaultState> {
+        self.state
+            .borrow()
+            .get(ty)
+            .and_then(|fields| fields.get(field))
+            .cloned()
+    }
+
+    /// Record the lowering state of a field default.
+    pub fn set_state(&self, ty: usize, field: usize, value: DefaultState) {
+        if let Some(slot) = self
+            .state
+            .borrow_mut()
+            .get_mut(ty)
+            .and_then(|fields| fields.get_mut(field))
+        {
+            *slot = value;
+        }
+    }
+}
+
 /// Resolution progress of one type alias.
 #[derive(Debug, Clone)]
 enum AliasState {
@@ -470,9 +562,12 @@ pub struct Globals<'a> {
     /// `false` for externs whose signature failed to resolve.
     pub extern_ok: Vec<bool>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
-    /// Validated default literal of every record field (indexed like the user type table;
-    /// enums and fields without a default hold `None`).
-    pub field_defaults: Vec<Vec<Option<ConstLit>>>,
+    /// Declared record field defaults, lowered lazily by the typechecker.
+    pub field_defaults: FieldDefaults<'a>,
+    /// `expect pub fn` contracts of every reachable module, in module then source order.
+    pub expect_fns: Vec<ExpectFnEntry<'a>>,
+    /// `expect pub const` contracts of every reachable module, in module then source order.
+    pub expect_consts: Vec<ExpectConstEntry<'a>>,
     pub max_type_depth: u32,
     /// Exact nesting depth of each user type (`None` for recursive types).
     type_depths: Vec<Option<u32>>,
@@ -655,12 +750,9 @@ impl Globals<'_> {
         ty.display_with(&self.table)
     }
 
-    /// Validated default literal of field `field` of record `id`, if it declares one.
-    pub fn field_default(&self, id: TypeId, field: usize) -> Option<&ConstLit> {
-        self.field_defaults
-            .get(type_index(id)?)
-            .and_then(|fields| fields.get(field))
-            .and_then(Option::as_ref)
+    /// Whether field `field` of record `id` declares a default value.
+    pub fn has_field_default(&self, id: TypeId, field: usize) -> bool {
+        type_index(id).is_some_and(|ty| self.field_defaults.decl(ty, field).is_some())
     }
 }
 
@@ -854,7 +946,8 @@ fn nominal(
     }
 }
 
-fn type_index(id: TypeId) -> Option<usize> {
+/// Index of user type `id` in the user type table.
+pub fn type_index(id: TypeId) -> Option<usize> {
     id.0.checked_sub(USER_TYPE_START).map(usize::from)
 }
 
@@ -914,13 +1007,43 @@ pub fn collect_globals<'a>(
     let mut extern_decls: Vec<(usize, &'a morrow_syntax::ExternFnDecl)> = Vec::new();
     let mut const_decls: Vec<(usize, &'a morrow_syntax::ConstDecl)> = Vec::new();
     let mut alias_decls: Vec<(usize, &'a TypeAliasDecl)> = Vec::new();
+    let mut expect_fn_decls: Vec<(usize, &'a ExpectFnDecl)> = Vec::new();
+    let mut expect_const_decls: Vec<(usize, &'a ExpectConstDecl)> = Vec::new();
 
     // Pass 1: register names in one namespace per module.
     for (module_idx, module) in graph.modules.iter().enumerate() {
         let mut ns: BTreeMap<&'a str, ItemEntry> = BTreeMap::new();
+        let mut expect_fn_names: BTreeMap<&'a str, Span> = BTreeMap::new();
+        let mut expect_const_names: BTreeMap<&'a str, Span> = BTreeMap::new();
         for item in &module.ast.items {
             let (name, is_pub, span, kind) = match item {
                 Item::Import(_) | Item::Test(_) => continue,
+                Item::ExpectFn(decl) => {
+                    if register_expect(
+                        &mut expect_fn_names,
+                        &decl.name,
+                        decl.span,
+                        "fn",
+                        module.name,
+                        diags,
+                    ) {
+                        expect_fn_decls.push((module_idx, decl));
+                    }
+                    continue;
+                }
+                Item::ExpectConst(decl) => {
+                    if register_expect(
+                        &mut expect_const_names,
+                        &decl.name,
+                        decl.span,
+                        "const",
+                        module.name,
+                        diags,
+                    ) {
+                        expect_const_decls.push((module_idx, decl));
+                    }
+                    continue;
+                }
                 Item::Record(decl) => {
                     let id = next_type_id(pending_types.len());
                     (
@@ -1021,7 +1144,7 @@ pub fn collect_globals<'a>(
                 Item::ExternFn(decl) => extern_decls.push((module_idx, decl)),
                 Item::Const(decl) => const_decls.push((module_idx, decl)),
                 Item::TypeAlias(decl) => alias_decls.push((module_idx, decl)),
-                Item::Import(_) | Item::Test(_) => {}
+                Item::Import(_) | Item::Test(_) | Item::ExpectFn(_) | Item::ExpectConst(_) => {}
             }
         }
         items.push(ns);
@@ -1044,7 +1167,8 @@ pub fn collect_globals<'a>(
 
     // Pass 2: resolve record fields and enum variants.
     let mut defs: Vec<TypeDef> = Vec::with_capacity(pending_types.len());
-    let mut field_defaults: Vec<Vec<Option<ConstLit>>> = Vec::with_capacity(pending_types.len());
+    let mut field_defaults: Vec<Vec<Option<(usize, &'a Expr)>>> =
+        Vec::with_capacity(pending_types.len());
     {
         let scope = Registration {
             graph: &graph,
@@ -1115,7 +1239,9 @@ pub fn collect_globals<'a>(
         externs: Vec::new(),
         extern_ok: Vec::new(),
         consts: Vec::new(),
-        field_defaults,
+        field_defaults: FieldDefaults::new(field_defaults),
+        expect_fns: Vec::new(),
+        expect_consts: Vec::new(),
         max_type_depth: limits.max_type_depth,
         type_depths,
     };
@@ -1157,7 +1283,92 @@ pub fn collect_globals<'a>(
         let entry = resolve_const(&globals, module_idx, decl, diags);
         globals.consts.push(entry);
     }
+
+    // Pass 5: interface contracts (no code is emitted for them).
+    for (module_idx, decl) in expect_fn_decls {
+        let (sig, sig_ok) = resolve_sig(
+            &globals,
+            module_idx,
+            &decl.params,
+            decl.ret_ty.as_ref(),
+            diags,
+        );
+        globals.expect_fns.push(ExpectFnEntry {
+            module: module_idx,
+            sig,
+            sig_ok,
+            decl,
+        });
+    }
+    for (module_idx, decl) in expect_const_decls {
+        let ty = resolve_expect_const(&globals, module_idx, decl, diags);
+        globals.expect_consts.push(ExpectConstEntry {
+            module: module_idx,
+            ty,
+            decl,
+        });
+    }
     globals
+}
+
+/// Register an `expect pub fn` or `expect pub const` name, reporting duplicates (`E0104`).
+fn register_expect<'a>(
+    seen: &mut BTreeMap<&'a str, Span>,
+    name: &'a str,
+    span: Span,
+    what: &str,
+    module: &str,
+    diags: &mut Diags<'_>,
+) -> bool {
+    if let Some(prev) = seen.get(name) {
+        diags.report(
+            Diagnostic::error(
+                "E0104",
+                span,
+                format!(
+                    "`expect pub {what} {name}` is declared more than once in module `{module}`"
+                ),
+            )
+            .with_label(format!("`{name}` redeclared here"))
+            .with_secondary_label(*prev, "previous declaration here"),
+        );
+        return false;
+    }
+    seen.insert(name, span);
+    true
+}
+
+/// Whether `ty` can be the type of a public constant in program metadata.
+fn is_pub_const_type(ty: &TypeRef) -> bool {
+    match ty {
+        TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => true,
+        TypeRef::List(inner) => **inner == TypeRef::String,
+        _ => false,
+    }
+}
+
+/// Resolve an `expect pub const` type, which must be a public-const type (`E0034`).
+fn resolve_expect_const(
+    globals: &Globals<'_>,
+    module: usize,
+    decl: &ExpectConstDecl,
+    diags: &mut Diags<'_>,
+) -> Option<TypeRef> {
+    let ty = globals.resolve_annotation(module, &decl.ty, diags)?;
+    if !is_pub_const_type(&ty) {
+        diags.error_hint(
+            "E0034",
+            decl.ty.span,
+            format!(
+                "expected constant `{}` has type `{}`, which a `pub const` cannot have",
+                decl.name,
+                globals.display(&ty)
+            ),
+            "use `Unit`, `Bool`, `Int`, `Float`, `String`, or `List<String>`",
+        );
+        return None;
+    }
+    Some(ty)
 }
 
 /// Span of the import in `module` that binds `name`, if any.
@@ -1173,12 +1384,13 @@ fn next_type_id(count: usize) -> Option<TypeId> {
     USER_TYPE_START.checked_add(idx).map(TypeId)
 }
 
-/// Resolve one record or enum definition, plus the validated default of every record field.
-fn resolve_type_def(
+/// Resolve one record or enum definition, plus the declared default of every record field
+/// whose type resolved.
+fn resolve_type_def<'a>(
     scope: &Registration<'_, '_>,
-    pending: &PendingType<'_>,
+    pending: &PendingType<'a>,
     diags: &mut Diags<'_>,
-) -> (TypeDef, Vec<Option<ConstLit>>) {
+) -> (TypeDef, Vec<Option<(usize, &'a Expr)>>) {
     match pending.item {
         Item::Record(decl) => {
             let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
@@ -1202,7 +1414,7 @@ fn resolve_type_def(
                 seen.insert(field.name.as_str(), field.span);
                 let resolved = resolve_type_in(scope, pending.module, &field.ty, diags);
                 let default = match (&field.default, &resolved) {
-                    (Some(lit), Some(ty)) => check_field_default(lit, ty, field, diags),
+                    (Some(expr), Some(_)) => Some((pending.module, expr)),
                     _ => None,
                 };
                 defaults.push(default);
@@ -1296,46 +1508,6 @@ fn const_lit_type(
         ConstLit::String(_) => TypeRef::String,
         ConstLit::StringList(_) => TypeRef::List(alloc::boxed::Box::new(TypeRef::String)),
     })
-}
-
-/// Validate a record field default literal against the field's declared type (`E0200`).
-fn check_field_default(
-    lit: &ConstLit,
-    ty: &TypeRef,
-    field: &morrow_syntax::FieldDecl,
-    diags: &mut Diags<'_>,
-) -> Option<ConstLit> {
-    let lit_ty = const_lit_type(lit, field.span, "float field defaults", diags)?;
-    if lit_ty != *ty {
-        diags.error(
-            "E0200",
-            field.span,
-            format!(
-                "default of field `{}` must have type `{}`, found `{}`",
-                field.name,
-                display_scalar(ty),
-                display_scalar(&lit_ty)
-            ),
-        );
-        return None;
-    }
-    Some(lit.clone())
-}
-
-/// Display name of a type in a field-default diagnostic (user types are not yet tabled).
-const fn display_scalar(ty: &TypeRef) -> &'static str {
-    match ty {
-        TypeRef::Unit => "Unit",
-        TypeRef::Bool => "Bool",
-        TypeRef::Int => "Int",
-        TypeRef::Float => "Float",
-        TypeRef::String => "String",
-        TypeRef::List(_) => "List<...>",
-        TypeRef::Map(..) => "Map<...>",
-        TypeRef::Option(_) => "Option<...>",
-        TypeRef::Result(..) => "Result<...>",
-        TypeRef::Record(_) | TypeRef::Enum(_) => "a user type",
-    }
 }
 
 /// Whether `target` is reachable from `start` through at least one edge.
