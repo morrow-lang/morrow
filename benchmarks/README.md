@@ -27,21 +27,21 @@ The script builds everything, runs each engine pinned to one CPU core, verifies 
 <!-- results:start -->
 | Workload (p50 / p95 µs) | Morrow 0.2 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Native Rust | Morrow ÷ Lua 5.5 (p50) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold_vm_new` | 0.03 / 0.03 | – | 7.18 / 7.36 | 25.19 / 28.50 | n/a | 0.004× |
-| `cold_plugin_call` | 41.51 / 49.44 | – | 23.86 / 25.12 | 35.83 / 39.15 | 0.33 / 0.34 | 1.74× |
-| `warm_completer_50` | 35.78 / 37.95 | 41.03 / 42.37 | 8.79 / 12.95 | 4.78 / 9.48 | 0.33 / 0.47 | 4.07× |
-| `warm_json_digest` | 2.02 / 2.09 | – | 50.69 / 55.49 | 5.48 / 11.53 | 0.90 / 0.94 | 0.040× |
-| `warm_sieve_2000` | 950.42 / 977.96 | – | 38.33 / 39.49 | 5.84 / 8.26 | 1.85 / 1.86 | 24.79× |
-| `warm_fib_22` | 4738.59 / 4976.28 | – | 753.20 / 776.66 | 87.69 / 110.96 | 30.44 / 34.12 | 6.29× |
+| `cold_vm_new` | 0.02 / 0.02 | – | 7.15 / 7.33 | 26.50 / 31.00 | n/a | 0.003× |
+| `cold_plugin_call` | 25.38 / 29.99 | – | 23.80 / 25.16 | 37.78 / 43.15 | 0.45 / 0.45 | 1.07× |
+| `warm_completer_50` | 20.43 / 21.22 | 20.99 / 21.61 | 8.62 / 12.89 | 4.90 / 10.36 | 0.31 / 0.45 | 2.37× |
+| `warm_json_digest` | 1.86 / 1.90 | – | 49.42 / 54.51 | 5.57 / 11.73 | 0.88 / 0.93 | 0.038× |
+| `warm_sieve_2000` | 295.97 / 317.78 | – | 38.08 / 40.60 | 6.09 / 8.69 | 1.80 / 1.80 | 7.77× |
+| `warm_fib_22` | 2355.32 / 2410.51 | – | 749.77 / 762.07 | 94.30 / 99.98 | 29.80 / 29.96 | 3.14× |
 
 | Footprint | Bytes |
 | --- | ---: |
-| Morrow VM only (`default-features = false`), binary delta | 210 KiB (215,304 B) |
-| Morrow full (compiler + std), binary delta | 634 KiB (649,032 B) |
+| Morrow VM only (`default-features = false`), binary delta | 221 KiB (226,264 B) |
+| Morrow full (compiler + std), binary delta | 669 KiB (684,728 B) |
 | `liblua.so.5.5` (stripped shared library) | 294 KiB (301,000 B) |
 | `libluajit-5.1.so` (stripped shared library) | 606 KiB (620,792 B) |
 
-Measured 2026-12-07T02:58:58+00:00 on AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics, Omarchy, kernel 7.3.6-11-omarchy, governor `performance`, pinned with `taskset -c 2`; rustc 1.100.1 (20ddd0171 2026-11-25); cc (GCC) 16.2.1 20260810.
+Measured 2026-12-07T03:44:04+00:00 on AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics, Omarchy, kernel 7.3.6-11-omarchy, governor `performance`, pinned with `taskset -c 2`; rustc 1.100.1 (20ddd0171 2026-11-25); cc (GCC) 16.2.1 20260810.
 <!-- results:end -->
 
 Each cell is the median (p50) and 95th percentile (p95) of individually timed iterations, in microseconds. Lower is better. "n/a" means the operation has no equivalent for that engine.
