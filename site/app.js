@@ -55,7 +55,8 @@ test result: <span class="tok-ok">ok</span>. 6 passed; 0 failed  <span class="to
 }
 
 <span class="tok-kw">pub fn</span> <span class="tok-fn">fingerprint</span>(raw_json: <span class="tok-ty">String</span>) -&gt; <span class="tok-ty">Result</span>&lt;<span class="tok-ty">String</span>, <span class="tok-ty">String</span>&gt; {
-    <span class="tok-kw">let</span> cfg: <span class="tok-ty">Config</span> = raw_json.<span class="tok-fn">parse_json</span>().<span class="tok-fn">context</span>(<span class="tok-str">"invalid config"</span>)?
+    <span class="tok-kw">let</span> parsed: <span class="tok-ty">Result</span>&lt;<span class="tok-ty">Config</span>, <span class="tok-ty">String</span>&gt; = raw_json.<span class="tok-fn">parse_json</span>()
+    <span class="tok-kw">let</span> cfg = parsed.<span class="tok-fn">context</span>(<span class="tok-str">"invalid config"</span>)?
     <span class="tok-kw">let</span> ver = semver.<span class="tok-fn">parse</span>(cfg.version)?
     <span class="tok-kw">if</span> !semver.<span class="tok-fn">satisfies</span>(ver, <span class="tok-str">"^14.0"</span>)? {
         <span class="tok-kw">return</span> <span class="tok-ty">Err</span>(<span class="tok-str">"unsupported major version"</span>)
@@ -74,7 +75,8 @@ pub record Config {
 }
 
 pub fn fingerprint(raw_json: String) -> Result<String, String> {
-    let cfg: Config = raw_json.parse_json().context("invalid config")?
+    let parsed: Result<Config, String> = raw_json.parse_json()
+    let cfg = parsed.context("invalid config")?
     let ver = semver.parse(cfg.version)?
     if !semver.satisfies(ver, "^14.0")? {
         return Err("unsupported major version")
@@ -193,7 +195,7 @@ morrow replay examples/hello.mr trace.json`,
 
 <span class="tok-kw">let</span> prog = <span class="tok-fn">compile</span>(&amp;sources, <span class="tok-str">"main"</span>, &amp;<span class="tok-ty">CompileLimits</span>::default())?;
 <span class="tok-cm">// Static capability check before executing a single instruction</span>
-<span class="tok-kw">let</span> caps = <span class="tok-fn">export_reaches</span>(&amp;prog, <span class="tok-str">"complete"</span>)?;
+<span class="tok-kw">let</span> caps = <span class="tok-fn">export_reaches</span>(&amp;prog, <span class="tok-str">"complete"</span>).<span class="tok-fn">unwrap_or_default</span>();
 
 <span class="tok-kw">let mut</span> linker: <span class="tok-ty">Linker</span>&lt;()&gt; = <span class="tok-ty">Linker</span>::new();
 linker.<span class="tok-fn">defer</span>(<span class="tok-str">"zdeck.git_branches"</span>)?;
@@ -204,137 +206,225 @@ inst.<span class="tok-fn">start</span>(&amp;<span class="tok-kw">mut</span> vm, 
 <span class="tok-kw">loop</span> {
     <span class="tok-kw">match</span> inst.<span class="tok-fn">resume</span>(&amp;<span class="tok-kw">mut</span> vm, &amp;<span class="tok-kw">mut</span> (), <span class="tok-num">200</span>)? {
         <span class="tok-ty">Step</span>::Done(out) =&gt; <span class="tok-kw">break</span> out.value,
-        <span class="tok-ty">Step</span>::Yielded { .. } <span class="tok-kw">if</span> ui_cancelled() =&gt; { inst.<span class="tok-fn">cancel</span>(&amp;<span class="tok-kw">mut</span> vm); <span class="tok-kw">return</span>; }
-        <span class="tok-ty">Step</span>::Yielded { .. } =&gt; {}
+        <span class="tok-ty">Step</span>::Yielded <span class="tok-kw">if</span> ui_cancelled() =&gt; { inst.<span class="tok-fn">cancel</span>(&amp;<span class="tok-kw">mut</span> vm); <span class="tok-kw">return</span>; }
+        <span class="tok-ty">Step</span>::Yielded =&gt; {}
         <span class="tok-ty">Step</span>::HostCall(call) =&gt; inst.<span class="tok-fn">provide</span>(&amp;<span class="tok-kw">mut</span> vm, answer(call), <span class="tok-num">0</span>)?,
     }
 }`,
       raw: `use morrow::{CompileLimits, Limits, Linker, SourceSet, Step, Vm, compile, export_reaches};
 let prog = compile(&sources, "main", &CompileLimits::default())?;
-let caps = export_reaches(&prog, "complete")?;`
+let caps = export_reaches(&prog, "complete").unwrap_or_default();`
     },
     cpp: {
       code: `<span class="tok-cm">// Header-only C++20 RAII wrapper. Builds with -fno-exceptions -fno-rtti.</span>
-<span class="tok-kw">#include</span> <span class="tok-str">&lt;morrow.hpp&gt;</span>
+<span class="tok-kw">#include</span> <span class="tok-str">"morrow.hpp"</span>
 
-<span class="tok-kw">auto</span> prog = morrow::<span class="tok-ty">Program</span>::compile(sources, <span class="tok-str">"main"</span>);
-<span class="tok-kw">auto</span> linker = morrow::<span class="tok-ty">Linker</span>::create();
-linker.<span class="tok-fn">bind</span>(<span class="tok-str">"host.echo"</span>, [](std::span&lt;<span class="tok-kw">const</span> morrow::<span class="tok-ty">ValueRef</span>&gt; args) {
-    <span class="tok-kw">return</span> morrow::<span class="tok-ty">Value</span>::int_val(args[<span class="tok-num">0</span>].as_int() * <span class="tok-num">2</span>);
+morrow::<span class="tok-ty">SourceSet</span> sources;
+(<span class="tok-kw">void</span>)sources.<span class="tok-fn">add</span>(<span class="tok-str">"host"</span>, <span class="tok-str">"pub extern fn lookup(key: String) -&gt; Int\\n"</span>);
+(<span class="tok-kw">void</span>)sources.<span class="tok-fn">add</span>(<span class="tok-str">"main"</span>, main_source);
+<span class="tok-kw">auto</span> program = sources.<span class="tok-fn">compile</span>(<span class="tok-str">"main"</span>);
+
+morrow::<span class="tok-ty">Linker</span> linker;
+(<span class="tok-kw">void</span>)linker.<span class="tok-fn">bind</span>(<span class="tok-str">"host.lookup"</span>, [](std::span&lt;<span class="tok-kw">const</span> morrow::<span class="tok-ty">ValueRef</span>&gt; args) -&gt; morrow::<span class="tok-ty">Result</span>&lt;morrow::<span class="tok-ty">Value</span>&gt; {
+    <span class="tok-kw">if</span> (!args[<span class="tok-num">0</span>].<span class="tok-fn">as_str</span>()) <span class="tok-kw">return</span> morrow::<span class="tok-fn">host_error</span>(<span class="tok-str">"lookup needs a string"</span>);
+    <span class="tok-kw">return</span> morrow::<span class="tok-ty">Value</span>::<span class="tok-fn">integer</span>(<span class="tok-num">41</span>);
 });
+<span class="tok-kw">auto</span> instance = linker.<span class="tok-fn">instantiate</span>(*program);
 
-<span class="tok-kw">auto</span> inst = linker.<span class="tok-fn">instantiate</span>(*prog);
-<span class="tok-kw">auto</span> vm = morrow::<span class="tok-ty">Vm</span>::create();
-<span class="tok-kw">auto</span> out = inst-&gt;<span class="tok-fn">call</span>(vm, <span class="tok-str">"main"</span>, {}, morrow::<span class="tok-ty">Limits</span>::defaults());`,
-      raw: `#include <morrow.hpp>
-auto prog = morrow::Program::compile(sources, "main");
-auto linker = morrow::Linker::create();`
+morrow::<span class="tok-ty">Vm</span> vm;
+<span class="tok-kw">auto</span> outcome = vm.<span class="tok-fn">call</span>(*instance, <span class="tok-str">"f"</span>);`,
+      raw: `#include "morrow.hpp"
+
+morrow::SourceSet sources;
+(void)sources.add("host", "pub extern fn lookup(key: String) -> Int\\n");
+(void)sources.add("main", main_source);
+auto program = sources.compile("main");
+
+morrow::Linker linker;
+(void)linker.bind("host.lookup", [](std::span<const morrow::ValueRef> args) -> morrow::Result<morrow::Value> {
+    if (!args[0].as_str()) return morrow::host_error("lookup needs a string");
+    return morrow::Value::integer(41);
+});
+auto instance = linker.instantiate(*program);
+
+morrow::Vm vm;
+auto outcome = vm.call(*instance, "f");`
     },
     zig: {
       code: `<span class="tok-kw">const</span> morrow = <span class="tok-fn">@import</span>(<span class="tok-str">"morrow"</span>);
 
-<span class="tok-kw">var</span> prog = <span class="tok-kw">try</span> morrow.<span class="tok-ty">Program</span>.compile(&amp;sources, <span class="tok-str">"main"</span>);
-<span class="tok-kw">defer</span> prog.deinit();
+<span class="tok-kw">const</span> linker = <span class="tok-kw">try</span> morrow.<span class="tok-ty">Linker</span>.<span class="tok-fn">init</span>();
+<span class="tok-kw">defer</span> linker.<span class="tok-fn">deinit</span>();
+<span class="tok-kw">try</span> linker.<span class="tok-fn">deferExtern</span>(<span class="tok-str">"zdeck.git_branches"</span>);
 
-<span class="tok-kw">var</span> linker = <span class="tok-kw">try</span> morrow.<span class="tok-ty">Linker</span>.init();
-<span class="tok-kw">defer</span> linker.deinit();
-<span class="tok-kw">try</span> linker.<span class="tok-fn">deferExtern</span>(<span class="tok-str">"host.lookup"</span>);
+<span class="tok-kw">const</span> instance = <span class="tok-kw">try</span> linker.<span class="tok-fn">instantiate</span>(program);
+<span class="tok-kw">defer</span> instance.<span class="tok-fn">deinit</span>();
+<span class="tok-kw">const</span> vm = <span class="tok-kw">try</span> morrow.<span class="tok-ty">Vm</span>.<span class="tok-fn">init</span>();
+<span class="tok-kw">defer</span> vm.<span class="tok-fn">deinit</span>();
 
-<span class="tok-kw">var</span> inst = <span class="tok-kw">try</span> linker.<span class="tok-fn">instantiate</span>(&amp;prog);
-<span class="tok-kw">defer</span> inst.deinit();
-<span class="tok-kw">var</span> vm = <span class="tok-kw">try</span> morrow.<span class="tok-ty">Vm</span>.init();
-<span class="tok-kw">defer</span> vm.deinit();
-
-<span class="tok-kw">try</span> vm.<span class="tok-fn">start</span>(&amp;inst, <span class="tok-str">"main"</span>, &amp;.{}, morrow.<span class="tok-ty">Limits</span>.default);`,
+<span class="tok-cm">// Stepped run: Vm.step returns .host_call for deferred externs; answer with Vm.provide.</span>
+_ = <span class="tok-kw">try</span> vm.<span class="tok-fn">start</span>(instance, <span class="tok-str">"complete"</span>, &amp;.{ctx.<span class="tok-fn">ref</span>()}, morrow.default_limits);`,
       raw: `const morrow = @import("morrow");
-var prog = try morrow.Program.compile(&sources, "main");
-defer prog.deinit();`
+
+const linker = try morrow.Linker.init();
+defer linker.deinit();
+try linker.deferExtern("zdeck.git_branches");
+
+const instance = try linker.instantiate(program);
+defer instance.deinit();
+const vm = try morrow.Vm.init();
+defer vm.deinit();
+
+_ = try vm.start(instance, "complete", &.{ctx.ref()}, morrow.default_limits);`
     },
     go: {
-      code: `<span class="tok-kw">package</span> main
-
-<span class="tok-kw">import</span> <span class="tok-str">"github.com/morrow-lang/morrow/go"</span>
-
-prog, err := morrow.<span class="tok-fn">CompileSingle</span>(<span class="tok-str">"main"</span>, src)
-<span class="tok-kw">defer</span> prog.<span class="tok-fn">Close</span>()
-
-linker := morrow.<span class="tok-fn">NewLinker</span>()
+      code: `linker := morrow.<span class="tok-fn">NewLinker</span>()
 <span class="tok-kw">defer</span> linker.<span class="tok-fn">Close</span>()
-_ = linker.<span class="tok-fn">Defer</span>(<span class="tok-str">"host.fetch"</span>) <span class="tok-cm">// zero C callback trampolines!</span>
+_ = linker.<span class="tok-fn">Defer</span>(<span class="tok-str">"zdeck.git_branches"</span>) <span class="tok-cm">// answered from plain Go: no C callback trampolines</span>
 
-inst, _ := linker.<span class="tok-fn">Instantiate</span>(prog)
-<span class="tok-kw">defer</span> inst.<span class="tok-fn">Close</span>()
+instance, _ := linker.<span class="tok-fn">Instantiate</span>(program)
+<span class="tok-kw">defer</span> instance.<span class="tok-fn">Close</span>()
 vm := morrow.<span class="tok-fn">NewVM</span>()
 <span class="tok-kw">defer</span> vm.<span class="tok-fn">Close</span>()
 
-_ = vm.<span class="tok-fn">Start</span>(inst, <span class="tok-str">"main"</span>, <span class="tok-kw">nil</span>, morrow.<span class="tok-fn">DefaultLimits</span>())
-<span class="tok-cm">// Resume in a plain Go loop or goroutine and answer HostCall via vm.Provide(...)</span>`,
-      raw: `import "github.com/morrow-lang/morrow/go"
-prog, err := morrow.CompileSingle("main", src)`
+_ = vm.<span class="tok-fn">Start</span>(instance, <span class="tok-str">"complete"</span>, []morrow.<span class="tok-ty">ValueRef</span>{ctx.<span class="tok-fn">Ref</span>()}, &amp;morrow.DefaultLimits)
+<span class="tok-kw">for</span> {
+    kind, result, stats, err := vm.<span class="tok-fn">Resume</span>(<span class="tok-num">1_000</span>)
+    <span class="tok-cm">// StepDone: use result and stats. StepHostCall: answer with vm.Provide(reply, 0).</span>
+}`,
+      raw: `linker := morrow.NewLinker()
+defer linker.Close()
+_ = linker.Defer("zdeck.git_branches")
+
+instance, _ := linker.Instantiate(program)
+defer instance.Close()
+vm := morrow.NewVM()
+defer vm.Close()
+
+_ = vm.Start(instance, "complete", []morrow.ValueRef{ctx.Ref()}, &morrow.DefaultLimits)
+for {
+    kind, result, stats, err := vm.Resume(1_000)
+    // StepDone: use result and stats. StepHostCall: answer with vm.Provide(reply, 0).
+}`
     },
     python: {
       code: `<span class="tok-kw">import</span> asyncio, morrow
 
-<span class="tok-kw">async def</span> <span class="tok-fn">main</span>():
-    <span class="tok-kw">with</span> morrow.<span class="tok-ty">Program</span>.compile_single(<span class="tok-str">"main"</span>, src) <span class="tok-kw">as</span> prog:
-        <span class="tok-kw">with</span> morrow.<span class="tok-ty">Linker</span>() <span class="tok-kw">as</span> linker:
-            <span class="tok-kw">async def</span> <span class="tok-fn">fetch</span>(url: <span class="tok-ty">str</span>) -&gt; <span class="tok-ty">str</span>:
-                <span class="tok-kw">await</span> asyncio.sleep(<span class="tok-num">0</span>)
-                <span class="tok-kw">return</span> <span class="tok-str">f"fetched:{url}"</span>
+<span class="tok-kw">with</span> morrow.<span class="tok-ty">SourceSet</span>() <span class="tok-kw">as</span> sources:
+    sources.<span class="tok-fn">add</span>(<span class="tok-str">"host"</span>, <span class="tok-str">"pub extern fn lookup(key: String) -&gt; Int\\n"</span>)
+    sources.<span class="tok-fn">add</span>(<span class="tok-str">"main"</span>, main_source)
+    program = sources.<span class="tok-fn">compile</span>(<span class="tok-str">"main"</span>)  <span class="tok-cm"># raises morrow.CompileError</span>
 
-            linker.<span class="tok-fn">bind</span>(<span class="tok-str">"host.fetch"</span>, fetch)
-            <span class="tok-kw">with</span> linker.<span class="tok-fn">instantiate</span>(prog) <span class="tok-kw">as</span> inst, morrow.<span class="tok-ty">Vm</span>() <span class="tok-kw">as</span> vm:
-                out = <span class="tok-kw">await</span> inst.<span class="tok-fn">call_async</span>(vm, <span class="tok-str">"main"</span>, [])
-                <span class="tok-fn">print</span>(out.value, out.stats)`,
-      raw: `import morrow
-with morrow.Program.compile_single("main", src) as prog:
-    ...`
+linker = morrow.<span class="tok-ty">Linker</span>()
+
+<span class="tok-fn">@linker.bind</span>(<span class="tok-str">"host.lookup"</span>)
+<span class="tok-kw">async def</span> <span class="tok-fn">lookup</span>(key: <span class="tok-ty">str</span>) -&gt; <span class="tok-ty">int</span>:
+    <span class="tok-kw">await</span> asyncio.<span class="tok-fn">sleep</span>(<span class="tok-num">0.1</span>)
+    <span class="tok-kw">return</span> <span class="tok-num">41</span>
+
+instance = linker.<span class="tok-fn">instantiate</span>(program)
+result = asyncio.<span class="tok-fn">run</span>(instance.<span class="tok-fn">call_async</span>(<span class="tok-str">"f"</span>, slice_fuel=<span class="tok-num">1_000</span>))
+<span class="tok-fn">print</span>(result.value, result.stats.fuel_used)`,
+      raw: `import asyncio, morrow
+
+with morrow.SourceSet() as sources:
+    sources.add("host", "pub extern fn lookup(key: String) -> Int\\n")
+    sources.add("main", main_source)
+    program = sources.compile("main")  # raises morrow.CompileError
+
+linker = morrow.Linker()
+
+@linker.bind("host.lookup")
+async def lookup(key: str) -> int:
+    await asyncio.sleep(0.1)
+    return 41
+
+instance = linker.instantiate(program)
+result = asyncio.run(instance.call_async("f", slice_fuel=1_000))
+print(result.value, result.stats.fuel_used)`
     },
     swift: {
       code: `<span class="tok-kw">import</span> Morrow
 
-<span class="tok-kw">let</span> prog = <span class="tok-kw">try</span> <span class="tok-ty">Program</span>.compileSingle(name: <span class="tok-str">"main"</span>, source: src)
+<span class="tok-kw">let</span> sources = <span class="tok-kw">try</span> <span class="tok-ty">SourceSet</span>()
+<span class="tok-kw">try</span> sources.<span class="tok-fn">add</span>(<span class="tok-str">"host"</span>, <span class="tok-str">"pub extern fn lookup(key: String) -&gt; Int\\n"</span>)
+<span class="tok-kw">try</span> sources.<span class="tok-fn">add</span>(<span class="tok-str">"main"</span>, mainSource)
+<span class="tok-kw">let</span> program = <span class="tok-kw">try</span> sources.<span class="tok-fn">compile</span>(root: <span class="tok-str">"main"</span>)
+
 <span class="tok-kw">let</span> linker = <span class="tok-kw">try</span> <span class="tok-ty">Linker</span>()
 <span class="tok-kw">try</span> linker.<span class="tok-fn">bindAsync</span>(<span class="tok-str">"host.lookup"</span>) { args <span class="tok-kw">in</span>
-    <span class="tok-kw">try await</span> Task.sleep(nanoseconds: <span class="tok-num">1_000</span>)
-    <span class="tok-kw">return</span> .string(<span class="tok-str">"ok"</span>)
+    <span class="tok-kw">try await</span> Task.<span class="tok-fn">sleep</span>(nanoseconds: <span class="tok-num">1_000</span>)
+    <span class="tok-kw">return</span> .<span class="tok-fn">int</span>(<span class="tok-num">41</span>)
 }
+<span class="tok-kw">let</span> instance = <span class="tok-kw">try</span> linker.<span class="tok-fn">instantiate</span>(program)
 
-<span class="tok-kw">let</span> inst = <span class="tok-kw">try</span> linker.<span class="tok-fn">instantiate</span>(prog)
 <span class="tok-kw">let</span> vm = <span class="tok-kw">try</span> <span class="tok-ty">Vm</span>()
-<span class="tok-kw">let</span> out = <span class="tok-kw">try await</span> inst.<span class="tok-fn">callAsync</span>(vm: vm, export: <span class="tok-str">"main"</span>, args: [])`,
+<span class="tok-kw">let</span> outcome = <span class="tok-kw">try await</span> vm.<span class="tok-fn">callAsync</span>(instance, <span class="tok-str">"f"</span>, limits: <span class="tok-ty">Limits</span>(fuel: <span class="tok-num">10_000</span>))`,
       raw: `import Morrow
-let prog = try Program.compileSingle(name: "main", source: src)`
+
+let sources = try SourceSet()
+try sources.add("host", "pub extern fn lookup(key: String) -> Int\\n")
+try sources.add("main", mainSource)
+let program = try sources.compile(root: "main")
+
+let linker = try Linker()
+try linker.bindAsync("host.lookup") { args in
+    try await Task.sleep(nanoseconds: 1_000)
+    return .int(41)
+}
+let instance = try linker.instantiate(program)
+
+let vm = try Vm()
+let outcome = try await vm.callAsync(instance, "f", limits: Limits(fuel: 10_000))`
     },
     c: {
       code: `<span class="tok-kw">#include</span> <span class="tok-str">"morrow.h"</span>
 
-morrow_program *prog = NULL;
+morrow_sources *sources = <span class="tok-fn">morrow_sources_new</span>();
+<span class="tok-fn">morrow_sources_add</span>(sources, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), <span class="tok-fn">str_of</span>(main_source));
+
+morrow_program *program = <span class="tok-kw">NULL</span>;
+morrow_diagnostics *diags = <span class="tok-kw">NULL</span>;
+<span class="tok-fn">morrow_compile</span>(sources, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), &amp;program, &amp;diags);
+
+morrow_linker *linker = <span class="tok-fn">morrow_linker_new</span>();
+<span class="tok-fn">morrow_linker_defer</span>(linker, <span class="tok-fn">str_of</span>(<span class="tok-str">"host.echo"</span>));
+morrow_instance *instance = <span class="tok-kw">NULL</span>;
+<span class="tok-fn">morrow_linker_instantiate</span>(linker, program, &amp;instance);
+
+<span class="tok-cm">/* NULL limits = defaults; then morrow_vm_resume / morrow_vm_provide in a loop */</span>
+morrow_vm *vm = <span class="tok-fn">morrow_vm_new</span>();
+morrow_trap *trap = <span class="tok-kw">NULL</span>;
+<span class="tok-fn">morrow_vm_start</span>(vm, instance, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), <span class="tok-kw">NULL</span>, <span class="tok-num">0</span>, <span class="tok-kw">NULL</span>, &amp;trap);`,
+      raw: `#include "morrow.h"
+
+morrow_sources *sources = morrow_sources_new();
+morrow_sources_add(sources, str_of("main"), str_of(main_source));
+
+morrow_program *program = NULL;
 morrow_diagnostics *diags = NULL;
-morrow_compile(sources, morrow_str_lit(<span class="tok-str">"main"</span>), NULL, &amp;prog, &amp;diags);
+morrow_compile(sources, str_of("main"), &program, &diags);
 
 morrow_linker *linker = morrow_linker_new();
-morrow_linker_defer(linker, morrow_str_lit(<span class="tok-str">"host.echo"</span>));
-
-morrow_instance *inst = NULL;
-morrow_linker_instantiate(linker, prog, &amp;inst);
+morrow_linker_defer(linker, str_of("host.echo"));
+morrow_instance *instance = NULL;
+morrow_linker_instantiate(linker, program, &instance);
 
 morrow_vm *vm = morrow_vm_new();
-morrow_vm_start(vm, inst, morrow_str_lit(<span class="tok-str">"main"</span>), NULL, <span class="tok-num">0</span>, NULL);`,
-      raw: `#include "morrow.h"
-morrow_vm *vm = morrow_vm_new();`
+morrow_trap *trap = NULL;
+morrow_vm_start(vm, instance, str_of("main"), NULL, 0, NULL, &trap);`
     }
   };
 
   const INSTALL_SNIPPETS = {
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.2.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.2.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-x86_64-pc-windows-gnu.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.3.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.3.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-pc-windows-gnu.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-0.2.0-x86_64-pc-windows-gnu\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v0.2.0 https://github.com/morrow-lang/morrow.git
+.\\morrow-0.3.0-x86_64-pc-windows-gnu\\bin\\morrow.exe --version`,
+    cargo: `git clone --branch v0.3.0 https://github.com/morrow-lang/morrow.git
 cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };

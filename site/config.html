@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morrow for Configuration | Typed, Testable, Hashable Configs</title>
+  <meta name="description" content="Use Morrow as a configuration language: typed records with defaults, spread overrides, built-in test blocks, canonical SHA-256 digests, and JSON export, all in a zero-I/O sandbox.">
+  <meta property="og:title" content="Morrow for Configuration">
+  <meta property="og:description" content="Typed configs you can test, diff, and hash before deploy.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org/config.html">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
+        <span>Morrow</span>
+        <span class="version-pill">v0.3.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/config.html" class="active" aria-current="page">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/#install">Download</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          Morrow as a configuration language
+        </div>
+        <h1>Typed configs you can <span class="hero-accent">test, diff, and hash before deploy.</span></h1>
+        <p class="hero-lead">
+          YAML and JSON describe values. Morrow describes values and checks them. Records give every field a type and a default, <code>Rec(..base, x: 1)</code> overrides only what changes, <code>test</code> blocks live next to the config, and <code>.to_json()</code> hands the result to any tool that reads JSON.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#showcase">See four real configs</a>
+          <a class="btn btn-secondary" href="/docs.html#quickstart">Install and run</a>
+          <a class="btn btn-secondary" href="#compare">Compare with YAML, CUE, Pkl</a>
+        </div>
+        <div class="hero-metrics four">
+          <div class="metric-box">
+            <div class="metric-val"><span>0</span> I/O</div>
+            <div class="metric-label">A config cannot read files, env, or the network unless the host passes data in</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>0</span> runtime typos</div>
+            <div class="metric-label">Missing fields, typos, and wrong types fail at <code>morrow check</code>, before anything runs</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>64</span> hex</div>
+            <div class="metric-label"><code>.digest()</code> returns a canonical SHA-256 of any value, ready for cache keys</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>0</span> new tools</div>
+            <div class="metric-label">Tests, formatter, JSON export, and LSP ship inside the one <code>morrow</code> binary</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="showcase">
+      <div class="container">
+        <div class="section-header">
+          <h2>Four configs, end to end</h2>
+          <p>Each example is a complete file. Copy it, run the command in the output panel, and you get the same result. Examples 3 and 4 use features new in v0.3.0.</p>
+        </div>
+
+        <div class="showcase">
+          <div class="showcase-tabs" role="tablist" aria-label="Config examples">
+            <button class="showcase-tab active" id="service" type="button" role="tab" data-showcase-tab="service" aria-controls="panel-service">
+              <span class="num">01</span>
+              <strong>Service environment overrides</strong>
+              <span class="desc">One typed base, small per-environment overrides, validation as a <code>Result</code>, JSON out.</span>
+            </button>
+            <button class="showcase-tab" id="recipe" type="button" role="tab" data-showcase-tab="recipe" aria-controls="panel-recipe">
+              <span class="num">02</span>
+              <strong>Testable build recipe</strong>
+              <span class="desc">SemVer constraints, typed JSON user overrides, and a content hash for the build cache.</span>
+            </button>
+            <button class="showcase-tab" id="routing" type="button" role="tab" data-showcase-tab="routing" aria-controls="panel-routing">
+              <span class="num">03</span>
+              <strong>Static plugin routing <span class="badge-new">0.3</span></strong>
+              <span class="desc"><code>pub const</code> metadata the host reads without running the plugin.</span>
+            </button>
+            <button class="showcase-tab" id="existing" type="button" role="tab" data-showcase-tab="existing" aria-controls="panel-existing">
+              <span class="num">04</span>
+              <strong>Reading existing configs <span class="badge-new">0.3</span></strong>
+              <span class="desc">Parse <code>Cargo.toml</code> and <code>.git/config</code> into typed records with <code>std.toml</code> and <code>std.ini</code>.</span>
+            </button>
+          </div>
+
+          <div>
+            <!-- 01: service -->
+            <div class="showcase-panel" data-showcase-panel="service" id="panel-service" role="tabpanel">
+              <div class="code-window">
+                <div class="window-bar">
+                  <span class="tab-btn active">service.mr</span>
+                  <button class="copy-btn" type="button" data-copy="code-service">Copy</button>
+                </div>
+                <pre class="code-body tall" id="code-service" data-lang="morrow" data-bare>
+/// Deploy config for the `api` service: one typed base, small per-environment overrides.
+///
+///     morrow test service.mr
+///     morrow run --json service.mr
+
+pub record Service {
+    name: String,
+    image: String,
+    replicas: Int = 2,
+    cpu_millicores: Int = 500,
+    memory_mib: Int = 512,
+    public: Bool = false,
+}
+
+fn base() -&gt; Service {
+    Service(name: "api", image: "ghcr.io/acme/api:1.8.2")
+}
+
+/// Reject values the scheduler would refuse, before anything ships.
+fn validate(svc: Service) -&gt; Result&lt;Service, String&gt; {
+    if svc.replicas &lt; 1 || svc.replicas &gt; 20 {
+        return Err(f"{svc.name}: replicas must be in 1..=20, got {svc.replicas}")
+    }
+    if svc.cpu_millicores % 250 != 0 {
+        return Err(f"{svc.name}: cpu_millicores must be a multiple of 250")
+    }
+    Ok(svc)
+}
+
+pub fn staging() -&gt; Result&lt;Service, String&gt; {
+    validate(base())
+}
+
+pub fn production() -&gt; Result&lt;Service, String&gt; {
+    validate(Service(..base(), replicas: 4, cpu_millicores: 2000, public: true))
+}
+
+/// Export for CI: an invalid config traps, so `morrow run` exits 1.
+pub fn main() -&gt; String {
+    production().expect("production config is invalid").to_json()
+}
+
+test "production overrides only what it names" {
+    let Ok(svc) = production() else {
+        assert(false)
+        return
+    }
+    assert_eq(svc.replicas, 4)
+    assert_eq(svc.memory_mib, 512)
+}
+
+test "bad overrides fail before deploy" {
+    let svc = Service(..base(), replicas: 0)
+    assert_eq(validate(svc), Err("api: replicas must be in 1..=20, got 0"))
+}
+</pre>
+                <div class="terminal-out">
+                  <span class="terminal-label cmd">$ morrow test service.mr &amp;&amp; morrow run --json service.mr | jq -r .value | jq .</span>
+                  <pre data-lang="text" data-bare>
+test production overrides only what it names ... ok
+test bad overrides fail before deploy ... ok
+
+test result: ok. 2 passed; 0 failed
+{
+  "name": "api",
+  "image": "ghcr.io/acme/api:1.8.2",
+  "replicas": 4,
+  "cpu_millicores": 2000,
+  "memory_mib": 512,
+  "public": true
+}</pre>
+                </div>
+              </div>
+              <ul class="showcase-points">
+                <li>Fields with defaults (<code>replicas: Int = 2</code>) can be left out. Fields without one must be given, or <code>morrow check</code> fails with <code>E0206</code>.</li>
+                <li><code>Service(..base(), replicas: 4)</code> copies every field from the base and replaces only the named ones. The override is the diff.</li>
+                <li>Validation returns <code>Err</code> as a value. <code>.expect(...)</code> turns it into an <code>AssertionFailed</code> trap, so a bad config exits with code 1 in CI.</li>
+                <li><code>morrow run --fn staging service.mr</code> prints <code>Ok(Service("api", "ghcr.io/acme/api:1.8.2", 2, 500, 512, false))</code>.</li>
+              </ul>
+            </div>
+
+            <!-- 02: recipe -->
+            <div class="showcase-panel" data-showcase-panel="recipe" id="panel-recipe" role="tabpanel" hidden>
+              <div class="code-window">
+                <div class="window-bar">
+                  <span class="tab-btn active">recipe.mr</span>
+                  <button class="copy-btn" type="button" data-copy="code-recipe">Copy</button>
+                </div>
+                <pre class="code-body tall" id="code-recipe" data-lang="morrow" data-bare>
+/// Build recipe for ripgrep: typed defaults, JSON user overrides, and a cache key.
+///
+///     morrow test recipe.mr
+///     morrow run --fn cache_key recipe.mr
+
+import std.semver
+
+pub record Target {
+    triple: String,
+    musl: Bool = false,
+}
+
+pub record Recipe {
+    name: String,
+    version: String,
+    rustc: String,
+    features: List&lt;String&gt;,
+    jobs: Int = 4,
+    targets: List&lt;Target&gt;,
+}
+
+/// What a user may override from JSON, e.g. `{"jobs": 16, "features": []}`.
+pub record Overrides {
+    jobs: Int,
+    features: List&lt;String&gt;,
+}
+
+fn base() -&gt; Recipe {
+    Recipe(
+        name: "ripgrep",
+        version: "14.1.1",
+        rustc: "1.85.0",
+        features: ["pcre2"],
+        targets: [
+            Target(triple: "x86_64-unknown-linux-gnu"),
+            Target(triple: "x86_64-unknown-linux-musl", musl: true),
+            Target(triple: "aarch64-apple-darwin"),
+        ],
+    )
+}
+
+/// Apply the user's JSON overrides and check the toolchain constraint.
+pub fn plan(overrides_json: String) -&gt; Result&lt;Recipe, String&gt; {
+    let parsed: Result&lt;Overrides, String&gt; = overrides_json.parse_json()
+    let user = parsed.context("invalid overrides")?
+    let rustc = semver.parse(base().rustc)?
+    if !semver.satisfies(rustc, "&gt;=1.80, &lt;2")? {
+        return Err(f"rustc {base().rustc} is outside &gt;=1.80, &lt;2")
+    }
+    Ok(Recipe(..base(), jobs: user.jobs, features: user.features))
+}
+
+/// Content hash of the full plan: same inputs, same key, on every machine.
+pub fn cache_key() -&gt; Result&lt;String, String&gt; {
+    let recipe = plan(r#"{"jobs": 16, "features": ["pcre2", "simd-accel"]}"#)?
+    Ok(recipe.digest())
+}
+
+test "overrides replace only the named fields" {
+    let Ok(r) = plan(r#"{"jobs": 16, "features": []}"#) else {
+        assert(false)
+        return
+    }
+    assert_eq(r.jobs, 16)
+    assert_eq(r.features, [])
+    assert_eq(r.targets.len(), 3)
+}
+
+test "bad JSON is an error value, not a crash" {
+    let Err(e) = plan("{jobs: 16}") else {
+        assert(false)
+        return
+    }
+    assert(e.starts_with("invalid overrides: "))
+}
+
+test "every target triple is well formed" {
+    for i, t in base().targets {
+        assert(t.triple.split("-").len() &gt;= 3)
+        assert(!t.musl || t.triple.ends_with("-musl"))
+    }
+}
+
+test "the cache key changes when the plan changes" {
+    let a = plan(r#"{"jobs": 4, "features": []}"#).map(|r| r.digest())
+    let b = plan(r#"{"jobs": 8, "features": []}"#).map(|r| r.digest())
+    assert(a != b)
+    assert_eq(cache_key(), cache_key())
+}
+</pre>
+                <div class="terminal-out">
+                  <span class="terminal-label cmd">$ morrow test recipe.mr &amp;&amp; morrow run --fn cache_key recipe.mr</span>
+                  <pre data-lang="text" data-bare>
+test overrides replace only the named fields ... ok
+test bad JSON is an error value, not a crash ... ok
+test every target triple is well formed ... ok
+test the cache key changes when the plan changes ... ok
+
+test result: ok. 4 passed; 0 failed
+Ok("3760c6d43634d9e8b6db361ebee4962776ad82daf4dd052e96112a13b32ba715")</pre>
+                </div>
+              </div>
+              <ul class="showcase-points">
+                <li><code>semver.satisfies</code> uses Cargo's rules (<code>^</code>, <code>~</code>, <code>&gt;=</code>, comma ranges) and returns <code>Result&lt;Bool, String&gt;</code>, so a malformed constraint is an error, not a silent <code>false</code>.</li>
+                <li><code>parse_json()</code> decodes straight into the <code>Overrides</code> record. Unknown keys are ignored; a missing key or a wrong type is an <code>Err</code> that <code>.context(...)</code> prefixes.</li>
+                <li><code>.digest()</code> hashes the canonical JSON of the whole plan. Field order, whitespace, and map order cannot change the key.</li>
+                <li>Test blocks are stripped from production bytecode and run in-process with <code>morrow test</code>.</li>
+              </ul>
+            </div>
+
+            <!-- 03: routing -->
+            <div class="showcase-panel" data-showcase-panel="routing" id="panel-routing" role="tabpanel" hidden>
+              <div class="code-window">
+                <div class="window-bar">
+                  <span class="tab-btn active">git_plugin.mr</span>
+                  <button class="copy-btn" type="button" data-copy="code-routing">Copy</button>
+                </div>
+                <pre class="code-body tall" id="code-routing" data-lang="morrow" data-bare>
+/// Completer plugin for git and gh. The host routes by COMMANDS without running any code.
+///
+///     morrow schema --json --lib zdeck=zdeck.mr git_plugin.mr
+
+import zdeck
+
+/// Shell commands this plugin completes.
+pub const COMMANDS: List&lt;String&gt; = ["git", "gh"]
+
+/// Higher runs first when two plugins claim the same command.
+pub const PRIORITY: Int = 50
+
+/// Shown in the host's plugin list.
+pub const DESCRIPTION: String = "Branches for git and gh"
+
+pub fn complete(ctx: zdeck.Context) -&gt; List&lt;zdeck.Candidate&gt; {
+    let matching = zdeck.git_branches(ctx.cwd).filter(|b| b.starts_with(ctx.current))
+    matching.map(|b| zdeck.Candidate(value: b, description: None, kind: zdeck.Kind::Branch))
+}
+
+test "branches filter by the typed prefix" {
+    mock zdeck.git_branches = |cwd| ["main", "feature/login", "fix-typo"]
+    let ctx = zdeck.Context(words: ["git", "switch"], current: "f", cwd: "/repo")
+    assert_eq(complete(ctx).map(|c| c.value), ["feature/login", "fix-typo"])
+}
+</pre>
+                <div class="terminal-out">
+                  <span class="terminal-label cmd">$ morrow schema --json --lib zdeck=zdeck.mr git_plugin.mr | jq .pub_consts (abridged)</span>
+                  <pre data-lang="text" data-bare>
+[
+  { "name": "COMMANDS", "type": "List&lt;String&gt;", "value": ["git", "gh"] },
+  { "name": "DESCRIPTION", "type": "String", "value": "Branches for git and gh" },
+  { "name": "PRIORITY", "type": "Int", "value": 50 }
+]</pre>
+                </div>
+              </div>
+              <ul class="showcase-points">
+                <li><code>pub const</code> values are stored in the bytecode image itself, sorted by name. Allowed types are <code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, <code>String</code>, and <code>List&lt;String&gt;</code>.</li>
+                <li>A Rust host reads them from <code>Program::pub_consts</code> after loading the <code>.mrb</code>. No linker, no VM, no fuel: a host with 200 plugins can build its routing table without executing any of them.</li>
+                <li>Programs that use no <code>pub const</code> and no v0.3 builtins still compile to the v0.2 bytecode format, byte for byte.</li>
+              </ul>
+            </div>
+
+            <!-- 04: existing configs -->
+            <div class="showcase-panel" data-showcase-panel="existing" id="panel-existing" role="tabpanel" hidden>
+              <div class="code-window">
+                <div class="window-bar">
+                  <span class="tab-btn active">inspect.mr</span>
+                  <button class="copy-btn" type="button" data-copy="code-existing">Copy</button>
+                </div>
+                <pre class="code-body tall" id="code-existing" data-lang="morrow" data-bare>
+/// Read facts from files a project already has. The host passes file contents in as
+/// strings: the script itself still has no file access.
+///
+///     morrow test inspect.mr
+
+import std.toml
+import std.ini
+
+pub record Package {
+    name: String,
+    version: String,
+    edition: String,
+}
+
+pub record CargoManifest {
+    package: Package,
+}
+
+/// `text` is the contents of Cargo.toml.
+pub fn crate_version(text: String) -&gt; Result&lt;String, String&gt; {
+    let doc = toml.parse(text)?
+    let parsed: Result&lt;CargoManifest, String&gt; = toml.to_json(doc).parse_json()
+    let manifest = parsed.context("Cargo.toml")?
+    Ok(manifest.package.version)
+}
+
+/// `text` is the contents of .git/config.
+pub fn origin_url(text: String) -&gt; Result&lt;String, String&gt; {
+    let cfg = ini.parse_git(text)?
+    let Some(remote) = cfg.get("remote.origin") else {
+        return Err("no remote named origin")
+    }
+    remote.get("url").ok_or("origin has no url")
+}
+
+test "reads the crate version from Cargo.toml" {
+    let cargo = r#"
+[package]
+name = "zdeck"
+version = "0.4.2"
+edition = "2024"
+
+[dependencies]
+morrow = "0.3"
+"#
+    assert_eq(crate_version(cargo), Ok("0.4.2"))
+}
+
+test "finds the origin remote in .git/config" {
+    let git = r#"
+[core]
+    bare = false
+[remote "origin"]
+    url = git@github.com:morrow-lang/morrow.git
+    fetch = +refs/heads/*:refs/remotes/origin/*
+"#
+    assert_eq(origin_url(git), Ok("git@github.com:morrow-lang/morrow.git"))
+}
+</pre>
+                <div class="terminal-out">
+                  <span class="terminal-label cmd">$ morrow test inspect.mr</span>
+                  <pre data-lang="text" data-bare>
+test reads the crate version from Cargo.toml ... ok
+test finds the origin remote in .git/config ... ok
+
+test result: ok. 2 passed; 0 failed</pre>
+                </div>
+              </div>
+              <ul class="showcase-points">
+                <li><code>std.toml</code> parses into a flat <code>Document</code>. <code>toml.to_json(doc)</code> bridges it into the typed <code>parse_json()</code> you already use, so <code>CargoManifest</code> picks only the keys it needs.</li>
+                <li><code>ini.parse_git</code> understands Git's quoted subsections: <code>[remote "origin"]</code> becomes the section <code>remote.origin</code>.</li>
+                <li>Both parsers are written in pure Morrow, so they run under the same fuel and memory limits as your own code.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-header">
+          <h2>Morrow next to YAML, TOML, JSON, CUE, Starlark, and Pkl</h2>
+          <p>Plain data formats are the right choice when a config is a handful of values nobody computes. Reach for a config language when values derive from each other, need validation, or must be identical on every machine.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="cmp wrap">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-morrow">Morrow</th>
+                <th>YAML</th>
+                <th>TOML</th>
+                <th>JSON</th>
+                <th>CUE</th>
+                <th>Starlark</th>
+                <th>Pkl</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Static types checked before use</td>
+                <td class="col-morrow"><span class="yes">Yes</span>, records, enums, generics built in</td>
+                <td class="no">No (external schema)</td>
+                <td class="partial">Scalar types only</td>
+                <td class="no">No (JSON Schema add-on)</td>
+                <td><span class="yes">Yes</span>, constraints</td>
+                <td class="no">No, dynamic</td>
+                <td><span class="yes">Yes</span>, typed classes</td>
+              </tr>
+              <tr>
+                <td>Defaults and inheritance</td>
+                <td class="col-morrow">Field defaults, <code>Rec(..base, x: 1)</code></td>
+                <td class="partial">Anchors and merge keys</td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td>Defaults (<code>*</code>), unification</td>
+                <td class="partial">Via functions</td>
+                <td>Class defaults, <code>amends</code></td>
+              </tr>
+              <tr>
+                <td>Built-in unit tests</td>
+                <td class="col-morrow"><span class="yes">Yes</span>, <code>test</code> + <code>mock</code></td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td class="partial">Validation (<code>cue vet</code>)</td>
+                <td class="no">No</td>
+                <td><span class="yes">Yes</span>, <code>pkl test</code></td>
+              </tr>
+              <tr>
+                <td>Deterministic SHA-256 of a value</td>
+                <td class="col-morrow"><span class="yes">Yes</span>, canonical <code>.digest()</code></td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td class="no">No (key order varies)</td>
+                <td class="partial">Via <code>crypto/sha256</code></td>
+                <td class="no">No</td>
+                <td class="partial">Via <code>String.sha256</code></td>
+              </tr>
+              <tr>
+                <td>Sandbox: no ambient I/O</td>
+                <td class="col-morrow"><span class="yes">Yes</span>, only host-declared functions</td>
+                <td class="partial">Data only</td>
+                <td class="partial">Data only</td>
+                <td class="partial">Data only</td>
+                <td><span class="yes">Yes</span> in eval, I/O via <code>cue cmd</code></td>
+                <td><span class="yes">Yes</span>, hermetic</td>
+                <td class="partial">Allow-listed reads</td>
+              </tr>
+              <tr>
+                <td>Logic: functions, loops, match</td>
+                <td class="col-morrow"><span class="yes">Yes</span>, exhaustive <code>match</code></td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td class="no">No</td>
+                <td class="partial">Comprehensions</td>
+                <td><span class="yes">Yes</span></td>
+                <td><span class="yes">Yes</span></td>
+              </tr>
+              <tr>
+                <td>JSON export</td>
+                <td class="col-morrow"><code>.to_json()</code>, <code>morrow run --json</code></td>
+                <td class="partial">Via converter</td>
+                <td class="partial">Via converter</td>
+                <td><span class="yes">Native</span></td>
+                <td><code>cue export</code></td>
+                <td class="partial"><code>json.encode</code> in most implementations</td>
+                <td><code>pkl eval -f json</code></td>
+              </tr>
+              <tr>
+                <td>Embedded runtime footprint</td>
+                <td class="col-morrow">~210 KiB VM, C ABI for 7 languages</td>
+                <td class="partial">Parser only</td>
+                <td class="partial">Parser only</td>
+                <td class="partial">Parser only</td>
+                <td class="partial">Go library</td>
+                <td class="partial">Go, Rust, or Java interpreter</td>
+                <td class="partial">JVM or native binary</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout warn">
+          <strong>Where the others win.</strong> CUE's unification merges partial configs from many teams in ways Morrow's explicit overrides do not. Pkl has a large library of ready-made Kubernetes templates. Starlark is the native language of Bazel and Buck. Plain TOML stays the friendliest format for a ten-line settings file.
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="pipeline">
+      <div class="container">
+        <div class="section-header">
+          <h2>Export pipeline: check, test, run, ship</h2>
+          <p>Three commands turn a <code>.mr</code> config into checked JSON. Every step exits non-zero on failure and has a <code>--json</code> mode for bots, CI annotations, and AI agents.</p>
+        </div>
+        <div class="pipeline">
+          <div class="pipe-step">
+            <code>morrow check --json</code>
+            <p>Types, exhaustiveness, and unknown fields. Diagnostics carry file, line, column, and machine-applicable fixes.</p>
+          </div>
+          <div class="pipe-step">
+            <code>morrow test</code>
+            <p>Runs every <code>test</code> block in a fresh sandbox with fuel and memory limits. Exit code 1 if any test fails.</p>
+          </div>
+          <div class="pipe-step">
+            <code>morrow run --json</code>
+            <p>Calls an export and prints <code>{"ok": true, "value": ...}</code>, or the trap with its code and stack.</p>
+          </div>
+          <div class="pipe-step">
+            <code>any JSON consumer</code>
+            <p>Feed the value to deploy tools, or load the compiled config in-process.</p>
+            <div class="consumers">
+              <span>Kubernetes</span><span>CI</span><span>Terraform</span><span>Rust</span><span>Go</span><span>Zig</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="code-window">
+            <div class="window-bar">
+              <span class="tab-btn active">ci.sh</span>
+              <button class="copy-btn" type="button" data-copy="code-ci">Copy</button>
+            </div>
+            <pre class="code-body" id="code-ci" data-lang="sh" data-bare>
+set -euo pipefail
+
+# 1. Fail on type errors; JSON diagnostics for CI annotations
+morrow check --json service.mr &gt; check.json
+
+# 2. Run the embedded tests in the sandbox
+morrow test service.mr
+
+# 3. Export, then convert for the tool that deploys it
+morrow run --json service.mr | jq -r .value &gt; service.json
+yq -P service.json &gt; service.yaml
+
+# Pin the exact config that shipped
+morrow run --json service.mr | jq -r .value | sha256sum
+</pre>
+          </div>
+          <div class="code-window">
+            <div class="window-bar">
+              <span class="tab-btn active">host.rs</span>
+              <button class="copy-btn" type="button" data-copy="code-host">Copy</button>
+            </div>
+            <pre class="code-body" id="code-host" data-lang="rust" data-bare>
+use morrow::{compile_single, Limits, Linker, Vm};
+
+// Load the config in-process instead of shelling out.
+let program = compile_single("service", &amp;std::fs::read_to_string("service.mr")?)?;
+let linker: Linker&lt;()&gt; = Linker::new();
+let instance = linker.instantiate(&amp;program)?;
+
+let mut vm = Vm::new();
+let out = instance.call(&amp;mut vm, &amp;mut (), "main", &amp;[], Limits::default())?;
+// out.value is the JSON string; out.stats has fuel_used and mem_peak.
+println!("{:?} ({} fuel)", out.value, out.stats.fuel_used);
+</pre>
+          </div>
+        </div>
+        <p class="bench-note" style="border-top:0;margin-top:18px">Next: the <a href="/docs.html#records">records reference</a>, <a href="/docs.html#stdlib">standard library</a>, and <a href="/docs.html#embedding">embedding guide</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.3.0 &middot; MIT License &middot; 113 conformance cases &middot; 2,000-seed DST verified</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/#install">Download</a>
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/morrow-lang/morrow/tree/main/spec" target="_blank" rel="noopener">Spec</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/docs.js"></script>
+  <script src="/config.js"></script>
+</body>
+</html>

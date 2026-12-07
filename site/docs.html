@@ -1,0 +1,1241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
+  <meta name="description" content="Morrow v0.3.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
+  <meta property="og:title" content="Morrow Documentation">
+  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.3.0.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org/docs.html">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
+        <span>Morrow</span>
+        <span class="version-pill">v0.3.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html" class="active" aria-current="page">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/#install">Download</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <div class="container docs-layout">
+    <aside class="docs-sidebar" aria-label="Documentation contents">
+      <div class="docs-search">
+        <input id="docs-filter" type="search" placeholder="Filter topics" aria-label="Filter documentation topics" autocomplete="off" spellcheck="false">
+        <kbd>/</kbd>
+      </div>
+      <div class="docs-search-meta" id="docs-filter-meta" aria-live="polite"></div>
+      <button class="btn btn-secondary docs-toggle" id="docs-toggle" type="button" aria-expanded="false" aria-controls="docs-nav">Contents</button>
+      <nav class="docs-nav" id="docs-nav">
+        <ol>
+          <li><a class="group" href="#quickstart">1. Quickstart</a>
+            <ol>
+              <li><a href="#install">Install</a></li>
+              <li><a href="#first-script">First script</a></li>
+              <li><a href="#manifest">morrow.toml</a></li>
+              <li><a href="#cli">CLI reference</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#language">2. Language</a>
+            <ol>
+              <li><a href="#lexical">Lexical rules</a></li>
+              <li><a href="#primitives">Primitive types</a></li>
+              <li><a href="#collections">Lists and maps</a></li>
+              <li><a href="#mutability">Values and mutability</a></li>
+              <li><a href="#records">Records</a></li>
+              <li><a href="#enums">Enums and match</a></li>
+              <li><a href="#option-result">Option and Result</a></li>
+              <li><a href="#control-flow">Control flow</a></li>
+              <li><a href="#lambdas">Lambdas and pipelines</a></li>
+              <li><a href="#modules">Modules and aliases</a></li>
+              <li><a href="#consts">Constants</a></li>
+              <li><a href="#tests">Tests and mocks</a></li>
+              <li><a href="#builtins">Built-in methods</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#errors">3. Errors</a>
+            <ol>
+              <li><a href="#errors-as-values">Errors as values</a></li>
+              <li><a href="#traps">Traps</a></li>
+              <li><a href="#diagnostics">Diagnostics</a></li>
+              <li><a href="#json-output">JSON for tools and agents</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#stdlib">4. Standard library</a>
+            <ol>
+              <li><a href="#std-math">std.math</a></li>
+              <li><a href="#std-text">std.text</a></li>
+              <li><a href="#std-path">std.path</a></li>
+              <li><a href="#std-encoding">std.encoding</a></li>
+              <li><a href="#std-semver">std.semver</a></li>
+              <li><a href="#std-regex">std.regex</a></li>
+              <li><a href="#std-ini">std.ini</a></li>
+              <li><a href="#std-toml">std.toml</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#prove-pause-replay">5. Prove, pause, replay</a>
+            <ol>
+              <li><a href="#reach">Capability audit</a></li>
+              <li><a href="#schema">Schema</a></li>
+              <li><a href="#limits">Limits</a></li>
+              <li><a href="#stepped">Stepped execution</a></li>
+              <li><a href="#replay">Record and replay</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#embedding">6. Embedding</a>
+            <ol>
+              <li><a href="#rust">Rust</a></li>
+              <li><a href="#bindgen">morrow bindgen</a></li>
+              <li><a href="#c">C99</a></li>
+              <li><a href="#cpp">C++20</a></li>
+              <li><a href="#zig">Zig</a></li>
+              <li><a href="#go">Go</a></li>
+              <li><a href="#python">Python</a></li>
+              <li><a href="#swift">Swift</a></li>
+            </ol>
+          </li>
+          <li><a class="group" href="#editors">7. LSP and editors</a>
+            <ol>
+              <li><a href="#lsp">Language server</a></li>
+              <li><a href="#vscode">VS Code</a></li>
+              <li><a href="#zed">Zed</a></li>
+              <li><a href="#neovim">Neovim</a></li>
+              <li><a href="#helix">Helix</a></li>
+            </ol>
+          </li>
+        </ol>
+        <div class="no-results">No topic matches. Try a function name like <code>parse_json</code>.</div>
+      </nav>
+    </aside>
+
+    <main class="docs-content">
+      <header>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.3.0</div>
+        <h1>Morrow documentation</h1>
+        <p>Morrow is a small, statically typed language that runs inside your application. Scripts cannot touch files, the network, or the clock; they only call functions the host gives them, under exact fuel and memory limits. This guide covers the language, the <code>morrow</code> command-line tool, the standard library, and embedding in seven host languages.</p>
+      </header>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="quickstart">1. Quickstart</h2>
+        <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
+
+        <h3 id="install">Install</h3>
+        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries, the C and C++ headers, and <code>std/*.mr</code>.</p>
+        <pre data-lang="sh">
+# Linux x86_64
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.3.0-x86_64-unknown-linux-gnu/bin/morrow --version
+
+# macOS Apple Silicon
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.3.0-aarch64-apple-darwin/bin/morrow --version
+</pre>
+        <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
+        <pre data-lang="sh">
+git clone --branch v0.3.0 https://github.com/morrow-lang/morrow.git
+cd morrow
+cargo install --path crates/morrow-cli
+morrow --version
+</pre>
+
+        <h3 id="first-script">First script</h3>
+        <p>A Morrow file is a module: a list of imports, constants, types, functions, and tests. Nothing runs when a module loads. The host (or <code>morrow run</code>) calls a <code>pub fn</code> by name.</p>
+        <pre data-lang="morrow" data-title="hello.mr">
+record Planet {
+    name: String,
+    moons: Int = 0,
+}
+
+pub fn main() -&gt; String {
+    let worlds = [Planet(name: "Earth", moons: 1), Planet(name: "Mars", moons: 2)]
+    let total = worlds.fold(0, |sum, p| sum + p.moons)
+    f"{worlds.len()} worlds, {total} moons"
+}
+
+test "moons default to zero" {
+    assert_eq(Planet(name: "Venus").moons, 0)
+}
+</pre>
+        <pre data-lang="text" data-title="terminal">
+$ morrow run hello.mr
+"2 worlds, 3 moons"
+$ morrow test hello.mr
+test moons default to zero ... ok
+
+test result: ok. 1 passed; 0 failed
+</pre>
+        <p>The repository's <a href="https://github.com/morrow-lang/morrow/tree/main/examples">examples/</a> folder has a longer tour (<code>hello.mr</code>), a shell completer plugin (<code>zdeck_completer.mr</code>), and a package build recipe (<code>lithra_package.mr</code>).</p>
+
+        <h3 id="manifest">Project manifest: morrow.toml</h3>
+        <p>A <code>morrow.toml</code> next to or above a file turns the folder into a project. The CLI and the language server both read it, so you no longer pass <code>--lib</code> by hand.</p>
+        <pre data-lang="toml" data-title="morrow.toml">
+[package]
+name = "zdeck-plugins"
+morrow = "0.3"
+
+[modules]
+roots = ["src"]              # every .mr below is a module: src/git/branches.mr is `git.branches`
+entries = ["src/main.mr"]
+
+[libs]
+zdeck = "vendor/zdeck.mr"    # `import zdeck`
+"util.text" = "lib/text.mr"  # dotted names need quotes
+
+[limits]
+fuel = 100000                # instructions per call
+memory = 1048576             # logical bytes
+depth = 64                   # call frames
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Section</th><th>Keys</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>[package]</code></td><td><code>name</code>, <code>morrow</code></td><td>Project name and the Morrow version it targets.</td></tr>
+              <tr><td><code>[modules]</code></td><td><code>roots</code>, <code>entries</code></td><td>Folders scanned for <code>.mr</code> files (up to 8 levels deep, 256 files) and the main files of the project. A file's path below a root becomes its module name.</td></tr>
+              <tr><td><code>[libs]</code></td><td>module name = path</td><td>Extra modules, usually host interface files. A <code>--lib</code> flag with the same name wins. Names starting with <code>std</code> are reserved.</td></tr>
+              <tr><td><code>[limits]</code></td><td><code>fuel</code>, <code>memory</code>, <code>depth</code></td><td>Defaults for <code>morrow run</code> and <code>morrow test</code>. Command-line flags override them.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The manifest uses a strict TOML subset: comments, section headers, bare or quoted keys, strings, non-negative integers, and string arrays. Anything else is an error with a line number. Finding the manifest is the only filesystem access in the toolchain; the compiler and VM receive finished source text.</p>
+
+        <h3 id="cli">CLI reference</h3>
+        <p>Every command accepts <code>-h</code>/<code>--help</code>. Exit codes are <code>0</code> for success, <code>1</code> for diagnostics, traps, or failed tests, and <code>2</code> for usage errors. <code>--lib &lt;name&gt;=&lt;path&gt;</code> adds a module and can repeat.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Command</th><th>Usage</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>check</code></td><td><code>morrow check [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Typecheck and report diagnostics.</td></tr>
+              <tr><td><code>fmt</code></td><td><code>morrow fmt [--check | --write] &lt;file.mr&gt;</code></td><td>Print, check, or rewrite canonical formatting.</td></tr>
+              <tr><td><code>fix</code></td><td><code>morrow fix [--dry-run] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Apply every machine-applicable compiler fix in place.</td></tr>
+              <tr><td><code>explain</code></td><td><code>morrow explain [--list] &lt;CODE&gt;</code></td><td>Explain an error code with a broken and a fixed example.</td></tr>
+              <tr><td><code>run</code></td><td><code>morrow run [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] &lt;file&gt;</code></td><td>Call a zero-argument export (default <code>main</code>) of a <code>.mr</code> or <code>.mrb</code> file. Binds no host functions.</td></tr>
+              <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
+              <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
+              <tr><td><code>test</code></td><td><code>morrow test [--json] [--lib ...] [--fuel N] [--memory N] [--depth N] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM.</td></tr>
+              <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
+              <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code></td><td>List the host functions each export may call.</td></tr>
+              <tr><td><code>replay</code></td><td><code>morrow replay [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript and verify it matches bit for bit.</td></tr>
+              <tr><td><code>bindgen</code> <span class="badge-new">0.3</span></td><td><code>morrow bindgen --lang rust &lt;interface.mr&gt;</code></td><td>Generate typed Rust bindings from a host interface file. See <a href="#bindgen">bindgen</a>.</td></tr>
+              <tr><td><code>lsp</code></td><td><code>morrow lsp [--stdio]</code></td><td>Run the language server over stdin and stdout. Editors start it.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>A file's root module name is its file stem, or <code>main</code> if the stem is not a valid identifier. <code>morrow run</code> detects bytecode by the <code>MRBC</code> magic bytes or the <code>.mrb</code> extension.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="language">2. Language reference</h2>
+        <p>Morrow uses braces, newline-terminated statements, and expression-oriented blocks. Types are checked before anything runs; local variable types are inferred.</p>
+
+        <h3 id="lexical">Lexical rules</h3>
+        <ul>
+          <li>Source files are UTF-8 with the <code>.mr</code> extension. <code>//</code> starts a comment; <code>///</code> starts a doc comment that hover and <code>schema</code> show. There are no block comments.</li>
+          <li>A newline ends a statement, as does <code>;</code>. The newline does not end it inside <code>( )</code> or <code>[ ]</code>, after a binary operator, <code>|&gt;</code>, <code>,</code>, <code>=</code>, <code>-&gt;</code>, <code>=&gt;</code>, or <code>:</code>, and before <code>.</code>, <code>|&gt;</code>, or <code>else</code>.</li>
+          <li>Keywords: <code>import</code>, <code>pub</code>, <code>const</code>, <code>record</code>, <code>enum</code>, <code>type</code>, <code>fn</code>, <code>extern</code>, <code>let</code>, <code>mut</code>, <code>if</code>, <code>else</code>, <code>match</code>, <code>for</code>, <code>in</code>, <code>while</code>, <code>break</code>, <code>continue</code>, <code>return</code>, <code>true</code>, <code>false</code>, <code>test</code>, <code>mock</code>. Reserved for later: <code>async</code>, <code>await</code>, <code>trait</code>, <code>impl</code>, <code>comptime</code>, <code>defer</code>, <code>loop</code>, <code>struct</code>, <code>self</code>, <code>Self</code>.</li>
+        </ul>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Literal</th><th>Examples</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>Int</code></td><td><code>42</code>, <code>1_000_000</code></td><td>Signed 64-bit.</td></tr>
+              <tr><td><code>Float</code></td><td><code>3.14</code>, <code>1.5e-4</code></td><td>Must be finite; <code>1e999</code> is compile error <code>E0012</code>.</td></tr>
+              <tr><td>String</td><td><code>"tab\t\u{1F600}"</code></td><td>Escapes: <code>\\ \" \n \r \t \0 \u{HEX}</code>. Never interpolates.</td></tr>
+              <tr><td>Raw string</td><td><code>r"C:\path"</code>, <code>r#"{"a": 1}"#</code></td><td>No escapes; may span lines. Use <code>r#"..."#</code> when the text contains quotes.</td></tr>
+              <tr><td>f-string</td><td><code>f"{name} has {n + 1}"</code></td><td><code>{expr}</code> formats <code>Int</code>, <code>Float</code>, <code>Bool</code>, or <code>String</code>. <code>{{</code> and <code>}}</code> are literal braces.</td></tr>
+              <tr><td>List / Map</td><td><code>[1, 2]</code>, <code>["a": 1]</code>, <code>[:]</code></td><td>Trailing commas allowed. In a map literal a later duplicate key wins.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="primitives">Primitive types</h3>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Type</th><th>Semantics</th></tr></thead>
+            <tbody>
+              <tr><td><code>Int</code></td><td>Checked 64-bit integer. Overflow traps with <code>IntegerOverflow</code>; use <code>std.math.checked_*</code> to get an <code>Option</code> instead.</td></tr>
+              <tr><td><code>Float</code></td><td>IEEE 754 double that is always finite. An operation producing NaN or infinity traps with <code>FloatNotFinite</code>. <code>-0.0</code> is normalized to <code>0.0</code>, so equal floats print and hash identically.</td></tr>
+              <tr><td><code>Bool</code></td><td><code>true</code> or <code>false</code>. <code>&amp;&amp;</code> and <code>||</code> short-circuit.</td></tr>
+              <tr><td><code>String</code></td><td>Immutable, valid UTF-8. <code>+</code> concatenates. <code>byte_len()</code> counts bytes, <code>char_len()</code> counts Unicode scalar values.</td></tr>
+              <tr><td><code>Unit</code></td><td>The single value <code>()</code>. A function without <code>-&gt;</code> returns <code>Unit</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>There are no implicit conversions: <code>1 + 2.0</code> is a type error. Convert with <code>.to_float()</code> and <code>.to_int()</code>.</p>
+
+        <h3 id="collections">Lists and maps</h3>
+        <p><code>List&lt;T&gt;</code> is an ordered sequence. <code>Map&lt;K, V&gt;</code> keeps its keys sorted, and keys must be <code>Int</code> or <code>String</code>. Sorted keys mean iteration order, JSON output, and digests never depend on insertion order.</p>
+        <pre data-lang="morrow">
+let ports = [80, 443]
+let first = ports.get(0)          // Option&lt;Int&gt;: Some(80)
+let risky = ports[5]              // traps with IndexOutOfBounds
+
+let mut owners: Map&lt;String, String&gt; = [:]
+owners.insert("api", "team-a")
+for name, owner in owners {       // sorted by key
+    // ...
+}
+</pre>
+
+        <h3 id="mutability">Values and mutability</h3>
+        <p>Every value behaves like a copy. Passing a list to a function or assigning it to another name never creates a shared mutable alias. Internally, values are reference counted with copy-on-write, so an unshared list is still mutated in place.</p>
+        <pre data-lang="morrow">
+let a = [1, 2]
+let mut b = a          // b is a separate value
+b.push(3)              // a is still [1, 2]
+
+let mut api = Endpoint(host: "api.internal")
+api.port = 443                 // field mutation needs `let mut`
+let mut regions = [["eu-1"], ["us-1"]]
+regions[0][0] = "eu-2"         // nested paths work too
+</pre>
+        <p><code>let</code> bindings and function parameters are immutable. Assigning to one is error <code>E0210</code>, which <code>morrow fix</code> repairs by adding <code>mut</code>.</p>
+
+        <h3 id="records">Records</h3>
+        <p>A <code>record</code> is a named type with named fields. A field can have a default literal (<code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, or <code>String</code>). Construction names every field that has no default.</p>
+        <pre data-lang="morrow">
+pub record Endpoint {
+    host: String,
+    port: Int = 8080,
+    tls: Bool = false,
+}
+
+let api = Endpoint(host: "api.internal")                 // port 8080, tls false
+let secure = Endpoint(..api, port: 443, tls: true)        // copy api, override two fields
+
+fn is_local(e: Endpoint) -&gt; Bool {
+    match e {
+        Endpoint(host: "localhost" | "127.0.0.1", ..) =&gt; true,   // record pattern
+        _ =&gt; false,
+    }
+}
+</pre>
+        <p>Record patterns name only the fields they test; <code>..</code> skips the rest. Field shorthand (<code>Endpoint(host, ..)</code>) binds a field to a local of the same name. Records cannot contain themselves, directly or through a list, map, or option.</p>
+
+        <h3 id="enums">Enums and match</h3>
+        <p>An <code>enum</code> lists variants, each with zero or more positional payloads. <code>match</code> must cover every variant; a missing one is error <code>E0240</code>, and the quick fix inserts the missing arms.</p>
+        <pre data-lang="morrow">
+pub enum Health {
+    Up,
+    Degraded(Int),
+    Down(String),
+}
+
+fn describe(h: Health) -&gt; String {
+    match h {
+        Health::Up =&gt; "up",
+        Health::Degraded(ms) if ms &gt; 500 =&gt; f"slow ({ms} ms)",   // guard
+        Health::Degraded(_) =&gt; "ok",
+        Health::Down(reason) =&gt; "down: " + reason,
+    }
+}
+</pre>
+        <p>Patterns: <code>_</code>, bindings, <code>Bool</code>/<code>Int</code>/<code>String</code> literals, <code>Some(p)</code>, <code>None</code>, <code>Ok(p)</code>, <code>Err(p)</code>, enum variants with nested patterns, record patterns, and or-patterns (<code>"push" | "fetch"</code>). Or-patterns cannot bind names. Guarded arms do not count toward exhaustiveness. Matching on <code>Int</code> or <code>String</code> needs a <code>_</code> arm.</p>
+
+        <h3 id="option-result">Option and Result</h3>
+        <p><code>Option&lt;T&gt;</code> is <code>Some(T)</code> or <code>None</code>. <code>Result&lt;T, E&gt;</code> is <code>Ok(T)</code> or <code>Err(E)</code>. Both are ordinary enums, and both work with <code>?</code>:</p>
+        <ul>
+          <li>On an <code>Option</code>, <code>x?</code> unwraps <code>Some</code> or returns <code>None</code> from the enclosing function, which must return an <code>Option</code>.</li>
+          <li>On a <code>Result</code>, <code>x?</code> unwraps <code>Ok</code> or returns the <code>Err</code>. The enclosing function must return a <code>Result</code> with the same error type; otherwise you get <code>E0220</code>. Convert first with <code>.map_err(...)</code> or <code>.context(...)</code>.</li>
+        </ul>
+        <pre data-lang="morrow">
+fn first_port(raw: List&lt;String&gt;) -&gt; Option&lt;Int&gt; {
+    let first = raw.first()?
+    first.parse_int()
+}
+
+fn ports(raw: List&lt;String&gt;) -&gt; Result&lt;List&lt;Int&gt;, String&gt; {
+    raw.try_map(|s| s.parse_int().ok_or("not a port: " + s))
+}
+</pre>
+        <p>See <a href="#errors-as-values">errors as values</a> for the full combinator list.</p>
+
+        <h3 id="control-flow">Control flow</h3>
+        <p><code>if</code>, <code>match</code>, and blocks are expressions; the last expression of a block is its value. An <code>if</code> without <code>else</code> has type <code>Unit</code>.</p>
+        <pre data-lang="morrow">
+// let ... else: bind or leave. The else block must return, break, or continue.
+let Some(sub) = ctx.words.get(1) else {
+    return []
+}
+
+// if let: run a block only when the pattern matches
+if let Ok(cfg) = parse(text) {
+    apply(cfg)
+}
+
+// while let: loop while the pattern matches
+let mut i = 0
+while let Some(word) = words.get(i) {
+    total += word.char_len()
+    i += 1
+}
+
+// for over lists (with optional index), maps (sorted), and ranges
+for i, step in steps {
+    log(f"step {i + 1}/{steps.len()}")
+}
+for n in 0..10 { }      // 0 to 9
+for n in 1..=8 { }      // 1 to 8, never overflows at Int max
+</pre>
+        <p>Ranges are only valid in a <code>for</code> header. <code>break</code> and <code>continue</code> work in <code>for</code> and <code>while</code>; outside a loop they are <code>E0221</code>. A statement that produces an unused non-<code>Unit</code> value is <code>E0230</code>; write <code>let _ = expr</code> to discard it on purpose.</p>
+
+        <h3 id="lambdas">Lambdas and pipelines</h3>
+        <p>Inline lambdas (<code>|x| expr</code>, <code>|acc, x| expr</code>, <code>|| expr</code>) are accepted as arguments to the built-in combinators and in <code>mock</code>. The compiler lowers them to plain loops, so they allocate nothing. They cannot be stored in variables or returned, and they cannot assign to an outer <code>let mut</code>.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Combinator</th><th>On</th><th>Result</th></tr></thead>
+            <tbody>
+              <tr><td><code>map(|x| ...)</code></td><td><code>List</code>, <code>Option</code>, <code>Result</code></td><td>Transformed values.</td></tr>
+              <tr><td><code>filter(|x| ...)</code></td><td><code>List</code>, <code>Option</code></td><td>Elements where the lambda is <code>true</code>.</td></tr>
+              <tr><td><code>fold(init, |acc, x| ...)</code></td><td><code>List</code></td><td>One accumulated value.</td></tr>
+              <tr><td><code>any</code> / <code>all</code></td><td><code>List</code></td><td><code>Bool</code>.</td></tr>
+              <tr><td><code>find(|x| ...)</code></td><td><code>List</code></td><td><code>Option&lt;T&gt;</code>, first match.</td></tr>
+              <tr><td><code>flat_map(|x| ...)</code></td><td><code>List</code></td><td>Concatenated lists.</td></tr>
+              <tr><td><code>sort_by_key(|x| ...)</code></td><td><code>List</code></td><td>Sort by an <code>Int</code>, <code>Float</code>, or <code>String</code> key.</td></tr>
+              <tr><td><code>group_by(|x| ...)</code></td><td><code>List</code></td><td><code>Map&lt;K, List&lt;T&gt;&gt;</code>.</td></tr>
+              <tr><td><code>try_map(|x| ...)</code></td><td><code>List</code></td><td><code>Result&lt;List&lt;U&gt;, E&gt;</code> or <code>Option&lt;List&lt;U&gt;&gt;</code>; stops at the first failure.</td></tr>
+              <tr><td><code>and_then(|x| ...)</code></td><td><code>Option</code>, <code>Result</code></td><td>Chained fallible step.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The pipeline operator passes its left side as the first argument: <code>a |&gt; f(b)</code> is <code>f(a, b)</code>, and <code>a |&gt; f</code> is <code>f(a)</code>.</p>
+        <pre data-lang="morrow">
+let names = planets()
+    .filter(|p| p.moons &gt; 0)
+    .sort_by_key(|p| p.moons)
+    .map(|p| p.name)
+
+let breakdown = worlds |&gt; moons_by_kind |&gt; summary
+let padded = "config" |&gt; text.pad_right(8, ".")      // "config.."
+</pre>
+
+        <h3 id="modules">Modules, imports, and type aliases</h3>
+        <p>Each source file is a module. Items are private unless marked <code>pub</code>. <code>import a.b</code> binds the last segment (<code>b.item</code>); <code>import a.b as x</code> binds an alias. Import cycles are error <code>E0101</code>.</p>
+        <pre data-lang="morrow">
+import std.math as m
+import std.text
+import zdeck                       // host interface module
+
+type Port = Int
+type Tags = List&lt;String&gt;
+
+pub fn clamp_port(p: Port) -&gt; Port {
+    m.clamp_int(p, 1, 65535).unwrap_or(8080)
+}
+</pre>
+        <p>A <code>type</code> alias is another name for an existing type, not a new type. Aliases can be <code>pub</code>; a cycle between aliases is <code>E0110</code>.</p>
+        <p>The host describes its functions in an ordinary module of <code>pub record</code>, <code>pub enum</code>, and <code>pub extern fn</code> declarations. Scripts import it like any other module.</p>
+        <pre data-lang="morrow" data-title="zdeck.mr (host interface)">
+/// One row in the completion menu. Higher `weight` sorts first.
+pub record Candidate {
+    value: String,
+    description: Option&lt;String&gt;,
+    weight: Int = 0,
+}
+
+/// Local branch names of the Git repository at `cwd`.
+pub extern fn git_branches(cwd: String) -&gt; List&lt;String&gt;
+
+/// Value of environment variable `name`, if the host exposes it.
+pub extern fn env(name: String) -&gt; Option&lt;String&gt;
+</pre>
+
+        <h3 id="consts">Constants and pub const metadata</h3>
+        <p><code>const NAME = literal</code> declares a module constant. The type can be written or inferred. Values must be literals.</p>
+        <pre data-lang="morrow">
+const MAX_ROWS = 12
+const GREETING: String = "Hello"
+
+pub const PRIORITY: Int = 50
+pub const COMMANDS: List&lt;String&gt; = ["git", "gh"]
+</pre>
+        <p><span class="badge-new">New in 0.3</span> In the root module, <code>pub const</code> declarations are written into the bytecode as metadata. Allowed types are <code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, <code>String</code>, and <code>List&lt;String&gt;</code>. Hosts read them through <code>Program::pub_consts</code> or <code>morrow schema --json</code> without linking or running the program, which makes them a good fit for plugin routing tables. See <a href="/config.html#routing">the config example</a>.</p>
+
+        <h3 id="tests">Tests and mocks</h3>
+        <p>A <code>test "name" { ... }</code> block sits next to the code it tests. <code>mock</code> lines at the top of a test replace host functions for that test only. <code>morrow test</code> runs each test on a fresh VM with the normal fuel and memory limits. Tests are left out of production bytecode.</p>
+        <pre data-lang="morrow">
+test "branches rank the default branch first" {
+    mock zdeck.git_branches = |cwd| ["feature/login", "trunk", "fix-typo"]
+    mock zdeck.env = |name| if name == "GIT_DEFAULT_BRANCH" { Some("trunk") } else { None }
+    let rows = complete(zdeck.Context(words: ["git", "switch"], current: "", cwd: "/repo"))
+    assert_eq(rows.map(|r| r.value), ["trunk", "fix-typo", "feature/login"])
+}
+</pre>
+        <p><code>assert(cond)</code> and <code>assert_eq(a, b)</code> trap with <code>AssertionFailed</code>. A test that calls a host function without a mock fails with <code>HostError</code>. The editor runs tests as you type and shows the result above each block.</p>
+
+        <h3 id="builtins">Built-in methods</h3>
+        <p>Methods are resolved at compile time by receiver type.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Receiver</th><th>Methods</th></tr></thead>
+            <tbody>
+              <tr><td><code>Int</code></td><td><code>to_string</code>, <code>to_float</code>, <code>abs</code>, <code>min</code>, <code>max</code></td></tr>
+              <tr><td><code>Float</code></td><td><code>to_string</code>, <code>to_int</code>, <code>abs</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>trunc</code>, <code>sqrt</code></td></tr>
+              <tr><td><code>String</code></td><td><code>byte_len</code>, <code>char_len</code>, <code>is_empty</code>, <code>starts_with</code>, <code>ends_with</code>, <code>contains</code>, <code>strip_prefix</code>, <code>strip_suffix</code>, <code>find</code>, <code>slice(start, end) -&gt; Option</code>, <code>split</code>, <code>lines</code>, <code>trim</code>, <code>replace</code>, <code>to_ascii_lower</code>, <code>to_ascii_upper</code>, <code>parse_int</code>, <code>parse_float</code>, <code>bytes</code>, <code>chars</code>, <code>matches_glob</code>, <code>sha256</code>, <code>parse_json</code></td></tr>
+              <tr><td><code>List&lt;T&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>first</code>, <code>last</code>, <code>get</code>, <code>slice</code>, <code>concat</code>, <code>contains</code>, <code>reverse</code>, <code>sort</code>, <code>join</code> (strings), <code>to_utf8</code> (bytes), the combinators above, and on <code>let mut</code>: <code>push</code>, <code>pop</code>, <code>set</code></td></tr>
+              <tr><td><code>Map&lt;K, V&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>get</code>, <code>contains_key</code>, <code>keys</code>, <code>values</code>, and on <code>let mut</code>: <code>insert</code>, <code>remove</code></td></tr>
+              <tr><td><code>Option&lt;T&gt;</code></td><td><code>is_some</code>, <code>is_none</code>, <code>unwrap_or</code>, <code>unwrap_or_else</code>, <code>map</code>, <code>and_then</code>, <code>filter</code>, <code>or_else</code>, <code>ok_or</code>, <code>ok_or_else</code>, <code>expect</code></td></tr>
+              <tr><td><code>Result&lt;T, E&gt;</code></td><td><code>is_ok</code>, <code>is_err</code>, <code>unwrap_or</code>, <code>unwrap_or_else</code>, <code>map</code>, <code>map_err</code>, <code>and_then</code>, <code>or_else</code>, <code>ok</code>, <code>err</code>, <code>context</code>, <code>expect</code></td></tr>
+              <tr><td>Any JSON-encodable value</td><td><code>to_json() -&gt; String</code>, <code>digest() -&gt; String</code> (SHA-256 of the canonical JSON)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><code>matches_glob</code> never backtracks: <code>*</code> matches within a path segment and <code>**</code> also matches across <code>/</code>. <code>parse_json()</code> decodes into the type the context expects, so annotate the target: <code>let r: Result&lt;Options, String&gt; = text.parse_json()</code>. Every field must be present in the JSON (defaults do not apply), unknown keys are ignored, and errors name the path, such as <code>$.jobs: expected Int, found string</code>.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="errors">3. Errors and diagnostics</h2>
+        <p>Morrow separates errors a script should handle from failures it cannot recover from. The first kind are values. The second kind are traps that stop the run.</p>
+
+        <h3 id="errors-as-values">Errors as values</h3>
+        <p>Return <code>Result</code> for anything that can fail for a reason the caller cares about. The lazy combinators run their closure only on the failing side, so an expensive fallback costs nothing on success.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Method</th><th>Type</th><th>Use it to</th></tr></thead>
+            <tbody>
+              <tr><td><code>unwrap_or(v)</code></td><td><code>Option</code>, <code>Result</code></td><td>Fall back to a fixed value.</td></tr>
+              <tr><td><code>unwrap_or_else(|| ...)</code></td><td><code>Option</code></td><td>Compute a fallback only when <code>None</code>.</td></tr>
+              <tr><td><code>unwrap_or_else(|e| ...)</code></td><td><code>Result</code></td><td>Compute a fallback from the error.</td></tr>
+              <tr><td><code>ok_or(e)</code>, <code>ok_or_else(|| ...)</code></td><td><code>Option</code></td><td>Turn <code>None</code> into an <code>Err</code>.</td></tr>
+              <tr><td><code>or_else(...)</code></td><td><code>Option</code>, <code>Result</code></td><td>Try an alternative on failure.</td></tr>
+              <tr><td><code>ok()</code>, <code>err()</code></td><td><code>Result</code></td><td>Keep one side as an <code>Option</code>.</td></tr>
+              <tr><td><code>context("loading")</code></td><td><code>Result&lt;T, String&gt;</code></td><td>Prefix the error: <code>Err("boom")</code> becomes <code>Err("loading: boom")</code>.</td></tr>
+              <tr><td><code>expect("msg")</code></td><td><code>Option</code>, <code>Result</code></td><td>Assert success. Failure traps with <code>AssertionFailed</code>.</td></tr>
+              <tr><td><code>try_map(|x| ...)</code></td><td><code>List</code></td><td>Map with a fallible step and stop at the first error.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="traps">Traps</h3>
+        <p>A trap ends the current call with a deterministic report: a kind, a stable numeric code, a stack trace, fuel used, peak memory, and a remediation hint. The host gets it as a value (<code>CallError::Trap</code> in Rust, an error or exception in other bindings). A trap never panics the host or corrupts the VM; the next call on the same <code>Vm</code> works normally.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Code</th><th>Kind</th><th>Hint</th></tr></thead>
+            <tbody>
+              <tr><td><code>1</code></td><td>OutOfFuel</td><td>Script exceeded its instruction budget; reduce loop work or raise <code>Limits.fuel</code>.</td></tr>
+              <tr><td><code>2</code></td><td>OutOfMemory</td><td>Script exceeded its logical memory cap; shrink intermediate lists and strings or raise <code>Limits.memory_bytes</code>.</td></tr>
+              <tr><td><code>3</code></td><td>CallDepthExceeded</td><td>Call stack exceeded <code>Limits.call_depth</code>; check for unbounded recursion.</td></tr>
+              <tr><td><code>4</code></td><td>IntegerOverflow</td><td>Checked 64-bit arithmetic overflowed; use <code>std.math.checked_add</code>, <code>checked_sub</code>, or <code>checked_mul</code>.</td></tr>
+              <tr><td><code>5</code></td><td>DivisionByZero</td><td>Check the divisor before <code>/</code> or <code>%</code>, or use <code>std.math.checked_div</code>.</td></tr>
+              <tr><td><code>6</code></td><td>FloatNotFinite</td><td>Morrow rejects NaN and infinity; guard division by <code>0.0</code> and negative <code>sqrt()</code> inputs.</td></tr>
+              <tr><td><code>7</code></td><td>IndexOutOfBounds</td><td>Use <code>.get(index)</code> for an <code>Option</code> instead of <code>list[index]</code>.</td></tr>
+              <tr><td><code>8</code></td><td>KeyNotFound</td><td>Use <code>.get(key)</code> for an <code>Option</code> instead of <code>map[key]</code>.</td></tr>
+              <tr><td><code>9</code></td><td>HostError</td><td>The host function returned a fatal error; prefer returning <code>Result&lt;T, E&gt;</code> for recoverable failures.</td></tr>
+              <tr><td><code>10</code></td><td>HostTypeMismatch</td><td>A host function returned a value that does not match its <code>extern fn</code> signature.</td></tr>
+              <tr><td><code>11</code></td><td>BadBytecode</td><td>The bytecode image failed verification; recompile with <code>morrow compile</code>.</td></tr>
+              <tr><td><code>12</code></td><td>AssertionFailed</td><td>An <code>assert</code>, <code>assert_eq</code>, or <code>.expect(...)</code> check failed.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="text" data-title="morrow run trap.mr">
+trap [IndexOutOfBounds]: index out of bounds
+ --&gt; trap.mr:3:5
+  |
+3 |     xs[5]
+  |     ^
+  at main (trap:3:5)
+  = stats: fuel_used=11, mem_peak=160 bytes
+  = help: use `.get(index)` for bounds-checked `Option` access instead of `list[index]`
+</pre>
+
+        <h3 id="diagnostics">Diagnostics, explain, and fix</h3>
+        <p>Compiler errors render like <code>rustc</code>: the primary span, secondary labels that point at the cause, notes, a hint, and any suggested fix. The same diagnostic powers the CLI, the JSON output, and the editor's quick fixes.</p>
+        <pre data-lang="text" data-title="morrow check count.mr">
+error[E0210]: cannot assign to immutable binding `total`
+ --&gt; count.mr:5:13
+  |
+5 |             total += 1
+  |             ^^^^^ cannot mutate an immutable binding
+2 |     let total = 0
+  |     --- `total` is declared immutable here
+  = help: declare it with `let mut total`
+  = fix (machine_applicable): make `total` mutable
+</pre>
+        <ul>
+          <li><code>morrow explain E0210</code> prints what the code means with a minimal broken and fixed example. <code>morrow explain --list</code> lists all codes.</li>
+          <li><code>morrow fix</code> applies fixes marked <code>machine_applicable</code> in up to four passes and skips conflicting edits. Use <code>--dry-run</code> to preview. Fixes marked <code>maybe_incorrect</code> or <code>has_placeholders</code> are left for a human or the editor.</li>
+        </ul>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Range</th><th>Area</th><th>Common codes</th></tr></thead>
+            <tbody>
+              <tr><td><code>E0002</code></td><td>Module set</td><td>Empty, duplicate, or reserved <code>std.*</code> module name.</td></tr>
+              <tr><td><code>E001x</code> to <code>E003x</code></td><td>Lexing and parsing</td><td><code>E0012</code> non-finite float, <code>E0016</code> malformed f-string, <code>E0030</code> syntax error, <code>E0034</code> constant is not a literal.</td></tr>
+              <tr><td><code>E010x</code> to <code>E011x</code></td><td>Names and modules</td><td><code>E0100</code> module not found, <code>E0101</code> import cycle, <code>E0103</code> unknown name, <code>E0110</code> recursive type or alias.</td></tr>
+              <tr><td><code>E020x</code> to <code>E024x</code></td><td>Types and patterns</td><td><code>E0200</code> mismatched types, <code>E0201</code> cannot infer type, <code>E0206</code> invalid record construction, <code>E0210</code> immutable mutation, <code>E0220</code> <code>?</code> error type, <code>E0240</code> non-exhaustive match.</td></tr>
+              <tr><td><code>E031x</code> to <code>E032x</code></td><td>Lambdas and JSON</td><td><code>E0310</code> lambda outside a combinator, <code>E0312</code> lambda mutates an outer local, <code>E0320</code> type has no JSON form.</td></tr>
+              <tr><td><code>W0001</code></td><td>Warnings</td><td>Unreachable match arm.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="json-output">JSON for tools and agents</h3>
+        <p>Every reporting command has <code>--json</code>. Diagnostic and trap JSON carries <code>"schema_version": 1</code>; the format only changes with a new version number. Each diagnostic includes resolved paths, 1-based line and column, byte offsets, labels, the hint, structured fixes with their edits, and a <code>rendered</code> string with the human text.</p>
+        <pre data-lang="json" data-title="morrow check --json count.mr (formatted)">
+{
+  "ok": false,
+  "diagnostics": [{
+    "code": "E0210",
+    "severity": "error",
+    "message": "cannot assign to immutable binding `total`",
+    "path": "count.mr", "line": 5, "col": 13, "end_line": 5, "end_col": 18,
+    "labels": [{ "path": "count.mr", "line": 2, "col": 5, "message": "`total` is declared immutable here" }],
+    "hint": "declare it with `let mut total`",
+    "fixes": [{
+      "title": "make `total` mutable",
+      "applicability": "machine_applicable",
+      "edits": [{ "path": "count.mr", "line": 2, "col": 5, "end_line": 2, "end_col": 8, "new_text": "let mut" }]
+    }],
+    "rendered": "error[E0210]: cannot assign to immutable binding `total` ..."
+  }],
+  "schema_version": 1
+}
+</pre>
+        <p>Some fields (<code>source_id</code>, <code>module</code>, <code>start</code>, <code>end</code>) are trimmed above. A trap from <code>morrow run --json</code> looks like this:</p>
+        <pre data-lang="json">
+{"ok":false,"trap":"IndexOutOfBounds","code":7,"message":"index out of bounds","help":"use `.get(index)` for bounds-checked `Option` access instead of `list[index]`","fuel_used":11,"mem_peak":160,"frames":[{"func":"main","func_id":0,"pc":7,"module":"trap","line":3,"col":5}],"omitted_frames":0,"schema_version":1}
+</pre>
+        <p>In Rust, <code>compile</code> returns a <code>CompileError</code> that holds both the diagnostics and the source set (including bundled <code>std.*</code>), so <code>err.render(RenderOptions::colored())</code> and <code>err.to_json()</code> work without extra bookkeeping. See <a href="#rust">Rust embedding</a>.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="stdlib">4. Standard library</h2>
+        <p>The eight <code>std.*</code> modules are written in Morrow and have no <code>extern fn</code>s, so they are as deterministic and sandboxed as your own code. They are compiled only when imported, and unused functions are removed from the bytecode. A host that loads precompiled bytecode carries no standard library code at all.</p>
+        <p>Import with a dotted path. The last segment is the name you use: <code>import std.path</code> then <code>path.join(...)</code>, or pick another name with <code>import std.math as m</code>.</p>
+
+        <h3 id="std-math">std.math</h3>
+        <p>Integer helpers that return <code>Option</code> instead of trapping, plus constants.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>PI</code>, <code>E</code>, <code>TAU</code></td><td><code>Float</code></td><td>&pi;, Euler's number, 2&pi;.</td></tr>
+              <tr><td><code>INT_MAX</code>, <code>INT_MIN</code></td><td><code>Int</code></td><td>2<sup>63</sup>&minus;1 and &minus;2<sup>63</sup>.</td></tr>
+              <tr><td><code>sign</code></td><td><code>(n: Int) -&gt; Int</code></td><td>&minus;1, 0, or 1.</td></tr>
+              <tr><td><code>clamp_int</code></td><td><code>(v: Int, lo: Int, hi: Int) -&gt; Option&lt;Int&gt;</code></td><td><code>None</code> when <code>lo &gt; hi</code>.</td></tr>
+              <tr><td><code>clamp_float</code></td><td><code>(v: Float, lo: Float, hi: Float) -&gt; Option&lt;Float&gt;</code></td><td><code>None</code> when <code>lo &gt; hi</code>.</td></tr>
+              <tr><td><code>checked_add</code>, <code>checked_sub</code>, <code>checked_mul</code></td><td><code>(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></td><td><code>None</code> on overflow.</td></tr>
+              <tr><td><code>checked_div</code></td><td><code>(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></td><td>Rounds toward zero; <code>None</code> for <code>b == 0</code> or <code>INT_MIN / -1</code>.</td></tr>
+              <tr><td><code>div_floor</code>, <code>mod_floor</code></td><td><code>(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></td><td>Round toward negative infinity; remainder has the sign of <code>b</code>.</td></tr>
+              <tr><td><code>pow</code></td><td><code>(base: Int, exp: Int) -&gt; Option&lt;Int&gt;</code></td><td><code>None</code> for a negative exponent or overflow.</td></tr>
+              <tr><td><code>gcd</code></td><td><code>(a: Int, b: Int) -&gt; Int</code></td><td>Greatest common divisor.</td></tr>
+              <tr><td><code>lcm</code></td><td><code>(a: Int, b: Int) -&gt; Option&lt;Int&gt;</code></td><td><code>None</code> on overflow.</td></tr>
+              <tr><td><code>isqrt</code></td><td><code>(n: Int) -&gt; Option&lt;Int&gt;</code></td><td>Floor square root; <code>None</code> for negative <code>n</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-text">std.text</h3>
+        <p>String helpers. Widths count Unicode scalar values, and no function traps on unusual input.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>Split</code></td><td><code>record { before: String, after: String }</code></td><td>Result of the split functions.</td></tr>
+              <tr><td><code>split_once</code>, <code>rsplit_once</code></td><td><code>(s: String, sep: String) -&gt; Option&lt;Split&gt;</code></td><td>Split around the first or last <code>sep</code>.</td></tr>
+              <tr><td><code>repeat</code></td><td><code>(s: String, count: Int) -&gt; String</code></td><td><code>count &lt;= 0</code> gives <code>""</code>.</td></tr>
+              <tr><td><code>pad_left</code>, <code>pad_right</code></td><td><code>(s: String, width: Int, pad: String) -&gt; String</code></td><td>Unchanged when already wide enough.</td></tr>
+              <tr><td><code>is_ascii</code>, <code>is_ascii_digit</code>, <code>is_ascii_alpha</code>, <code>is_ascii_alnum</code></td><td><code>(s: String) -&gt; Bool</code></td><td>The <code>_digit</code>/<code>_alpha</code>/<code>_alnum</code> forms are <code>false</code> for <code>""</code>.</td></tr>
+              <tr><td><code>indent</code></td><td><code>(s: String, prefix: String) -&gt; String</code></td><td>Prefixes every non-blank line.</td></tr>
+              <tr><td><code>dedent</code></td><td><code>(s: String) -&gt; String</code></td><td>Removes the common leading whitespace.</td></tr>
+              <tr><td><code>truncate</code></td><td><code>(s: String, max_chars: Int, suffix: String) -&gt; String</code></td><td>Cuts and appends <code>suffix</code> within <code>max_chars</code>.</td></tr>
+              <tr><td><code>levenshtein</code></td><td><code>(a: String, b: String) -&gt; Int</code></td><td>Edit distance, for "did you mean" suggestions.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="morrow">
+import std.text
+
+let Some(kv) = text.split_once("timeout=30", "=") else {
+    return None
+}
+// kv.before == "timeout", kv.after == "30"
+let id = text.pad_left("7", 3, "0")      // "007"
+</pre>
+
+        <h3 id="std-path">std.path</h3>
+        <p>Lexical operations on <code>/</code>-separated paths. Nothing touches a filesystem.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Example</th></tr></thead>
+            <tbody>
+              <tr><td><code>join</code></td><td><code>(base: String, rel: String) -&gt; String</code></td><td><code>join("a/b", "../c")</code> is <code>"a/c"</code>; an absolute <code>rel</code> replaces <code>base</code>.</td></tr>
+              <tr><td><code>normalize</code></td><td><code>(p: String) -&gt; String</code></td><td>Resolves <code>.</code> and <code>..</code>; empty relative result is <code>"."</code>.</td></tr>
+              <tr><td><code>basename</code></td><td><code>(p: String) -&gt; Option&lt;String&gt;</code></td><td><code>basename("a/b/")</code> is <code>Some("b")</code>.</td></tr>
+              <tr><td><code>dirname</code></td><td><code>(p: String) -&gt; Option&lt;String&gt;</code></td><td><code>dirname("a")</code> is <code>Some(".")</code>.</td></tr>
+              <tr><td><code>stem</code></td><td><code>(p: String) -&gt; Option&lt;String&gt;</code></td><td>Basename without extension.</td></tr>
+              <tr><td><code>extension</code></td><td><code>(p: String) -&gt; Option&lt;String&gt;</code></td><td><code>.gitignore</code> has none.</td></tr>
+              <tr><td><code>with_extension</code></td><td><code>(p: String, ext: String) -&gt; String</code></td><td>Replace or add the extension.</td></tr>
+              <tr><td><code>components</code></td><td><code>(p: String) -&gt; List&lt;String&gt;</code></td><td>Skips empty and <code>.</code> segments, keeps <code>..</code>.</td></tr>
+              <tr><td><code>is_absolute</code></td><td><code>(p: String) -&gt; Bool</code></td><td>Starts with <code>/</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-encoding">std.encoding</h3>
+        <p>Hex and Base64 (RFC 4648) over byte lists (<code>List&lt;Int&gt;</code> with values 0 to 255) and UTF-8 strings. Bad input returns a <code>DecodeError { message: String, offset: Int }</code> that points at the problem.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th></tr></thead>
+            <tbody>
+              <tr><td><code>hex_encode</code></td><td><code>(bytes: List&lt;Int&gt;) -&gt; Result&lt;String, DecodeError&gt;</code></td></tr>
+              <tr><td><code>hex_decode</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Int&gt;, DecodeError&gt;</code></td></tr>
+              <tr><td><code>hex_encode_str</code></td><td><code>(text: String) -&gt; String</code></td></tr>
+              <tr><td><code>hex_decode_str</code></td><td><code>(text: String) -&gt; Result&lt;String, DecodeError&gt;</code></td></tr>
+              <tr><td><code>base64_encode</code></td><td><code>(bytes: List&lt;Int&gt;) -&gt; Result&lt;String, DecodeError&gt;</code></td></tr>
+              <tr><td><code>base64_decode</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Int&gt;, DecodeError&gt;</code></td></tr>
+              <tr><td><code>base64_encode_str</code></td><td><code>(text: String) -&gt; String</code></td></tr>
+              <tr><td><code>base64_decode_str</code></td><td><code>(text: String) -&gt; Result&lt;String, DecodeError&gt;</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-semver">std.semver</h3>
+        <p>Semantic Versioning 2.0 parsing and ordering, plus Cargo-style requirement matching.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>Version</code></td><td><code>record { major: Int, minor: Int, patch: Int, pre: Option&lt;String&gt; }</code></td><td>Build metadata is validated, then dropped.</td></tr>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Version, String&gt;</code></td><td>Rejects leading zeros and missing parts.</td></tr>
+              <tr><td><code>to_string</code></td><td><code>(v: Version) -&gt; String</code></td><td>Canonical text, such as <code>1.2.3-alpha.1</code>.</td></tr>
+              <tr><td><code>compare</code></td><td><code>(a: Version, b: Version) -&gt; Int</code></td><td>&minus;1, 0, or 1. A pre-release ranks below its release.</td></tr>
+              <tr><td><code>satisfies</code></td><td><code>(v: Version, req: String) -&gt; Result&lt;Bool, String&gt;</code></td><td>Operators <code>= &gt; &gt;= &lt; &lt;= ~ ^ *</code>, comma-separated; a bare version means <code>^</code>.</td></tr>
+              <tr><td><code>bump_major</code>, <code>bump_minor</code>, <code>bump_patch</code></td><td><code>(v: Version) -&gt; Version</code></td><td>Resets lower parts and drops the pre-release.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="morrow">
+import std.semver
+
+fn supported(raw: String) -&gt; Result&lt;Bool, String&gt; {
+    let v = semver.parse(raw)?
+    semver.satisfies(v, "&gt;=1.80, &lt;2")
+}
+</pre>
+
+        <h3 id="std-regex">std.regex <span class="badge-new">0.3</span></h3>
+        <p>Regular expressions on a Thompson NFA. Matching time is linear in the input, so no pattern can cause catastrophic backtracking. The VM charges fuel up front from the pattern and text sizes, before it scans.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>is_match</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;Bool, String&gt;</code></td><td>Whether the pattern matches anywhere in <code>text</code>.</td></tr>
+              <tr><td><code>find</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;Option&lt;Match&gt;, String&gt;</code></td><td>Leftmost match.</td></tr>
+              <tr><td><code>Match</code></td><td><code>record { start: Int, end: Int, text: String }</code></td><td>Byte offsets into <code>text</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>An invalid pattern is an <code>Err</code>, not a trap. Patterns are limited to 1,024 bytes and 32 levels of group nesting.</li>
+          <li>Fuel cost: <code>p + ceil((2p + 4) &times; (t + 1) / 16) + 1</code> for a pattern of <code>p</code> bytes and a text of <code>t</code> bytes.</li>
+          <li>Backreferences and lookaround are not supported; they cannot run in linear time.</li>
+          <li>Rust hosts can drop regex support entirely with the <code>regex</code> Cargo feature.</li>
+        </ul>
+        <pre data-lang="morrow">
+import std.regex
+
+fn is_release_tag(tag: String) -&gt; Bool {
+    regex.is_match(r"^v\d+\.\d+\.\d+$", tag).unwrap_or(false)
+}
+</pre>
+
+        <h3 id="std-ini">std.ini <span class="badge-new">0.3</span></h3>
+        <p>INI parsing into <code>Map&lt;String, Map&lt;String, String&gt;&gt;</code>: section name, then key, then value.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Map&lt;String, Map&lt;String, String&gt;&gt;, String&gt;</code></td><td>Plain INI with <code>[section]</code> headers, <code>key = value</code>, and <code>;</code> or <code>#</code> comments.</td></tr>
+              <tr><td><code>parse_git</code></td><td><code>(text: String) -&gt; Result&lt;Map&lt;String, Map&lt;String, String&gt;&gt;, String&gt;</code></td><td>Git config rules: <code>[remote "origin"]</code> becomes section <code>remote.origin</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-toml">std.toml <span class="badge-new">0.3</span></h3>
+        <p>TOML parsing into a flat <code>Document</code>, plus a bridge to JSON so you can decode into your own records with <code>parse_json()</code>.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>Document</code></td><td><code>record</code></td><td>Every value keyed by its full dotted path.</td></tr>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Document, String&gt;</code></td><td>Errors name the line.</td></tr>
+              <tr><td><code>to_json</code></td><td><code>(doc: Document) -&gt; String</code></td><td>Nested JSON object, ready for <code>parse_json()</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="morrow">
+import std.toml
+
+record Package {
+    name: String,
+    version: String,
+}
+
+record CargoManifest {
+    package: Package,
+}
+
+pub fn crate_version(text: String) -&gt; Result&lt;String, String&gt; {
+    let doc = toml.parse(text)?
+    let parsed: Result&lt;CargoManifest, String&gt; = toml.to_json(doc).parse_json()
+    Ok(parsed.context("Cargo.toml")?.package.version)
+}
+</pre>
+        <p>The exact grammar each parser accepts is documented at the top of <a href="https://github.com/morrow-lang/morrow/tree/main/std">std/ini.mr and std/toml.mr</a>.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="prove-pause-replay">5. Prove, pause, replay</h2>
+        <p>Three host guarantees are built into the bytecode format and the VM: you can inspect what a script may do before running it, run it in small interruptible slices, and reproduce any run exactly.</p>
+
+        <h3 id="reach">Capability audit: morrow reach</h3>
+        <p><code>reach</code> walks the static call graph in the bytecode and lists every host function each export can reach, including calls inside lambdas and helper functions. An export that reaches nothing is pure.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+complete: zdeck.env, zdeck.git_branches, zdeck.git_remotes
+
+$ morrow reach --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr complete
+{"export":"complete","may_call":["zdeck.env","zdeck.git_branches","zdeck.git_remotes"]}
+</pre>
+        <p>In Rust, <code>morrow::export_reaches(&amp;program, "complete")</code> returns <code>Option&lt;Vec&lt;String&gt;&gt;</code> (<code>None</code> if the export does not exist). Use it to refuse a plugin that reaches a host function you did not expect.</p>
+
+        <h3 id="schema">Schema</h3>
+        <p><code>morrow schema</code> prints the program's SHA-256, its exports with their host reach, every extern signature, every record and enum, and the default limits. It reads only bytecode, so it works on <code>.mrb</code> files from untrusted sources.</p>
+        <pre data-lang="text" data-title="morrow schema --lib lithra=examples/lithra.mr examples/lithra_package.mr">
+program sha256: cadeda5ba3e176a3026f42207aa4643d4543b68cea7937ba7d06fcd77d00f713
+
+exports:
+  package(lithra.Target) -&gt; Result&lt;lithra.Package, String&gt;
+    may call: lithra.log, lithra.read_config, lithra.resolve_dep
+
+externs:
+  lithra.resolve_dep(String, String) -&gt; Result&lt;String, String&gt;
+  lithra.read_config(String) -&gt; Result&lt;String, String&gt;
+  lithra.log(String) -&gt; Unit
+
+types:
+  enum lithra.Arch { X86_64, Aarch64 }
+  record lithra.Target { arch: lithra.Arch, os: lithra.Os, musl: Bool }
+  ...
+</pre>
+        <p><code>--json</code> gives the same data with <code>"schema_version": 1</code>; in Rust, call <code>program_schema_json(&amp;program)</code>. From v0.3.0 the schema also lists the root module's <code>pub const</code> values.</p>
+
+        <h3 id="limits">Limits</h3>
+        <p>Every call runs under three limits. Hitting one traps cleanly; it never aborts the host.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Field</th><th>Default</th><th>What it bounds</th></tr></thead>
+            <tbody>
+              <tr><td><code>fuel</code></td><td>100,000</td><td>Instructions, plus size-proportional charges for work like string building, JSON, SHA-256, and regex. Host functions can charge extra fuel.</td></tr>
+              <tr><td><code>memory_bytes</code></td><td>1,048,576</td><td>Logical bytes of live values. Counted the same way on every platform.</td></tr>
+              <tr><td><code>call_depth</code></td><td>64</td><td>Nested function calls.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Fuel and memory accounting is part of the spec, so the same program reports the same <code>fuel_used</code> and <code>mem_peak</code> on every host and every binding.</p>
+
+        <h3 id="stepped">Stepped execution and deferred host calls</h3>
+        <p>Instead of one blocking <code>call</code>, a host can <code>start</code> a call and <code>resume</code> it with a fuel slice. Each resume returns one of three steps:</p>
+        <ul>
+          <li><code>Step::Done(outcome)</code>: the call finished with a value and stats.</li>
+          <li><code>Step::Yielded</code>: the slice ran out. Check for cancellation, let the event loop run, then resume.</li>
+          <li><code>Step::HostCall(call)</code>: the script called a function the host registered with <code>defer</code>. Answer it with <code>provide</code> when ready, from any task or thread that owns the VM.</li>
+        </ul>
+        <p><code>cancel</code> drops an in-flight call. The result, fuel, and memory are identical for every slice size, which the conformance suite checks down to slices of a single instruction.</p>
+        <pre data-lang="rust">
+let mut linker: Linker&lt;()&gt; = Linker::new();
+linker.defer("zdeck.git_branches")?;
+linker.defer("zdeck.git_remotes")?;
+linker.defer("zdeck.env")?;
+let instance = linker.instantiate(&amp;program)?;
+
+let mut vm = Vm::new();
+instance.start(&amp;mut vm, "complete", &amp;[ctx], Limits::default())?;
+let value = loop {
+    match instance.resume(&amp;mut vm, &amp;mut (), 200)? {
+        Step::Done(out) =&gt; break out.value,
+        Step::Yielded =&gt; {
+            if ui_cancelled() {
+                instance.cancel(&amp;mut vm);
+                return Ok(None);
+            }
+        }
+        Step::HostCall(call) =&gt; {
+            let name = instance.extern_name(call.extern_idx);
+            let reply = answer_on_host(name, &amp;call.args);   // Result&lt;HostValue, HostError&gt;
+            instance.provide(&amp;mut vm, reply, 0)?;           // 0 = extra fuel to charge
+        }
+    }
+};
+</pre>
+
+        <h3 id="replay">Record and replay</h3>
+        <p>A script cannot read the clock, randomness, or the environment, so its only inputs are its arguments and host replies. <code>--record</code> saves those to a JSON transcript. <code>morrow replay</code> runs the program again offline and verifies the bytecode hash, every host call in order, the value or trap, <code>fuel_used</code>, and <code>mem_peak</code>.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow run --record run.json examples/hello.mr
+"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"
+$ morrow replay examples/hello.mr run.json
+replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)" with 0 host call(s), fuel_used=504 mem_peak=1194
+</pre>
+        <pre data-lang="json" data-title="run.json">
+{"version":1,"program_sha256":"53947066c09510fd86056b6b661078e502eec35c4f7de003a1e391513d6352bd","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":504,"mem_peak":1194}}
+</pre>
+        <p>Hosts record production calls with <code>morrow::record_run</code> (or <code>record_run_on</code> to reuse a VM) and check them with <code>replay_transcript</code>. Attach the transcript to a bug report and the bug reproduces on any machine.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="embedding">6. Host embedding</h2>
+        <p>The Rust crate <code>morrow</code> is the reference API. Every other language goes through one C99 ABI (<code>c/include/morrow.h</code>, ABI version 1) with idiomatic wrappers on top. All bindings support blocking calls, stepped runs, and deferred host calls.</p>
+
+        <h3 id="rust">Rust</h3>
+        <p>The core crates are <code>#![no_std]</code> with <code>alloc</code> and have no third-party dependencies. Cargo features choose how much of the toolchain your binary carries:</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Feature</th><th>Default</th><th>Adds</th></tr></thead>
+            <tbody>
+              <tr><td><code>compiler</code></td><td>yes</td><td><code>compile</code>, <code>compile_single</code>, <code>check</code>, <code>CompileError</code>.</td></tr>
+              <tr><td><code>stdlib</code></td><td>yes</td><td>The bundled <code>std.*</code> modules and <code>install_std</code>. Implies <code>compiler</code>.</td></tr>
+              <tr><td><code>fmt</code></td><td>yes</td><td><code>format_source</code>.</td></tr>
+              <tr><td><code>analysis</code></td><td>yes</td><td><code>analyze</code>, the partial semantic model used by the LSP. Implies <code>compiler</code>.</td></tr>
+              <tr><td><code>regex</code></td><td>yes</td><td>Regex builtins in the VM and <code>std.regex</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="toml" data-title="Cargo.toml">
+[dependencies]
+# Everything: compile scripts at runtime, format, analyze
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0" }
+
+# Or: compile at runtime with std and regex, without formatter or LSP analysis
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false, features = ["stdlib", "regex"] }
+
+# Or: run precompiled .mrb only (about 210 KiB added to a stripped binary)
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false }
+</pre>
+        <h4 id="rust-compile">Compile, call, and render errors</h4>
+        <pre data-lang="rust">
+use morrow::{
+    compile_with_sources, CallError, CompileOptions, HostError, IntoValue, Limits, Linker,
+    RenderOptions, SourceSet, Vm,
+};
+
+let mut sources = SourceSet::new();
+sources.add("zdeck", include_str!("zdeck.mr"))?;
+sources.add("main", include_str!("zdeck_completer.mr"))?;
+
+// The returned SourceSet includes bundled std.* modules, for rendering traps later.
+let (program, sources) = match compile_with_sources(&amp;sources, "main", &amp;CompileOptions::default()) {
+    Ok(pair) =&gt; pair,
+    Err(err) =&gt; {
+        eprintln!("{}", err.render(RenderOptions::colored()));  // or err.to_json()
+        return Err(err.into());
+    }
+};
+
+let mut linker: Linker&lt;()&gt; = Linker::new();
+linker.bind("zdeck.git_branches", |_ctx, _state, _args| {
+    vec!["main", "feature/login"].into_value().map_err(|e| HostError::new(e.to_string()))
+})?;
+// ... bind or defer every extern; instantiate fails on an unbound one
+let instance = linker.instantiate(&amp;program)?;
+
+let mut vm = Vm::new();
+match instance.call(&amp;mut vm, &amp;mut (), "complete", &amp;[ctx], Limits::default()) {
+    Ok(out) =&gt; println!("{:?} in {} fuel", out.value, out.stats.fuel_used),
+    Err(err @ CallError::Trap(_)) =&gt; eprintln!("{}", err.render(Some(&amp;sources), RenderOptions::colored())),
+    Err(err) =&gt; return Err(err.into()),
+}
+</pre>
+        <p>To ship bytecode instead of source, run <code>morrow compile plugin.mr -o plugin.mrb</code> and load it with <code>morrow::load_program(&amp;bytes)</code>, which validates the image before returning it. <code>IntoValue</code> and <code>FromValue</code> convert between Rust types and <code>HostValue</code>.</p>
+
+        <h3 id="bindgen">morrow bindgen <span class="badge-new">0.3</span></h3>
+        <p>Writing <code>HostValue</code> conversions by hand is repetitive and drifts from the interface file. <code>morrow bindgen --lang rust</code> reads a host interface module and generates:</p>
+        <ul>
+          <li>Rust structs and enums for every <code>pub record</code> and <code>pub enum</code>, with conversions to and from <code>HostValue</code>.</li>
+          <li>An <code>Externs</code> trait with one typed method per <code>pub extern fn</code>.</li>
+          <li>A function that registers your <code>Externs</code> implementation on a <code>Linker</code>.</li>
+          <li>Verifiers that check a loaded <code>Program</code> declares the same structural types and externs, so interface drift fails at load time instead of mid-call.</li>
+        </ul>
+        <pre data-lang="sh">
+morrow bindgen --lang rust examples/zdeck.mr &gt; src/zdeck_bindings.rs
+</pre>
+        <p>Regenerate whenever the interface file changes. Rust is the only target in v0.3.0.</p>
+
+        <h3 id="c">C99</h3>
+        <p>Include <code>c/include/morrow.h</code> and link <code>libmorrow_ffi.a</code> (or the shared library). Every handle is opaque and has a matching <code>_free</code> function; freeing <code>NULL</code> is a no-op. Passing <code>NULL</code> limits means the defaults.</p>
+        <pre data-lang="c">
+#include &lt;string.h&gt;
+#include "morrow.h"
+
+static morrow_str str_of(const char *s) { morrow_str out = { s, strlen(s) }; return out; }
+
+morrow_sources *sources = morrow_sources_new();
+morrow_sources_add(sources, str_of("main"), str_of("pub fn main() -&gt; Int {\n    41 + 1\n}\n"));
+
+morrow_program *program = NULL;
+morrow_diagnostics *diags = NULL;
+if (morrow_compile(sources, str_of("main"), &amp;program, &amp;diags) != MORROW_OK) {
+    /* render or serialize diags, then free them */
+}
+
+morrow_linker *linker = morrow_linker_new();
+morrow_instance *instance = NULL;
+morrow_linker_instantiate(linker, program, &amp;instance);
+
+morrow_vm *vm = morrow_vm_new();
+morrow_value *result = NULL;
+morrow_trap *trap = NULL;
+morrow_stats stats;
+morrow_vm_call(vm, instance, str_of("main"), NULL, 0, NULL, &amp;result, &amp;trap, &amp;stats);
+</pre>
+        <p>Host functions use <code>morrow_linker_bind</code> with a callback, or <code>morrow_linker_defer</code> plus <code>morrow_vm_start</code>, <code>morrow_vm_resume</code>, <code>morrow_vm_pending_call</code>, and <code>morrow_vm_provide</code> for stepped runs. The test suite builds with <code>-Wall -Wextra -Wpedantic -Werror</code>. See <a href="https://github.com/morrow-lang/morrow/blob/main/c/tests/smoke.c">c/tests/smoke.c</a>.</p>
+
+        <h3 id="cpp">C++20</h3>
+        <p><code>cpp/include/morrow.hpp</code> is a header-only RAII wrapper. It builds with <code>-fno-exceptions -fno-rtti</code> and reports errors through a <code>Result</code> type.</p>
+        <pre data-lang="cpp">
+#include "morrow.hpp"
+
+morrow::SourceSet sources;
+(void)sources.add("host", "pub extern fn lookup(key: String) -&gt; Int\n");
+(void)sources.add("main", "import host\npub fn f() -&gt; Int {\n    host.lookup(\"a\") + 1\n}\n");
+auto program = sources.compile("main");
+if (!program) {
+    std::puts(program.error().message.c_str());  // diagnostics JSON
+    return 1;
+}
+
+morrow::Linker linker;
+(void)linker.bind("host.lookup", [](std::span&lt;const morrow::ValueRef&gt; args) -&gt; morrow::Result&lt;morrow::Value&gt; {
+    if (!args[0].as_str()) return morrow::host_error("lookup needs a string");
+    return morrow::Value::integer(41);
+});
+auto instance = linker.instantiate(*program);
+
+morrow::Vm vm;
+auto outcome = vm.call(*instance, "f");   // 42
+</pre>
+
+        <h3 id="zig">Zig 0.16</h3>
+        <p><code>zig/morrow.zig</code> wraps the C ABI with Zig error unions and <code>deinit</code> methods.</p>
+        <pre data-lang="zig">
+const morrow = @import("morrow");
+
+const linker = try morrow.Linker.init();
+defer linker.deinit();
+try linker.bind("zdeck.git_branches", Host, &amp;host, Host.branches, null);
+
+const instance = try linker.instantiate(program);
+defer instance.deinit();
+const vm = try morrow.Vm.init();
+defer vm.deinit();
+
+const outcome = try vm.call(instance, "complete", &amp;.{ctx.ref()}, morrow.default_limits);
+defer outcome.deinit();
+</pre>
+        <p>For stepped runs, declare externs with <code>linker.deferExtern(...)</code>, then <code>vm.start</code>, <code>vm.step</code>, and <code>vm.provide</code>.</p>
+
+        <h3 id="go">Go 1.27</h3>
+        <p>The <code>go/</code> package uses cgo against the static library and passes <code>go test -race</code>. With <code>Linker.Defer</code>, host calls are answered from plain Go code, so C never calls back into Go.</p>
+        <pre data-lang="go">
+linker := morrow.NewLinker()
+defer linker.Close()
+_ = linker.Defer("zdeck.git_branches")
+
+instance, _ := linker.Instantiate(program)
+defer instance.Close()
+vm := morrow.NewVM()
+defer vm.Close()
+
+_ = vm.Start(instance, "complete", []morrow.ValueRef{ctx.Ref()}, &amp;morrow.DefaultLimits)
+for {
+    kind, result, stats, err := vm.Resume(1_000) // about 1,000 fuel per slice
+    if err != nil {
+        return err // a *morrow.Trap ends the run
+    }
+    // StepDone: use result and stats. StepHostCall: answer with vm.Provide(reply, 0).
+}
+</pre>
+
+        <h3 id="python">Python</h3>
+        <p>The <code>python/</code> package uses <code>ctypes</code> and has no dependencies. It finds the library through <code>MORROW_LIB</code>, a bundled copy, or the system loader.</p>
+        <pre data-lang="python">
+import asyncio, morrow
+
+with morrow.SourceSet() as sources:
+    sources.add("host", "pub extern fn lookup(key: String) -&gt; Int\n")
+    sources.add("main", 'import host\npub fn f() -&gt; Int {\n    host.lookup("a") + 1\n}\n')
+    program = sources.compile("main")  # raises morrow.CompileError
+
+linker = morrow.Linker()
+
+@linker.bind("host.lookup")
+async def lookup(key: str) -&gt; int:
+    await asyncio.sleep(0.1)
+    return 41
+
+instance = linker.instantiate(program)
+result = asyncio.run(instance.call_async("f", slice_fuel=1_000))
+print(result.value, result.stats.fuel_used)  # 42 ...
+</pre>
+        <p>Synchronous host functions work with <code>instance.call(...)</code>. Raise <code>morrow.HostCallError</code> to fail a call with a <code>HostError</code> trap.</p>
+
+        <h3 id="swift">Swift</h3>
+        <p>The <code>swift/</code> SwiftPM package maps values to a <code>Sendable</code> enum and supports <code>async throws</code> host functions with task cancellation.</p>
+        <pre data-lang="swift">
+import Morrow
+
+let sources = try SourceSet()
+try sources.add("host", "pub extern fn lookup(key: String) -&gt; Int\n")
+try sources.add("main", "import host\npub fn f() -&gt; Int {\n    host.lookup(\"a\") + 1\n}\n")
+let program = try sources.compile(root: "main")
+
+let linker = try Linker()
+try linker.bindAsync("host.lookup") { args in
+    try await Task.sleep(nanoseconds: 1_000)
+    return .int(41)
+}
+let instance = try linker.instantiate(program)
+
+let vm = try Vm()
+let outcome = try await vm.callAsync(instance, "f", limits: Limits(fuel: 10_000))
+print(outcome.value, outcome.stats.fuelUsed)
+</pre>
+      </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="editors">7. LSP and editors</h2>
+
+        <h3 id="lsp">Language server</h3>
+        <p><code>morrow lsp</code> is built into the CLI and speaks the Language Server Protocol over stdin and stdout. It finds <code>morrow.toml</code> to resolve imports. It provides:</p>
+        <ul>
+          <li><strong>Live tests:</strong> <code>test</code> blocks run in the sandbox as you edit and on save. A CodeLens above each test shows the result and fuel used, and failures appear as diagnostics.</li>
+          <li><strong>Capability hover and CodeLens:</strong> hovering a function shows its signature, <code>///</code> docs, and either <code>pure</code> or the exact <code>may call:</code> list of host functions it can reach.</li>
+          <li><strong>Quick fixes</strong> from the same fix data as <code>morrow fix</code>.</li>
+          <li><strong>Navigation and editing:</strong> go to definition, find references, rename, document symbols, completion for methods, modules, enum variants, and <code>import std.</code>, inlay hints for inferred types, and formatting.</li>
+        </ul>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Initialization option</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>inlayHints.enable</code></td><td><code>true</code></td><td>Send inlay hints.</td></tr>
+              <tr><td><code>tests.runOnSave</code></td><td><code>true</code></td><td>Run a file's tests after each save and report failures.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
+
+        <h3 id="vscode">VS Code</h3>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <pre data-lang="sh">
+cd editors/vscode
+npm ci
+npm run package
+code --install-extension morrow-*.vsix
+</pre>
+        <pre data-lang="json" data-title="settings.json (optional)">
+{
+  "morrow.server.path": "morrow",
+  "morrow.server.args": ["lsp"],
+  "morrow.inlayHints.enable": true,
+  "morrow.tests.runOnSave": true
+}
+</pre>
+        <p>The command palette has <strong>Morrow: Run Tests in Current File</strong> and <strong>Morrow: Restart Language Server</strong>.</p>
+
+        <h3 id="zed">Zed</h3>
+        <p>Run <strong>zed: install dev extension</strong> and select <code>editors/zed</code> (Zed compiles extensions with Rust from rustup). To use a specific binary:</p>
+        <pre data-lang="json" data-title="Zed settings.json">
+{
+  "lsp": {
+    "morrow": {
+      "binary": { "path": "/home/me/.cargo/bin/morrow", "arguments": ["lsp"] }
+    }
+  }
+}
+</pre>
+
+        <h3 id="neovim">Neovim</h3>
+        <p>Neovim 0.11 or newer:</p>
+        <pre data-lang="lua" data-title="init.lua">
+vim.filetype.add({ extension = { mr = "morrow" } })
+
+vim.lsp.config("morrow", {
+  cmd = { "morrow", "lsp" },
+  filetypes = { "morrow" },
+  root_markers = { "morrow.toml", ".git" },
+})
+vim.lsp.enable("morrow")
+</pre>
+        <p>For Tree-sitter highlighting, register <code>editors/tree-sitter-morrow</code> with nvim-treesitter, run <code>:TSInstall morrow</code>, and copy <code>queries/*.scm</code> to <code>~/.config/nvim/queries/morrow/</code>. The full snippet is in <a href="https://github.com/morrow-lang/morrow/blob/main/editors/README.md#neovim">editors/README.md</a>.</p>
+
+        <h3 id="helix">Helix</h3>
+        <pre data-lang="toml" data-title="~/.config/helix/languages.toml">
+[language-server.morrow]
+command = "morrow"
+args = ["lsp"]
+
+[[language]]
+name = "morrow"
+scope = "source.morrow"
+file-types = ["mr"]
+roots = ["morrow.toml"]
+comment-tokens = ["//", "///"]
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["morrow"]
+
+[[grammar]]
+name = "morrow"
+source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on main&gt;", subpath = "editors/tree-sitter-morrow" }
+</pre>
+        <p>Then run <code>hx --grammar fetch</code> and <code>hx --grammar build</code>, and copy <code>highlights.scm</code> into <code>~/.config/helix/runtime/queries/morrow/</code>. Helix gives the first matching query pattern priority, so move the catch-all <code>(identifier) @variable</code> line to the end of the copied file. Check the setup with <code>hx --health morrow</code>.</p>
+      </section>
+    </main>
+  </div>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.3.0 &middot; MIT License &middot; 113 conformance cases &middot; 2,000-seed DST verified</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="/#install">Download</a>
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/morrow-lang/morrow/tree/main/spec" target="_blank" rel="noopener">Spec</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/docs.js"></script>
+</body>
+</html>
