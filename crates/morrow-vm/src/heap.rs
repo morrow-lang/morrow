@@ -24,6 +24,15 @@ pub enum Value {
     HeapRef(u32),
 }
 
+impl Value {
+    /// Whether this value is a handle into the arena (and so needs reference counting).
+    #[allow(clippy::inline_always)] // checked on every hot-path stack move
+    #[inline(always)]
+    pub const fn is_heap(self) -> bool {
+        matches!(self, Self::HeapRef(_))
+    }
+}
+
 /// Heap-allocated object stored in the reference-counted COW arena.
 #[derive(Debug, Clone)]
 pub enum HeapObj {
@@ -129,6 +138,22 @@ impl Meter {
 
     pub const fn live_bytes(&self) -> u64 {
         self.mem_live
+    }
+
+    pub(crate) const fn fuel_limit(&self) -> u64 {
+        self.fuel_limit
+    }
+
+    pub(crate) const fn fuel_used(&self) -> u64 {
+        self.fuel_used
+    }
+
+    /// Write back fuel counted outside the meter by the interpreter's hot loop.
+    ///
+    /// Callers only ever store a value in `fuel_used..=fuel_limit` that the equivalent
+    /// sequence of `charge_fuel` calls would have produced.
+    pub(crate) const fn set_fuel_used(&mut self, used: u64) {
+        self.fuel_used = used;
     }
 
     pub const fn stats(&self) -> RunStats {
@@ -246,66 +271,118 @@ impl Heap {
     }
 
     /// Increment reference count for `HeapRef` values; no-op for inline values.
+    #[allow(clippy::inline_always)] // scalar guard must vanish at every hot call site
+    #[inline(always)]
     pub fn retain(&mut self, val: Value) -> Result<(), TrapKind> {
-        if let Value::HeapRef(idx) = val {
-            let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
-            let slot = self
-                .slots
-                .get_mut(slot_pos)
-                .and_then(Option::as_mut)
-                .ok_or(TrapKind::BadBytecode)?;
-            slot.rc = slot.rc.checked_add(1).ok_or(TrapKind::OutOfMemory)?;
-        }
+        let Value::HeapRef(idx) = val else {
+            return Ok(());
+        };
+        self.retain_ref(idx)
+    }
+
+    fn retain_ref(&mut self, idx: u32) -> Result<(), TrapKind> {
+        let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
+        let slot = self
+            .slots
+            .get_mut(slot_pos)
+            .and_then(Option::as_mut)
+            .ok_or(TrapKind::BadBytecode)?;
+        slot.rc = slot.rc.checked_add(1).ok_or(TrapKind::OutOfMemory)?;
         Ok(())
     }
 
-    /// Iteratively decrement reference counts and reclaim zero-ref objects without native recursion.
+    /// Decrement the reference count of a `HeapRef` and reclaim it (and, iteratively, any
+    /// children whose count drops to zero) without native recursion. No-op for inline values.
+    #[allow(clippy::inline_always)] // scalar guard must vanish at every hot call site
+    #[inline(always)]
     pub fn release(&mut self, root: Value) {
-        let mut work = Vec::new();
-        work.push(root);
-        while let Some(val) = work.pop() {
-            let Value::HeapRef(idx) = val else {
-                continue;
-            };
+        let Value::HeapRef(idx) = root else {
+            return;
+        };
+        self.release_ref(idx);
+    }
+
+    fn release_ref(&mut self, idx: u32) {
+        let Ok(slot_pos) = usize::try_from(idx) else {
+            return;
+        };
+        let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
+            return;
+        };
+        slot.rc = slot.rc.saturating_sub(1);
+        if slot.rc == 0 {
+            self.free_tree(idx);
+        }
+    }
+
+    /// Reclaim the zero-count object `root` and every child whose count drops to zero.
+    ///
+    /// Visits objects in exactly the order of a depth-first work stack seeded with `root`;
+    /// the work stack only allocates when a reclaimed container holds heap children.
+    #[cold]
+    fn free_tree(&mut self, root: u32) {
+        let mut work: Vec<u32> = Vec::new();
+        self.free_slot(root, &mut work);
+        while let Some(idx) = work.pop() {
             let Ok(slot_pos) = usize::try_from(idx) else {
                 continue;
             };
-            let Some(slot_opt) = self.slots.get_mut(slot_pos) else {
+            let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
                 continue;
             };
-            let should_free = if let Some(slot) = slot_opt.as_mut() {
-                slot.rc = slot.rc.saturating_sub(1);
-                slot.rc == 0
-            } else {
-                false
-            };
-            if should_free && let Some(freed) = slot_opt.take() {
-                self.meter.release_mem(freed.logical_bytes);
-                self.live_objects = self.live_objects.saturating_sub(1);
-                self.free_list.push(idx);
-                match freed.obj {
-                    HeapObj::String(_) => {}
-                    HeapObj::List(items)
-                    | HeapObj::Record { fields: items, .. }
-                    | HeapObj::Variant { fields: items, .. } => {
-                        for child in items {
-                            if matches!(child, Value::HeapRef(_)) {
-                                work.push(child);
-                            }
-                        }
-                    }
-                    HeapObj::Map(entries) => {
-                        for (k, v) in entries {
-                            if matches!(k, Value::HeapRef(_)) {
-                                work.push(k);
-                            }
-                            if matches!(v, Value::HeapRef(_)) {
-                                work.push(v);
-                            }
-                        }
+            slot.rc = slot.rc.saturating_sub(1);
+            if slot.rc == 0 {
+                self.free_slot(idx, &mut work);
+            }
+        }
+    }
+
+    /// Remove slot `idx`, credit its memory, and queue its heap children.
+    fn free_slot(&mut self, idx: u32, work: &mut Vec<u32>) {
+        let Ok(slot_pos) = usize::try_from(idx) else {
+            return;
+        };
+        let Some(freed) = self.slots.get_mut(slot_pos).and_then(Option::take) else {
+            return;
+        };
+        self.meter.release_mem(freed.logical_bytes);
+        self.live_objects = self.live_objects.saturating_sub(1);
+        self.free_list.push(idx);
+        match freed.obj {
+            HeapObj::String(_) => {}
+            HeapObj::List(items)
+            | HeapObj::Record { fields: items, .. }
+            | HeapObj::Variant { fields: items, .. } => {
+                for child in items {
+                    if let Value::HeapRef(c) = child {
+                        work.push(c);
                     }
                 }
             }
+            HeapObj::Map(entries) => {
+                for (k, v) in entries {
+                    if let Value::HeapRef(c) = k {
+                        work.push(c);
+                    }
+                    if let Value::HeapRef(c) = v {
+                        work.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Elements of list `idx` for in-place mutation, only when it is uniquely owned
+    /// (`rc == 1`). Element replacement keeps the list length, so logical bytes are unchanged.
+    pub(crate) fn unique_list_mut(&mut self, idx: u32) -> Option<&mut [Value]> {
+        let slot = self
+            .slots
+            .get_mut(usize::try_from(idx).ok()?)?
+            .as_mut()
+            .filter(|s| s.rc == 1)?;
+        match &mut slot.obj {
+            HeapObj::List(items) => Some(items.as_mut_slice()),
+            _ => None,
         }
     }
 

@@ -5,6 +5,8 @@ extern crate alloc;
 pub mod builtins;
 pub mod heap;
 pub mod host;
+#[cfg(feature = "regex")]
+mod regex;
 pub mod vm;
 
 pub use heap::{Heap, HeapObj, Meter, Value};

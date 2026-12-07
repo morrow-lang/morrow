@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
-use morrow_bytecode::{BuiltinId, ConstValue, Op, Program, decode_inst, unpack_variant};
+use morrow_bytecode::{BuiltinId, ConstValue, FuncDesc, Op, Program, unpack_variant};
 use morrow_core::costs::{
     alloc_fuel, frame_logical_bytes, list_logical_bytes, map_logical_bytes, map_lookup_fuel,
     map_mutate_fuel, string_logical_bytes, work_fuel,
@@ -26,6 +26,35 @@ use crate::host::{
 
 #[path = "json_codec.rs"]
 mod json_codec;
+
+// Raw opcode bytes dispatched directly by the hot loop in `Interp::run`.
+const OP_NOP: u8 = Op::Nop.to_byte();
+const OP_UNIT: u8 = Op::Unit.to_byte();
+const OP_TRUE: u8 = Op::True.to_byte();
+const OP_FALSE: u8 = Op::False.to_byte();
+const OP_CONST: u8 = Op::Const.to_byte();
+const OP_POP: u8 = Op::Pop.to_byte();
+const OP_DUP: u8 = Op::Dup.to_byte();
+const OP_LOAD: u8 = Op::Load.to_byte();
+const OP_STORE: u8 = Op::Store.to_byte();
+const OP_TAKE: u8 = Op::Take.to_byte();
+const OP_JUMP: u8 = Op::Jump.to_byte();
+const OP_JUMP_IF_FALSE: u8 = Op::JumpIfFalse.to_byte();
+const OP_JUMP_IF_TRUE: u8 = Op::JumpIfTrue.to_byte();
+const OP_CALL: u8 = Op::Call.to_byte();
+const OP_RET: u8 = Op::Ret.to_byte();
+const OP_ADD_I: u8 = Op::AddI.to_byte();
+const OP_SUB_I: u8 = Op::SubI.to_byte();
+const OP_MUL_I: u8 = Op::MulI.to_byte();
+const OP_DIV_I: u8 = Op::DivI.to_byte();
+const OP_REM_I: u8 = Op::RemI.to_byte();
+const OP_NEG_I: u8 = Op::NegI.to_byte();
+const OP_LT_I: u8 = Op::LtI.to_byte();
+const OP_LE_I: u8 = Op::LeI.to_byte();
+const OP_NOT: u8 = Op::Not.to_byte();
+const OP_EQ: u8 = Op::Eq.to_byte();
+const OP_LIST_GET: u8 = Op::ListGet.to_byte();
+const OP_LIST_SET: u8 = Op::ListSet.to_byte();
 
 /// One active call frame. Locals and operand stack live in shared vectors; the frame records
 /// where its segment starts.
@@ -371,6 +400,32 @@ struct Layout {
     bytes: u64,
 }
 
+/// Validate `func`'s frame layout for a call with `argc` arguments.
+fn layout_of(program: &Program, func: &FuncDesc, argc: usize) -> Result<Layout, TrapKind> {
+    let slots = func
+        .local_count
+        .checked_add(func.max_stack)
+        .ok_or(TrapKind::BadBytecode)?;
+    let local_count = to_usize(func.local_count)?;
+    if slots > MAX_FRAME_SLOTS || local_count < argc {
+        return bad();
+    }
+    let code_start = to_usize(func.code_start)?;
+    let code_end = code_start
+        .checked_add(to_usize(func.code_len)?)
+        .ok_or(TrapKind::BadBytecode)?;
+    if code_end > program.code.len() {
+        return bad();
+    }
+    Ok(Layout {
+        code_start,
+        code_len: func.code_len,
+        local_count,
+        max_stack: to_usize(func.max_stack)?,
+        bytes: frame_logical_bytes(func.local_count, func.max_stack),
+    })
+}
+
 struct Interp<'a> {
     program: &'a Program,
     heap: &'a mut Heap,
@@ -391,28 +446,7 @@ impl<'a> Interp<'a> {
             .funcs
             .get(to_usize(func_idx)?)
             .ok_or(TrapKind::BadBytecode)?;
-        let slots = func
-            .local_count
-            .checked_add(func.max_stack)
-            .ok_or(TrapKind::BadBytecode)?;
-        let local_count = to_usize(func.local_count)?;
-        if slots > MAX_FRAME_SLOTS || local_count < argc {
-            return bad();
-        }
-        let code_start = to_usize(func.code_start)?;
-        let code_end = code_start
-            .checked_add(to_usize(func.code_len)?)
-            .ok_or(TrapKind::BadBytecode)?;
-        if code_end > self.program.code.len() {
-            return bad();
-        }
-        Ok(Layout {
-            code_start,
-            code_len: func.code_len,
-            local_count,
-            max_stack: to_usize(func.max_stack)?,
-            bytes: frame_logical_bytes(func.local_count, func.max_stack),
-        })
+        layout_of(self.program, func, argc)
     }
 
     fn check_depth(&self) -> Result<(), TrapKind> {
@@ -706,38 +740,465 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    fn fetch(&mut self) -> Result<(Op, u32), TrapKind> {
-        let program = self.program;
-        let frame = self.frames.last_mut().ok_or(TrapKind::BadBytecode)?;
-        let pc = frame.pc;
-        if pc >= frame.code_len {
-            return bad();
-        }
-        let addr = frame
-            .code_start
-            .checked_add(to_usize(pc)?)
-            .ok_or(TrapKind::BadBytecode)?;
-        let word = *program.code.get(addr).ok_or(TrapKind::BadBytecode)?;
-        frame.last_pc = pc;
-        frame.pc = pc.checked_add(1).ok_or(TrapKind::BadBytecode)?;
-        decode_inst(word).ok_or(TrapKind::BadBytecode)
-    }
-
     /// Run until the root frame returns, a deferred host call is requested, or fuel used
     /// reaches `deadline` (checked before each instruction after the first).
+    ///
+    /// The current frame's code slice, pc, and segment bounds, plus the fuel counter, live
+    /// in locals and are written back only when control leaves the hot loop. Fast paths
+    /// handle only the success case of common instructions and charge exactly what `step`
+    /// would; any other case (including every trap) re-runs the instruction through `step`
+    /// with the frame and meter flushed, so traps, fuel, and memory are unchanged.
+    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // one flat hot loop
     fn run(&mut self, host: &mut dyn Host, deadline: u64) -> Result<Flow, Fault> {
-        let mut ran_any = false;
+        let program = self.program;
+        let limit = self.heap.meter.fuel_limit();
+        let mut used = self.heap.meter.fuel_used();
+        let entry_exhausted = used >= limit;
+        // Fuel at which the loop takes the slow fuel check. The first instruction always
+        // runs unless fuel is exhausted, so an already reached deadline is pushed past it.
+        let stop = if entry_exhausted {
+            used
+        } else if deadline <= used {
+            used.saturating_add(1)
+        } else {
+            limit.min(deadline)
+        };
+
+        let mut code: &[u32];
+        let mut pc: usize = 0;
+        let mut last_pc: usize = 0;
+        let mut locals_base: usize;
+        let mut local_count: usize;
+        let mut stack_base: usize;
+        let mut stack_limit: usize;
+        let mut frame_bytes: u64;
+
+        macro_rules! flush {
+            () => {{
+                if let Some(f) = self.frames.last_mut() {
+                    f.pc = u32::try_from(pc).unwrap_or(u32::MAX);
+                    f.last_pc = u32::try_from(last_pc).unwrap_or(u32::MAX);
+                }
+                self.heap.meter.set_fuel_used(used);
+            }};
+        }
+        macro_rules! fail {
+            ($kind:expr) => {{
+                flush!();
+                return Err(Fault::from($kind));
+            }};
+        }
+        macro_rules! load_frame {
+            () => {{
+                let Some(&f) = self.frames.last() else {
+                    fail!(TrapKind::BadBytecode);
+                };
+                pc = to_usize(f.pc).unwrap_or(usize::MAX);
+                last_pc = to_usize(f.last_pc).unwrap_or(usize::MAX);
+                let Some(frame_code) = to_usize(f.code_len)
+                    .ok()
+                    .and_then(|len| f.code_start.checked_add(len))
+                    .and_then(|end| program.code.get(f.code_start..end))
+                else {
+                    fail!(TrapKind::BadBytecode);
+                };
+                code = frame_code;
+                locals_base = f.locals_base;
+                local_count = f.local_count;
+                stack_base = f.stack_base;
+                stack_limit = f.stack_base.saturating_add(f.max_stack);
+                frame_bytes = f.bytes;
+            }};
+        }
+
+        load_frame!();
         loop {
-            if ran_any && self.heap.meter.stats().fuel_used >= deadline {
-                return Ok(Flow::Yielded);
+            if used >= stop {
+                if !entry_exhausted && used >= deadline {
+                    flush!();
+                    return Ok(Flow::Yielded);
+                }
+                if used >= limit {
+                    // Fetch and decode like any instruction, then fail its 1-fuel charge.
+                    let Some(&word) = code.get(pc) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    last_pc = pc;
+                    pc = pc.wrapping_add(1);
+                    let [op_byte, ..] = word.to_le_bytes();
+                    if Op::from_byte(op_byte).is_none() {
+                        fail!(TrapKind::BadBytecode);
+                    }
+                    flush!();
+                    let charged = self.heap.meter.charge_fuel(1);
+                    return Err(charged.err().unwrap_or(TrapKind::OutOfFuel).into());
+                }
             }
-            let (op, operand) = self.fetch()?;
-            self.heap.meter.charge_fuel(1)?;
-            ran_any = true;
+            let Some(&word) = code.get(pc) else {
+                fail!(TrapKind::BadBytecode);
+            };
+            last_pc = pc;
+            pc = pc.wrapping_add(1);
+            used = used.wrapping_add(1);
+            let [op_byte, ..] = word.to_le_bytes();
+            let operand = word >> 8;
+            let slot = to_usize(operand).unwrap_or(usize::MAX);
+
+            let handled = match op_byte {
+                OP_LOAD => 'f: {
+                    if slot >= local_count || self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&v) = self.locals.get(locals_base.wrapping_add(slot)) else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    self.stack.push(v);
+                    true
+                }
+                OP_STORE => 'f: {
+                    if slot >= local_count || self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(dst) = self.locals.get_mut(locals_base.wrapping_add(slot)) else {
+                        break 'f false;
+                    };
+                    let Some(v) = self.stack.pop() else {
+                        break 'f false;
+                    };
+                    let old = mem::replace(dst, v);
+                    if old.is_heap() {
+                        self.heap.release(old);
+                    }
+                    true
+                }
+                OP_TAKE => 'f: {
+                    if slot >= local_count || self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(src) = self.locals.get_mut(locals_base.wrapping_add(slot)) else {
+                        break 'f false;
+                    };
+                    let v = mem::replace(src, Value::Unit);
+                    self.stack.push(v);
+                    true
+                }
+                OP_POP => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    if let Some(v) = self.stack.pop()
+                        && v.is_heap()
+                    {
+                        self.heap.release(v);
+                    }
+                    true
+                }
+                OP_DUP => 'f: {
+                    let len = self.stack.len();
+                    if len <= stack_base || len >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&v) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    self.stack.push(v);
+                    true
+                }
+                OP_NOP => true,
+                OP_UNIT | OP_TRUE | OP_FALSE => 'f: {
+                    if self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    self.stack.push(match op_byte {
+                        OP_TRUE => Value::Bool(true),
+                        OP_FALSE => Value::Bool(false),
+                        _ => Value::Unit,
+                    });
+                    true
+                }
+                OP_CONST => 'f: {
+                    if self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let v = match program.consts.get(slot) {
+                        Some(ConstValue::Int(n)) => Value::Int(*n),
+                        Some(ConstValue::Float(x)) => match canonicalize_float(*x) {
+                            Ok(x) => Value::Float(x),
+                            Err(_) => break 'f false,
+                        },
+                        Some(ConstValue::String(id))
+                            if to_usize(*id).is_ok_and(|i| i < program.strings.len()) =>
+                        {
+                            Value::ConstStr(*id)
+                        }
+                        _ => break 'f false,
+                    };
+                    self.stack.push(v);
+                    true
+                }
+                OP_JUMP => 'f: {
+                    if slot >= code.len() {
+                        break 'f false;
+                    }
+                    pc = slot;
+                    true
+                }
+                OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(&Value::Bool(b)) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    let jump = b == (op_byte == OP_JUMP_IF_TRUE);
+                    if jump && slot >= code.len() {
+                        break 'f false;
+                    }
+                    self.stack.pop();
+                    if jump {
+                        pc = slot;
+                    }
+                    true
+                }
+                OP_ADD_I | OP_SUB_I | OP_MUL_I | OP_DIV_I | OP_REM_I | OP_LT_I | OP_LE_I => 'f: {
+                    if self.stack.len() < stack_base.saturating_add(2) {
+                        break 'f false;
+                    }
+                    let [.., Value::Int(a), Value::Int(b)] = *self.stack.as_slice() else {
+                        break 'f false;
+                    };
+                    let r = match op_byte {
+                        OP_ADD_I => a.checked_add(b).map(Value::Int),
+                        OP_SUB_I => a.checked_sub(b).map(Value::Int),
+                        OP_MUL_I => a.checked_mul(b).map(Value::Int),
+                        OP_DIV_I => a.checked_div(b).map(Value::Int),
+                        OP_REM_I if b != 0 => Some(Value::Int(a.checked_rem(b).unwrap_or(0))),
+                        OP_LT_I => Some(Value::Bool(a < b)),
+                        OP_LE_I => Some(Value::Bool(a <= b)),
+                        _ => None,
+                    };
+                    let Some(r) = r else {
+                        break 'f false;
+                    };
+                    self.stack.pop();
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = r;
+                    }
+                    true
+                }
+                OP_NEG_I => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(top) = self.stack.last_mut() else {
+                        break 'f false;
+                    };
+                    let Value::Int(a) = *top else {
+                        break 'f false;
+                    };
+                    let Some(r) = a.checked_neg() else {
+                        break 'f false;
+                    };
+                    *top = Value::Int(r);
+                    true
+                }
+                OP_NOT => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(top) = self.stack.last_mut() else {
+                        break 'f false;
+                    };
+                    let Value::Bool(b) = *top else {
+                        break 'f false;
+                    };
+                    *top = Value::Bool(!b);
+                    true
+                }
+                OP_EQ => 'f: {
+                    // Structural equality charges 1 fuel per visited pair against the limit.
+                    if used >= limit {
+                        break 'f false;
+                    }
+                    if self.stack.len() < stack_base.saturating_add(2) {
+                        break 'f false;
+                    }
+                    let eq = match *self.stack.as_slice() {
+                        [.., Value::Int(a), Value::Int(b)] => a == b,
+                        [.., Value::Bool(a), Value::Bool(b)] => a == b,
+                        _ => break 'f false,
+                    };
+                    used = used.wrapping_add(1);
+                    self.stack.pop();
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Value::Bool(eq);
+                    }
+                    true
+                }
+                OP_LIST_GET => 'f: {
+                    if self.stack.len() < stack_base.saturating_add(2) {
+                        break 'f false;
+                    }
+                    let [.., list @ Value::HeapRef(list_idx), Value::Int(i)] =
+                        *self.stack.as_slice()
+                    else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::List(items)) = self.heap.get(list_idx) else {
+                        break 'f false;
+                    };
+                    let Some(&v) = checked_index(i, items.len()).and_then(|i| items.get(i)) else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    self.stack.pop();
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = v;
+                    }
+                    self.heap.release(list);
+                    true
+                }
+                OP_LIST_SET => 'f: {
+                    if self.stack.len() < stack_base.saturating_add(3) {
+                        break 'f false;
+                    }
+                    let [.., Value::HeapRef(list_idx), Value::Int(i), val] = *self.stack.as_slice()
+                    else {
+                        break 'f false;
+                    };
+                    let Some(items) = self.heap.unique_list_mut(list_idx) else {
+                        break 'f false;
+                    };
+                    let Some(dst) = checked_index(i, items.len()).and_then(|i| items.get_mut(i))
+                    else {
+                        break 'f false;
+                    };
+                    let old = mem::replace(dst, val);
+                    self.stack.pop();
+                    self.stack.pop();
+                    if old.is_heap() {
+                        self.heap.release(old);
+                    }
+                    true
+                }
+                OP_CALL => 'f: {
+                    let Some(func) = program.funcs.get(slot) else {
+                        break 'f false;
+                    };
+                    let argc = func.sig.params.len();
+                    let Some(args_start) = self
+                        .stack
+                        .len()
+                        .checked_sub(argc)
+                        .filter(|&s| s >= stack_base)
+                    else {
+                        break 'f false;
+                    };
+                    if u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth {
+                        break 'f false;
+                    }
+                    let Ok(layout) = layout_of(program, func, argc) else {
+                        break 'f false;
+                    };
+                    let extra = alloc_fuel(layout.bytes);
+                    if limit.saturating_sub(used) < extra
+                        || self.heap.meter.reserve_mem(layout.bytes).is_err()
+                    {
+                        break 'f false;
+                    }
+                    used = used.wrapping_add(extra);
+                    if let Some(f) = self.frames.last_mut() {
+                        f.pc = u32::try_from(pc).unwrap_or(u32::MAX);
+                        f.last_pc = u32::try_from(last_pc).unwrap_or(u32::MAX);
+                    }
+                    let new_locals_base = self.locals.len();
+                    if let Some(args) = self.stack.get(args_start..) {
+                        self.locals.extend_from_slice(args);
+                    }
+                    self.stack.truncate(args_start);
+                    self.locals.resize(
+                        new_locals_base.saturating_add(layout.local_count),
+                        Value::Unit,
+                    );
+                    self.frames.push(Frame {
+                        func_idx: operand,
+                        pc: 0,
+                        last_pc: 0,
+                        code_start: layout.code_start,
+                        code_len: layout.code_len,
+                        locals_base: new_locals_base,
+                        local_count: layout.local_count,
+                        stack_base: args_start,
+                        max_stack: layout.max_stack,
+                        bytes: layout.bytes,
+                    });
+                    load_frame!();
+                    true
+                }
+                OP_RET => 'f: {
+                    // Only a nested frame returns here; the root return exports its value.
+                    let Some(parent) = self
+                        .frames
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|i| self.frames.get(i))
+                    else {
+                        break 'f false;
+                    };
+                    // The result lands where the callee's operand segment began.
+                    if self.stack.len() <= stack_base
+                        || stack_base >= parent.stack_base.saturating_add(parent.max_stack)
+                    {
+                        break 'f false;
+                    }
+                    let Some(r) = self.stack.pop() else {
+                        break 'f false;
+                    };
+                    self.frames.pop();
+                    while self.stack.len() > stack_base {
+                        if let Some(v) = self.stack.pop()
+                            && v.is_heap()
+                        {
+                            self.heap.release(v);
+                        }
+                    }
+                    while self.locals.len() > locals_base {
+                        if let Some(v) = self.locals.pop()
+                            && v.is_heap()
+                        {
+                            self.heap.release(v);
+                        }
+                    }
+                    self.heap.meter.release_mem(frame_bytes);
+                    self.stack.push(r);
+                    load_frame!();
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                continue;
+            }
+            let Some(op) = Op::from_byte(op_byte) else {
+                // Decoding fails before the instruction is charged.
+                used = used.wrapping_sub(1);
+                fail!(TrapKind::BadBytecode);
+            };
+            flush!();
             match self.step(op, operand, host)? {
                 Flow::Continue => {}
                 flow => return Ok(flow),
             }
+            used = self.heap.meter.fuel_used();
+            load_frame!();
         }
     }
 

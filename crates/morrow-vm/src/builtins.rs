@@ -1220,7 +1220,85 @@ fn v02_builtin(
         BuiltinId::StringBytes => string_bytes(program, heap, args),
         BuiltinId::StringChars => string_chars(program, heap, args),
         BuiltinId::ListToUtf8 => list_to_utf8(heap, args),
+        #[cfg(feature = "regex")]
+        BuiltinId::RegexIsMatch | BuiltinId::RegexFind => regex_builtin(id, program, heap, args),
         _ => Err(TrapKind::BadBytecode),
+    }
+}
+
+/// `Result` variant (`Ok` = 0, `Err` = 1) owning `v` (released if it cannot be allocated).
+#[cfg(feature = "regex")]
+fn result_owned(heap: &mut Heap, is_ok: bool, v: Value) -> Result<Value, TrapKind> {
+    alloc_owning(
+        heap,
+        HeapObj::Variant {
+            type_id: RESULT_TYPE_ID.0,
+            variant_idx: u8::from(!is_ok),
+            fields: alloc::vec![v],
+        },
+    )
+}
+
+/// `Regex.is_match(text, pattern) -> Result<Bool, String>` and
+/// `Regex.find(text, pattern, from) -> Result<List<Int>, String>`.
+///
+/// An over-long pattern is rejected before any regex fuel is charged. Otherwise
+/// `regex_fuel(pattern_bytes, scanned_bytes)` is charged before compiling or scanning, where
+/// `find` scans from `from` (nothing when `from` is negative, past the end, or not on a char
+/// boundary, which yields `Ok([])`). An invalid pattern yields `Err(message)`; a match
+/// yields `Ok([start, end])` in UTF-8 byte offsets (leftmost, then longest).
+#[cfg(feature = "regex")]
+fn regex_builtin(
+    id: BuiltinId,
+    program: &Program,
+    heap: &mut Heap,
+    args: &[Value],
+) -> Result<Out, TrapKind> {
+    use morrow_core::costs::{REGEX_MAX_PATTERN_BYTES, regex_fuel};
+
+    let find = id == BuiltinId::RegexFind;
+    let text_len = str_len(heap, program, arg(args, 0)?)?;
+    let pat_len = str_len(heap, program, arg(args, 1)?)?;
+    let from = if find { int_arg(args, 2)? } else { 0 };
+    if pat_len > REGEX_MAX_PATTERN_BYTES {
+        let msg = alloc::format!(
+            "invalid regex: pattern is {pat_len} bytes, the limit is {REGEX_MAX_PATTERN_BYTES}"
+        );
+        let err = new_string(heap, &msg)?;
+        return result_owned(heap, false, err).map(Out::fresh);
+    }
+    let text = str_arg(heap, program, args, 0)?;
+    let start = usize::try_from(from)
+        .ok()
+        .filter(|&f| text.is_char_boundary(f));
+    let scanned = start.map_or(0, |f| text_len.saturating_sub(f));
+    heap.meter
+        .charge_fuel(regex_fuel(len_u64(pat_len), len_u64(scanned)))?;
+    let text = str_arg(heap, program, args, 0)?;
+    let pattern = str_arg(heap, program, args, 1)?;
+    let outcome = crate::regex::compile(pattern).map(|re| {
+        if find {
+            start.and_then(|f| re.find_at(text, f))
+        } else {
+            re.is_match(text).then_some((0, 0))
+        }
+    });
+    match outcome {
+        Err(msg) => {
+            let err = new_string(heap, &msg)?;
+            result_owned(heap, false, err).map(Out::fresh)
+        }
+        Ok(found) if !find => {
+            result_owned(heap, true, Value::Bool(found.is_some())).map(Out::fresh)
+        }
+        Ok(found) => {
+            let items = match found {
+                Some((s, e)) => alloc::vec![int_value(s)?, int_value(e)?],
+                None => Vec::new(),
+            };
+            let list = alloc_owning(heap, HeapObj::List(items))?;
+            result_owned(heap, true, list).map(Out::fresh)
+        }
     }
 }
 
