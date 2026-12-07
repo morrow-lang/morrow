@@ -19,7 +19,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub use linker::{CallError, Instance, LinkError, Linker};
-pub use morrow_bytecode::{DecodeError, Program, TestDesc, decode, disassemble, encode, validate};
+pub use morrow_bytecode::{
+    DecodeError, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
+    validate,
+};
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
 #[cfg(feature = "analysis")]
