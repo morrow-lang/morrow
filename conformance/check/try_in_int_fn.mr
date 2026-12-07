@@ -1,0 +1,6 @@
+//! expect: diagnostics E0220
+pub fn main() -> Int {
+    let xs = [1]
+    let v = xs.get(0)?
+    v
+}

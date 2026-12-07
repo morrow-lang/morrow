@@ -1,0 +1,10 @@
+//! call: main()
+//! expect: value [1, 2, 3, 10, 20, 30]
+// `for` iterates a snapshot, so pushing inside the loop is safe and finite.
+pub fn main() -> List<Int> {
+    let mut xs = [1, 2, 3]
+    for x in xs {
+        xs.push(x * 10)
+    }
+    xs
+}

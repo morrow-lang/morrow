@@ -1,0 +1,5 @@
+//! call: main()
+//! expect: trap IntegerOverflow
+pub fn main() -> Int {
+    (1e19).to_int()
+}

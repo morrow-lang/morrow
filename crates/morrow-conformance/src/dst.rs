@@ -1,0 +1,2068 @@
+//! Deterministic simulation testing (DST) harness.
+//!
+//! Everything here is driven by a seeded xorshift64 [`Rng`], so any failure is reproducible
+//! from its seed alone (`MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`).
+//!
+//! - **Workload 1** generates a random well-typed Morrow program per seed and checks
+//!   formatter idempotency, AST invariance under formatting, compilation, bytecode
+//!   round-tripping, VM execution with an empty arena afterwards, agreement with the
+//!   independent [`crate::oracle`], and exact fuel / memory boundary fault injection.
+//! - **Workload 2** mutates valid encoded `.mrb` images (bit flips, truncations, header
+//!   tweaks, random instruction words, and structural program edits) and requires that
+//!   decoding and execution never panic, never hang, never exceed limits, and always leave
+//!   the arena empty.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use morrow::{
+    CompileLimits, HostValue, Limits, NoopHost, Program, RunStats, SourceId, TrapKind, TypeRef, Vm,
+    compile_single, format_source,
+};
+use morrow_bytecode::{ConstValue, Op, decode, encode, encode_inst};
+use morrow_syntax::ast::Module;
+
+use crate::oracle::{self, OracleConfig, OracleResult};
+
+/// Default number of seeds per workload when `MORROW_DST_SEEDS` is unset.
+pub const DEFAULT_SEEDS: u64 = 250;
+
+/// Execution limits for generated programs: generous enough that well-formed programs never
+/// hit them, so any resource trap is itself suspicious and reported in the stats.
+pub const DST_LIMITS: Limits = Limits {
+    fuel: 5_000_000,
+    memory_bytes: 16 * 1024 * 1024,
+    call_depth: 64,
+};
+
+/// Limits for mutated bytecode images.
+pub const FUZZ_LIMITS: Limits = Limits {
+    fuel: 20_000,
+    memory_bytes: 256 * 1024,
+    call_depth: 32,
+};
+
+/// Seed range selected through `MORROW_DST_SEEDS` and `MORROW_DST_SEED_START`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DstConfig {
+    pub start: u64,
+    pub seeds: u64,
+}
+
+impl DstConfig {
+    /// Read the seed range from the environment (defaults: start 0, 250 seeds).
+    pub fn from_env() -> Self {
+        let read = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        };
+        Self {
+            start: read("MORROW_DST_SEED_START").unwrap_or(0),
+            seeds: read("MORROW_DST_SEEDS").unwrap_or(DEFAULT_SEEDS),
+        }
+    }
+
+    const fn range(self) -> std::ops::Range<u64> {
+        self.start..self.start.saturating_add(self.seeds)
+    }
+}
+
+/// A reproducible DST failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DstFailure {
+    pub workload: &'static str,
+    pub seed: u64,
+    pub message: String,
+    pub source: Option<String>,
+}
+
+impl fmt::Display for DstFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "DST {} seed={} (rerun: MORROW_DST_SEED_START={} MORROW_DST_SEEDS=1): {}",
+            self.workload, self.seed, self.seed, self.message
+        )?;
+        if let Some(src) = &self.source {
+            write!(f, "\n--- generated source ---\n{src}--- end source ---")?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// RNG
+// ---------------------------------------------------------------------------------------
+
+/// Deterministic xorshift64 PRNG.
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    /// Seed through a splitmix64 finaliser so nearby seeds diverge and the state is non-zero.
+    pub const fn new(seed: u64) -> Self {
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ z.wrapping_shr(30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ z.wrapping_shr(27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z.wrapping_shr(31);
+        Self(if z == 0 { 0x2545_F491_4F6C_DD1D } else { z })
+    }
+
+    pub const fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x.wrapping_shl(13);
+        x ^= x.wrapping_shr(7);
+        x ^= x.wrapping_shl(17);
+        self.0 = x;
+        x
+    }
+
+    /// Uniform-ish value in `0..n` (`0` when `n == 0`).
+    pub const fn below(&mut self, n: u64) -> u64 {
+        match self.next_u64().checked_rem(n) {
+            Some(v) => v,
+            None => 0,
+        }
+    }
+
+    pub fn below_usize(&mut self, n: usize) -> usize {
+        let n64 = u64::try_from(n).unwrap_or(u64::MAX);
+        usize::try_from(self.below(n64)).unwrap_or(0)
+    }
+
+    /// `true` with probability `pct` percent.
+    pub const fn chance(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
+
+    pub fn pick<T: Copy>(&mut self, items: &[T], fallback: T) -> T {
+        let i = self.below_usize(items.len());
+        items.get(i).copied().unwrap_or(fallback)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Type-directed program generator
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ty {
+    Int,
+    Bool,
+    Float,
+    Str,
+    ListInt,
+    ListStr,
+    MapStrInt,
+    OptInt,
+    ResInt,
+    Point,
+    Shape,
+    ListPoint,
+    MapStrList,
+}
+
+const ALL_TYS: [Ty; 13] = [
+    Ty::Int,
+    Ty::Bool,
+    Ty::Float,
+    Ty::Str,
+    Ty::ListInt,
+    Ty::ListStr,
+    Ty::MapStrInt,
+    Ty::OptInt,
+    Ty::ResInt,
+    Ty::Point,
+    Ty::Shape,
+    Ty::ListPoint,
+    Ty::MapStrList,
+];
+
+/// Types worth holding in `let mut` bindings so mutation statements have targets.
+const MUT_TYS: [Ty; 8] = [
+    Ty::Int,
+    Ty::Str,
+    Ty::ListInt,
+    Ty::ListStr,
+    Ty::MapStrInt,
+    Ty::Point,
+    Ty::ListPoint,
+    Ty::MapStrList,
+];
+
+impl Ty {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Int => "Int",
+            Self::Bool => "Bool",
+            Self::Float => "Float",
+            Self::Str => "String",
+            Self::ListInt => "List<Int>",
+            Self::ListStr => "List<String>",
+            Self::MapStrInt => "Map<String, Int>",
+            Self::OptInt => "Option<Int>",
+            Self::ResInt => "Result<Int, String>",
+            Self::Point => "Point",
+            Self::Shape => "Shape",
+            Self::ListPoint => "List<Point>",
+            Self::MapStrList => "Map<String, List<Int>>",
+        }
+    }
+}
+
+const STR_LITS: [&str; 14] = [
+    "\"\"",
+    "\"a\"",
+    "\"abc\"",
+    "\"h\u{e9}llo\"",
+    "\"\u{65e5}\u{672c}\"",
+    "\" pad \"",
+    "\"x,y,z\"",
+    "\"Hello World\"",
+    "\"a{b}\"",
+    "\"tab\\there\"",
+    "\"42\"",
+    "\"-7\"",
+    "\"2.5\"",
+    "\"zz\"",
+];
+const KEY_LITS: [&str; 5] = ["\"a\"", "\"b\"", "\"c\"", "\"zz\"", "\"\""];
+const FLOAT_LITS: [&str; 12] = [
+    "0.0", "1.5", "2.25", "3.0", "0.1", "100.0", "1e10", "2.5e-3", "0.5", "(-1.5)", "(-0.0)",
+    "(-7.75)",
+];
+const SEP_LITS: [&str; 4] = ["\",\"", "\"\"", "\"a\"", "\" \""];
+const FSTR_TEXT: [&str; 7] = ["x", " ", "=", "ab", "{{", "}}", "\u{e9}"];
+
+#[derive(Debug, Clone)]
+struct Var {
+    name: String,
+    ty: Ty,
+    mutable: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Helper {
+    name: String,
+    params: Vec<Ty>,
+    ret: Ty,
+}
+
+struct Gen {
+    rng: Rng,
+    vars: Vec<Var>,
+    next_id: u32,
+    helpers: Vec<Helper>,
+    /// Number of helpers the current function may call (only earlier ones: no recursion).
+    callable: usize,
+    loop_depth: u32,
+    fn_ret: Ty,
+    budget: u32,
+    indent_unit: &'static str,
+    has_consts: bool,
+}
+
+impl Gen {
+    fn fresh(&mut self, prefix: &str) -> String {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        format!("{prefix}{id}")
+    }
+
+    fn vars_of(&self, ty: Ty) -> Vec<usize> {
+        self.vars
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.ty == ty)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn var_of(&mut self, ty: Ty, mutable_only: bool) -> Option<String> {
+        let candidates: Vec<usize> = self
+            .vars_of(ty)
+            .into_iter()
+            .filter(|&i| !mutable_only || self.vars.get(i).is_some_and(|v| v.mutable))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let pick = self.rng.pick(&candidates, 0);
+        self.vars.get(pick).map(|v| v.name.clone())
+    }
+
+    fn helper_returning(&mut self, ty: Ty) -> Option<Helper> {
+        let found: Vec<&Helper> = self
+            .helpers
+            .iter()
+            .take(self.callable)
+            .filter(|h| h.ret == ty)
+            .collect();
+        let i = self.rng.below_usize(found.len());
+        found.get(i).map(|h| (*h).clone())
+    }
+
+    fn ind(&self, level: usize) -> String {
+        self.indent_unit.repeat(level)
+    }
+
+    // ----- literals ---------------------------------------------------------------------
+
+    fn int_lit(&mut self) -> String {
+        match self.rng.below(100) {
+            0..=64 => self.rng.below(21).to_string(),
+            65..=79 => format!("(-{})", self.rng.below(20).saturating_add(1)),
+            80..=94 => self.rng.below(10_000).saturating_add(100).to_string(),
+            _ => String::from(self.rng.pick(
+                &[
+                    "9223372036854775807",
+                    "(-9223372036854775807)",
+                    "(-9223372036854775808)",
+                    "4611686018427387904",
+                ],
+                "0",
+            )),
+        }
+    }
+
+    fn float_lit(&mut self) -> String {
+        if self.rng.chance(3) {
+            return String::from("1e300");
+        }
+        String::from(self.rng.pick(&FLOAT_LITS, "0.0"))
+    }
+
+    fn str_lit(&mut self) -> String {
+        String::from(self.rng.pick(&STR_LITS, "\"\""))
+    }
+
+    fn key_lit(&mut self) -> String {
+        String::from(self.rng.pick(&KEY_LITS, "\"a\""))
+    }
+
+    fn small_index(&mut self) -> String {
+        match self.rng.below(100) {
+            0..=59 => String::from("0"),
+            60..=84 => String::from("1"),
+            85..=95 => self.rng.below(4).saturating_add(2).to_string(),
+            _ => String::from("(-1)"),
+        }
+    }
+
+    /// Map key literal biased towards `"a"`, which map literals usually contain.
+    fn hit_key(&mut self) -> String {
+        if self.rng.chance(70) {
+            String::from("\"a\"")
+        } else {
+            self.key_lit()
+        }
+    }
+
+    fn nonzero_int_lit(&mut self) -> String {
+        let pick = self.rng.pick(&["1", "2", "3", "7", "(-3)", "10"], "1");
+        String::from(pick)
+    }
+
+    fn list_lit(&mut self, elem: Ty, depth: u32, typed: bool) -> String {
+        if typed && self.rng.chance(20) {
+            return String::from("[]");
+        }
+        let n = self.rng.below(4).saturating_add(1);
+        let items: Vec<String> = (0..n).map(|_| self.expr(elem, depth, false)).collect();
+        format!("[{}]", items.join(", "))
+    }
+
+    fn map_lit(&mut self, depth: u32, typed: bool) -> String {
+        if typed && self.rng.chance(20) {
+            return String::from("[:]");
+        }
+        let n = self.rng.below(4).saturating_add(1);
+        let items: Vec<String> = (0..n)
+            .map(|i| {
+                let k = if i == 0 && self.rng.chance(80) {
+                    String::from("\"a\"")
+                } else {
+                    self.key_lit()
+                };
+                let v = self.expr(Ty::Int, depth, false);
+                format!("{k}: {v}")
+            })
+            .collect();
+        format!("[{}]", items.join(", "))
+    }
+
+    fn point_lit(&mut self, depth: u32) -> String {
+        let mut fields = [
+            format!("x: {}", self.expr(Ty::Int, depth, true)),
+            format!("y: {}", self.expr(Ty::Int, depth, true)),
+            format!("tags: {}", self.expr(Ty::ListStr, depth, true)),
+        ];
+        // Field order is free in literals and evaluated left to right.
+        for i in (1..fields.len()).rev() {
+            let j = self.rng.below_usize(i.saturating_add(1));
+            fields.swap(i, j);
+        }
+        format!("Point({})", fields.join(", "))
+    }
+
+    fn shape_lit(&mut self, depth: u32) -> String {
+        match self.rng.below(3) {
+            0 => format!("Shape::Circle({})", self.expr(Ty::Int, depth, false)),
+            1 => format!(
+                "Shape::Rect({}, {})",
+                self.expr(Ty::Int, depth, false),
+                self.expr(Ty::Int, depth, false)
+            ),
+            _ => String::from("Shape::Empty"),
+        }
+    }
+
+    fn literal(&mut self, ty: Ty, typed: bool) -> String {
+        match ty {
+            Ty::Int => self.int_lit(),
+            Ty::Bool => String::from(if self.rng.chance(50) { "true" } else { "false" }),
+            Ty::Float => self.float_lit(),
+            Ty::Str => self.str_lit(),
+            Ty::ListInt => self.list_lit(Ty::Int, 0, typed),
+            Ty::ListStr => self.list_lit(Ty::Str, 0, typed),
+            Ty::MapStrInt => self.map_lit(0, typed),
+            Ty::OptInt => {
+                if typed && self.rng.chance(35) {
+                    String::from("None")
+                } else if self.rng.chance(25) {
+                    String::from("\"zz\".parse_int()")
+                } else {
+                    format!("Some({})", self.int_lit())
+                }
+            }
+            Ty::ResInt => {
+                let inner = if self.rng.chance(60) {
+                    format!("Ok({})", self.int_lit())
+                } else {
+                    format!("Err({})", self.str_lit())
+                };
+                if typed {
+                    inner
+                } else {
+                    // Give `Ok`/`Err` an expected type through an annotated block binding.
+                    let t = self.fresh("t");
+                    format!("{{ let {t}: Result<Int, String> = {inner}; {t} }}")
+                }
+            }
+            Ty::Point => self.point_lit(0),
+            Ty::Shape => self.shape_lit(0),
+            Ty::ListPoint => self.list_lit(Ty::Point, 0, typed),
+            Ty::MapStrList => self.map_list_lit(0, typed),
+        }
+    }
+
+    fn map_list_lit(&mut self, depth: u32, typed: bool) -> String {
+        if typed && self.rng.chance(15) {
+            return String::from("[:]");
+        }
+        let n = self.rng.below(3).saturating_add(1);
+        let items: Vec<String> = (0..n)
+            .map(|i| {
+                let k = if i == 0 && self.rng.chance(80) {
+                    String::from("\"a\"")
+                } else {
+                    self.key_lit()
+                };
+                let v = self.list_lit(Ty::Int, depth, false);
+                format!("{k}: {v}")
+            })
+            .collect();
+        format!("[{}]", items.join(", "))
+    }
+
+    fn leaf(&mut self, ty: Ty, typed: bool) -> String {
+        if self.has_consts && self.rng.chance(8) {
+            match ty {
+                Ty::Int => return String::from("LIMIT"),
+                Ty::Str => return String::from("LABEL"),
+                _ => {}
+            }
+        }
+        if self.rng.chance(60)
+            && let Some(v) = self.var_of(ty, false)
+        {
+            return v;
+        }
+        self.literal(ty, typed)
+    }
+
+    // ----- expressions ------------------------------------------------------------------
+
+    fn expr(&mut self, ty: Ty, depth: u32, typed: bool) -> String {
+        self.budget = self.budget.saturating_sub(1);
+        if depth == 0 || self.budget == 0 || self.rng.chance(25) {
+            return self.leaf(ty, typed);
+        }
+        let d = depth.saturating_sub(1);
+        // Shared structural forms first.
+        match self.rng.below(100) {
+            0..=7 => return self.if_expr(ty, d, typed),
+            8..=11 => {
+                if let Some(h) = self.helper_returning(ty) {
+                    return self.call_helper(&h, d);
+                }
+            }
+            12..=15 => return self.block_expr(ty, d, typed),
+            16..=21 => return self.match_expr(ty, d, typed),
+            _ => {}
+        }
+        match ty {
+            Ty::Int => self.int_expr(d),
+            Ty::Bool => self.bool_expr(d),
+            Ty::Float => self.float_expr(d),
+            Ty::Str => self.str_expr(d),
+            Ty::ListInt => self.list_int_expr(d, typed),
+            Ty::ListStr => self.list_str_expr(d, typed),
+            Ty::MapStrInt => self.map_lit(d, typed),
+            Ty::OptInt => self.opt_expr(d, typed),
+            Ty::ResInt => self.res_expr(d, typed),
+            Ty::Point => self.point_lit(d),
+            Ty::Shape => self.shape_lit(d),
+            Ty::ListPoint => self
+                .list_common(Ty::ListPoint, d)
+                .unwrap_or_else(|| self.list_lit(Ty::Point, d, typed)),
+            Ty::MapStrList => self.map_list_lit(d, typed),
+        }
+    }
+
+    fn call_helper(&mut self, h: &Helper, d: u32) -> String {
+        let args: Vec<String> = h.params.iter().map(|&p| self.expr(p, d, true)).collect();
+        format!("{}({})", h.name, args.join(", "))
+    }
+
+    fn if_expr(&mut self, ty: Ty, d: u32, typed: bool) -> String {
+        let c = self.expr(Ty::Bool, d, false);
+        let a = self.expr(ty, d, typed);
+        let b = self.expr(ty, d, typed);
+        format!("if {c} {{ {a} }} else {{ {b} }}")
+    }
+
+    fn block_expr(&mut self, ty: Ty, d: u32, typed: bool) -> String {
+        let mark = self.vars.len();
+        let bind_ty = self
+            .rng
+            .pick(&[Ty::Int, Ty::Str, Ty::ListInt, Ty::Bool], Ty::Int);
+        let value = self.expr(bind_ty, d, false);
+        let name = self.fresh("b");
+        self.vars.push(Var {
+            name: name.clone(),
+            ty: bind_ty,
+            mutable: false,
+        });
+        let tail = self.expr(ty, d, typed);
+        self.vars.truncate(mark);
+        format!("{{ let {name} = {value}; {tail} }}")
+    }
+
+    fn with_binding(&mut self, name: &str, ty: Ty, f: impl FnOnce(&mut Self) -> String) -> String {
+        let mark = self.vars.len();
+        self.vars.push(Var {
+            name: name.to_owned(),
+            ty,
+            mutable: false,
+        });
+        let out = f(self);
+        self.vars.truncate(mark);
+        out
+    }
+
+    #[allow(clippy::many_single_char_names)]
+    fn match_expr(&mut self, ty: Ty, d: u32, typed: bool) -> String {
+        match self.rng.below(6) {
+            0 => {
+                let o = self.expr(Ty::OptInt, d, false);
+                let v = self.fresh("m");
+                let some = self.with_binding(&v, Ty::Int, |g| g.expr(ty, d, typed));
+                let none = self.expr(ty, d, typed);
+                if self.rng.chance(30) {
+                    let zero = self.expr(ty, d, typed);
+                    format!(
+                        "match {o} {{ Some(0) => {zero}, Some({v}) => {some}, None => {none} }}"
+                    )
+                } else {
+                    format!("match {o} {{ Some({v}) => {some}, None => {none} }}")
+                }
+            }
+            1 => {
+                let r = self.expr(Ty::ResInt, d, false);
+                let v = self.fresh("m");
+                let e = self.fresh("e");
+                let ok = self.with_binding(&v, Ty::Int, |g| g.expr(ty, d, typed));
+                let err = self.with_binding(&e, Ty::Str, |g| g.expr(ty, d, typed));
+                format!("match {r} {{\n Ok({v}) => {ok}\n Err({e}) => {err}\n }}")
+            }
+            2 => {
+                let s = self.expr(Ty::Shape, d, false);
+                let r = self.fresh("r");
+                let circle = self.with_binding(&r, Ty::Int, |g| g.expr(ty, d, typed));
+                if self.rng.chance(30) {
+                    let rest = self.expr(ty, d, typed);
+                    return format!("match {s} {{ Shape::Circle({r}) => {circle}, _ => {rest} }}");
+                }
+                let w = self.fresh("w");
+                let h = self.fresh("h");
+                let rect = self.with_binding(&w, Ty::Int, |g| {
+                    g.with_binding(&h, Ty::Int, |g2| g2.expr(ty, d, typed))
+                });
+                let empty = self.expr(ty, d, typed);
+                format!(
+                    "match {s} {{ Shape::Circle({r}) => {circle}, Shape::Rect({w}, {h}) => {rect}, Shape::Empty => {empty} }}"
+                )
+            }
+            3 => {
+                let i = self.expr(Ty::Int, d, false);
+                let a = self.expr(ty, d, typed);
+                let b = self.expr(ty, d, typed);
+                let n = self.fresh("n");
+                let rest = self.with_binding(&n, Ty::Int, |g| g.expr(ty, d, typed));
+                format!("match {i} {{ 0 => {a}, -1 => {b}, {n} => {rest} }}")
+            }
+            4 => {
+                let s = self.expr(Ty::Str, d, false);
+                let a = self.expr(ty, d, typed);
+                let b = self.expr(ty, d, typed);
+                let rest = self.expr(ty, d, typed);
+                format!("match {s} {{ \"a\" => {a}, \"abc\" => {b}, _ => {rest} }}")
+            }
+            _ => {
+                let c = self.expr(Ty::Bool, d, false);
+                let a = self.expr(ty, d, typed);
+                let b = self.expr(ty, d, typed);
+                format!("match {c} {{ true => {a}, false => {b} }}")
+            }
+        }
+    }
+
+    fn int_expr(&mut self, d: u32) -> String {
+        match self.rng.below(20) {
+            0..=2 => {
+                let op = self.rng.pick(&["+", "-", "*"], "+");
+                let a = self.expr(Ty::Int, d, false);
+                let b = self.expr(Ty::Int, d, false);
+                format!("({a} {op} {b})")
+            }
+            3 => {
+                let op = self.rng.pick(&["/", "%"], "/");
+                let a = self.expr(Ty::Int, d, false);
+                let b = if self.rng.chance(80) {
+                    self.nonzero_int_lit()
+                } else {
+                    self.expr(Ty::Int, d, false)
+                };
+                format!("({a} {op} {b})")
+            }
+            4 => {
+                let inner = self.expr(Ty::Int, d, false);
+                // KNOWN BUG (morrow-compiler check.rs `unary`): negating the folded literal
+                // `-9223372036854775808` is constant-folded to `i64::MIN` instead of trapping.
+                // Avoid that exact form until fixed; see `tests/regressions.rs`.
+                if inner == "(-9223372036854775808)" {
+                    String::from("(-9223372036854775807)")
+                } else {
+                    format!("(-{inner})")
+                }
+            }
+            5 => {
+                let m = self.rng.pick(&["abs()", "min", "max"], "abs()");
+                let a = self.expr(Ty::Int, d, false);
+                if m == "abs()" {
+                    format!("({a}).abs()")
+                } else {
+                    let b = self.expr(Ty::Int, d, false);
+                    format!("({a}).{m}({b})")
+                }
+            }
+            6 => {
+                let lt = self
+                    .rng
+                    .pick(&[Ty::ListInt, Ty::ListStr, Ty::MapStrInt], Ty::ListInt);
+                format!("({}).len()", self.expr(lt, d, false))
+            }
+            7 => {
+                let m = self.rng.pick(&["byte_len", "char_len"], "byte_len");
+                format!("({}).{m}()", self.expr(Ty::Str, d, false))
+            }
+            8 => {
+                let i = self.small_index();
+                format!("({})[{i}]", self.expr(Ty::ListInt, d, false))
+            }
+            9 => {
+                let k = self.hit_key();
+                format!("({})[{k}]", self.expr(Ty::MapStrInt, d, false))
+            }
+            10 => {
+                let f = self.rng.pick(&["x", "y"], "x");
+                format!("({}).{f}", self.expr(Ty::Point, d, false))
+            }
+            11 | 12 => {
+                let src = self.rng.pick(&[Ty::OptInt, Ty::ResInt], Ty::OptInt);
+                let o = self.expr(src, d, false);
+                let dflt = self.expr(Ty::Int, d, false);
+                format!("({o}).unwrap_or({dflt})")
+            }
+            13 => format!("({}).to_int()", self.expr(Ty::Float, d, false)),
+            14 => {
+                let i = self.small_index();
+                format!(
+                    "({}).get({i}).unwrap_or(0)",
+                    self.expr(Ty::ListInt, d, false)
+                )
+            }
+            15 => format!("({}).tags.len()", self.expr(Ty::Point, d, false)),
+            16 => {
+                let i = self.small_index();
+                let f = self.rng.pick(&["x", "y"], "x");
+                format!("({})[{i}].{f}", self.expr(Ty::ListPoint, d, false))
+            }
+            17 => {
+                let k = self.hit_key();
+                let i = self.small_index();
+                format!("({})[{k}][{i}]", self.expr(Ty::MapStrList, d, false))
+            }
+            18 => {
+                let k = self.hit_key();
+                format!("({})[{k}].len()", self.expr(Ty::MapStrList, d, false))
+            }
+            _ => self.leaf(Ty::Int, false),
+        }
+    }
+
+    fn bool_expr(&mut self, d: u32) -> String {
+        match self.rng.below(14) {
+            0 | 1 => {
+                let op = self.rng.pick(&["<", "<=", ">", ">=", "==", "!="], "<");
+                let ty = self.rng.pick(&[Ty::Int, Ty::Float, Ty::Str], Ty::Int);
+                let a = self.expr(ty, d, false);
+                let b = self.expr(ty, d, false);
+                format!("({a} {op} {b})")
+            }
+            2 | 3 => {
+                let ty = self.rng.pick(&ALL_TYS, Ty::Int);
+                let op = self.rng.pick(&["==", "!="], "==");
+                let a = self.expr(ty, d, false);
+                let b = self.expr(ty, d, false);
+                format!("({a} {op} {b})")
+            }
+            4 => format!("!({})", self.expr(Ty::Bool, d, false)),
+            5 | 6 => {
+                let op = self.rng.pick(&["&&", "||"], "&&");
+                let a = self.expr(Ty::Bool, d, false);
+                let b = self.expr(Ty::Bool, d, false);
+                format!("({a} {op} {b})")
+            }
+            7 => {
+                let (lt, et) = self.rng.pick(
+                    &[(Ty::ListInt, Ty::Int), (Ty::ListStr, Ty::Str)],
+                    (Ty::ListInt, Ty::Int),
+                );
+                let l = self.expr(lt, d, false);
+                let e = self.expr(et, d, false);
+                format!("({l}).contains({e})")
+            }
+            8 => {
+                let m = self
+                    .rng
+                    .pick(&["starts_with", "ends_with", "contains"], "contains");
+                let a = self.expr(Ty::Str, d, false);
+                let b = self.expr(Ty::Str, d, false);
+                format!("({a}).{m}({b})")
+            }
+            9 => {
+                let k = self.expr(Ty::Str, d, false);
+                format!("({}).contains_key({k})", self.expr(Ty::MapStrInt, d, false))
+            }
+            10 => {
+                let m = self.rng.pick(&["is_some()", "is_none()"], "is_some()");
+                format!("({}).{m}", self.expr(Ty::OptInt, d, false))
+            }
+            11 => {
+                let m = self.rng.pick(&["is_ok()", "is_err()"], "is_ok()");
+                format!("({}).{m}", self.expr(Ty::ResInt, d, false))
+            }
+            12 => {
+                let ty = self
+                    .rng
+                    .pick(&[Ty::ListInt, Ty::MapStrInt, Ty::Str], Ty::Str);
+                format!("({}).is_empty()", self.expr(ty, d, false))
+            }
+            _ => self.leaf(Ty::Bool, false),
+        }
+    }
+
+    fn float_expr(&mut self, d: u32) -> String {
+        match self.rng.below(8) {
+            0 | 1 => {
+                let op = self.rng.pick(&["+", "-", "*"], "+");
+                let a = self.expr(Ty::Float, d, false);
+                let b = self.expr(Ty::Float, d, false);
+                format!("({a} {op} {b})")
+            }
+            2 => {
+                let a = self.expr(Ty::Float, d, false);
+                let b = if self.rng.chance(85) {
+                    String::from(self.rng.pick(&["2.0", "0.5", "(-4.0)", "3.0"], "2.0"))
+                } else {
+                    self.expr(Ty::Float, d, false)
+                };
+                format!("({a} / {b})")
+            }
+            3 => format!("(-{})", self.expr(Ty::Float, d, false)),
+            4 => format!("({}).to_float()", self.expr(Ty::Int, d, false)),
+            5 | 6 => {
+                let m = self
+                    .rng
+                    .pick(&["abs", "floor", "ceil", "round", "trunc", "sqrt"], "abs");
+                format!("({}).{m}()", self.expr(Ty::Float, d, false))
+            }
+            _ => self.leaf(Ty::Float, false),
+        }
+    }
+
+    fn fstring(&mut self) -> String {
+        let n = self.rng.below(4).saturating_add(1);
+        let mut out = String::from("f\"");
+        for _ in 0..n {
+            if self.rng.chance(40) {
+                out.push_str(self.rng.pick(&FSTR_TEXT, "x"));
+                continue;
+            }
+            let ty = self
+                .rng
+                .pick(&[Ty::Int, Ty::Float, Ty::Bool, Ty::Str], Ty::Int);
+            let inner = match self.var_of(ty, false) {
+                Some(v) if ty == Ty::Int && self.rng.chance(30) => format!("{v} + 1"),
+                Some(v) => v,
+                None => self.rng.below(50).to_string(),
+            };
+            let _ = write!(out, "{{{inner}}}");
+        }
+        out.push('"');
+        out
+    }
+
+    fn str_expr(&mut self, d: u32) -> String {
+        match self.rng.below(12) {
+            0 | 1 => {
+                let a = self.expr(Ty::Str, d, false);
+                let b = self.expr(Ty::Str, d, false);
+                format!("({a} + {b})")
+            }
+            2 | 3 => self.fstring(),
+            4 => {
+                let ty = self.rng.pick(&[Ty::Int, Ty::Float, Ty::Bool], Ty::Int);
+                format!("({}).to_string()", self.expr(ty, d, false))
+            }
+            5 => {
+                let m = self
+                    .rng
+                    .pick(&["trim", "to_ascii_upper", "to_ascii_lower"], "trim");
+                format!("({}).{m}()", self.expr(Ty::Str, d, false))
+            }
+            6 => {
+                let s = self.expr(Ty::Str, d, false);
+                let a = self.str_lit();
+                let b = self.str_lit();
+                format!("({s}).replace({a}, {b})")
+            }
+            7 => {
+                let sep = self.rng.pick(&SEP_LITS, "\",\"");
+                format!("({}).join({sep})", self.expr(Ty::ListStr, d, false))
+            }
+            8 => {
+                let s = self.expr(Ty::Str, d, false);
+                let lo = self.small_index();
+                let hi = self.rng.below(8).to_string();
+                format!("({s}).slice({lo}, {hi}).unwrap_or(\"?\")")
+            }
+            9 => {
+                let i = self.small_index();
+                format!("({})[{i}]", self.expr(Ty::ListStr, d, false))
+            }
+            10 => {
+                let i = self.small_index();
+                format!("({}).tags[{i}]", self.expr(Ty::Point, d, false))
+            }
+            _ => self.leaf(Ty::Str, false),
+        }
+    }
+
+    fn list_common(&mut self, ty: Ty, d: u32) -> Option<String> {
+        match self.rng.below(4) {
+            0 => {
+                let a = self.expr(ty, d, false);
+                let b = self.expr(ty, d, false);
+                Some(format!("({a}).concat({b})"))
+            }
+            1 => Some(format!("({}).reverse()", self.expr(ty, d, false))),
+            2 => {
+                let lo = self.small_index();
+                let hi = self.rng.below(6).to_string();
+                Some(format!("({}).slice({lo}, {hi})", self.expr(ty, d, false)))
+            }
+            _ => None,
+        }
+    }
+
+    fn list_int_expr(&mut self, d: u32, typed: bool) -> String {
+        if let Some(e) = self.list_common(Ty::ListInt, d) {
+            return e;
+        }
+        if self.rng.chance(30) {
+            return format!("({}).values()", self.expr(Ty::MapStrInt, d, false));
+        }
+        self.list_lit(Ty::Int, d, typed)
+    }
+
+    fn list_str_expr(&mut self, d: u32, typed: bool) -> String {
+        if let Some(e) = self.list_common(Ty::ListStr, d) {
+            return e;
+        }
+        match self.rng.below(4) {
+            0 => {
+                let sep = self.rng.pick(&SEP_LITS, "\",\"");
+                format!("({}).split({sep})", self.expr(Ty::Str, d, false))
+            }
+            1 => format!("({}).keys()", self.expr(Ty::MapStrInt, d, false)),
+            2 => format!("({}).tags", self.expr(Ty::Point, d, false)),
+            _ => self.list_lit(Ty::Str, d, typed),
+        }
+    }
+
+    fn opt_expr(&mut self, d: u32, typed: bool) -> String {
+        match self.rng.below(6) {
+            0 => format!("Some({})", self.expr(Ty::Int, d, false)),
+            1 => {
+                let i = self.small_index();
+                format!("({}).get({i})", self.expr(Ty::ListInt, d, false))
+            }
+            2 => {
+                let k = self.key_lit();
+                format!("({}).get({k})", self.expr(Ty::MapStrInt, d, false))
+            }
+            3 => format!("({}).parse_int()", self.expr(Ty::Str, d, false)),
+            _ => self.literal(Ty::OptInt, typed),
+        }
+    }
+
+    fn res_expr(&mut self, d: u32, typed: bool) -> String {
+        if !typed {
+            return self.literal(Ty::ResInt, false);
+        }
+        if self.rng.chance(50) {
+            format!("Ok({})", self.expr(Ty::Int, d, false))
+        } else {
+            format!("Err({})", self.expr(Ty::Str, d, false))
+        }
+    }
+
+    // ----- statements -------------------------------------------------------------------
+
+    fn stmts(&mut self, count: u64, level: usize, lines: &mut Vec<String>) {
+        for _ in 0..count {
+            if self.budget == 0 {
+                break;
+            }
+            self.stmt(level, lines);
+        }
+    }
+
+    fn body(&mut self, count: u64, level: usize, lines: &mut Vec<String>) {
+        let mark = self.vars.len();
+        self.stmts(count, level, lines);
+        self.vars.truncate(mark);
+    }
+
+    fn push_line(&self, level: usize, text: &str, lines: &mut Vec<String>) {
+        lines.push(format!("{}{text}", self.ind(level)));
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn stmt(&mut self, level: usize, lines: &mut Vec<String>) {
+        let roll = self.rng.below(100);
+        let nested_ok = self.loop_depth < 2 && level < 5;
+        match roll {
+            0..=19 => {
+                let mutable = self.rng.chance(45);
+                let ty = if mutable {
+                    self.rng.pick(&MUT_TYS, Ty::Int)
+                } else {
+                    self.rng.pick(&ALL_TYS, Ty::Int)
+                };
+                let annotate = mutable || self.rng.chance(50);
+                let value = self.expr(ty, 3, annotate);
+                let name = self.fresh("v");
+                let kw = if mutable { "let mut" } else { "let" };
+                let line = if annotate {
+                    format!("{kw} {name}: {} = {value}", ty.name())
+                } else {
+                    format!("{kw} {name} = {value}")
+                };
+                self.push_line(level, &line, lines);
+                self.vars.push(Var { name, ty, mutable });
+            }
+            20..=27 => {
+                let ty = self.rng.pick(&MUT_TYS, Ty::Int);
+                if let Some(v) = self.var_of(ty, true) {
+                    let value = self.expr(ty, 2, false);
+                    self.push_line(level, &format!("{v} = {value}"), lines);
+                }
+            }
+            28..=35 => self.compound_assign(level, lines),
+            36..=43 => self.collection_mutation(level, lines),
+            44..=47 => self.nested_mutation(level, lines),
+            48..=52 => {
+                if level < 6 {
+                    let p = self.ensure_mut_var(Ty::Point, level, lines);
+                    let line = match self.rng.below(4) {
+                        0 => format!("{p}.x = {}", self.expr(Ty::Int, 2, false)),
+                        1 => format!("{p}.y += {}", self.expr(Ty::Int, 2, false)),
+                        2 => format!("{p}.tags.push({})", self.expr(Ty::Str, 2, false)),
+                        _ => {
+                            let i = self.small_index();
+                            format!("{p}.tags[{i}] = {}", self.expr(Ty::Str, 2, false))
+                        }
+                    };
+                    self.push_line(level, &line, lines);
+                }
+            }
+            53..=58 if nested_ok => {
+                let lt = self.rng.pick(&[Ty::ListInt, Ty::ListStr], Ty::ListInt);
+                let et = if lt == Ty::ListInt { Ty::Int } else { Ty::Str };
+                let iter = self.expr(lt, 2, false);
+                let x = self.fresh("x");
+                self.loop_block(&format!("for {x} in {iter} {{"), &[(x, et)], level, lines);
+            }
+            59..=63 if nested_ok => {
+                let hi = self.rng.below(6);
+                let lo = self.rng.below(3);
+                let i = self.fresh("i");
+                let header = if self.rng.chance(30) {
+                    format!(
+                        "for {i} in {lo}..({}).len() {{",
+                        self.expr(Ty::ListInt, 1, false)
+                    )
+                } else {
+                    format!("for {i} in {lo}..{hi} {{")
+                };
+                self.loop_block(&header, &[(i, Ty::Int)], level, lines);
+            }
+            64..=67 if nested_ok => {
+                let m = self.expr(Ty::MapStrInt, 2, false);
+                let k = self.fresh("k");
+                let v = self.fresh("x");
+                self.loop_block(
+                    &format!("for {k}, {v} in {m} {{"),
+                    &[(k, Ty::Str), (v, Ty::Int)],
+                    level,
+                    lines,
+                );
+            }
+            68..=71 if nested_ok => {
+                let w = self.fresh("w");
+                let bound = self.rng.below(5).saturating_add(1);
+                self.push_line(level, &format!("let mut {w} = 0"), lines);
+                self.push_line(level, &format!("while {w} < {bound} {{"), lines);
+                self.push_line(level.saturating_add(1), &format!("{w} += 1"), lines);
+                self.loop_depth = self.loop_depth.saturating_add(1);
+                let n = self.rng.below(3).saturating_add(1);
+                self.body(n, level.saturating_add(1), lines);
+                self.loop_depth = self.loop_depth.saturating_sub(1);
+                self.push_line(level, "}", lines);
+            }
+            72..=78 if level < 5 => {
+                let c = self.expr(Ty::Bool, 2, false);
+                self.push_line(level, &format!("if {c} {{"), lines);
+                let n = self.rng.below(3).saturating_add(1);
+                self.body(n, level.saturating_add(1), lines);
+                if self.rng.chance(40) {
+                    self.push_line(level, "} else {", lines);
+                    let n = self.rng.below(2).saturating_add(1);
+                    self.body(n, level.saturating_add(1), lines);
+                }
+                self.push_line(level, "}", lines);
+            }
+            79..=83 if self.loop_depth > 0 => {
+                let c = self.expr(Ty::Bool, 1, false);
+                let kw = if self.rng.chance(50) {
+                    "break"
+                } else {
+                    "continue"
+                };
+                self.push_line(level, &format!("if {c} {{"), lines);
+                self.push_line(level.saturating_add(1), kw, lines);
+                self.push_line(level, "}", lines);
+            }
+            84..=86 => {
+                let c = self.expr(Ty::Bool, 1, false);
+                let ret = self.fn_ret;
+                let e = self.expr(ret, 2, true);
+                self.push_line(level, &format!("if {c} {{"), lines);
+                self.push_line(level.saturating_add(1), &format!("return {e}"), lines);
+                self.push_line(level, "}", lines);
+            }
+            87..=91 if matches!(self.fn_ret, Ty::OptInt | Ty::ResInt) => {
+                let src = self.fn_ret;
+                let operand = match self.var_of(src, false) {
+                    Some(v) => v,
+                    None if src == Ty::OptInt => self.opt_expr(1, false),
+                    None => match self.helper_returning(Ty::ResInt) {
+                        Some(h) => self.call_helper(&h, 1),
+                        None => return,
+                    },
+                };
+                let name = self.fresh("q");
+                self.push_line(level, &format!("let {name} = ({operand})?"), lines);
+                self.vars.push(Var {
+                    name,
+                    ty: Ty::Int,
+                    mutable: false,
+                });
+            }
+            92..=95 => {
+                let ty = self.rng.pick(&ALL_TYS, Ty::Int);
+                let e = self.expr(ty, 2, false);
+                self.push_line(level, &format!("let _ = {e}"), lines);
+            }
+            _ => {
+                // Two simple statements on one line separated by `;`.
+                let a = self.fresh("v");
+                let b = self.fresh("v");
+                let ea = self.expr(Ty::Int, 1, false);
+                let eb = self.expr(Ty::Str, 1, false);
+                self.push_line(level, &format!("let {a} = {ea}; let {b} = {eb}"), lines);
+                self.vars.push(Var {
+                    name: a,
+                    ty: Ty::Int,
+                    mutable: false,
+                });
+                self.vars.push(Var {
+                    name: b,
+                    ty: Ty::Str,
+                    mutable: false,
+                });
+            }
+        }
+    }
+
+    fn loop_block(
+        &mut self,
+        header: &str,
+        binds: &[(String, Ty)],
+        level: usize,
+        lines: &mut Vec<String>,
+    ) {
+        self.push_line(level, header, lines);
+        let mark = self.vars.len();
+        for (name, ty) in binds {
+            self.vars.push(Var {
+                name: name.clone(),
+                ty: *ty,
+                mutable: false,
+            });
+        }
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        let n = self.rng.below(3).saturating_add(1);
+        self.body(n, level.saturating_add(1), lines);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+        self.vars.truncate(mark);
+        self.push_line(level, "}", lines);
+    }
+
+    /// Reuse a mutable binding of `ty`, or declare a fresh `let mut` one first.
+    fn ensure_mut_var(&mut self, ty: Ty, level: usize, lines: &mut Vec<String>) -> String {
+        if self.rng.chance(80)
+            && let Some(v) = self.var_of(ty, true)
+        {
+            return v;
+        }
+        let value = self.expr(ty, 2, true);
+        let name = self.fresh("v");
+        self.push_line(
+            level,
+            &format!("let mut {name}: {} = {value}", ty.name()),
+            lines,
+        );
+        self.vars.push(Var {
+            name: name.clone(),
+            ty,
+            mutable: true,
+        });
+        name
+    }
+
+    /// An index operand that deliberately reads the mutated root (emitter hazard path).
+    fn hazard_index(&mut self, root: &str) -> String {
+        if self.rng.chance(25) {
+            format!("({root}).len() - 1")
+        } else {
+            self.small_index()
+        }
+    }
+
+    fn nested_mutation(&mut self, level: usize, lines: &mut Vec<String>) {
+        if self.rng.chance(50) {
+            let v = self.ensure_mut_var(Ty::ListPoint, level, lines);
+            let i = self.hazard_index(&v);
+            let line = match self.rng.below(6) {
+                0 => format!("{v}[{i}].x = {}", self.expr(Ty::Int, 2, false)),
+                1 => format!("{v}[{i}].y += {}", self.expr(Ty::Int, 1, false)),
+                2 => format!("{v}[{i}].tags.push({})", self.expr(Ty::Str, 2, false)),
+                3 => {
+                    let j = self.small_index();
+                    format!("{v}[{i}].tags[{j}] = {}", self.expr(Ty::Str, 2, false))
+                }
+                4 => format!("{v}.push({})", self.expr(Ty::Point, 1, false)),
+                _ => format!("let _ = {v}[{i}].tags.pop()"),
+            };
+            self.push_line(level, &line, lines);
+        } else {
+            let m = self.ensure_mut_var(Ty::MapStrList, level, lines);
+            let k = self.hit_key();
+            let line = match self.rng.below(5) {
+                0 => format!("{m}[{k}].push({})", self.expr(Ty::Int, 2, false)),
+                1 => {
+                    let i = self.small_index();
+                    format!("{m}[{k}][{i}] = {}", self.expr(Ty::Int, 2, false))
+                }
+                2 => {
+                    let i = self.small_index();
+                    format!("{m}[{k}][{i}] += {}", self.expr(Ty::Int, 1, false))
+                }
+                3 => format!("{m}.insert({k}, {})", self.expr(Ty::ListInt, 1, false)),
+                _ => format!("{m}[{k}] = ({m})[{k}].concat([{}])", self.int_lit()),
+            };
+            self.push_line(level, &line, lines);
+        }
+    }
+
+    fn compound_assign(&mut self, level: usize, lines: &mut Vec<String>) {
+        let ty = self
+            .rng
+            .pick(&[Ty::Int, Ty::Int, Ty::Float, Ty::Str], Ty::Int);
+        let v = self.ensure_mut_var(ty, level, lines);
+        let line = match ty {
+            Ty::Int => {
+                if self.rng.chance(20) {
+                    let op = self.rng.pick(&["/=", "%="], "/=");
+                    format!("{v} {op} {}", self.nonzero_int_lit())
+                } else {
+                    let op = self.rng.pick(&["+=", "-=", "*="], "+=");
+                    format!("{v} {op} {}", self.expr(Ty::Int, 2, false))
+                }
+            }
+            Ty::Float => {
+                let op = self.rng.pick(&["+=", "-=", "*="], "+=");
+                format!("{v} {op} {}", self.expr(Ty::Float, 2, false))
+            }
+            _ => format!("{v} += {}", self.expr(Ty::Str, 2, false)),
+        };
+        self.push_line(level, &line, lines);
+    }
+
+    fn collection_mutation(&mut self, level: usize, lines: &mut Vec<String>) {
+        let ty = self
+            .rng
+            .pick(&[Ty::ListInt, Ty::ListStr, Ty::MapStrInt], Ty::ListInt);
+        let v = self.ensure_mut_var(ty, level, lines);
+        let line = match ty {
+            Ty::ListInt | Ty::ListStr => {
+                let et = if ty == Ty::ListInt { Ty::Int } else { Ty::Str };
+                match self.rng.below(7) {
+                    0 | 1 => format!("{v}.push({})", self.expr(et, 2, false)),
+                    6 if et == Ty::Int => format!("{v}.push(({v}).len())"),
+                    6 => format!("{v}[{}] = ({v})[0]", self.hazard_index(&v)),
+                    2 => format!("let _ = {v}.pop()"),
+                    3 => {
+                        let i = self.small_index();
+                        format!("{v}.set({i}, {})", self.expr(et, 2, false))
+                    }
+                    4 => {
+                        let i = self.small_index();
+                        format!("{v}[{i}] = {}", self.expr(et, 2, false))
+                    }
+                    _ => {
+                        let i = self.small_index();
+                        format!("{v}[{i}] += {}", self.expr(et, 1, false))
+                    }
+                }
+            }
+            _ => match self.rng.below(5) {
+                0 | 1 => {
+                    let k = self.key_lit();
+                    format!("{v}.insert({k}, {})", self.expr(Ty::Int, 2, false))
+                }
+                2 => {
+                    let k = self.key_lit();
+                    format!("{v}[{k}] = {}", self.expr(Ty::Int, 2, false))
+                }
+                3 => {
+                    let k = self.hit_key();
+                    format!("{v}[{k}] += {}", self.expr(Ty::Int, 1, false))
+                }
+                _ => {
+                    let k = self.key_lit();
+                    format!("let _ = {v}.remove({k})")
+                }
+            },
+        };
+        self.push_line(level, &line, lines);
+    }
+
+    // ----- functions and modules ----------------------------------------------------------
+
+    fn function(&mut self, header: &str, params: &[(String, Ty)], ret: Ty, out: &mut String) {
+        self.vars = params
+            .iter()
+            .map(|(name, ty)| Var {
+                name: name.clone(),
+                ty: *ty,
+                mutable: false,
+            })
+            .collect();
+        self.fn_ret = ret;
+        self.loop_depth = 0;
+        self.budget = 90;
+        let mut lines = Vec::new();
+        let n = self.rng.below(6).saturating_add(3);
+        self.stmts(n, 1, &mut lines);
+        let tail = self.expr(ret, 3, true);
+        self.push_line(1, &tail, &mut lines);
+        let _ = writeln!(out, "{header} {{");
+        for line in lines {
+            let _ = writeln!(out, "{line}");
+        }
+        out.push_str("}\n\n");
+    }
+}
+
+/// Generate the deterministic, well-typed Morrow program for `seed`.
+pub fn generate_program(seed: u64) -> String {
+    let mut rng = Rng::new(seed);
+    let indent_unit = rng.pick(&["    ", "  ", "\t"], "    ");
+    let mut g = Gen {
+        rng,
+        vars: Vec::new(),
+        next_id: 0,
+        helpers: Vec::new(),
+        callable: 0,
+        loop_depth: 0,
+        fn_ret: Ty::Int,
+        budget: 0,
+        indent_unit,
+        has_consts: false,
+    };
+    let mut out = String::new();
+    if g.rng.chance(50) {
+        out.push_str("record Point { x: Int, y: Int, tags: List<String> }\n");
+        out.push_str("enum Shape { Circle(Int), Rect(Int, Int), Empty }\n\n");
+    } else {
+        out.push_str("record Point {\n    x: Int,\n    y: Int,\n    tags: List<String>,\n}\n\n");
+        out.push_str("enum Shape {\n    Circle(Int),\n    Rect(Int, Int),\n    Empty,\n}\n\n");
+    }
+    if g.rng.chance(40) {
+        out.push_str("const LIMIT = 3\nconst LABEL: String = \"lbl\"\n\n");
+        g.has_consts = true;
+    }
+
+    let helper_count = g.rng.below(4).saturating_add(1);
+    for k in 0..helper_count {
+        let nparams = g.rng.below(3);
+        let params: Vec<(String, Ty)> = (0..nparams)
+            .map(|j| (format!("p{k}_{j}"), g.rng.pick(&ALL_TYS, Ty::Int)))
+            .collect();
+        let ret = g.rng.pick(&ALL_TYS, Ty::Int);
+        let name = format!("h{k}");
+        let sig = params
+            .iter()
+            .map(|(n, t)| format!("{n}: {}", t.name()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let header = format!("fn {name}({sig}) -> {}", ret.name());
+        g.callable = g.helpers.len();
+        g.function(&header, &params, ret, &mut out);
+        g.helpers.push(Helper {
+            name,
+            params: params.iter().map(|(_, t)| *t).collect(),
+            ret,
+        });
+    }
+    g.callable = g.helpers.len();
+    let ret = g.rng.pick(&ALL_TYS, Ty::Int);
+    g.function(
+        &format!("pub fn main() -> {}", ret.name()),
+        &[],
+        ret,
+        &mut out,
+    );
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// Workload 1: differential oracle + formatter + fault injection
+// ---------------------------------------------------------------------------------------
+
+/// Aggregate workload 1 statistics.
+#[derive(Debug, Default, Clone)]
+pub struct Workload1Stats {
+    pub seeds: u64,
+    pub values: u64,
+    pub traps: BTreeMap<String, u64>,
+    pub oracle_agreed: u64,
+    pub oracle_skipped: u64,
+    pub fault_injections: u64,
+    pub vm_runs: u64,
+    pub total_fuel: u64,
+    pub max_mem_peak: u64,
+    pub failures: Vec<DstFailure>,
+}
+
+impl fmt::Display for Workload1Stats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "workload1: seeds={} values={} traps={:?} oracle_agreed={} oracle_skipped={} \
+             fault_injections={} vm_runs={} total_fuel={} max_mem_peak={} failures={}",
+            self.seeds,
+            self.values,
+            self.traps,
+            self.oracle_agreed,
+            self.oracle_skipped,
+            self.fault_injections,
+            self.vm_runs,
+            self.total_fuel,
+            self.max_mem_peak,
+            self.failures.len()
+        )
+    }
+}
+
+/// Run outcome compared across executions.
+type Run = (Result<HostValue, TrapKind>, RunStats);
+
+fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String> {
+    let (idx, _) = program
+        .find_export("main")
+        .ok_or_else(|| String::from("export `main` missing"))?;
+    let out = vm.call(program, &mut NoopHost, idx, &[], limits);
+    if vm.live_objects() != 0 || vm.live_bytes() != 0 {
+        return Err(format!(
+            "arena leak: live_objects={} live_bytes={} (limits {limits:?})",
+            vm.live_objects(),
+            vm.live_bytes()
+        ));
+    }
+    Ok(match out {
+        Ok(o) => (Ok(o.value), o.stats),
+        Err(t) => (Err(t.kind), t.stats),
+    })
+}
+
+fn describe(run: &Run) -> String {
+    let what = match &run.0 {
+        Ok(v) => format!("value {}", v.format_canonical()),
+        Err(k) => format!("trap {k}"),
+    };
+    format!(
+        "{what} (fuel {}, mem_peak {})",
+        run.1.fuel_used, run.1.mem_peak
+    )
+}
+
+/// Debug rendering of a module with every `Span { .. }` removed, for AST invariance checks.
+fn ast_fingerprint(module: &Module) -> String {
+    let text = format!("{:?}", module.items);
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split("Span {");
+    if let Some(first) = parts.next() {
+        out.push_str(first);
+    }
+    for part in parts {
+        out.push_str("Span");
+        if let Some((_, rest)) = part.split_once('}') {
+            out.push_str(rest);
+        }
+    }
+    out
+}
+
+fn parse_module(src: &str) -> Result<Module, String> {
+    let mut diags = Vec::new();
+    let module = morrow_syntax::parse(SourceId(0), src, &CompileLimits::default(), &mut diags);
+    if diags.is_empty() {
+        Ok(module)
+    } else {
+        Err(diags
+            .iter()
+            .map(|d| format!("{} {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; "))
+    }
+}
+
+/// Run every workload 1 check for one seed.
+#[allow(clippy::too_many_lines)]
+pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailure> {
+    let src = generate_program(seed);
+    let fail = |message: String| DstFailure {
+        workload: "workload1",
+        seed,
+        message,
+        source: Some(src.clone()),
+    };
+
+    // Formatter idempotency and AST invariance.
+    let fmt1 = format_source(&src).map_err(|d| {
+        fail(format!(
+            "format_source rejected generated program: {}",
+            d.iter()
+                .map(|x| format!("{} {}", x.code, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))
+    })?;
+    let fmt2 = format_source(&fmt1)
+        .map_err(|_| fail(format!("format_source rejected its own output:\n{fmt1}")))?;
+    if fmt1 != fmt2 {
+        return Err(fail(format!(
+            "formatter not idempotent:\n--- fmt ---\n{fmt1}\n--- fmt(fmt) ---\n{fmt2}"
+        )));
+    }
+    let ast = parse_module(&src).map_err(|e| fail(format!("parse failed: {e}")))?;
+    let ast_fmt = parse_module(&fmt1)
+        .map_err(|e| fail(format!("parse of formatted source failed: {e}\n{fmt1}")))?;
+    if ast_fingerprint(&ast) != ast_fingerprint(&ast_fmt) {
+        return Err(fail(format!(
+            "formatting changed the AST; formatted source:\n{fmt1}"
+        )));
+    }
+
+    // The formatted spelling parses to the same span-free AST (checked above), so one
+    // compilation covers both.
+    let program = compile_single("main", &src).map_err(|d| {
+        fail(format!(
+            "generated program failed to compile: {}",
+            d.iter()
+                .map(|x| format!("{} {}", x.code, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))
+    })?;
+
+    // Encode -> decode round trip must be canonical.
+    let bytes = encode(&program);
+    let reloaded = decode(&bytes).map_err(|e| fail(format!("decode of valid image: {e}")))?;
+    if encode(&reloaded) != bytes {
+        return Err(fail(String::from("encode(decode(bytes)) != bytes")));
+    }
+
+    let mut vm = Vm::new();
+    let base = run_vm(&mut vm, &reloaded, DST_LIMITS).map_err(&fail)?;
+    let direct = run_vm(&mut vm, &program, DST_LIMITS).map_err(&fail)?;
+    stats.vm_runs = stats.vm_runs.saturating_add(2);
+    if base != direct {
+        return Err(fail(format!(
+            "decoded program differs from compiled program: {} vs {}",
+            describe(&base),
+            describe(&direct)
+        )));
+    }
+    stats.total_fuel = stats.total_fuel.saturating_add(base.1.fuel_used);
+    stats.max_mem_peak = stats.max_mem_peak.max(base.1.mem_peak);
+
+    // Differential comparison against the independent AST oracle. A VM resource trap means
+    // the program left the modelled subset, so the (possibly expensive) oracle run is skipped.
+    let oracle_out = if matches!(
+        base.0,
+        Err(TrapKind::OutOfFuel | TrapKind::OutOfMemory | TrapKind::CallDepthExceeded)
+    ) {
+        OracleResult::Unsupported(String::from("vm resource trap"))
+    } else {
+        oracle::eval_module(&ast, "main", &[], OracleConfig::default())
+    };
+    match (&base.0, &oracle_out) {
+        (_, OracleResult::Unsupported(_))
+        | (Err(TrapKind::OutOfFuel | TrapKind::OutOfMemory | TrapKind::CallDepthExceeded), _) => {
+            stats.oracle_skipped = stats.oracle_skipped.saturating_add(1);
+        }
+        (Ok(v), OracleResult::Value(o)) if v == o => {
+            stats.oracle_agreed = stats.oracle_agreed.saturating_add(1);
+        }
+        (Err(k), OracleResult::Trap(o)) if k == o => {
+            stats.oracle_agreed = stats.oracle_agreed.saturating_add(1);
+        }
+        (_, other) => {
+            let oracle_desc = match other {
+                OracleResult::Value(v) => format!("value {}", v.format_canonical()),
+                OracleResult::Trap(k) => format!("trap {k}"),
+                OracleResult::Unsupported(w) => format!("unsupported {w}"),
+            };
+            return Err(fail(format!(
+                "VM/oracle mismatch: vm {} vs oracle {oracle_desc}",
+                describe(&base)
+            )));
+        }
+    }
+
+    match &base.0 {
+        Ok(_) => stats.values = stats.values.saturating_add(1),
+        Err(k) => {
+            let entry = stats.traps.entry(k.to_string()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            return Ok(());
+        }
+    }
+
+    // Exact resource boundary fault injection on successful runs.
+    let (fuel, mem) = (base.1.fuel_used, base.1.mem_peak);
+    let at_fuel = run_vm(&mut vm, &reloaded, Limits { fuel, ..DST_LIMITS }).map_err(&fail)?;
+    if at_fuel != base {
+        return Err(fail(format!(
+            "fuel=F run differs: {} vs {}",
+            describe(&at_fuel),
+            describe(&base)
+        )));
+    }
+    if let Some(less) = fuel.checked_sub(1) {
+        let short = run_vm(
+            &mut vm,
+            &reloaded,
+            Limits {
+                fuel: less,
+                ..DST_LIMITS
+            },
+        )
+        .map_err(&fail)?;
+        if short.0 != Err(TrapKind::OutOfFuel) {
+            return Err(fail(format!(
+                "fuel=F-1 ({less}) should trap OutOfFuel, got {}",
+                describe(&short)
+            )));
+        }
+    }
+    let at_mem = run_vm(
+        &mut vm,
+        &reloaded,
+        Limits {
+            memory_bytes: mem,
+            ..DST_LIMITS
+        },
+    )
+    .map_err(&fail)?;
+    if at_mem != base {
+        return Err(fail(format!(
+            "memory=M run differs: {} vs {}",
+            describe(&at_mem),
+            describe(&base)
+        )));
+    }
+    if let Some(less) = mem.checked_sub(1) {
+        let short = run_vm(
+            &mut vm,
+            &reloaded,
+            Limits {
+                memory_bytes: less,
+                ..DST_LIMITS
+            },
+        )
+        .map_err(&fail)?;
+        if short.0 != Err(TrapKind::OutOfMemory) {
+            return Err(fail(format!(
+                "memory=M-1 ({less}) should trap OutOfMemory, got {}",
+                describe(&short)
+            )));
+        }
+    }
+    stats.vm_runs = stats.vm_runs.saturating_add(4);
+    stats.fault_injections = stats.fault_injections.saturating_add(4);
+    Ok(())
+}
+
+/// Run workload 1 over the configured seed range, collecting (not stopping at) failures.
+pub fn run_workload1(config: DstConfig) -> Workload1Stats {
+    let mut stats = Workload1Stats::default();
+    for seed in config.range() {
+        stats.seeds = stats.seeds.saturating_add(1);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut local = Workload1Stats::default();
+            let r = check_seed(seed, &mut local);
+            (r, local)
+        }));
+        match outcome {
+            Ok((result, local)) => {
+                merge(&mut stats, &local);
+                if let Err(f) = result {
+                    stats.failures.push(f);
+                }
+            }
+            Err(_) => stats.failures.push(DstFailure {
+                workload: "workload1",
+                seed,
+                message: String::from("panic while checking seed"),
+                source: Some(generate_program(seed)),
+            }),
+        }
+    }
+    stats
+}
+
+fn merge(into: &mut Workload1Stats, from: &Workload1Stats) {
+    into.values = into.values.saturating_add(from.values);
+    for (k, v) in &from.traps {
+        let e = into.traps.entry(k.clone()).or_insert(0);
+        *e = e.saturating_add(*v);
+    }
+    into.oracle_agreed = into.oracle_agreed.saturating_add(from.oracle_agreed);
+    into.oracle_skipped = into.oracle_skipped.saturating_add(from.oracle_skipped);
+    into.fault_injections = into.fault_injections.saturating_add(from.fault_injections);
+    into.vm_runs = into.vm_runs.saturating_add(from.vm_runs);
+    into.total_fuel = into.total_fuel.saturating_add(from.total_fuel);
+    into.max_mem_peak = into.max_mem_peak.max(from.max_mem_peak);
+}
+
+// ---------------------------------------------------------------------------------------
+// Workload 2: bytecode mutation fuzzer
+// ---------------------------------------------------------------------------------------
+
+/// Aggregate workload 2 statistics.
+#[derive(Debug, Default, Clone)]
+pub struct Workload2Stats {
+    pub iterations: u64,
+    pub decode_rejected: u64,
+    pub decoded: u64,
+    pub exports_run: u64,
+    pub values: u64,
+    pub traps: BTreeMap<String, u64>,
+    pub mutations: BTreeMap<&'static str, u64>,
+    pub failures: Vec<DstFailure>,
+}
+
+impl fmt::Display for Workload2Stats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "workload2: iterations={} decode_rejected={} decoded={} exports_run={} values={} \
+             traps={:?} mutations={:?} failures={}",
+            self.iterations,
+            self.decode_rejected,
+            self.decoded,
+            self.exports_run,
+            self.values,
+            self.traps,
+            self.mutations,
+            self.failures.len()
+        )
+    }
+}
+
+/// Fixed hand-written seed images covering calls, collections, records, and loops.
+const FUZZ_BASES: [&str; 3] = [
+    "record P { a: Int, b: List<String> }
+enum E { X(Int), Y }
+fn f(n: Int) -> Int { if n < 2 { n } else { f(n - 1) + f(n - 2) } }
+pub fn main() -> List<Int> {
+    let mut xs = [1, 2, 3]
+    let mut m = [\"a\": 1, \"b\": 2]
+    m.insert(\"c\", f(6))
+    for k, v in m { xs.push(v) }
+    let p = P(a: 1, b: [\"x\"])
+    let e = E::X(p.a)
+    match e { E::X(n) => xs.push(n), E::Y => xs.push(0) }
+    xs
+}
+",
+    "pub fn main() -> String {
+    let mut s = \"\"
+    let mut i = 0
+    while i < 5 { i += 1; s = s + f\"{i},\" }
+    s.trim().split(\",\").join(\"-\")
+}
+",
+    "pub fn add(a: Int, b: Float, c: String) -> Float {
+    a.to_float() + b + c.byte_len().to_float()
+}
+pub fn main() -> Option<Int> {
+    let r: Result<Int, String> = Ok(3)
+    Some(r.unwrap_or(0) * 2)
+}
+",
+];
+
+fn default_arg(ty: &TypeRef) -> HostValue {
+    match ty {
+        TypeRef::Bool => HostValue::Bool(false),
+        TypeRef::Int => HostValue::Int(1),
+        TypeRef::Float => HostValue::Float(0.5),
+        TypeRef::String => HostValue::String(String::from("s")),
+        TypeRef::List(_) => HostValue::List(Vec::new()),
+        TypeRef::Map(..) => HostValue::Map(Vec::new()),
+        TypeRef::Option(_) => HostValue::Variant {
+            type_name: String::from("Option"),
+            variant_name: String::from("None"),
+            fields: Vec::new(),
+        },
+        // Nominal values are deliberately left malformed: the VM must reject them cleanly.
+        TypeRef::Unit | TypeRef::Result(..) | TypeRef::Record(_) | TypeRef::Enum(_) => {
+            HostValue::Unit
+        }
+    }
+}
+
+fn mutate_program(program: &Program, rng: &mut Rng) -> Program {
+    let mut p = program.clone();
+    match rng.below(5) {
+        0 => {
+            // Replace a code word with a structurally valid random instruction.
+            let byte = u8::try_from(rng.below(256)).unwrap_or(0);
+            let operand = u32::try_from(rng.below(8)).unwrap_or(0);
+            let word = Op::from_byte(byte)
+                .and_then(|op| encode_inst(op, operand))
+                .unwrap_or_else(|| u32::try_from(rng.below(u64::from(u32::MAX))).unwrap_or(0));
+            let i = rng.below_usize(p.code.len());
+            if let Some(slot) = p.code.get_mut(i) {
+                *slot = word;
+            }
+        }
+        1 => {
+            // Swap two code words.
+            let a = rng.below_usize(p.code.len());
+            let b = rng.below_usize(p.code.len());
+            if a < p.code.len() && b < p.code.len() {
+                p.code.swap(a, b);
+            }
+        }
+        2 => {
+            // Perturb frame metadata of one function.
+            let i = rng.below_usize(p.funcs.len());
+            if let Some(f) = p.funcs.get_mut(i) {
+                match rng.below(3) {
+                    0 => f.max_stack = f.max_stack.saturating_sub(1),
+                    1 => f.local_count = f.local_count.saturating_sub(1),
+                    _ => f.code_len = f.code_len.saturating_sub(1),
+                }
+            }
+        }
+        3 => {
+            // Change a constant's kind or value.
+            let i = rng.below_usize(p.consts.len());
+            if let Some(c) = p.consts.get_mut(i) {
+                *c = match rng.below(3) {
+                    0 => ConstValue::Int(i64::MAX),
+                    1 => ConstValue::Float(f64::MAX),
+                    _ => ConstValue::String(u32::try_from(rng.below(4)).unwrap_or(0)),
+                };
+            }
+        }
+        _ => {
+            // Truncate the code stream of the last function.
+            let _ = p.code.pop();
+        }
+    }
+    p
+}
+
+fn mutate_bytes(bytes: &[u8], rng: &mut Rng) -> (&'static str, Vec<u8>) {
+    let mut out = bytes.to_vec();
+    let len = out.len();
+    let kind = match rng.below(6) {
+        0 => {
+            let flips = rng.below(4).saturating_add(1);
+            for _ in 0..flips {
+                let i = rng.below_usize(len);
+                let bit = u32::try_from(rng.below(8)).unwrap_or(0);
+                if let Some(b) = out.get_mut(i) {
+                    *b ^= 1u8.wrapping_shl(bit);
+                }
+            }
+            "bit_flip"
+        }
+        1 => {
+            out.truncate(rng.below_usize(len));
+            "truncate"
+        }
+        2 => {
+            let i = rng.below_usize(morrow_bytecode::codec::HEADER_LEN.min(len));
+            if let Some(b) = out.get_mut(i) {
+                *b = u8::try_from(rng.below(256)).unwrap_or(0);
+            }
+            "header_tweak"
+        }
+        3 => {
+            let words = len.checked_div(4).unwrap_or(0);
+            let w = rng.below_usize(words);
+            let start = w.saturating_mul(4);
+            let word = rng.next_u64().to_le_bytes();
+            for (offset, byte) in word.iter().take(4).enumerate() {
+                if let Some(b) = out.get_mut(start.saturating_add(offset)) {
+                    *b = *byte;
+                }
+            }
+            "random_word"
+        }
+        4 => {
+            let i = rng.below_usize(len);
+            let extra: Vec<u8> = (0..rng.below(16))
+                .map(|_| u8::try_from(rng.below(256)).unwrap_or(0))
+                .collect();
+            let tail = out.split_off(i.min(out.len()));
+            out.extend(extra);
+            out.extend(tail);
+            "insert_bytes"
+        }
+        _ => {
+            let i = rng.below_usize(len);
+            if let Some(b) = out.get_mut(i) {
+                *b = if rng.chance(50) { 0x00 } else { 0xFF };
+            }
+            "byte_saturate"
+        }
+    };
+    (kind, out)
+}
+
+fn fuzz_image(bytes: &[u8], stats: &mut Workload2Stats) -> Result<(), String> {
+    let Ok(program) = decode(bytes) else {
+        stats.decode_rejected = stats.decode_rejected.saturating_add(1);
+        return Ok(());
+    };
+    stats.decoded = stats.decoded.saturating_add(1);
+    let mut vm = Vm::new();
+    for (idx, func) in program.funcs.iter().enumerate() {
+        if !func.is_export {
+            continue;
+        }
+        let export = u32::try_from(idx).map_err(|_| String::from("export index overflow"))?;
+        let args: Vec<HostValue> = func.sig.params.iter().map(default_arg).collect();
+        let out = vm.call(&program, &mut NoopHost, export, &args, FUZZ_LIMITS);
+        stats.exports_run = stats.exports_run.saturating_add(1);
+        if vm.live_objects() != 0 || vm.live_bytes() != 0 {
+            return Err(format!(
+                "arena leak after export {}: live_objects={} live_bytes={}",
+                func.name,
+                vm.live_objects(),
+                vm.live_bytes()
+            ));
+        }
+        let run_stats = match &out {
+            Ok(o) => o.stats,
+            Err(t) => t.stats,
+        };
+        if run_stats.fuel_used > FUZZ_LIMITS.fuel || run_stats.mem_peak > FUZZ_LIMITS.memory_bytes {
+            return Err(format!(
+                "limits exceeded: fuel_used={} mem_peak={}",
+                run_stats.fuel_used, run_stats.mem_peak
+            ));
+        }
+        match out {
+            Ok(_) => stats.values = stats.values.saturating_add(1),
+            Err(t) => {
+                let e = stats.traps.entry(t.kind.to_string()).or_insert(0);
+                *e = e.saturating_add(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run workload 2 over the configured seed range.
+pub fn run_workload2(config: DstConfig) -> Workload2Stats {
+    let mut stats = Workload2Stats::default();
+    let mut bases: Vec<(String, Program)> = Vec::new();
+    for src in FUZZ_BASES {
+        if let Ok(p) = compile_single("main", src) {
+            bases.push((src.to_owned(), (*p).clone()));
+        }
+    }
+    for seed in 0..8u64 {
+        let src = generate_program(seed);
+        if let Ok(p) = compile_single("main", &src) {
+            bases.push((src, (*p).clone()));
+        }
+    }
+    if bases.len() < FUZZ_BASES.len() {
+        stats.failures.push(DstFailure {
+            workload: "workload2",
+            seed: 0,
+            message: String::from("fixed fuzz base programs failed to compile"),
+            source: None,
+        });
+        return stats;
+    }
+
+    for seed in config.range() {
+        stats.iterations = stats.iterations.saturating_add(1);
+        let mut rng = Rng::new(seed ^ 0xF0F0_5EED);
+        let pick = rng.below_usize(bases.len());
+        let Some((src, base)) = bases.get(pick) else {
+            continue;
+        };
+        let (kind, image) = if rng.chance(30) {
+            ("program_edit", encode(&mutate_program(base, &mut rng)))
+        } else {
+            mutate_bytes(&encode(base), &mut rng)
+        };
+        let counter = stats.mutations.entry(kind).or_insert(0);
+        *counter = counter.saturating_add(1);
+        let mut local = Workload2Stats::default();
+        let result = catch_unwind(AssertUnwindSafe(|| fuzz_image(&image, &mut local)));
+        stats.decode_rejected = stats.decode_rejected.saturating_add(local.decode_rejected);
+        stats.decoded = stats.decoded.saturating_add(local.decoded);
+        stats.exports_run = stats.exports_run.saturating_add(local.exports_run);
+        stats.values = stats.values.saturating_add(local.values);
+        for (k, v) in local.traps {
+            let e = stats.traps.entry(k).or_insert(0);
+            *e = e.saturating_add(v);
+        }
+        let message = match result {
+            Ok(Ok(())) => continue,
+            Ok(Err(msg)) => msg,
+            Err(_) => String::from("panic while decoding or executing mutated image"),
+        };
+        stats.failures.push(DstFailure {
+            workload: "workload2",
+            seed,
+            message: format!("{kind} mutation: {message}"),
+            source: Some(src.clone()),
+        });
+    }
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rng_is_deterministic_and_nonzero() {
+        let mut a = Rng::new(0);
+        let mut b = Rng::new(0);
+        for _ in 0..100 {
+            let x = a.next_u64();
+            assert_ne!(x, 0);
+            assert_eq!(x, b.next_u64());
+        }
+        assert_ne!(Rng::new(1).next_u64(), Rng::new(2).next_u64());
+    }
+
+    #[test]
+    fn generation_is_deterministic() {
+        assert_eq!(generate_program(7), generate_program(7));
+        assert_ne!(generate_program(7), generate_program(8));
+    }
+
+    #[test]
+    fn fingerprint_ignores_spans() {
+        let a = parse_module("pub fn main() -> Int { 1 + 2 }").unwrap();
+        let b = parse_module("pub fn main() -> Int {\n    1 + 2\n}\n").unwrap();
+        assert_eq!(ast_fingerprint(&a), ast_fingerprint(&b));
+        let c = parse_module("pub fn main() -> Int { 1 + 3 }").unwrap();
+        assert_ne!(ast_fingerprint(&a), ast_fingerprint(&c));
+    }
+}

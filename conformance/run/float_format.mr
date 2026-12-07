@@ -1,0 +1,11 @@
+//! call: main()
+//! expect: value "1.0 0.5 100000000000000000000.0 -2.25 0.1 true"
+pub fn main() -> String {
+    let a = 1.0
+    let b = 0.5
+    let c = 1e20
+    let d = -2.25
+    let e = 0.1
+    let t = true
+    f"{a} {b} {c} {d} {e.to_string()} {t}"
+}

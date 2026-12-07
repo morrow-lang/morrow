@@ -1,0 +1,9 @@
+//! call: main()
+//! expect: value "hi Morrow, n=42, f=2.0, ok=true, {braces} {plain}"
+pub fn main() -> String {
+    let name = "Morrow"
+    let n = 41
+    let f = 2.0
+    let ok = true
+    f"hi {name}, n={n + 1}, f={f}, ok={ok}, {{braces}}" + " {plain}"
+}

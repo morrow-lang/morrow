@@ -1,0 +1,7 @@
+//! call: main()
+//! expect: value [3, -3, 1, -1, 1, 0, 10, 999999, 6]
+// `/` truncates toward zero, `%` takes the dividend's sign, `MIN % -1 == 0`.
+pub fn main() -> List<Int> {
+    let min = -9223372036854775808
+    [7 / 2, -7 / 2, 7 % 3, -7 % 3, 7 % -3, min % -1, 2 * 3 + 4, 1_000_000 - 1, (-6).abs()]
+}

@@ -1,0 +1,8 @@
+//! expect: diagnostics E0240
+pub fn main() -> Int {
+    let o: Option<Bool> = Some(true)
+    match o {
+        Some(true) => 1,
+        None => 0,
+    }
+}

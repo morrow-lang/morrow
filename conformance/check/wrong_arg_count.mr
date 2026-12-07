@@ -1,0 +1,8 @@
+//! expect: diagnostics E0202
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+pub fn main() -> Int {
+    add(1)
+}

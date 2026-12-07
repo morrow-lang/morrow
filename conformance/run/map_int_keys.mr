@@ -1,0 +1,10 @@
+//! call: main()
+//! expect: value [-5: "minus five", 3: "three", 10: "TEN"]
+pub fn main() -> Map<Int, String> {
+    let mut m: Map<Int, String> = [:]
+    m.insert(10, "ten")
+    m.insert(-5, "minus five")
+    m.insert(3, "three")
+    m.insert(10, "TEN")
+    m
+}

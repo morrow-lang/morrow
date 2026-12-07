@@ -1,0 +1,8 @@
+//! lib: util=private/util.mr
+//! expect: ok
+// Check-only case: a well-typed multi-module program compiles cleanly.
+import util
+
+pub fn main() -> Int {
+    util.visible()
+}

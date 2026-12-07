@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: value ["B": 0, "a": 2, "b": 3]
+// Later duplicate keys win; String keys sort by unsigned bytes.
+pub fn main() -> Map<String, Int> {
+    ["b": 1, "a": 2, "b": 3, "B": 0]
+}

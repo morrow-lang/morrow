@@ -1,0 +1,14 @@
+//! expect: diagnostics E0240
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+pub fn main() -> Int {
+    let c = Color::Green
+    match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    }
+}

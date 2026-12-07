@@ -1,0 +1,14 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! expect: value ["a!", "b!", "c!"]
+// Heap strings crossing the host boundary are released on every path.
+import testhost
+
+pub fn main() -> List<String> {
+    let mut out: List<String> = []
+    for w in ["a", "b", "c"] {
+        out.push(testhost.echo_str(w + "!"))
+    }
+    out
+}

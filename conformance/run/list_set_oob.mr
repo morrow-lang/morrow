@@ -1,0 +1,7 @@
+//! call: main()
+//! expect: trap IndexOutOfBounds
+pub fn main() -> Int {
+    let mut xs = [1, 2, 3]
+    xs.set(5, 1)
+    xs.len()
+}

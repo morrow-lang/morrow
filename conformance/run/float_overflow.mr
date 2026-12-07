@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap FloatNotFinite
+pub fn main() -> Float {
+    let big = 1e300
+    big * big
+}

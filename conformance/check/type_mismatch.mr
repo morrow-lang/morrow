@@ -1,0 +1,5 @@
+//! expect: diagnostics E0200
+pub fn main() -> Int {
+    let s: String = 5
+    0
+}

@@ -1,4 +1,16 @@
 //! Shared conformance corpus runner and deterministic simulation testing (DST) harness.
+//!
+//! - [`corpus`] runs the declarative `conformance/**` cases shared by every Morrow port.
+//! - [`oracle`] is an independent naive AST interpreter used for differential testing.
+//! - [`dst`] generates seeded well-typed programs, compares the VM against the oracle,
+//!   injects exact resource-boundary faults, and fuzzes encoded bytecode images.
+//! - [`testhost`] holds the standard deterministic host stubs bound by `//! host: testhost`.
+
+pub mod corpus;
+pub mod dst;
+pub mod json;
+pub mod oracle;
+pub mod testhost;
 
 pub const CONFORMANCE_SCHEMA_VERSION: u32 = 1;
 

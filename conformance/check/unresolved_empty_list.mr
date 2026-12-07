@@ -1,0 +1,6 @@
+//! expect: diagnostics E0201
+// `[]` has no element type without an annotation.
+pub fn main() -> Int {
+    let xs = []
+    0
+}

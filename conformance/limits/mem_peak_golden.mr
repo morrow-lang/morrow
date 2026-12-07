@@ -1,0 +1,13 @@
+//! call: main()
+//! expect: value 3
+//! fuel: 30
+//! mem_peak: 225
+// Peak = frame 32 + 16 * (1 + 3) = 96, list 16 + 16 * 3 = 64,
+// strings (16 + 6) + (16 + 5) + (16 + 6) = 65; 96 + 64 + 65 = 225.
+pub fn main() -> Int {
+    let mut words: List<String> = []
+    words.push("alpha" + "1")
+    words.push("beta" + "2")
+    words.push("gamma" + "3")
+    words.len()
+}

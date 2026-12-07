@@ -1,0 +1,10 @@
+//! call: main()
+//! limits: depth=16
+//! expect: trap CallDepthExceeded
+fn down(n: Int) -> Int {
+    if n == 0 { 0 } else { 1 + down(n - 1) }
+}
+
+pub fn main() -> Int {
+    down(100)
+}

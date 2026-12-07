@@ -1,0 +1,10 @@
+//! call: main()
+//! limits: memory=224
+//! expect: trap OutOfMemory
+pub fn main() -> Int {
+    let mut words: List<String> = []
+    words.push("alpha" + "1")
+    words.push("beta" + "2")
+    words.push("gamma" + "3")
+    words.len()
+}

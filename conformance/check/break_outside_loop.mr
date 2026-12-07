@@ -1,0 +1,5 @@
+//! expect: diagnostics E0221
+pub fn main() -> Int {
+    break
+    0
+}

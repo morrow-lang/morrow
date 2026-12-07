@@ -1,0 +1,10 @@
+//! call: main()
+//! limits: fuel=1000000 memory=2048
+//! expect: trap OutOfMemory
+pub fn main() -> Int {
+    let mut s = "x"
+    for i in 0..64 {
+        s = s + s
+    }
+    s.byte_len()
+}

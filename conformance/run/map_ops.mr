@@ -1,0 +1,29 @@
+//! call: main()
+//! expect: value ["alpha=20;beta=4;mid=4;", "alpha,beta,mid", "3", "4", "false", "1", "true", "28"]
+// Maps iterate in sorted key order regardless of insertion history.
+pub fn main() -> List<String> {
+    let mut m = ["zeta": 1, "alpha": 2, "mid": 3]
+    m.insert("beta", 4)
+    m["alpha"] = 20
+    m["mid"] += 1
+    let removed = m.remove("zeta")
+    let missing = m.remove("nope")
+    let mut order = ""
+    for k, v in m {
+        order = order + f"{k}={v};"
+    }
+    let mut sum = 0
+    for v in m.values() {
+        sum += v
+    }
+    [
+        order,
+        m.keys().join(","),
+        m.len().to_string(),
+        m.get("beta").unwrap_or(0).to_string(),
+        m.contains_key("zeta").to_string(),
+        removed.unwrap_or(-1).to_string(),
+        missing.is_none().to_string(),
+        sum.to_string(),
+    ]
+}

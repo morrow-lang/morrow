@@ -1,0 +1,38 @@
+//! call: main()
+//! expect: value ["zero", "minus one", "answer", "other", "1", "2", "5", "false"]
+fn int_name(n: Int) -> String {
+    match n {
+        0 => "zero",
+        -1 => "minus one",
+        42 => "answer",
+        _ => "other",
+    }
+}
+
+fn greet(s: String) -> Int {
+    match s {
+        "hi" => 1,
+        "" => 2,
+        other => other.byte_len(),
+    }
+}
+
+fn flip(b: Bool) -> Bool {
+    match b {
+        true => false,
+        false => true,
+    }
+}
+
+pub fn main() -> List<String> {
+    [
+        int_name(0),
+        int_name(-1),
+        int_name(42),
+        int_name(7),
+        greet("hi").to_string(),
+        greet("").to_string(),
+        greet("hello").to_string(),
+        flip(true).to_string(),
+    ]
+}

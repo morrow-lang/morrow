@@ -1,0 +1,8 @@
+//! lib: a=import_cycle/a.mr
+//! lib: b=import_cycle/b.mr
+//! expect: diagnostics E0101
+import a
+
+pub fn main() -> Int {
+    a.one()
+}

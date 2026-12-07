@@ -1,0 +1,5 @@
+//! expect: diagnostics E0200
+// No implicit numeric conversions.
+pub fn main() -> Float {
+    1 + 2.0
+}

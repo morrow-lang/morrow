@@ -1,0 +1,9 @@
+pub extern fn echo_int(x: Int) -> Int
+
+pub extern fn echo_str(s: String) -> String
+
+pub extern fn fail_with(msg: String) -> Int
+
+pub extern fn charge_fuel(amount: Int) -> Int
+
+pub extern fn bad_type() -> Int

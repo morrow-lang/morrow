@@ -1,0 +1,8 @@
+//! expect: diagnostics E0241
+pub fn main() -> Int {
+    let n = 3
+    match n {
+        "three" => 3,
+        _ => 0,
+    }
+}

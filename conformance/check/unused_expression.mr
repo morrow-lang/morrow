@@ -1,0 +1,5 @@
+//! expect: diagnostics E0230
+pub fn main() -> Int {
+    1 + 2
+    3
+}

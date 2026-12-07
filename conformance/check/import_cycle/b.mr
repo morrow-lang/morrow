@@ -1,0 +1,5 @@
+import a
+
+pub fn two() -> Int {
+    2
+}

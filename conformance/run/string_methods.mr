@@ -1,0 +1,24 @@
+//! call: main()
+//! expect: value ["Héllo, World", "HéLLO, WORLD", "héllo, world", "HéLLo, WorLd", "13", "12", "true", "true", "true", "true", "a|b||c", "42", "-1", "2.5", "None"]
+pub fn main() -> List<String> {
+    let s = "  Héllo, World\t\n"
+    let t = s.trim()
+    let bad = "inf".parse_float()
+    [
+        t,
+        t.to_ascii_upper(),
+        t.to_ascii_lower(),
+        t.replace("l", "L"),
+        t.byte_len().to_string(),
+        t.char_len().to_string(),
+        t.starts_with("Hé").to_string(),
+        t.ends_with("World").to_string(),
+        t.contains(", ").to_string(),
+        "".is_empty().to_string(),
+        "a,b,,c".split(",").join("|"),
+        "42".parse_int().unwrap_or(-1).to_string(),
+        "x42".parse_int().unwrap_or(-1).to_string(),
+        "2.5".parse_float().unwrap_or(0.0).to_string(),
+        if bad.is_none() { "None" } else { "Some" },
+    ]
+}

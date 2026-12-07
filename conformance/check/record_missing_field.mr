@@ -1,0 +1,10 @@
+//! expect: diagnostics E0206
+record Pt {
+    x: Int,
+    y: Int,
+}
+
+pub fn main() -> Int {
+    let p = Pt(x: 1)
+    p.x
+}

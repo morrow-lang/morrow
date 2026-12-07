@@ -1,0 +1,55 @@
+//! call: main()
+//! expect: value Report(Ok(42), Err("not a number: x"), Err("negative"), Some(8), None, 42)
+record Report {
+    a: Result<Int, String>,
+    b: Result<Int, String>,
+    c: Result<Int, String>,
+    d: Option<Int>,
+    e: Option<Int>,
+    f: Int,
+}
+
+fn parse_pos(s: String) -> Result<Int, String> {
+    let n = match s.parse_int() {
+        Some(v) => v,
+        None => {
+            return Err(f"not a number: {s}")
+        }
+    }
+    if n < 0 {
+        return Err("negative")
+    }
+    Ok(n)
+}
+
+fn sum_two(a: String, b: String) -> Result<Int, String> {
+    let x = parse_pos(a)?
+    let y = parse_pos(b)?
+    Ok(x + y)
+}
+
+fn first_even(xs: List<Int>) -> Option<Int> {
+    for x in xs {
+        if x % 2 == 0 {
+            return Some(x)
+        }
+    }
+    None
+}
+
+fn double_first_even(xs: List<Int>) -> Option<Int> {
+    let v = first_even(xs)?
+    Some(v * 2)
+}
+
+pub fn main() -> Report {
+    let a = sum_two("2", "40")
+    Report(
+        a: a,
+        b: sum_two("x", "1"),
+        c: sum_two("5", "-3"),
+        d: double_first_even([1, 3, 4, 6]),
+        e: double_first_even([1, 3]),
+        f: a.unwrap_or(0),
+    )
+}

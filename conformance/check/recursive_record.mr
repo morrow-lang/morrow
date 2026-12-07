@@ -1,0 +1,9 @@
+//! expect: diagnostics E0110
+record Node {
+    value: Int,
+    next: Option<Node>,
+}
+
+pub fn main() -> Int {
+    0
+}

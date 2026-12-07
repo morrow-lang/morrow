@@ -1,0 +1,8 @@
+//! expect: diagnostics E0205
+fn count(m: Map<Bool, Int>) -> Int {
+    m.len()
+}
+
+pub fn main() -> Int {
+    0
+}

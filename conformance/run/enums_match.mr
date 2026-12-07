@@ -1,0 +1,49 @@
+//! call: main()
+//! expect: value ["one-empty", "one-12", "two-rect1-15", "two-none", "two-30"]
+enum Shape {
+    Circle(Int),
+    Rect(Int, Int),
+    Empty,
+}
+
+enum Wrap {
+    One(Shape),
+    Two(Shape, Option<Int>),
+}
+
+fn area(s: Shape) -> Int {
+    match s {
+        Shape::Circle(r) => 3 * r * r,
+        Shape::Rect(w, h) => w * h,
+        Shape::Empty => 0,
+    }
+}
+
+fn classify(w: Wrap) -> String {
+    match w {
+        Wrap::One(Shape::Empty) => "one-empty",
+        Wrap::One(s) => {
+            let a = area(s)
+            f"one-{a}"
+        }
+        Wrap::Two(Shape::Rect(1, h), Some(n)) => {
+            let t = h + n
+            f"two-rect1-{t}"
+        }
+        Wrap::Two(_, None) => "two-none",
+        Wrap::Two(s, Some(n)) => {
+            let a = area(s) * n
+            f"two-{a}"
+        }
+    }
+}
+
+pub fn main() -> List<String> {
+    [
+        classify(Wrap::One(Shape::Empty)),
+        classify(Wrap::One(Shape::Circle(2))),
+        classify(Wrap::Two(Shape::Rect(1, 5), Some(10))),
+        classify(Wrap::Two(Shape::Rect(2, 5), None)),
+        classify(Wrap::Two(Shape::Rect(2, 5), Some(3))),
+    ]
+}

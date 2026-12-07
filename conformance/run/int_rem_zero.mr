@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap DivisionByZero
+pub fn main() -> Int {
+    let zero = 0
+    10 % zero
+}

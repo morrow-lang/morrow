@@ -1,0 +1,6 @@
+//! expect: diagnostics E0210
+pub fn main() -> Int {
+    let xs = [1, 2]
+    xs.push(3)
+    xs.len()
+}

@@ -1,0 +1,10 @@
+//! call: main()
+//! expect: value 12
+pub fn main() -> Int {
+    let x = 1
+    let y = {
+        let x = 10
+        x + 1
+    }
+    x + y
+}

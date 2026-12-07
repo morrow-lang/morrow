@@ -1,0 +1,7 @@
+//! call: main()
+//! expect: value [true, false, true]
+// Whitespace-insensitive one-line items with `;` separators.
+pub fn ok(s: String) -> Bool { s.starts_with("g") }
+fn twice(n: Int) -> Int { let d = n * 2; d }
+
+pub fn main() -> List<Bool> { [ok("git"), ok("hg"), twice(2) == 4] }

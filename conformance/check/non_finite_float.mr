@@ -1,0 +1,4 @@
+//! expect: diagnostics E0012
+pub fn main() -> Float {
+    1e400
+}

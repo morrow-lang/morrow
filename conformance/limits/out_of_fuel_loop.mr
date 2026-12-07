@@ -1,0 +1,9 @@
+//! call: main()
+//! limits: fuel=1000
+//! expect: trap OutOfFuel
+//! fuel: 1000
+pub fn main() -> Int {
+    while true {
+    }
+    0
+}

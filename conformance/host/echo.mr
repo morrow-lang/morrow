@@ -1,0 +1,13 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! expect: value "21:hello host"
+//! fuel: 30
+//! mem_peak: 185
+import testhost
+
+pub fn main() -> String {
+    let n = testhost.echo_int(20) + 1
+    let s = testhost.echo_str("hello" + " host")
+    f"{n}:{s}"
+}

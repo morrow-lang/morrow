@@ -1,0 +1,4 @@
+//! expect: diagnostics E0103
+pub fn main() -> Int {
+    nope + 1
+}

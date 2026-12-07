@@ -1,0 +1,52 @@
+//! call: main()
+//! expect: value [16, 10, 3, 24, 6, 610, 0]
+fn fib(n: Int) -> Int {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+pub fn main() -> List<Int> {
+    let mut total = 0
+    for i in 0..10 {
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            break
+        }
+        total += i
+    }
+    let mut count = 0
+    let mut j = 0
+    while true {
+        j += 1
+        if j > 100 {
+            break
+        }
+        if j % 10 != 0 {
+            continue
+        }
+        count += 1
+    }
+    let mut keys = 0
+    for k, v in ["a": 1, "b": 2] {
+        keys += v
+    }
+    let mut prod = 1
+    for x in [2, 3, 4] {
+        prod *= x
+    }
+    let mut nested = 0
+    for a in 0..3 {
+        for b in 0..3 {
+            if b > a {
+                break
+            }
+            nested += 1
+        }
+    }
+    let mut never = 0
+    for i in 5..2 {
+        never += 1
+    }
+    [total, count, keys, prod, nested, fib(15), never]
+}

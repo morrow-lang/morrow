@@ -1,0 +1,6 @@
+//! expect: diagnostics E0204
+// `+` is not defined for `Bool` operands.
+pub fn main() -> Bool {
+    let b = true
+    b + b
+}

@@ -1,0 +1,26 @@
+//! call: main()
+//! expect: value [Scene("tri!", Poly("tri", [Pt(9, 2), Pt(3, 14), Pt(5, 6)])), Scene("s", Poly("tri", [Pt(1, 2), Pt(3, 4)]))]
+record Pt {
+    x: Int,
+    y: Int,
+}
+
+record Poly {
+    name: String,
+    pts: List<Pt>,
+}
+
+record Scene {
+    title: String,
+    b: Poly,
+}
+
+pub fn main() -> List<Scene> {
+    let mut a = Scene(title: "s", b: Poly(name: "tri", pts: [Pt(x: 1, y: 2), Pt(y: 4, x: 3)]))
+    let snapshot = a
+    a.b.pts[0].x = 9
+    a.b.pts[1].y += 10
+    a.b.pts.push(Pt(x: 5, y: 6))
+    a.title = snapshot.b.name + "!"
+    [a, snapshot]
+}

@@ -1,0 +1,6 @@
+//! expect: diagnostics E0100
+import nothere
+
+pub fn main() -> Int {
+    0
+}

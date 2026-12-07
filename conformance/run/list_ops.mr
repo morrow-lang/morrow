@@ -1,0 +1,22 @@
+//! call: main()
+//! expect: value [[10, 20, 8], [20, 8], [10, 20, 8, 4], [4, 8, 20, 10], [3, 1, -1, 0], []]
+pub fn main() -> List<List<Int>> {
+    let mut xs = [1, 2, 3]
+    xs.push(4)
+    let popped = xs.pop().unwrap_or(0)
+    xs.set(0, 10)
+    xs[1] = 20
+    xs[2] += 5
+    let ys = xs.slice(1, 10)
+    let zs = xs.concat([popped])
+    let mut empty: List<Int> = []
+    let none = empty.pop()
+    [
+        xs,
+        ys,
+        zs,
+        zs.reverse(),
+        [xs.len(), if xs.contains(20) { 1 } else { 0 }, xs.get(7).unwrap_or(-1), none.unwrap_or(0)],
+        xs.slice(2, 1),
+    ]
+}

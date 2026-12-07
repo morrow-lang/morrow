@@ -1,0 +1,10 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! expect: value 50
+//! fuel: 57
+import testhost
+
+pub fn main() -> Int {
+    testhost.charge_fuel(50)
+}

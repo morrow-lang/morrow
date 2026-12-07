@@ -1,0 +1,9 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! expect: trap HostTypeMismatch
+import testhost
+
+pub fn main() -> Int {
+    testhost.bad_type() + 1
+}

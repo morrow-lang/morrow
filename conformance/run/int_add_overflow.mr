@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap IntegerOverflow
+pub fn main() -> Int {
+    let big = 9223372036854775807
+    big + 1
+}

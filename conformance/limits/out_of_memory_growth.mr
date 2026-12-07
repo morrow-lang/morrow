@@ -1,0 +1,10 @@
+//! call: main()
+//! limits: fuel=1000000 memory=4096
+//! expect: trap OutOfMemory
+pub fn main() -> Int {
+    let mut xs: List<Int> = []
+    while true {
+        xs.push(1)
+    }
+    xs.len()
+}

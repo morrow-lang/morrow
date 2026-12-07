@@ -1,0 +1,13 @@
+//! call: main()
+//! expect: value [[99, 2, 3, 4], [1, 2, 3], [1, 77, 3], [1, 2, 3]]
+// Copy-on-write keeps value semantics: no observable aliasing.
+pub fn main() -> List<List<Int>> {
+    let mut a = [1, 2, 3]
+    let b = a
+    a.push(4)
+    a[0] = 99
+    let mut c = b
+    c.set(1, 77)
+    let d = b
+    [a, b, c, d]
+}

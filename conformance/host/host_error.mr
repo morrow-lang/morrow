@@ -1,0 +1,10 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! expect: trap HostError
+import testhost
+
+pub fn main() -> Int {
+    let before = testhost.echo_int(1)
+    before + testhost.fail_with("boom")
+}

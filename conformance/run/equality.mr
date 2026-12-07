@@ -1,0 +1,28 @@
+//! call: main()
+//! expect: value [true, true, true, true, true, true, true, true, true, false, false]
+record P {
+    a: Int,
+    b: List<String>,
+}
+
+enum E {
+    X(Int),
+    Y,
+}
+
+pub fn main() -> List<Bool> {
+    let none: Option<Int> = None
+    [
+        P(a: 1, b: ["x"]) == P(b: ["x"], a: 1),
+        E::X(1) != E::X(2),
+        E::Y == E::Y,
+        [1, 2] == [1, 2],
+        ["a": 1] == ["a": 1],
+        "B" < "a",
+        "é" > "z",
+        1.5 <= 1.5,
+        Some(1) == Some(1),
+        none == Some(2),
+        [1, 2] == [2, 1],
+    ]
+}

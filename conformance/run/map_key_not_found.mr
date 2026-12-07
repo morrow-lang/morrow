@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap KeyNotFound
+pub fn main() -> Int {
+    let m = ["a": 1]
+    m["missing"]
+}

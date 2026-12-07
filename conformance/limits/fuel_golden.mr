@@ -1,0 +1,11 @@
+//! call: main()
+//! limits: fuel=1000 memory=65536 depth=32
+//! expect: value 42
+//! fuel: 9
+//! mem_peak: 80
+// 6 instructions + entry call (1 + alloc_fuel(80) = 3) = 9 fuel.
+// Frame: 32 + 16 * (1 local + 2 stack) = 80 bytes.
+pub fn main() -> Int {
+    let a = 40
+    a + 2
+}

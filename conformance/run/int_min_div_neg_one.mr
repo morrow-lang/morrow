@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap IntegerOverflow
+pub fn main() -> Int {
+    let min = -9223372036854775808
+    min / -1
+}

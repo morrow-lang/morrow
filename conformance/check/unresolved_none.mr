@@ -1,0 +1,5 @@
+//! expect: diagnostics E0201
+pub fn main() -> Int {
+    let nothing = None
+    0
+}

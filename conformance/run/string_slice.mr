@@ -1,0 +1,7 @@
+//! call: main()
+//! expect: value [Some("h"), Some("é"), None, None, None, None, Some("héllo"), Some("")]
+// `slice` takes byte offsets and returns `None` on any invalid boundary.
+pub fn main() -> List<Option<String>> {
+    let s = "héllo"
+    [s.slice(0, 1), s.slice(1, 3), s.slice(1, 2), s.slice(3, 2), s.slice(0, 99), s.slice(-1, 2), s.slice(0, 6), s.slice(6, 6)]
+}

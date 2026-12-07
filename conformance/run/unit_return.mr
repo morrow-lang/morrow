@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: value ()
+pub fn main() {
+    let x = 1
+    let _ = x + 1
+}

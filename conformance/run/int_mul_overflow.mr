@@ -1,0 +1,9 @@
+//! call: main()
+//! expect: trap IntegerOverflow
+pub fn main() -> Int {
+    let mut x = 3
+    for i in 0..64 {
+        x *= 3
+    }
+    x
+}

@@ -1,0 +1,7 @@
+//! lib: util=private/util.mr
+//! expect: diagnostics E0102
+import util
+
+pub fn main() -> Int {
+    util.secret()
+}

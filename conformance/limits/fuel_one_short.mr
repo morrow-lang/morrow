@@ -1,0 +1,8 @@
+//! call: main()
+//! limits: fuel=8 memory=65536 depth=32
+//! expect: trap OutOfFuel
+//! fuel: 8
+pub fn main() -> Int {
+    let a = 40
+    a + 2
+}

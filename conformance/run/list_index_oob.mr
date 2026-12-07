@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap IndexOutOfBounds
+pub fn main() -> Int {
+    let xs = [1, 2, 3]
+    xs[3]
+}

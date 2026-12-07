@@ -1,0 +1,5 @@
+import b
+
+pub fn one() -> Int {
+    b.two() - 1
+}

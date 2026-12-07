@@ -1,0 +1,6 @@
+//! expect: diagnostics E0030
+// A `let` with no binding name is a syntax error.
+pub fn main() -> Int {
+    let = 5
+    0
+}

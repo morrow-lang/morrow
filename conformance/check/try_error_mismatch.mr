@@ -1,0 +1,13 @@
+//! expect: diagnostics E0220
+// `?` requires the exact same error type in the enclosing function.
+fn parse(s: String) -> Result<Int, String> {
+    match s.parse_int() {
+        Some(n) => Ok(n),
+        None => Err("bad"),
+    }
+}
+
+pub fn main() -> Result<Int, Int> {
+    let v = parse("1")?
+    Ok(v)
+}

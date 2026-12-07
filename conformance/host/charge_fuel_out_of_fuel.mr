@@ -1,0 +1,11 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main()
+//! limits: fuel=500
+//! expect: trap OutOfFuel
+//! fuel: 500
+import testhost
+
+pub fn main() -> Int {
+    testhost.charge_fuel(1000000)
+}

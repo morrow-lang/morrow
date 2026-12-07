@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: trap FloatNotFinite
+pub fn main() -> Float {
+    let zero = 0.0
+    1.0 / zero
+}

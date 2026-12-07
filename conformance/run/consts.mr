@@ -1,0 +1,11 @@
+//! call: main()
+//! expect: value "morrow:7:1.5:true"
+const LIMIT = 10
+const NEG: Int = -3
+const RATE = 1.5
+const NAME = "morrow"
+const FLAG = true
+
+pub fn main() -> String {
+    f"{NAME}:{LIMIT + NEG}:{RATE}:{FLAG}"
+}

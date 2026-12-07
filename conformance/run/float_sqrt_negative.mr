@@ -1,0 +1,5 @@
+//! call: main()
+//! expect: trap FloatNotFinite
+pub fn main() -> Float {
+    (-1.0).sqrt()
+}

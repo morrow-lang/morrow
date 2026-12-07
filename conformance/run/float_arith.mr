@@ -1,0 +1,22 @@
+//! call: main()
+//! expect: value [0.30000000000000004, 3.0, 3.5, 0.0, 0.0, 2.0, -3.0, 3.0, -3.0, 3.0, -2.0, 4.0, 3.5, 0.0]
+// Finite float arithmetic, `-0.0` normalization, and rounding builtins.
+pub fn main() -> List<Float> {
+    let neg_zero = -0.0
+    [
+        0.1 + 0.2,
+        1.5 * 2.0,
+        7.0 / 2.0,
+        neg_zero,
+        0.0 * -1.0,
+        (2.5).floor(),
+        (-2.5).floor(),
+        (2.5).ceil(),
+        (-2.5).round(),
+        (2.5).round(),
+        (-2.7).trunc(),
+        (16.0).sqrt(),
+        (-3.5).abs(),
+        (-0.4).ceil(),
+    ]
+}

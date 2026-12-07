@@ -1,0 +1,6 @@
+//! call: main()
+//! expect: value [3, -3, 1000000000000000000, 7]
+pub fn main() -> List<Int> {
+    let seven = 7
+    [(3.9).to_int(), (-3.9).to_int(), (1e18).to_int(), seven.to_float().to_int()]
+}

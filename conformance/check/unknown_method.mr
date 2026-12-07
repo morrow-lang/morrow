@@ -1,0 +1,5 @@
+//! expect: diagnostics E0203
+pub fn main() -> Int {
+    let s = "abc"
+    s.frobnicate()
+}
