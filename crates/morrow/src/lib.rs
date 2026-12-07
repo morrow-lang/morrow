@@ -3,8 +3,12 @@
 //! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
 //! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), flight-recorder
 //! transcripts with exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test
-//! runner ([`run_tests`]), and self-contained [`CompileError`] diagnostics.
+//! runner ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
+//! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
+//! and a fingerprinted bytecode cache envelope ([`cache`]).
 
+pub mod cache;
+pub mod config;
 mod json_read;
 pub mod linker;
 pub mod schema;
@@ -18,6 +22,17 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
+pub use cache::{
+    CACHE_ENVELOPE_VERSION, CACHE_HEADER_LEN, CACHE_MAGIC, CacheEnvelope, CacheError,
+    source_fingerprint,
+};
+#[cfg(feature = "compiler")]
+pub use config::eval_config_source;
+pub use config::{
+    ConfigDiff, ConfigError, ConfigFormat, DiffEntry, DiffKind, JSON_SCHEMA_DRAFT, diff_json,
+    eval_pure, eval_pure_value, export_output_type, format_value, json_schema_for_params,
+    json_schema_for_type, parse_typed_json_arg, value_sha256, value_to_typed_json,
+};
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DecodeError, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
