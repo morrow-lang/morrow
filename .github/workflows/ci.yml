@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --all-targets --all-features
+      - run: cargo check -p morrow -p morrow-ffi --no-default-features
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --all-features
+
+  ffi-linux:
+    name: FFI (C99, C++20, Go, Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo build -p morrow-ffi
+      - name: C99 smoke
+        run: |
+          cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Ic/include c/tests/smoke.c \
+            target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_c_smoke
+          /tmp/morrow_c_smoke
+      - name: C++20 smoke (g++ & clang++)
+        run: |
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti \
+              -Ic/include -Icpp/include cpp/tests/smoke.cpp target/debug/libmorrow_ffi.a \
+              -lpthread -ldl -lm -o /tmp/morrow_cpp_smoke
+            /tmp/morrow_cpp_smoke
+          done
+      - name: Go cgo tests
+        run: cd go && go test -v -race ./... && go vet ./...
+      - name: Python ctypes tests
+        run: |
+          MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" PYTHONPATH=python/src \
+            python3 -m unittest discover -s python/tests -v
+
+  ffi-swift-macos:
+    name: FFI (Swift macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p morrow-ffi
+      - run: swift test --package-path swift -Xlinker "-L$PWD/target/debug" -Xlinker -lmorrow_ffi

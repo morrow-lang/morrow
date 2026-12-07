@@ -81,13 +81,12 @@ Morrow v0.1 uses bidirectional type checking with **no Hindley-Milner unificatio
 - `break` and `continue` are valid only inside `for` or `while`.
 - `return`, `break`, and `continue` have the bottom (diverging) type and unify with any branch type in `if` or `match`.
 
-## 6. Explicitly Deferred Past v0.1
+## 6. Explicitly Deferred Past v0.2
 
-To keep the specification compact and portable across Rust, C, Zig, and Go:
-- User-defined generics, traits/typeclasses, and user methods.
-- Closures and first-class function values.
+To keep the specification compact and portable across Rust, C, C++, Zig, Go, Python, and Swift:
+- User-defined generic types, traits/typeclasses, and `impl` methods.
+- Escaping closures and first-class function values (inline lambdas on combinators and `mock` are supported in v0.2).
 - Recursive data types (trees/graphs/JSON-like recursive enums).
-- Match guards, record destructuring patterns, labeled loops.
-- Macros, `comptime`, and non-scalar constants.
-- Async, actors, threads, and resumable suspension.
+- Labeled loops, macros, `comptime`, and non-scalar constants.
+- Multi-threaded shared-memory concurrency inside scripts (resumable stepped execution is supported in v0.2).
 - Unicode grapheme/case tables and transcendental `libm` float functions.

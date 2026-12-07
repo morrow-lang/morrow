@@ -1,7 +1,7 @@
 /*
- * Morrow v0.1 C99 ABI
+ * Morrow v0.2 C99 ABI
  *
- * Single source of truth for C, Zig, and Go host integrations.
+ * Single source of truth for C, C++, Zig, Go, Python, and Swift host integrations.
  * All handles are opaque pointers with matching _free functions (NULL is a no-op).
  * Strings are UTF-8 byte slices (not NUL-terminated); borrowed views remain valid
  * until their owning handle is freed or mutated.

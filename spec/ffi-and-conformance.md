@@ -1,4 +1,4 @@
-# Morrow v0.1 Host API, C99 ABI & Conformance
+# Morrow v0.2 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
@@ -31,8 +31,11 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
   - `morrow_value_*` constructors return owned handles.
   - Passing a `morrow_value*` into `morrow_value_list_push`, `morrow_value_map_insert`, `morrow_value_record_new`, `morrow_value_variant_new`, or `*out_result` transfers ownership.
   - Arguments passed to `morrow_vm_call` and received inside `morrow_host_fn` callbacks are borrowed (do not free).
-- **Callbacks:**
-  - `morrow_linker_bind(linker, name, fn, userdata, drop_userdata)` calls `drop_userdata(userdata)` when the linker/instance drops it (ideal for Go's `runtime/cgo.Handle`).
+- **Callbacks and deferred host calls (v0.2):**
+  - `morrow_linker_bind(linker, name, fn, userdata, drop_userdata)` calls `drop_userdata(userdata)` when the linker/instance drops it.
+  - `morrow_linker_defer(linker, name)` marks an `extern fn` as deferred so stepped execution suspends cleanly instead of invoking a C callback.
+  - Stepped runs: `morrow_vm_start`, `morrow_vm_resume(..., slice_fuel, &step_kind, ...)`, `morrow_vm_pending_call`, `morrow_vm_provide`, `morrow_vm_provide_error`, and `morrow_vm_cancel` let C++, Go, Zig, Python, and Swift hosts run plugins cooperatively with zero re-entrant C trampolines.
+  - Static inspection: `morrow_program_schema_json` and `morrow_program_export_reaches_json` expose exports, externs, types, and static capability reachability before execution.
   - Inside callbacks, `morrow_call_charge_fuel(call, amount)` charges additional fuel, and `morrow_call_set_error(call, msg)` sets the `HostError` message on non-zero return.
   - Calling `morrow_vm_call` re-entrantly on the active VM returns `MORROW_ERR_REENTRANT`.
 - **Panic safety:** All FFI entry points guard against NULL pointers, validate UTF-8 and finite floats, and catch Rust unwinds returning `MORROW_ERR_INTERNAL`.
