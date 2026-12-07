@@ -16,6 +16,7 @@ depends = ["decisions"]
 run = [
   "cargo fmt --all -- --check",
   "cargo check --workspace --all-targets --all-features",
+  "cargo check -p morrow -p morrow-ffi --no-default-features",
   "cargo clippy --workspace --all-targets --all-features -- -D warnings",
   "cargo nextest run --workspace --all-features",
   "cargo test --workspace --all-features --doc",
@@ -27,6 +28,19 @@ run = [
   "cargo nextest run --workspace --all-features",
   "cargo test --workspace --all-features --doc",
 ]
+
+[tasks."test-ffi"]
+description = "Verify C99, Zig 0.16, and Go bindings against libmorrow_ffi.a"
+run = [
+  "cargo build -p morrow-ffi",
+  "cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Ic/include c/tests/smoke.c target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_c_smoke && /tmp/morrow_c_smoke && rm -f /tmp/morrow_c_smoke",
+  "cd zig && zig build test && zig fmt --check . && rm -rf .zig-cache zig-out",
+  "cd go && go test -v -race ./... && go vet ./...",
+]
+
+[tasks.soak]
+description = "Run extended 2,000-seed deterministic simulation soak"
+run = "MORROW_DST_SEEDS=2000 cargo test --release -p morrow-conformance --test dst_tests -- --nocapture"
 
 [tasks.build]
 description = "Build release binaries and C FFI library"

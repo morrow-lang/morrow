@@ -2260,7 +2260,9 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         ))
     }
 
-    /// `left |> right`: desugar into a call with `left` as the first argument.
+    /// `left |> right`: desugar into a call with `left` as the first argument,
+    /// or into a built-in/combinator method call when `right` names a known method
+    /// not shadowed by a top-level item in the current module.
     fn pipe(&mut self, left: &Expr, right: &Expr, exp: Option<&TypeRef>, span: Span) -> Option<Ck> {
         let with_left = |args: &[Expr]| {
             let mut all = Vec::with_capacity(args.len().saturating_add(1));
@@ -2269,10 +2271,27 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             all
         };
         let kind = match &right.kind {
-            ExprKind::Call { callee, args } => ExprKind::Call {
-                callee: callee.clone(),
-                args: with_left(args),
-            },
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(name) = &callee.kind
+                    && Self::is_pipe_method(name)
+                    && matches!(
+                        self.g.lookup(self.module, None, name, callee.span, self.d),
+                        Lookup::Missing
+                    )
+                {
+                    ExprKind::MethodCall {
+                        receiver: bx(left.clone()),
+                        method: name.clone(),
+                        method_span: callee.span,
+                        args: args.clone(),
+                    }
+                } else {
+                    ExprKind::Call {
+                        callee: callee.clone(),
+                        args: with_left(args),
+                    }
+                }
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,
@@ -2284,6 +2303,20 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     method: method.clone(),
                     method_span: *method_span,
                     args: with_left(args),
+                }
+            }
+            ExprKind::Ident(name)
+                if Self::is_pipe_method(name)
+                    && matches!(
+                        self.g.lookup(self.module, None, name, right.span, self.d),
+                        Lookup::Missing
+                    ) =>
+            {
+                ExprKind::MethodCall {
+                    receiver: bx(left.clone()),
+                    method: name.clone(),
+                    method_span: right.span,
+                    args: Vec::new(),
                 }
             }
             ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::VariantPath { .. } => {
@@ -2304,6 +2337,47 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             }
         };
         self.expr(&Expr { kind, span }, exp)
+    }
+
+    fn is_pipe_method(name: &str) -> bool {
+        matches!(
+            name,
+            "map"
+                | "filter"
+                | "fold"
+                | "any"
+                | "all"
+                | "find"
+                | "flat_map"
+                | "sort_by_key"
+                | "group_by"
+                | "and_then"
+                | "ok_or"
+                | "map_err"
+                | "sort"
+                | "reverse"
+                | "first"
+                | "last"
+                | "len"
+                | "join"
+                | "trim"
+                | "lines"
+                | "to_json"
+                | "parse_json"
+                | "digest"
+                | "sha256"
+                | "matches_glob"
+                | "to_string"
+                | "split"
+                | "replace"
+                | "starts_with"
+                | "ends_with"
+                | "contains"
+                | "strip_prefix"
+                | "strip_suffix"
+                | "keys"
+                | "values"
+        )
     }
 
     /// `if let PATTERN = value { ... } else ...`, lowered to a two-arm `match`.

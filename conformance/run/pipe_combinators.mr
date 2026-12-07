@@ -1,0 +1,19 @@
+//! call: main()
+//! expect: value "4,6,8:18"
+
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+pub fn main() -> String {
+    let nums = [4, -1, 2, 0, 3]
+    let doubled = nums
+        |> filter(|x| x > 0)
+        |> map(|x| double(x))
+        |> sort
+    let csv = doubled
+        |> map(|x| x.to_string())
+        |> join(",")
+    let total = doubled |> fold(0, |acc, x| acc + x)
+    f"{csv}:{total}"
+}
