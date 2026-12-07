@@ -1,0 +1,5 @@
+module CMorrow [system] {
+    header "include/morrow.h"
+    link "morrow_ffi"
+    export *
+}
