@@ -1,0 +1,1507 @@
+// std.yaml: the practical YAML 1.2 subset used by Docker Compose files, GitHub Actions
+// workflows, Kubernetes manifests, and application config, read into the `std.data` event
+// stream and written back as block-style YAML.
+//
+// Supported: block mappings and sequences (including sequences at the same indentation as
+// their key), flow mappings `{a: 1}` and sequences `[1, 2]` that may span lines, plain,
+// single-quoted, and double-quoted scalars (with escapes and line folding), literal `|` and
+// folded `>` block scalars with `-`/`+` chomping and an optional indentation digit, `#`
+// comments, and `---`/`...` document markers. Plain scalars resolve by the YAML 1.2 core
+// schema: `null`/`~`/empty, `true`/`false`, decimal, `0x`, and `0o` integers, and finite
+// floats; everything else, including `yes`, `on`, and dates, is a string.
+//
+// Rejected with a line-bearing `data.ParseError`, never guessed: anchors `&`, aliases `*`,
+// merge keys `<<`, tags `!`, complex keys `?`, directives other than `%YAML`, `.inf` and
+// `.nan`, integers outside 64 bits, ambiguous leading-zero numbers such as `012` (YAML 1.1
+// reads them as octal), duplicate keys, and tabs in indentation.
+//
+// The writer quotes every string a YAML 1.1 reader would misread (`yes`, `no`, `on`, `off`,
+// `y`, `n`, `null`, `~`, numbers, `012`, `1:20`, `.5`, and so on), strings with indicators,
+// `: `, ` #`, or surrounding whitespace, and the empty string. Multi-line strings become
+// literal block scalars. Reading costs about 1,000 fuel per line, so files up to roughly
+// 80 lines fit the default 100,000 fuel budget; hosts raise `Limits.fuel` for larger files.
+
+import std.data
+
+/// An open block collection: its indentation, kind, and the keys a mapping has seen.
+record Frame {
+    indent: Int,
+    is_map: Bool,
+    keys: Map<String, Bool>,
+}
+
+/// The events of one node and the index of the first line it did not consume.
+record Node {
+    events: List<data.Event>,
+    next: Int,
+}
+
+/// A key line split into its key and the text after `:`; `is_key` is false for other lines.
+record KeyLine {
+    is_key: Bool,
+    key: String,
+    value: String,
+}
+
+/// A quoted scalar and the text after its closing quote.
+record Quoted {
+    text: String,
+    rest: String,
+}
+
+/// A failure inside a flow collection; `incomplete` means more lines may close it.
+record FlowError {
+    incomplete: Bool,
+    message: String,
+}
+
+/// Deepest flow and block nesting accepted.
+const MAX_DEPTH: Int = 64
+
+fn tail(s: String, from: Int) -> String {
+    s.slice(from, s.byte_len()).unwrap_or("")
+}
+
+fn fail(line: Int, col: Int, message: String) -> data.ParseError {
+    data.ParseError(line: line, col: col, message: message)
+}
+
+/// Leading whitespace width of `raw`, whose trimmed form is `content`.
+fn indent_of(raw: String, content: String) -> Int {
+    if content.is_empty() {
+        return raw.byte_len()
+    }
+    raw.find(content).unwrap_or(0)
+}
+
+fn is_seq_item(c: String) -> Bool {
+    c == "-" || c.starts_with("- ") || c.starts_with("-\t")
+}
+
+fn is_marker(raw: String, mark: String) -> Bool {
+    if !raw.starts_with(mark) {
+        return false
+    }
+    raw == mark || raw.starts_with(mark + " ") || raw.starts_with(mark + "\t")
+}
+
+/// `text` up to a `#` comment that follows whitespace.
+fn strip_comment(text: String) -> String {
+    if text.starts_with("#") {
+        return ""
+    }
+    let mut end = text.byte_len()
+    for mark in [" #", "\t#"] {
+        if let Some(at) = text.find(mark) {
+            end = end.min(at)
+        }
+    }
+    text.slice(0, end).unwrap_or(text).trim()
+}
+
+fn is_blank_or_comment(rest: String) -> Bool {
+    let r = rest.trim()
+    r.is_empty() || r.starts_with("#")
+}
+
+/// Why `text` cannot start a node, for indicators this subset rejects; `""` when it can.
+fn unsupported(text: String) -> String {
+    if !text.matches_glob("[&*!@`?]**") {
+        ""
+    } else if text.starts_with("&") {
+        "anchors (`&`) are not supported"
+    } else if text.starts_with("*") {
+        "aliases (`*`) are not supported"
+    } else if text.starts_with("!") {
+        "tags (`!`) are not supported"
+    } else if text.starts_with("@") || text.starts_with("`") {
+        "`@` and `` ` `` are reserved and cannot start a plain scalar"
+    } else if text == "?" || text.starts_with("? ") {
+        "complex mapping keys (`?`) are not supported"
+    } else {
+        ""
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Scalars
+// ---------------------------------------------------------------------------------------
+
+fn hex_digits(text: String, radix: Int) -> Option<Int> {
+    if text.is_empty() || text.byte_len() > 15 {
+        return None
+    }
+    let mut n = 0
+    for c in text.bytes() {
+        let d = if c >= 48 && c <= 57 {
+            c - 48
+        } else if c >= 97 && c <= 102 {
+            c - 87
+        } else if c >= 65 && c <= 70 {
+            c - 55
+        } else {
+            99
+        }
+        if d >= radix {
+            return None
+        }
+        n = n * radix + d
+    }
+    Some(n)
+}
+
+/// Whether `t` matches the YAML 1.2 core float `[-+]?(.[0-9]+|[0-9]+(.[0-9]*)?)([eE][-+]?[0-9]+)?`.
+fn is_core_float(t: String) -> Bool {
+    let unsigned = t.strip_prefix("-").unwrap_or(t.strip_prefix("+").unwrap_or(t))
+    if unsigned.is_empty() || unsigned.matches_glob("**[!0-9.eE+-]**") || !unsigned.matches_glob("**[0-9]**") {
+        return false
+    }
+    let mut mantissa = unsigned
+    let mut exponent = ""
+    for mark in ["e", "E"] {
+        if let Some(at) = mantissa.find(mark) {
+            exponent = tail(mantissa, at + 1)
+            mantissa = mantissa.slice(0, at).unwrap_or("")
+        }
+    }
+    if mantissa.contains("+") || mantissa.contains("-") || mantissa.split(".").len() > 2 || mantissa == "." || mantissa.is_empty() {
+        return false
+    }
+    if mantissa.starts_with(".") && mantissa.byte_len() < 2 {
+        return false
+    }
+    if unsigned.contains("e") || unsigned.contains("E") {
+        let digits = exponent.strip_prefix("+").unwrap_or(exponent.strip_prefix("-").unwrap_or(exponent))
+        return !digits.is_empty() && !digits.matches_glob("**[!0-9]**")
+    }
+    true
+}
+
+/// Resolve a plain scalar by the YAML 1.2 core schema.
+fn resolve(t: String) -> Result<data.Event, String> {
+    if !t.is_empty() && !t.matches_glob("[0-9.+~nNtTfF-]**") {
+        return Ok(data.Event::Str(t))
+    }
+    if t.is_empty() || t == "~" || t == "null" || t == "Null" || t == "NULL" {
+        return Ok(data.Event::Null)
+    }
+    if t == "true" || t == "True" || t == "TRUE" {
+        return Ok(data.Event::Bool(true))
+    }
+    if t == "false" || t == "False" || t == "FALSE" {
+        return Ok(data.Event::Bool(false))
+    }
+    let first = t.slice(0, 1).unwrap_or("")
+    if !first.matches_glob("[0-9.+-]") {
+        return Ok(data.Event::Str(t))
+    }
+    let unsigned = t.strip_prefix("-").unwrap_or(t.strip_prefix("+").unwrap_or(t))
+    let lower = unsigned.to_ascii_lower()
+    if lower == ".inf" || lower == ".nan" {
+        return Err(f"non-finite float `{t}` is not supported")
+    }
+    if unsigned.byte_len() > 0 && !unsigned.matches_glob("**[!0-9]**") {
+        if unsigned.byte_len() > 1 && unsigned.starts_with("0") {
+            return Err(f"ambiguous leading-zero number `{t}`; quote it if it is a string")
+        }
+        return match t.parse_int() {
+            Some(n) => Ok(data.Event::Int(n)),
+            None => Err(f"integer `{t}` does not fit in 64 bits"),
+        }
+    }
+    if t.starts_with("0x") || t.starts_with("0o") {
+        let radix = if t.starts_with("0x") {
+            16
+        } else {
+            8
+        }
+        return match hex_digits(tail(t, 2), radix) {
+            Some(n) => Ok(data.Event::Int(n)),
+            None => Ok(data.Event::Str(t)),
+        }
+    }
+    if is_core_float(t) {
+        return match t.parse_float() {
+            Some(x) => Ok(data.Event::Float(x)),
+            None => Err(f"float `{t}` is not finite"),
+        }
+    }
+    Ok(data.Event::Str(t))
+}
+
+/// UTF-8 text of Unicode scalar value `cp`, or `None` for surrogates and out-of-range values.
+fn scalar_text(cp: Int) -> Option<String> {
+    if cp < 0 || cp > 1114111 || cp >= 55296 && cp <= 57343 {
+        return None
+    }
+    let bytes: List<Int> = if cp < 128 {
+        [cp]
+    } else if cp < 2048 {
+        [192 + cp / 64, 128 + cp % 64]
+    } else if cp < 65536 {
+        [224 + cp / 4096, 128 + cp / 64 % 64, 128 + cp % 64]
+    } else {
+        [240 + cp / 262144, 128 + cp / 4096 % 64, 128 + cp / 64 % 64, 128 + cp % 64]
+    }
+    bytes.to_utf8()
+}
+
+/// Fold the line breaks of a multi-line quoted scalar: a single break becomes a space, each
+/// empty line becomes a newline, and whitespace around the breaks is dropped.
+fn fold_quoted(raw: String) -> String {
+    if !raw.contains("\n") {
+        return raw
+    }
+    let lines = raw.split("\n")
+    let last = lines.len() - 1
+    let mut parts: List<String> = []
+    let mut empties = 0
+    for i, line in lines {
+        let t = line.trim()
+        let start = if t.is_empty() {
+            line.byte_len()
+        } else {
+            line.find(t).unwrap_or(0)
+        }
+        if i == 0 {
+            // Keep the first line's leading whitespace; drop its trailing whitespace.
+            parts.push(line.slice(0, start + t.byte_len()).unwrap_or(t))
+            continue
+        }
+        if i < last && t.is_empty() {
+            empties += 1
+            continue
+        }
+        parts.push(
+            if empties == 0 {
+                " "
+            } else {
+                newlines(empties)
+            },
+        )
+        // Keep the last line's trailing whitespace, which sits before the closing quote.
+        parts.push(
+            if i == last {
+                tail(line, start)
+            } else {
+                t
+            },
+        )
+        empties = 0
+    }
+    parts.join("")
+}
+
+fn newlines(n: Int) -> String {
+    let mut s = ""
+    for _ in 0..n {
+        s = s + "\n"
+    }
+    s
+}
+
+/// Parse a double-quoted scalar at the start of `text`, which begins with `"`.
+fn double_quoted(text: String) -> Result<Quoted, String> {
+    let mut parts: List<String> = []
+    let mut r = tail(text, 1)
+    while true {
+        let Some(quote) = r.find("\"") else {
+            return Err("double-quoted string is missing its closing `\"`")
+        }
+        let run = r.slice(0, quote).unwrap_or("")
+        let Some(slash) = run.find("\\") else {
+            parts.push(run)
+            return Ok(Quoted(text: fold_quoted(parts.join("")), rest: tail(r, quote + 1)))
+        }
+        parts.push(run.slice(0, slash).unwrap_or(""))
+        let code = r.slice(slash + 1, slash + 2).unwrap_or("")
+        let digits = match code {
+            "x" => 2,
+            "u" => 4,
+            "U" => 8,
+            _ => 0,
+        }
+        // `\N`, `\_`, `\L`, and `\P`: next line, no-break space, line and paragraph separators.
+        let named = match code {
+            "N" => 133,
+            "_" => 160,
+            "L" => 8232,
+            "P" => 8233,
+            _ => 0,
+        }
+        if named > 0 {
+            parts.push(scalar_text(named).unwrap_or(""))
+        } else if digits > 0 {
+            let text = hex_digits(r.slice(slash + 2, slash + 2 + digits).unwrap_or(""), 16).and_then(|cp| scalar_text(cp))
+            let Some(decoded) = text else {
+                return Err(f"invalid `\\{code}` escape in double-quoted string")
+            }
+            parts.push(decoded)
+        } else {
+            let escaped = match code {
+                "\"" => "\"",
+                "\\" => "\\",
+                "/" => "/",
+                "n" => "\n",
+                "t" => "\t",
+                "\t" => "\t",
+                "r" => "\r",
+                "0" => "\0",
+                "a" => "\u{7}",
+                "b" => "\u{8}",
+                "e" => "\u{1b}",
+                "f" => "\u{c}",
+                "v" => "\u{b}",
+                " " => " ",
+                _ => "",
+            }
+            if escaped.is_empty() {
+                return Err(f"invalid escape `\\{code}` in double-quoted string")
+            }
+            parts.push(escaped)
+        }
+        r = tail(r, slash + 2 + digits)
+    }
+    Err("double-quoted string is missing its closing `\"`")
+}
+
+/// Parse a single-quoted scalar at the start of `text`, which begins with `'`.
+fn single_quoted(text: String) -> Result<Quoted, String> {
+    let mut parts: List<String> = []
+    let mut r = tail(text, 1)
+    while true {
+        let Some(quote) = r.find("'") else {
+            return Err("single-quoted string is missing its closing `'`")
+        }
+        parts.push(r.slice(0, quote).unwrap_or(""))
+        if r.slice(quote + 1, quote + 2) == Some("'") {
+            parts.push("'")
+            r = tail(r, quote + 2)
+        } else {
+            return Ok(Quoted(text: fold_quoted(parts.join("")), rest: tail(r, quote + 1)))
+        }
+    }
+    Err("single-quoted string is missing its closing `'`")
+}
+
+fn quoted(text: String) -> Result<Quoted, String> {
+    if text.starts_with("\"") {
+        double_quoted(text)
+    } else {
+        single_quoted(text)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Flow collections
+// ---------------------------------------------------------------------------------------
+
+const S_VALUE: Int = 0
+
+const S_FIRST_VALUE: Int = 1
+
+const S_FIRST_KEY: Int = 2
+
+const S_KEY: Int = 3
+
+const S_COLON: Int = 4
+
+const S_AFTER: Int = 5
+
+const S_DONE: Int = 6
+
+fn flow_fail(message: String) -> FlowError {
+    FlowError(incomplete: false, message: message)
+}
+
+/// Byte length of a plain scalar inside a flow collection at the start of `text`.
+fn flow_plain_len(text: String) -> Int {
+    let b = text.bytes()
+    let n = b.len()
+    let mut j = 0
+    while j < n {
+        let c = b[j]
+        // `,` `[` `]` `{` `}` and line breaks end it.
+        if c == 44 || c == 91 || c == 93 || c == 123 || c == 125 || c == 10 {
+            return j
+        }
+        // `:` ends it when followed by a space, a flow indicator, or the end.
+        if c == 58 && (j + 1 >= n || b[j + 1] == 32 || b[j + 1] == 9 || b[j + 1] == 10 || b[j + 1] == 44 || b[j + 1] == 93 || b[j + 1] == 125) {
+            return j
+        }
+        // `#` after whitespace starts a comment.
+        if c == 35 && j > 0 && (b[j - 1] == 32 || b[j - 1] == 9) {
+            return j
+        }
+        j += 1
+    }
+    n
+}
+
+/// Parse the flow collection at the start of `text`, which may hold line breaks. Text after
+/// it must be blank or a comment.
+fn flow(text: String) -> Result<List<data.Event>, FlowError> {
+    let mut out: List<data.Event> = []
+    let mut stack: List<Int> = []
+    let mut keys: List<Map<String, Bool>> = []
+    let mut top = 0
+    let mut state = S_VALUE
+    let mut r = text
+    while true {
+        // Skip whitespace, line breaks, and comments.
+        let mut t = r.trim()
+        while t.starts_with("#") {
+            t = match t.find("\n") {
+                Some(nl) => tail(t, nl + 1).trim(),
+                None => "",
+            }
+        }
+        r = t
+        if state == S_DONE {
+            if !r.is_empty() {
+                return Err(flow_fail("unexpected text after the flow collection"))
+            }
+            return Ok(out)
+        }
+        if r.is_empty() {
+            return Err(FlowError(incomplete: true, message: "flow collection is missing its closing bracket"))
+        }
+        if (state == S_COLON || state == S_VALUE && top == 1) && (r.starts_with(",") || r.starts_with("}")) {
+            // `{a}`, `{a, b}`, and `{a: }` give `a` a null value.
+            out.push(data.Event::Null)
+            state = S_AFTER
+        }
+        let wants_value = state == S_VALUE || state == S_FIRST_VALUE
+        if r.starts_with(",") {
+            if state != S_AFTER {
+                return Err(flow_fail("unexpected `,` in flow collection"))
+            }
+            state = if top == 1 {
+                S_KEY
+            } else {
+                S_VALUE
+            }
+            r = tail(r, 1)
+            continue
+        }
+        if r.starts_with(":") && state == S_COLON {
+            state = S_VALUE
+            r = tail(r, 1)
+            continue
+        }
+        if r.starts_with("}") || r.starts_with("]") {
+            let want = if r.starts_with("}") {
+                1
+            } else {
+                2
+            }
+            if top != want {
+                let bracket = if want == 1 {
+                    "}"
+                } else {
+                    "]"
+                }
+                return Err(flow_fail("unexpected `" + bracket + "` in flow collection"))
+            }
+            // Trailing commas are allowed: `[a, b, ]`.
+            let _ = stack.pop()
+            if want == 1 {
+                let _ = keys.pop()
+            }
+            out.push(
+                if want == 1 {
+                    data.Event::ObjEnd
+                } else {
+                    data.Event::ListEnd
+                },
+            )
+            top = stack.last().unwrap_or(0)
+            state = if top == 0 {
+                S_DONE
+            } else {
+                S_AFTER
+            }
+            r = tail(r, 1)
+            continue
+        }
+        if state == S_COLON {
+            return Err(flow_fail("expected `:`, `,`, or `}` after a flow mapping key"))
+        }
+        if state == S_AFTER {
+            if top == 2 && r.starts_with(":") {
+                return Err(flow_fail("single-pair mappings inside flow sequences are not supported"))
+            }
+            return Err(flow_fail("expected `,` or a closing bracket in flow collection"))
+        }
+        if r.starts_with("{") || r.starts_with("[") {
+            if state == S_FIRST_KEY || state == S_KEY {
+                return Err(flow_fail("flow collections cannot be mapping keys"))
+            }
+            if stack.len() >= MAX_DEPTH {
+                return Err(flow_fail(f"nesting is deeper than {MAX_DEPTH} levels"))
+            }
+            if r.starts_with("{") {
+                top = 1
+                keys.push([:])
+                out.push(data.Event::ObjStart)
+                state = S_FIRST_KEY
+            } else {
+                top = 2
+                out.push(data.Event::ListStart)
+                state = S_FIRST_VALUE
+            }
+            stack.push(top)
+            r = tail(r, 1)
+            continue
+        }
+        // A scalar: a key or a value.
+        let why = unsupported(r)
+        if !why.is_empty() {
+            return Err(flow_fail(why))
+        }
+        let mut scalar = data.Event::Null
+        if r.starts_with("\"") || r.starts_with("'") {
+            let q = quoted(r).map_err(|m| FlowError(incomplete: m.contains("missing its closing"), message: m))?
+            scalar = data.Event::Str(q.text)
+            r = q.rest
+        } else {
+            let len = flow_plain_len(r)
+            let plain = r.slice(0, len).unwrap_or("").trim()
+            if plain.is_empty() {
+                return Err(flow_fail("expected a value in flow collection"))
+            }
+            if plain.starts_with("- ") || plain == "-" {
+                return Err(flow_fail("block sequence entries are not allowed in a flow collection"))
+            }
+            scalar = resolve(plain).map_err(|m| flow_fail(m))?
+            r = tail(r, len)
+        }
+        if state == S_FIRST_KEY || state == S_KEY {
+            let key = match scalar {
+                data.Event::Str(s) => s,
+                data.Event::Int(n) => n.to_string(),
+                data.Event::Float(x) => x.to_string(),
+                data.Event::Bool(b) => b.to_string(),
+                _ => "null",
+            }
+            let last = keys.len() - 1
+            if keys[last].contains_key(key) {
+                return Err(flow_fail(f"duplicate key `{key}`"))
+            }
+            keys[last].insert(key, true)
+            out.push(data.Event::Key(key))
+            state = S_COLON
+        } else if wants_value {
+            out.push(scalar)
+            state = if top == 0 {
+                S_DONE
+            } else {
+                S_AFTER
+            }
+        }
+    }
+    Err(FlowError(incomplete: true, message: "flow collection is missing its closing bracket"))
+}
+
+// ---------------------------------------------------------------------------------------
+// Block nodes
+// ---------------------------------------------------------------------------------------
+
+/// Split `c` into a mapping key and its value text when it is a `key: value` line.
+fn key_line(c: String) -> Result<KeyLine, String> {
+    let none = KeyLine(is_key: false, key: "", value: "")
+    if c.starts_with("\"") || c.starts_with("'") {
+        let Ok(q) = quoted(c) else {
+            return Ok(none)
+        }
+        let after = q.rest.trim()
+        let Some(value) = after.strip_prefix(":") else {
+            return Ok(none)
+        }
+        if !value.is_empty() && !value.starts_with(" ") && !value.starts_with("\t") {
+            return Ok(none)
+        }
+        return Ok(KeyLine(is_key: true, key: q.text, value: value.trim()))
+    }
+    if c.starts_with("[") || c.starts_with("{") {
+        return Ok(none)
+    }
+    let body = strip_comment(c)
+    let mut at = body.byte_len()
+    for mark in [": ", ":\t"] {
+        if let Some(found) = body.find(mark) {
+            at = at.min(found)
+        }
+    }
+    if at == body.byte_len() {
+        if !body.ends_with(":") {
+            return Ok(none)
+        }
+        at = body.byte_len() - 1
+    }
+    let key = body.slice(0, at).unwrap_or("").trim()
+    if key.is_empty() {
+        return Err("mapping entry is missing its key")
+    }
+    let why = unsupported(key)
+    if !why.is_empty() {
+        return Err(why)
+    }
+    if key == "<<" {
+        return Err("merge keys (`<<`) are not supported")
+    }
+    if key.starts_with("|") || key.starts_with(">") || key.starts_with("%") {
+        return Err(f"invalid mapping key `{key}`")
+    }
+    // `body` is `c` without its comment, so offsets below its length agree.
+    Ok(KeyLine(is_key: true, key: key, value: tail(c, at + 1).trim()))
+}
+
+/// Read a block scalar whose header `header` (`|`, `>-`, `|2+`, ...) sits on line `i - 1`;
+/// its content lines start at index `i` and are indented more than `owner`.
+fn block_scalar(lines: List<String>, i: Int, header: String, owner: Int) -> Result<Node, String> {
+    let literal = header.starts_with("|")
+    let spec = strip_comment(tail(header, 1))
+    let mut chomp = "clip"
+    let mut explicit = 0
+    for c in spec.chars() {
+        if c == "-" || c == "+" {
+            chomp = if c == "-" {
+                "strip"
+            } else {
+                "keep"
+            }
+        } else if c.matches_glob("[1-9]") && explicit == 0 {
+            explicit = c.parse_int().unwrap_or(0)
+        } else {
+            return Err(f"invalid block scalar header `{header}`")
+        }
+    }
+    let count = lines.len()
+    let mut ci = if explicit > 0 {
+        owner.max(0) + explicit
+    } else {
+        -1
+    }
+    let mut body: List<String> = []
+    let mut blanks = 0
+    let mut j = i
+    while j < count {
+        let raw = lines[j]
+        let t = raw.trim()
+        if t.is_empty() {
+            blanks += 1
+            j += 1
+            continue
+        }
+        let n = indent_of(raw, t)
+        if ci < 0 {
+            if n <= owner {
+                break
+            }
+            ci = n
+        }
+        if n < ci {
+            break
+        }
+        if raw.slice(0, ci).unwrap_or("").contains("\t") {
+            return Err("tabs are not allowed in indentation")
+        }
+        for _ in 0..blanks {
+            body.push("")
+        }
+        blanks = 0
+        body.push(tail(raw, ci))
+        j += 1
+    }
+    let mut text = ""
+    if literal {
+        text = body.join("\n")
+    } else {
+        let mut parts: List<String> = []
+        let mut empties = 0
+        let mut prev_more = false
+        let mut first = true
+        for line in body {
+            if line.is_empty() {
+                empties += 1
+                continue
+            }
+            let more = line.starts_with(" ") || line.starts_with("\t")
+            if first {
+                parts.push(newlines(empties))
+            } else if !more && !prev_more {
+                parts.push(
+                    if empties == 0 {
+                        " "
+                    } else {
+                        newlines(empties)
+                    },
+                )
+            } else {
+                parts.push(newlines(empties + 1))
+            }
+            parts.push(line)
+            first = false
+            empties = 0
+            prev_more = more
+        }
+        text = parts.join("")
+    }
+    if chomp == "keep" {
+        text = if body.is_empty() {
+            newlines(blanks)
+        } else {
+            text + newlines(1 + blanks)
+        }
+    } else if chomp == "clip" && !body.is_empty() {
+        text = text + "\n"
+    }
+    Ok(Node(events: [data.Event::Str(text)], next: j))
+}
+
+/// Read the node whose text `text` starts on line `i - 1` (1-based `ln`) and belongs to a
+/// parent indented `owner`; it may continue on later lines.
+fn node_value(lines: List<String>, i: Int, text: String, owner: Int) -> Result<Node, String> {
+    let why = unsupported(text)
+    if !why.is_empty() {
+        return Err(why)
+    }
+    if is_seq_item(text) {
+        return Err("a block sequence cannot start on the same line as a mapping key")
+    }
+    if text.starts_with("|") || text.starts_with(">") {
+        return block_scalar(lines, i, text, owner)
+    }
+    let count = lines.len()
+    if text.starts_with("[") || text.starts_with("{") || text.starts_with("\"") || text.starts_with("'") {
+        let is_flow = text.starts_with("[") || text.starts_with("{")
+        let mut source = text
+        let mut j = i
+        while true {
+            if is_flow {
+                match flow(source) {
+                    Ok(events) => {
+                        return Ok(Node(events: events, next: j))
+                    },
+                    Err(e) => {
+                        if !e.incomplete || j >= count || is_marker(lines[j], "---") || is_marker(lines[j], "...") {
+                            return Err(e.message)
+                        }
+                    },
+                }
+            } else {
+                match quoted(source) {
+                    Ok(q) => {
+                        if !is_blank_or_comment(q.rest) {
+                            return Err("unexpected text after the quoted string")
+                        }
+                        return Ok(Node(events: [data.Event::Str(q.text)], next: j))
+                    },
+                    Err(m) => {
+                        if !m.contains("missing its closing") || j >= count || is_marker(lines[j], "---") || is_marker(lines[j], "...") {
+                            return Err(m)
+                        }
+                    },
+                }
+            }
+            source = source + "\n" + lines[j]
+            j += 1
+        }
+        return Err("quoted string or flow collection is missing its end")
+    }
+    // A plain scalar, possibly continued on more-indented lines.
+    let first = strip_comment(text)
+    if first.contains(": ") || first.contains(":\t") || first.ends_with(":") {
+        return Err("mapping values are not allowed here; quote the string or put the mapping on its own line")
+    }
+    let mut parts: List<String> = [first]
+    let mut j = i
+    let mut empties = 0
+    let ends_with_comment = first != text.trim()
+    while j < count && !ends_with_comment {
+        let raw = lines[j]
+        let t = raw.trim()
+        if t.is_empty() {
+            empties += 1
+            j += 1
+            continue
+        }
+        if t.starts_with("#") || indent_of(raw, t) <= owner || is_marker(raw, "---") || is_marker(raw, "...") {
+            break
+        }
+        let more = strip_comment(t)
+        if more.contains(": ") || more.contains(":\t") || more.ends_with(":") {
+            return Err("mapping values are not allowed in a multi-line plain scalar")
+        }
+        parts.push(
+            if empties == 0 {
+                " "
+            } else {
+                newlines(empties)
+            },
+        )
+        parts.push(more)
+        empties = 0
+        j += 1
+        if more != t {
+            break
+        }
+    }
+    let event = if parts.len() == 1 {
+        resolve(first)?
+    } else {
+        data.Event::Str(parts.join(""))
+    }
+    Ok(Node(events: [event], next: j))
+}
+
+/// Events that close every open frame, giving a pending value `null` first.
+fn closing(frames: List<Frame>, pending: Bool) -> List<data.Event> {
+    let mut out: List<data.Event> = []
+    if pending {
+        out.push(data.Event::Null)
+    }
+    let mut k = frames.len()
+    while k > 0 {
+        k -= 1
+        out.push(
+            if frames[k].is_map {
+                data.Event::ObjEnd
+            } else {
+                data.Event::ListEnd
+            },
+        )
+    }
+    out
+}
+
+/// Parse a YAML stream into one event list per document.
+fn stream(text: String) -> Result<List<List<data.Event>>, data.ParseError> {
+    let bom = scalar_text(65279).unwrap_or("")
+    let lines = text.strip_prefix(bom).unwrap_or(text).lines()
+    let count = lines.len()
+    let mut docs: List<List<data.Event>> = []
+    let mut out: List<data.Event> = []
+    let mut frames: List<Frame> = []
+    let mut pending = false
+    let mut pending_indent = 0
+    let mut pending_map = false
+    let mut started = false
+    let mut i = 0
+    while i <= count {
+        let ln = i + 1
+        let raw = if i < count {
+            lines[i]
+        } else {
+            "..."
+        }
+        i += 1
+        let c = raw.trim()
+        if c.is_empty() || c.starts_with("#") {
+            continue
+        }
+        if is_marker(raw, "---") || is_marker(raw, "...") {
+            if !is_blank_or_comment(tail(raw, 3)) {
+                return Err(fail(ln, 5, "content after `---` is not supported; start the document on the next line"))
+            }
+            if started {
+                for e in closing(frames, pending) {
+                    out.push(e)
+                }
+                if out.is_empty() {
+                    out.push(data.Event::Null)
+                }
+                docs.push(out)
+            }
+            out = []
+            frames = []
+            pending = false
+            started = raw.starts_with("---")
+            continue
+        }
+        let n = indent_of(raw, c)
+        if n == 0 && c.starts_with("%") {
+            if !started && c.starts_with("%YAML") {
+                continue
+            }
+            return Err(fail(ln, 1, "directives other than `%YAML` are not supported"))
+        }
+        if raw.slice(0, n).unwrap_or("").contains("\t") {
+            return Err(fail(ln, 1, "tabs are not allowed in indentation"))
+        }
+        started = true
+        // A pending value takes this line when it is more indented, or when it is a `- ` item
+        // at the same indentation as its mapping key.
+        let mut fresh = false
+        let mut owner = -1
+        if pending {
+            if n > pending_indent || pending_map && n == pending_indent && is_seq_item(c) {
+                fresh = true
+                owner = pending_indent
+            } else {
+                out.push(data.Event::Null)
+            }
+            pending = false
+        }
+        if !fresh {
+            while frames.len() > 0 && frames[frames.len() - 1].indent > n {
+                out.push(
+                    if frames[frames.len() - 1].is_map {
+                        data.Event::ObjEnd
+                    } else {
+                        data.Event::ListEnd
+                    },
+                )
+                let _ = frames.pop()
+            }
+            let depth = frames.len()
+            if depth > 0 && !frames[depth - 1].is_map && frames[depth - 1].indent == n && !is_seq_item(c) && depth > 1 && frames[depth - 2].is_map && frames[depth - 2].indent == n {
+                // A sequence at its key's indentation ends at the next key.
+                out.push(data.Event::ListEnd)
+                let _ = frames.pop()
+            }
+            if frames.is_empty() {
+                if !out.is_empty() {
+                    return Err(fail(ln, n + 1, "unexpected content after the document's root node"))
+                }
+                fresh = true
+            } else if frames[frames.len() - 1].indent < n {
+                return Err(fail(ln, n + 1, "unexpected indentation"))
+            } else if frames[frames.len() - 1].is_map == is_seq_item(c) {
+                let want = if frames[frames.len() - 1].is_map {
+                    "a `key: value` entry"
+                } else {
+                    "a `- ` sequence item"
+                }
+                return Err(fail(ln, n + 1, f"expected {want} at this indentation"))
+            }
+        }
+        let mut col = n
+        let mut rest = c
+        while true {
+            if is_seq_item(rest) {
+                if fresh {
+                    if frames.len() >= MAX_DEPTH {
+                        return Err(fail(ln, col + 1, f"nesting is deeper than {MAX_DEPTH} levels"))
+                    }
+                    frames.push(Frame(indent: col, is_map: false, keys: [:]))
+                    out.push(data.Event::ListStart)
+                }
+                let after = tail(rest, 1)
+                let item = after.trim()
+                if is_blank_or_comment(item) {
+                    pending = true
+                    pending_indent = col
+                    pending_map = false
+                    break
+                }
+                owner = col
+                col = col + 1 + after.find(item).unwrap_or(0)
+                rest = item
+                fresh = true
+                continue
+            }
+            let kl = key_line(rest).map_err(|m| fail(ln, col + 1, m))?
+            if kl.is_key {
+                if fresh {
+                    if frames.len() >= MAX_DEPTH {
+                        return Err(fail(ln, col + 1, f"nesting is deeper than {MAX_DEPTH} levels"))
+                    }
+                    frames.push(Frame(indent: col, is_map: true, keys: [:]))
+                    out.push(data.Event::ObjStart)
+                }
+                let top = frames.len() - 1
+                if frames[top].keys.contains_key(kl.key) {
+                    return Err(fail(ln, col + 1, f"duplicate key `{kl.key}`"))
+                }
+                frames[top].keys.insert(kl.key, true)
+                out.push(data.Event::Key(kl.key))
+                if is_blank_or_comment(kl.value) {
+                    pending = true
+                    pending_indent = col
+                    pending_map = true
+                    break
+                }
+                let node = node_value(lines, i, kl.value, col).map_err(|m| fail(ln, col + 1, m))?
+                for e in node.events {
+                    out.push(e)
+                }
+                i = node.next
+                break
+            }
+            if !fresh {
+                return Err(fail(ln, col + 1, "expected a `key: value` entry at this indentation"))
+            }
+            let node = node_value(lines, i, rest, owner).map_err(|m| fail(ln, col + 1, m))?
+            for e in node.events {
+                out.push(e)
+            }
+            i = node.next
+            break
+        }
+    }
+    Ok(docs)
+}
+
+/// Read a single-document YAML text into an event stream. Empty input reads as `null`;
+/// a stream of several documents is an error (use `documents`).
+pub fn events(text: String) -> Result<List<data.Event>, data.ParseError> {
+    let docs = stream(text)?
+    if docs.len() > 1 {
+        return Err(data.ParseError(line: 1, col: 1, message: f"expected one document, found {docs.len()}; use `yaml.documents` for streams"))
+    }
+    Ok(docs.first().unwrap_or([data.Event::Null]))
+}
+
+/// Read YAML and render it as compact JSON with keys in document order, ready for typed
+/// decoding: `let cfg: Config = yaml.to_json(src)?.parse_json()?`.
+pub fn to_json(text: String) -> Result<String, String> {
+    let events = events(text).map_err(|e| data.describe(e))?
+    data.write_json_events(events)
+}
+
+/// Split a `---` YAML stream into its documents, each rendered as compact JSON. Blank and
+/// comment-only input has no documents; an empty document is `null`.
+pub fn documents(text: String) -> Result<List<String>, String> {
+    let docs = stream(text).map_err(|e| data.describe(e))?
+    let mut out: List<String> = []
+    for doc in docs {
+        out.push(data.write_json_events(doc)?)
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Writer
+// ---------------------------------------------------------------------------------------
+
+/// Whether string `s` can be written as a plain scalar that YAML 1.1 and 1.2 readers both
+/// read back as the same string.
+fn plain_safe(s: String) -> Bool {
+    if s.is_empty() || s != s.trim() || s.matches_glob("**[\0-\u{1f}\u{7f}]**") {
+        return false
+    }
+    let first = s.slice(0, 1).unwrap_or("")
+    if first.matches_glob("[0-9+.~=-]") || first.matches_glob("[?:,#&*!|>'\"%@`]") || first == "[" || first == "]" || first == "{" || first == "}" {
+        return false
+    }
+    if s.contains(": ") || s.contains(" #") || s.ends_with(":") {
+        return false
+    }
+    if first.is_empty() && s.slice(0, 3) == scalar_text(65279) {
+        // A leading byte order mark would be dropped on reading.
+        return false
+    }
+    let lower = s.to_ascii_lower()
+    !["y", "yes", "n", "no", "true", "false", "on", "off", "null", "<<"].contains(lower)
+}
+
+fn quote(s: String) -> String {
+    if plain_safe(s) {
+        s
+    } else {
+        s.to_json().replace("\u{7f}", "\\x7f")
+    }
+}
+
+/// A multi-line string as a literal block scalar for a node indented `indent`, or `""` when
+/// it must stay double-quoted.
+fn literal_block(s: String, indent: Int) -> String {
+    if !s.contains("\n") || s.matches_glob("**[\0-\u{8}\u{b}-\u{1f}\u{7f}]**") {
+        return ""
+    }
+    let mut body = s
+    let mut trailing = 0
+    while let Some(shorter) = body.strip_suffix("\n") {
+        body = shorter
+        trailing += 1
+    }
+    if body.is_empty() || body.starts_with(" ") || body.starts_with("\t") || body.starts_with("\n") {
+        return ""
+    }
+    let lines = body.split("\n")
+    if lines.any(|l| !l.is_empty() && l.trim().is_empty()) {
+        // A whitespace-only line would read back as an empty one.
+        return ""
+    }
+    let header = if trailing == 0 {
+        "|-"
+    } else if trailing == 1 {
+        "|"
+    } else {
+        "|+"
+    }
+    let pad = spaces(indent)
+    let mut out: List<String> = [header]
+    for line in lines {
+        out.push(
+            if line.is_empty() {
+                line
+            } else {
+                pad + line
+            },
+        )
+    }
+    for _ in 1..trailing {
+        out.push("")
+    }
+    out.join("\n")
+}
+
+fn spaces(n: Int) -> String {
+    let mut s = ""
+    for _ in 0..n {
+        s = s + " "
+    }
+    s
+}
+
+fn scalar_yaml(e: data.Event, indent: Int) -> String {
+    match e {
+        data.Event::Str(s) => {
+            let block = literal_block(s, indent)
+            if block.is_empty() {
+                quote(s)
+            } else {
+                block
+            }
+        },
+        data.Event::Int(n) => n.to_string(),
+        data.Event::Float(x) => x.to_json(),
+        data.Event::Bool(b) => b.to_string(),
+        _ => "null",
+    }
+}
+
+/// Write an event stream as block-style YAML with two-space indentation. Empty objects and
+/// lists are written `{}` and `[]`; the output ends with a newline.
+pub fn write(events: List<data.Event>) -> Result<String, String> {
+    let mut out: List<String> = []
+    // Open containers: indentation of their entries and whether they are mappings.
+    let mut indents: List<Int> = []
+    let mut maps: List<Bool> = []
+    let mut key = ""
+    let mut after_key = false
+    let mut prefix = ""
+    let mut done = false
+    let n = events.len()
+    let mut i = 0
+    while i < n {
+        let e = events[i]
+        i += 1
+        if done {
+            return Err("events continue after the root value")
+        }
+        let depth = maps.len()
+        let in_map = depth > 0 && maps[depth - 1]
+        let indent = if depth == 0 {
+            0
+        } else {
+            indents[depth - 1]
+        }
+        match e {
+            data.Event::Key(k) => {
+                if !in_map || after_key {
+                    return Err(f"key `{k}` is not inside an object or follows another key")
+                }
+                key = quote(k)
+                after_key = true
+                continue
+            },
+            data.Event::ObjEnd | data.Event::ListEnd => {
+                if depth == 0 || in_map != (e == data.Event::ObjEnd) || after_key {
+                    return Err("unbalanced end event")
+                }
+                let _ = maps.pop()
+                let _ = indents.pop()
+                done = depth == 1
+                continue
+            },
+            _ => {},
+        }
+        if in_map && !after_key {
+            return Err("object member is missing its key")
+        }
+        // The text that starts this value's line: indentation (or a pending `- ` prefix),
+        // then `key:` or `-`.
+        let mut lead = prefix
+        prefix = ""
+        if lead.is_empty() {
+            lead = spaces(indent)
+        }
+        let label = if depth == 0 {
+            ""
+        } else if in_map {
+            lead + key + ":"
+        } else {
+            lead + "-"
+        }
+        after_key = false
+        let opens = e == data.Event::ObjStart || e == data.Event::ListStart
+        let empty = opens && i < n && (events[i] == data.Event::ObjEnd || events[i] == data.Event::ListEnd)
+        if opens && !empty {
+            if depth >= MAX_DEPTH {
+                return Err(f"nesting is deeper than {MAX_DEPTH} levels")
+            }
+            let child = if depth == 0 {
+                0
+            } else {
+                indent + 2
+            }
+            if depth > 0 {
+                if in_map {
+                    out.push(label + "\n")
+                } else {
+                    prefix = label + " "
+                }
+            }
+            maps.push(e == data.Event::ObjStart)
+            indents.push(child)
+            continue
+        }
+        let text = if empty {
+            let pair = if e == data.Event::ObjStart {
+                "{}"
+            } else {
+                "[]"
+            }
+            if events[i] != if e == data.Event::ObjStart {
+                data.Event::ObjEnd
+            } else {
+                data.Event::ListEnd
+            } {
+                return Err("unbalanced end event")
+            }
+            i += 1
+            pair
+        } else {
+            scalar_yaml(
+                e,
+                if depth == 0 {
+                    2
+                } else {
+                    indent + 2
+                },
+            )
+        }
+        if depth == 0 {
+            out.push(text + "\n")
+            done = true
+        } else {
+            out.push(label + " " + text + "\n")
+        }
+    }
+    if !done {
+        return Err("events end before the value is complete")
+    }
+    Ok(out.join(""))
+}
+
+/// Convert JSON text to block-style YAML.
+pub fn from_json(json: String) -> Result<String, String> {
+    let events = data.parse_json_events(json).map_err(|e| data.describe(e))?
+    write(events)
+}
+
+/// Convert a list of JSON documents to one YAML stream, each document introduced by `---`.
+pub fn from_json_stream(docs: List<String>) -> Result<String, String> {
+    let mut out: List<String> = []
+    for i, doc in docs {
+        let yaml = from_json(doc).map_err(|m| f"document {i + 1}: {m}")?
+        out.push("---\n" + yaml)
+    }
+    Ok(out.join(""))
+}
+
+const COMPOSE: String = r#"# Docker Compose for a small web stack.
+services:
+  web:
+    image: "nginx:1.27"
+    ports:
+      - "8080:80"
+      - 443:443
+    environment:
+      - NODE_ENV=production
+    depends_on: [db, cache]
+    command: ["npm", "run", "start"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      retries: 3
+  db:
+    image: postgres:16
+    volumes:
+    - db-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_PASSWORD: example   # dev only
+      POSTGRES_DB: 'app''s'
+volumes:
+  db-data: {}
+"#
+
+const WORKFLOW: String = r#"name: CI
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        rust: [stable, "1.97"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cargo build --locked
+          cargo test --all-features
+      - name: Lint
+        if: github.event_name == 'push'
+        run: >-
+          cargo clippy
+          -- -D warnings
+        timeout-minutes: 10
+"#
+
+test "docker compose file" {
+    assert_eq(to_json(COMPOSE), Ok(r#"{"services":{"web":{"image":"nginx:1.27","ports":["8080:80","443:443"],"environment":["NODE_ENV=production"],"depends_on":["db","cache"],"command":["npm","run","start"],"healthcheck":{"test":["CMD","curl","-f","http://localhost/health"],"interval":"30s","retries":3}},"db":{"image":"postgres:16","volumes":["db-data:/var/lib/postgresql/data"],"environment":{"POSTGRES_PASSWORD":"example","POSTGRES_DB":"app's"}}},"volumes":{"db-data":{}}}"#))
+}
+
+record Step {
+    name: Option<String>,
+    uses: Option<String>,
+    run: Option<String>,
+}
+
+record Job {
+    steps: List<Step>,
+}
+
+record Jobs {
+    test: Job,
+}
+
+record Workflow {
+    name: String,
+    jobs: Jobs,
+}
+
+test "github actions workflow" {
+    let json = to_json(WORKFLOW)
+    assert_eq(json, Ok(r#"{"name":"CI","on":{"push":{"branches":["main"]},"pull_request":null,"schedule":[{"cron":"0 3 * * 1"}]},"jobs":{"test":{"runs-on":"${{ matrix.os }}","strategy":{"fail-fast":false,"matrix":{"os":["ubuntu-latest","macos-latest"],"rust":["stable","1.97"]}},"steps":[{"uses":"actions/checkout@v4"},{"name":"Build","run":"cargo build --locked\ncargo test --all-features\n"},{"name":"Lint","if":"github.event_name == 'push'","run":"cargo clippy -- -D warnings","timeout-minutes":10}]}}}"#))
+    let decoded: Result<Workflow, String> = json.and_then(|j| j.parse_json())
+    assert_eq(decoded.map(|w| w.jobs.test.steps.len()), Ok(3))
+}
+
+test "block scalars and chomping" {
+    assert_eq(to_json("a: |\n  x\n  y\n\n\nb: 1\n"), Ok("{\"a\":\"x\\ny\\n\",\"b\":1}"))
+    assert_eq(to_json("a: |-\n  x\n  y\n"), Ok("{\"a\":\"x\\ny\"}"))
+    assert_eq(to_json("a: |+\n  x\n\n\nb: 1\n"), Ok("{\"a\":\"x\\n\\n\\n\",\"b\":1}"))
+    assert_eq(to_json("a: >\n  one\n  two\n\n  three\n    indented\n  four\n"), Ok("{\"a\":\"one two\\nthree\\n  indented\\nfour\\n\"}"))
+    assert_eq(to_json("- |2\n    lead\n   x\n"), Ok("[\"  lead\\n x\\n\"]"))
+    assert_eq(to_json("a: |\n  keep # not a comment\n  \tand tabs\n"), Ok("{\"a\":\"keep # not a comment\\n\\tand tabs\\n\"}"))
+    assert_eq(to_json("a: >-\n\nb: x\n"), Ok("{\"a\":\"\",\"b\":\"x\"}"))
+    assert_eq(to_json("a: |x\n  y\n").is_err(), true)
+}
+
+test "flow collections" {
+    assert_eq(to_json("a: {x: 1, y: [true, null, ~], 'q': \"s\"}\n"), Ok("{\"a\":{\"x\":1,\"y\":[true,null,null],\"q\":\"s\"}}"))
+    assert_eq(to_json("a: [1, [2, 3], {}, [],]\n"), Ok("{\"a\":[1,[2,3],{},[]]}"))
+    assert_eq(to_json("a: {b, c: , d: 1}\n"), Ok("{\"a\":{\"b\":null,\"c\":null,\"d\":1}}"))
+    assert_eq(to_json("a: [\n  one,   # first\n  two\n]\nb: 2\n"), Ok("{\"a\":[\"one\",\"two\"],\"b\":2}"))
+    assert_eq(to_json("{\"k\":1, url: http://x.io/a?b=c}"), Ok("{\"k\":1,\"url\":\"http://x.io/a?b=c\"}"))
+    assert_eq(to_json("[a, b] # trailing comment\n"), Ok("[\"a\",\"b\"]"))
+    assert(to_json("a: {x: 1, x: 2}\n").is_err())
+    assert(to_json("a: [a: 1]\n").is_err())
+    assert(to_json("a: [1, 2\n").is_err())
+    assert(to_json("a: [1] x\n").is_err())
+}
+
+test "scalars resolve by the yaml 1.2 core schema" {
+    let src = "n1: null\nn2: ~\nn3:\nb1: true\nb2: False\ni1: 42\ni2: -7\ni3: +3\ni4: 0x1F\ni5: 0o17\nf1: 1.5\nf2: -.5\nf3: 1e3\nf4: 2.\ns1: yes\ns2: on\ns3: 2024-01-01\ns4: 1.2.3\ns5: 1_000\ns6: 12:30\ns7: hello world\nzero: 0\n"
+    assert_eq(to_json(src), Ok("{\"n1\":null,\"n2\":null,\"n3\":null,\"b1\":true,\"b2\":false,\"i1\":42,\"i2\":-7,\"i3\":3,\"i4\":31,\"i5\":15,\"f1\":1.5,\"f2\":-0.5,\"f3\":1000.0,\"f4\":2.0,\"s1\":\"yes\",\"s2\":\"on\",\"s3\":\"2024-01-01\",\"s4\":\"1.2.3\",\"s5\":\"1_000\",\"s6\":\"12:30\",\"s7\":\"hello world\",\"zero\":0}"))
+}
+
+test "quoted and multi-line scalars" {
+    assert_eq(to_json("a: \"tab\\there \\\"q\\\" \\u00e9 \\x41 \\\\\"\nb: 'it''s # here'\nc: \"\"\n"), Ok("{\"a\":\"tab\\there \\\"q\\\" é A \\\\\",\"b\":\"it's # here\",\"c\":\"\"}"))
+    assert_eq(to_json("a: \"one\n  two\n\n  three\"\n"), Ok("{\"a\":\"one two\\nthree\"}"))
+    let nbsp = scalar_text(160).unwrap_or("")
+    let nel = scalar_text(133).unwrap_or("")
+    assert_eq(events("a: \"x\\_y\\Nz\"\n"), Ok([data.Event::ObjStart, data.Event::Key("a"), data.Event::Str("x" + nbsp + "y" + nel + "z"), data.Event::ObjEnd]))
+    assert_eq(to_json(scalar_text(65279).unwrap_or("") + "a: 1\n"), Ok("{\"a\":1}"))
+    assert_eq(to_json("a: plain\n  continued\n\n  again\nb: 1\n"), Ok("{\"a\":\"plain continued\\nagain\",\"b\":1}"))
+    assert_eq(to_json("\"quoted key\": 1\n'single': 2\n"), Ok("{\"quoted key\":1,\"single\":2}"))
+    assert_eq(to_json("- - a\n  - b\n- k: v\n  j: w\n-\n  - c\n"), Ok("[[\"a\",\"b\"],{\"k\":\"v\",\"j\":\"w\"},[\"c\"]]"))
+    assert_eq(to_json("key:\n  nested value\n"), Ok("{\"key\":\"nested value\"}"))
+    assert_eq(to_json(""), Ok("null"))
+    assert_eq(to_json("# only a comment\n"), Ok("null"))
+    assert_eq(to_json("just text"), Ok("\"just text\""))
+}
+
+test "multi-document streams" {
+    let stream = "%YAML 1.2\n---\na: 1\n---\n# second\n- x\n...\n---\n---\nlast\n"
+    assert_eq(documents(stream), Ok(["{\"a\":1}", "[\"x\"]", "null", "\"last\""]))
+    assert_eq(documents("a: 1\n---\nb: 2\n"), Ok(["{\"a\":1}", "{\"b\":2}"]))
+    assert_eq(documents(""), Ok([]))
+    assert_eq(events("---\na: 1\n...\n"), Ok([data.Event::ObjStart, data.Event::Key("a"), data.Event::Int(1), data.Event::ObjEnd]))
+    assert_eq(events("a: 1\n---\nb: 2\n").map(|es| es.len()), Err(data.ParseError(line: 1, col: 1, message: "expected one document, found 2; use `yaml.documents` for streams")))
+}
+
+test "unsupported and malformed yaml is rejected with a line" {
+    assert_eq(events("a: &x 1\n"), Err(data.ParseError(line: 1, col: 1, message: "anchors (`&`) are not supported")))
+    assert_eq(events("a: 1\nb: *x\n"), Err(data.ParseError(line: 2, col: 1, message: "aliases (`*`) are not supported")))
+    assert_eq(events("a: !!str 1\n"), Err(data.ParseError(line: 1, col: 1, message: "tags (`!`) are not supported")))
+    assert_eq(events("base:\n  <<: {a: 1}\n"), Err(data.ParseError(line: 2, col: 3, message: "merge keys (`<<`) are not supported")))
+    assert_eq(events("x: .inf\n"), Err(data.ParseError(line: 1, col: 1, message: "non-finite float `.inf` is not supported")))
+    assert_eq(events("x: -.NaN\n").is_err(), true)
+    assert_eq(events("mode: 0755\n"), Err(data.ParseError(line: 1, col: 1, message: "ambiguous leading-zero number `0755`; quote it if it is a string")))
+    assert_eq(events("a: 1\nb: 2\na: 3\n"), Err(data.ParseError(line: 3, col: 1, message: "duplicate key `a`")))
+    assert_eq(events("a:\n\tb: 1\n"), Err(data.ParseError(line: 2, col: 1, message: "tabs are not allowed in indentation")))
+    assert_eq(events("? a\n: b\n").is_err(), true)
+    assert_eq(events("%TAG ! tag:x,2024:\n---\na: 1\n"), Err(data.ParseError(line: 1, col: 1, message: "directives other than `%YAML` are not supported")))
+    assert_eq(events("a: \"1\"\n  b: 2\n"), Err(data.ParseError(line: 2, col: 3, message: "unexpected indentation")))
+    assert_eq(events("a: 1\n  b: 2\n"), Err(data.ParseError(line: 1, col: 1, message: "mapping values are not allowed in a multi-line plain scalar")))
+    assert_eq(events("a: b: c\n"), Err(data.ParseError(line: 1, col: 1, message: "mapping values are not allowed here; quote the string or put the mapping on its own line")))
+    assert_eq(events("a: - b\n"), Err(data.ParseError(line: 1, col: 1, message: "a block sequence cannot start on the same line as a mapping key")))
+    assert_eq(events("a: 1\n- b\n"), Err(data.ParseError(line: 2, col: 1, message: "expected a `key: value` entry at this indentation")))
+    assert_eq(events("- a\nb: 1\n"), Err(data.ParseError(line: 2, col: 1, message: "expected a `- ` sequence item at this indentation")))
+    assert_eq(events("a: \"open\n"), Err(data.ParseError(line: 1, col: 1, message: "double-quoted string is missing its closing `\"`")))
+    assert_eq(events("x\ny: 1\n").is_err(), true)
+    assert_eq(events("--- a\n").is_err(), true)
+    assert_eq(events("a: 99999999999999999999\n").is_err(), true)
+}
+
+test "writer quotes strings that yaml 1.1 misreads" {
+    let traps = r##"["yes","No","on","OFF","y","n","true","null","~","012","1.5","1e3","1:20",".inf","-dash","- item","a: b","x #c","trail ","","key:","#c","&a","*b","!t","@x","{}","plain text","it's","ünïcode","multi\nline","tab\there"]"##
+    let yaml = from_json(traps)
+    assert_eq(yaml, Ok("- \"yes\"\n- \"No\"\n- \"on\"\n- \"OFF\"\n- \"y\"\n- \"n\"\n- \"true\"\n- \"null\"\n- \"~\"\n- \"012\"\n- \"1.5\"\n- \"1e3\"\n- \"1:20\"\n- \".inf\"\n- \"-dash\"\n- \"- item\"\n- \"a: b\"\n- \"x #c\"\n- \"trail \"\n- \"\"\n- \"key:\"\n- \"#c\"\n- \"&a\"\n- \"*b\"\n- \"!t\"\n- \"@x\"\n- \"{}\"\n- plain text\n- it's\n- ünïcode\n- |-\n  multi\n  line\n- \"tab\\there\"\n"))
+    assert_eq(yaml.and_then(|y| to_json(y)), Ok(r##"["yes","No","on","OFF","y","n","true","null","~","012","1.5","1e3","1:20",".inf","-dash","- item","a: b","x #c","trail ","","key:","#c","&a","*b","!t","@x","{}","plain text","it's","ünïcode","multi\nline","tab\there"]"##))
+}
+
+test "writer layout" {
+    assert_eq(from_json("{\"a\":{\"b\":[1,[2,3],{\"c\":null,\"d\":[]}]},\"e\":{},\"on\":true,\"f\":1.0}"), Ok("a:\n  b:\n    - 1\n    - - 2\n      - 3\n    - c: null\n      d: []\ne: {}\n\"on\": true\nf: 1.0\n"))
+    assert_eq(from_json("{\"s\":\"a\\nb\\n\",\"k\":\"x\\n\\n\",\"lead\":\" a\\nb\"}"), Ok("s: |\n  a\n  b\nk: |+\n  x\n\nlead: \" a\\nb\"\n"))
+    assert_eq(from_json("\"top\""), Ok("top\n"))
+    assert_eq(from_json("[]"), Ok("[]\n"))
+    assert_eq(from_json("[[{\"a\":1,\"b\":2}]]"), Ok("- - a: 1\n    b: 2\n"))
+    assert_eq(from_json_stream(["{\"a\":1}", "[1]", "null"]), Ok("---\na: 1\n---\n- 1\n---\nnull\n"))
+    assert_eq(from_json_stream(["{}", "["]).is_err(), true)
+    assert_eq(write([data.Event::ObjStart, data.Event::Int(1), data.Event::ObjEnd]), Err("object member is missing its key"))
+    assert_eq(write([data.Event::ListStart]), Err("events end before the value is complete"))
+    assert_eq(write([data.Event::ObjStart, data.Event::ListEnd]), Err("unbalanced end event"))
+}
+
+test "yaml round trips through json" {
+    for json in [r##"{"a":[1,2.5,"x",null,true],"b":{"c":{"d":"multi\nline\n"}},"e":[[],[{}]]}"##, r##"[{"name":"a","tags":["yes","no"]},"012",-3]"##, r##"{"k: v":"#x","":"empty key","s p":" lead"}"##] {
+        assert_eq(from_json(json).and_then(|y| to_json(y)), Ok(json))
+    }
+    let docs = documents("a: [1, {b: 2}]\n---\n- x\n- |\n  text\n")
+    assert_eq(docs, Ok(["{\"a\":[1,{\"b\":2}]}", "[\"x\",\"text\\n\"]"]))
+    assert_eq(docs.and_then(|ds| from_json_stream(ds)).and_then(|y| documents(y)), docs)
+}

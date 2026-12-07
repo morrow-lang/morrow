@@ -11,6 +11,14 @@
 // The scanner leans on string builtins (`find`, `split`, `trim`) rather than byte loops.
 // Parsing plus `to_json` costs roughly 1,000 fuel per line or less, so a manifest of about
 // 100 lines fits the default 100,000 fuel budget; hosts raise `Limits.fuel` for larger files.
+//
+// `events` reads TOML into the shared `std.data` event stream, and `write` and `from_json`
+// go the other way, producing idiomatic TOML 1.0: top-level keys first, then `[table]`
+// sections, then `[[array.of.tables]]` elements. Null members are skipped, since an absent
+// `Option` encodes as `null`; a non-object root, nested arrays, and arrays holding nulls or
+// mixing tables with values cannot be written and are an `Err`.
+
+import std.data
 
 /// Why parsing stopped, with the 1-based line number where the offending item starts.
 pub record ParseError {
@@ -866,6 +874,231 @@ pub fn to_json(text: String) -> Result<String, ParseError> {
     Ok(object_json(st, child_map(st), ""))
 }
 
+fn scalar_event(v: Value) -> data.Event {
+    match v {
+        Value::Str(s) => data.Event::Str(s),
+        Value::Int(n) => data.Event::Int(n),
+        Value::Float(f) => data.Event::Float(f),
+        Value::Bool(b) => data.Event::Bool(b),
+    }
+}
+
+fn object_events(st: State, kids: Map<String, List<String>>, prefix: String) -> List<data.Event> {
+    let empty: List<String> = []
+    let mut out: List<data.Event> = [data.Event::ObjStart]
+    for name in kids.get(prefix).unwrap_or(empty).sort() {
+        out.push(data.Event::Key(name))
+        for e in node_events(st, kids, join(prefix, name)) {
+            out.push(e)
+        }
+    }
+    out.push(data.Event::ObjEnd)
+    out
+}
+
+fn node_events(st: State, kids: Map<String, List<String>>, path: String) -> List<data.Event> {
+    if let Some(v) = st.entries.get(path) {
+        return [scalar_event(v)]
+    }
+    if let Some(items) = st.arrays.get(path) {
+        let mut out: List<data.Event> = [data.Event::ListStart]
+        for v in items {
+            out.push(scalar_event(v))
+        }
+        out.push(data.Event::ListEnd)
+        return out
+    }
+    if let Some(count) = st.aot.get(path) {
+        let mut out: List<data.Event> = [data.Event::ListStart]
+        for i in 0..count {
+            for e in object_events(st, kids, path + "." + i.to_string()) {
+                out.push(e)
+            }
+        }
+        out.push(data.Event::ListEnd)
+        return out
+    }
+    object_events(st, kids, path)
+}
+
+/// Read TOML into the `std.data` event stream, with keys in byte order like `to_json`.
+/// The error column is always 1, since TOML errors carry only a line.
+pub fn events(text: String) -> Result<List<data.Event>, data.ParseError> {
+    let st = build(text).map_err(|e| data.ParseError(line: e.line, col: 1, message: e.message))?
+    Ok(object_events(st, child_map(st), ""))
+}
+
+/// Index one past the value that starts at `events[i]`.
+fn value_end(events: List<data.Event>, i: Int) -> Int {
+    let n = events.len()
+    let mut depth = 0
+    let mut j = i
+    while j < n {
+        let e = events[j]
+        j += 1
+        if e == data.Event::ObjStart || e == data.Event::ListStart {
+            depth += 1
+        } else if e == data.Event::ObjEnd || e == data.Event::ListEnd {
+            depth -= 1
+        }
+        if depth <= 0 {
+            return j
+        }
+    }
+    n
+}
+
+/// A key as TOML writes it: bare when it can be, otherwise a basic string.
+fn toml_key(name: String) -> String {
+    if is_bare_key(name) {
+        name
+    } else {
+        toml_string(name)
+    }
+}
+
+/// A TOML basic string; JSON escapes are valid TOML, and TOML also escapes DEL.
+fn toml_string(s: String) -> String {
+    s.to_json().replace("\u{7f}", "\\u007F")
+}
+
+fn toml_scalar(e: data.Event) -> String {
+    match e {
+        data.Event::Str(s) => toml_string(s),
+        data.Event::Int(n) => n.to_string(),
+        data.Event::Float(f) => f.to_json(),
+        data.Event::Bool(b) => b.to_string(),
+        _ => "",
+    }
+}
+
+fn is_scalar(e: data.Event) -> Bool {
+    match e {
+        data.Event::Str(_) | data.Event::Int(_) | data.Event::Float(_) | data.Event::Bool(_) => true,
+        _ => false,
+    }
+}
+
+/// How a list value is written: `0` an inline array of scalars (or `[]`), `1` an array of
+/// tables, or an error for lists TOML cannot hold.
+fn list_kind(events: List<data.Event>, start: Int, end: Int, path: String) -> Result<Int, String> {
+    let mut scalars = 0
+    let mut tables = 0
+    let mut i = start + 1
+    while i < end - 1 {
+        let e = events[i]
+        if e == data.Event::Null {
+            return Err(f"array `{path}` holds null, which TOML cannot represent")
+        }
+        if e == data.Event::ListStart {
+            return Err(f"array `{path}` holds an array; nested arrays are not supported")
+        }
+        if e == data.Event::ObjStart {
+            tables += 1
+        } else {
+            scalars += 1
+        }
+        i = value_end(events, i)
+    }
+    if scalars > 0 && tables > 0 {
+        return Err(f"array `{path}` mixes tables with values")
+    }
+    Ok(
+        if tables > 0 {
+            1
+        } else {
+            0
+        },
+    )
+}
+
+/// Write the table whose `ObjStart` is `events[start]`, named by dotted header `path`
+/// (`""` for the root). `element` marks an array-of-tables element.
+fn table_text(events: List<data.Event>, start: Int, path: String, element: Bool, depth: Int) -> Result<String, String> {
+    if depth > MAX_PATH_SEGMENTS {
+        return Err(f"table `{path}` is nested deeper than {MAX_PATH_SEGMENTS} levels")
+    }
+    let mut lines: List<String> = []
+    // Later sections: subtables and arrays of tables, as `(index, path, element)` triples.
+    let mut starts: List<Int> = []
+    let mut paths: List<String> = []
+    let mut elements: List<Bool> = []
+    let mut i = start + 1
+    while events[i] != data.Event::ObjEnd {
+        let data.Event::Key(name) = events[i] else {
+            return Err("object member is missing its key")
+        }
+        let value = i + 1
+        let end = value_end(events, value)
+        let key = toml_key(name)
+        let child = if path.is_empty() {
+            key
+        } else {
+            path + "." + key
+        }
+        let e = events[value]
+        if is_scalar(e) {
+            lines.push(key + " = " + toml_scalar(e) + "\n")
+        } else if e == data.Event::ObjStart {
+            starts.push(value)
+            paths.push(child)
+            elements.push(false)
+        } else if e == data.Event::ListStart {
+            if list_kind(events, value, end, child)? == 1 {
+                let mut j = value + 1
+                while j < end - 1 {
+                    starts.push(j)
+                    paths.push(child)
+                    elements.push(true)
+                    j = value_end(events, j)
+                }
+            } else {
+                let mut items: List<String> = []
+                let mut j = value + 1
+                while j < end - 1 {
+                    items.push(toml_scalar(events[j]))
+                    j += 1
+                }
+                lines.push(key + " = [" + items.join(", ") + "]\n")
+            }
+        }
+        i = end
+    }
+    let mut out = ""
+    if element {
+        out = "[[" + path + "]]\n"
+    } else if !path.is_empty() && (!lines.is_empty() || starts.is_empty()) {
+        out = "[" + path + "]\n"
+    }
+    out = out + lines.join("")
+    for k, at in starts {
+        let section = table_text(events, at, paths[k], elements[k], depth + 1)?
+        out = if out.is_empty() {
+            section
+        } else {
+            out + "\n" + section
+        }
+    }
+    Ok(out)
+}
+
+/// Write an event stream as TOML. The root must be an object; see the module notes for
+/// layout and the values TOML cannot hold.
+pub fn write(events: List<data.Event>) -> Result<String, String> {
+    data.check_events(events)?
+    if events.first() != Some(data.Event::ObjStart) {
+        return Err("a TOML document must be an object at the root")
+    }
+    table_text(events, 0, "", false, 0)
+}
+
+/// Convert a JSON object to TOML, as in `toml.from_json(config.to_json())`. Null members are
+/// skipped, so `None` fields disappear and decode back as `None`.
+pub fn from_json(json: String) -> Result<String, String> {
+    let events = data.parse_json_events(json).map_err(|e| data.describe(e))?
+    write(events)
+}
+
 const CARGO_TOML: String = r#"# A typical manifest.
 [package]
 name = "morrow-demo"
@@ -1071,4 +1304,123 @@ test "malformed toml is rejected with a line number" {
     assert(to_json("[[a]]\n[a]\n").is_err())
     assert(to_json("[a]\n[[a]]\n").is_err())
     assert_eq(to_json("[[x.list]]\nn = 1\n[x]\nlist.y = 1\n"), Err(ParseError(line: 4, message: "cannot assign into array of tables `x.list` with a dotted key")))
+}
+
+test "from_json writes idiomatic toml" {
+    let json = r#"{"package":{"name":"demo","version":"0.4.0","keywords":["config","yaml"],"homepage":null},"dependencies":{"serde":"1.0","morrow":{"git":"https://example.com/morrow","features":["compiler"]}},"bin":[{"name":"demo","path":"src/main.rs"},{"name":"tool"}],"title":"top","weird key":{"a.b":1}}"#
+    assert_eq(
+        from_json(json),
+        Ok(
+            r#"title = "top"
+
+[package]
+name = "demo"
+version = "0.4.0"
+keywords = ["config", "yaml"]
+
+[dependencies]
+serde = "1.0"
+
+[dependencies.morrow]
+git = "https://example.com/morrow"
+features = ["compiler"]
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"
+
+[[bin]]
+name = "tool"
+
+["weird key"]
+"a.b" = 1
+"#,
+        ),
+    )
+    assert_eq(from_json("{\"a\":{\"b\":{\"c\":1}},\"e\":{},\"n\":{\"x\":null}}"), Ok("[a.b]\nc = 1\n\n[e]\n\n[n]\n"))
+    assert_eq(from_json("{\"s\":\"q\\\"\\n\\u007f\",\"f\":1.0,\"i\":-3,\"t\":true,\"l\":[]}"), Ok("s = \"q\\\"\\n\\u007F\"\nf = 1.0\ni = -3\nt = true\nl = []\n"))
+    assert_eq(from_json("{\"x\":null}"), Ok(""))
+}
+
+test "toml round trips through json" {
+    for json in [r#"{"a":1,"b":{"c":[1,2.5,"x",false],"d":{}},"e":[{"f":"g","h":[{"i":1}]},{"j":{"k":"l"}}]}"#, r#"{"empty":{},"list":[],"s":"tab\tquote\"é"}"#, "{}"] {
+        assert_eq(from_json(json).and_then(|t| to_json(t).map_err(|e| e.message)), Ok(json))
+    }
+}
+
+const CARGO_WRITTEN: String = r#"[[bin]]
+name = "demo"
+path = "src/main.rs"
+
+[[bin]]
+name = "tool"
+path = "src\\bin\\tool.rs"
+
+[dependencies]
+serde = "1.0"
+
+[dependencies.morrow]
+features = ["compiler"]
+git = "https://github.com/morrow-lang/morrow"
+tag = "v0.3.0"
+
+[dependencies.regex-lite]
+default-features = false
+version = "0.1"
+
+[package]
+edition = "2024"
+keywords = ["scripting", "sandbox"]
+name = "morrow-demo"
+publish = false
+version = "0.3.1"
+
+[profile.release]
+codegen-units = 1000
+lto = true
+opt-level = 3
+strip = "symbols"
+"#
+
+test "cargo manifest converts to json and back" {
+    // Split in two so each half fits the default fuel budget: TOML to JSON to TOML, then
+    // the written TOML reads back to the same JSON.
+    assert_eq(to_json(CARGO_TOML).map_err(|e| e.message).and_then(|j| from_json(j)), Ok(CARGO_WRITTEN))
+}
+
+test "written cargo manifest reads back the same" {
+    assert_eq(to_json(CARGO_WRITTEN), to_json(CARGO_TOML))
+}
+
+test "events and write" {
+    assert_eq(events("b = 1\n[a]\nx = [true]\n"), Ok([data.Event::ObjStart, data.Event::Key("a"), data.Event::ObjStart, data.Event::Key("x"), data.Event::ListStart, data.Event::Bool(true), data.Event::ListEnd, data.Event::ObjEnd, data.Event::Key("b"), data.Event::Int(1), data.Event::ObjEnd]))
+    assert_eq(events("a = 1\na = 2\n"), Err(data.ParseError(line: 2, col: 1, message: "duplicate key `a`")))
+    assert_eq(events("[[t]]\nn = 1\n[[t]]\n").and_then(|es| data.write_json_events(es).map_err(|m| data.ParseError(line: 0, col: 0, message: m))), Ok("{\"t\":[{\"n\":1},{}]}"))
+    assert_eq(events(MORROW_TOML).map_err(|e| e.message).and_then(|es| write(es)).and_then(|t| to_json(t).map_err(|e| e.message)), to_json(MORROW_TOML).map_err(|e| e.message))
+    assert_eq(write([data.Event::ObjStart, data.Event::Key("k"), data.Event::Str("v"), data.Event::ObjEnd]), Ok("k = \"v\"\n"))
+}
+
+record Settings {
+    name: String,
+    port: Int,
+    nickname: Option<String>,
+}
+
+test "from_json skips none fields" {
+    let settings = Settings(name: "api", port: 8080, nickname: None)
+    let text = from_json(settings.to_json())
+    assert_eq(text, Ok("name = \"api\"\nport = 8080\n"))
+    let back: Result<Settings, String> = text.and_then(|t| to_json(t).map_err(|e| e.message)).and_then(|j| j.parse_json())
+    assert_eq(back, Ok(settings))
+}
+
+test "from_json rejects what toml cannot hold" {
+    assert_eq(from_json("[1]"), Err("a TOML document must be an object at the root"))
+    assert_eq(from_json("\"s\""), Err("a TOML document must be an object at the root"))
+    assert_eq(from_json("{\"a\":[[1],[2]]}"), Err("array `a` holds an array; nested arrays are not supported"))
+    assert_eq(from_json("{\"t\":{\"a\":[1,null]}}"), Err("array `t.a` holds null, which TOML cannot represent"))
+    assert_eq(from_json("{\"a\":[{\"x\":1},2]}"), Err("array `a` mixes tables with values"))
+    assert_eq(from_json("{\"a\":1,\"a\":2}"), Err("duplicate key `a`"))
+    assert_eq(from_json("{"), Err("line 1, column 2: expected a string key or `}`, found end of input"))
+    assert_eq(write([data.Event::ObjStart]), Err("events end before the value is complete"))
 }

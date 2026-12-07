@@ -10,18 +10,34 @@ use morrow_core::{SourceError, SourceSet};
 
 /// All bundled pure Morrow standard library modules as `(module_name, source_text)`.
 ///
-/// `std.regex` is present only with the `regex` feature, which a host enables together with
-/// the VM's `regex` builtins; hosts without it never carry the module.
+/// Each module is present only with its Cargo feature, so a host carries just the modules it
+/// enables; `all` turns on every pure module. The format modules (`std.json`, `std.toml`,
+/// `std.yaml`) pull in `std.data`, the shared event stream and JSON Pointer document they
+/// import. `std.regex` is present only with the `regex` feature, which a host enables together
+/// with the VM's `regex` builtins.
 pub const MODULES: &[(&str, &str)] = &[
+    #[cfg(feature = "std-core")]
     ("std.math", include_str!("../std/math.mr")),
+    #[cfg(feature = "std-core")]
     ("std.text", include_str!("../std/text.mr")),
+    #[cfg(feature = "std-core")]
     ("std.path", include_str!("../std/path.mr")),
+    #[cfg(feature = "std-core")]
     ("std.encoding", include_str!("../std/encoding.mr")),
+    #[cfg(feature = "std-semver")]
     ("std.semver", include_str!("../std/semver.mr")),
+    #[cfg(feature = "std-ini")]
     ("std.ini", include_str!("../std/ini.mr")),
+    #[cfg(feature = "std-toml")]
     ("std.toml", include_str!("../std/toml.mr")),
     #[cfg(feature = "regex")]
     ("std.regex", include_str!("../std/regex.mr")),
+    #[cfg(feature = "std-data")]
+    ("std.data", include_str!("../std/data.mr")),
+    #[cfg(feature = "std-json")]
+    ("std.json", include_str!("../std/json.mr")),
+    #[cfg(feature = "std-yaml")]
+    ("std.yaml", include_str!("../std/yaml.mr")),
 ];
 
 /// Install every bundled `std.*` module into `sources`, preserving existing `SourceId`s.

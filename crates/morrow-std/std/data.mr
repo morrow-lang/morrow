@@ -1,0 +1,991 @@
+// std.data: the shared, non-recursive data model behind `std.json`, `std.yaml`, and
+// `std.toml`.
+//
+// Morrow has no recursive types, so a nested document travels as a flat `List<Event>` in
+// document order: `ObjStart`, then `Key` and value pairs, then `ObjEnd`; `ListStart`, values,
+// `ListEnd`; or a single scalar. Every format module reads text into this stream and writes
+// the stream back out, so converting between formats is `write(events(text)?)`.
+//
+// `Doc` indexes one stream by RFC 6901 JSON Pointer (`""` is the root, `/a/0/b` a nested
+// member) for random access, and the JSON codec here is the canonical bridge to typed
+// decoding: `data.write_json_events(events)?.parse_json()`.
+//
+// The JSON reader is strict RFC 8259: no comments, trailing commas, or leading zeros, and
+// strings must be valid with escaped control characters. Integers must fit in 64 bits and
+// numbers must be finite. It splits the text at `"` once and scans only the structural runs
+// between strings byte by byte; reading costs 25 to 35 fuel per input byte, so documents up
+// to roughly 3 KB fit the default 100,000 fuel budget.
+
+/// One step of a flat walk over a JSON-shaped value.
+pub enum Event {
+    /// Opens an object; `Key` and value pairs follow until the matching `ObjEnd`.
+    ObjStart,
+    /// Closes the innermost object.
+    ObjEnd,
+    /// Opens a list; values follow until the matching `ListEnd`.
+    ListStart,
+    /// Closes the innermost list.
+    ListEnd,
+    /// The key of the next object member.
+    Key(String),
+    /// A null value.
+    Null,
+    /// A boolean value.
+    Bool(Bool),
+    /// A signed 64-bit integer value.
+    Int(Int),
+    /// A finite float value.
+    Float(Float),
+    /// A string value.
+    Str(String),
+}
+
+/// Why reading text stopped: a 1-based line and character column, and a description.
+pub record ParseError {
+    /// 1-based line number.
+    line: Int,
+    /// 1-based column, counted in Unicode scalar values.
+    col: Int,
+    /// Human-readable description of the problem.
+    message: String,
+}
+
+/// A document indexed by RFC 6901 JSON Pointer. The root is `""`; members and list items
+/// add `/` plus their escaped key or 0-based index, as in `/services/web/ports/0`.
+pub record Doc {
+    /// Text of every scalar except null: strings verbatim, numbers and booleans as written
+    /// by `to_string()`.
+    scalars: Map<String, String>,
+    /// Kind of every value: `object`, `array`, `string`, `int`, `float`, `bool`, or `null`.
+    kinds: Map<String, String>,
+    /// Every pointer in document order, starting with the root `""`.
+    paths: List<String>,
+}
+
+/// Deepest object and list nesting the JSON reader accepts.
+const MAX_DEPTH: Int = 128
+
+const OBJ: Int = 1
+
+const LIST: Int = 2
+
+// Reader states: what the next token may be.
+const S_VALUE: Int = 0
+
+const S_FIRST_VALUE: Int = 1
+
+const S_FIRST_KEY: Int = 2
+
+const S_KEY: Int = 3
+
+const S_COLON: Int = 4
+
+const S_AFTER: Int = 5
+
+const S_DONE: Int = 6
+
+/// Escape one key for use as a pointer segment: `~` becomes `~0` and `/` becomes `~1`.
+pub fn escape_pointer(segment: String) -> String {
+    if !segment.contains("~") && !segment.contains("/") {
+        return segment
+    }
+    segment.replace("~", "~0").replace("/", "~1")
+}
+
+/// Undo `escape_pointer`: `~1` becomes `/`, then `~0` becomes `~`.
+pub fn unescape_pointer(segment: String) -> String {
+    if !segment.contains("~") {
+        return segment
+    }
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+/// Render a parse error as `line L, column C: message`.
+pub fn describe(e: ParseError) -> String {
+    f"line {e.line}, column {e.col}: {e.message}"
+}
+
+/// The parse error for byte `offset` of `text`, with its line and character column.
+pub fn error_at(text: String, offset: Int, message: String) -> ParseError {
+    let before = text.slice(0, offset.max(0).min(text.byte_len())).unwrap_or("")
+    let lines = before.split("\n")
+    let last = lines.last().unwrap_or("")
+    ParseError(line: lines.len(), col: last.char_len() + 1, message: message)
+}
+
+record Frame {
+    pointer: String,
+    is_obj: Bool,
+    next: Int,
+}
+
+fn kind_of(e: Event) -> String {
+    match e {
+        Event::ObjStart => "object",
+        Event::ListStart => "array",
+        Event::Str(_) => "string",
+        Event::Int(_) => "int",
+        Event::Float(_) => "float",
+        Event::Bool(_) => "bool",
+        _ => "null",
+    }
+}
+
+/// Index a well-formed event stream by JSON Pointer.
+///
+/// Fails when the stream is unbalanced, holds more than one root value, places a `Key`
+/// outside an object, or repeats a key within one object.
+pub fn from_events(events: List<Event>) -> Result<Doc, String> {
+    let mut scalars: Map<String, String> = [:]
+    let mut kinds: Map<String, String> = [:]
+    let mut paths: List<String> = []
+    let mut stack: List<Frame> = []
+    let mut key = ""
+    let mut has_key = false
+    let mut done = false
+    for e in events {
+        if done {
+            return Err("events continue after the root value")
+        }
+        let depth = stack.len()
+        match e {
+            Event::Key(k) => {
+                if depth == 0 || !stack[depth - 1].is_obj || has_key {
+                    return Err(f"key `{k}` is not inside an object or follows another key")
+                }
+                key = stack[depth - 1].pointer + "/" + escape_pointer(k)
+                if kinds.contains_key(key) {
+                    return Err(f"duplicate key `{k}`")
+                }
+                has_key = true
+                continue
+            },
+            Event::ObjEnd | Event::ListEnd => {
+                let is_obj = e == Event::ObjEnd
+                if depth == 0 || stack[depth - 1].is_obj != is_obj || has_key {
+                    return Err("unbalanced end event")
+                }
+                let _ = stack.pop()
+                done = depth == 1
+                continue
+            },
+            _ => {},
+        }
+        let mut pointer = ""
+        if depth > 0 {
+            if stack[depth - 1].is_obj {
+                if !has_key {
+                    return Err("object member is missing its key")
+                }
+                pointer = key
+                has_key = false
+            } else {
+                pointer = stack[depth - 1].pointer + "/" + stack[depth - 1].next.to_string()
+                stack[depth - 1].next += 1
+            }
+        }
+        kinds.insert(pointer, kind_of(e))
+        paths.push(pointer)
+        match e {
+            Event::ObjStart => stack.push(Frame(pointer: pointer, is_obj: true, next: 0)),
+            Event::ListStart => stack.push(Frame(pointer: pointer, is_obj: false, next: 0)),
+            Event::Str(s) => scalars.insert(pointer, s),
+            Event::Int(n) => scalars.insert(pointer, n.to_string()),
+            Event::Float(x) => scalars.insert(pointer, x.to_string()),
+            Event::Bool(b) => scalars.insert(pointer, b.to_string()),
+            _ => {},
+        }
+        done = stack.is_empty()
+    }
+    if !done {
+        return Err("events end before the value is complete")
+    }
+    Ok(Doc(scalars: scalars, kinds: kinds, paths: paths))
+}
+
+/// Check that `events` hold exactly one well-formed value: balanced starts and ends, a `Key`
+/// before every object member and nowhere else, and no key repeated within one object.
+pub fn check_events(events: List<Event>) -> Result<Unit, String> {
+    let mut objs: List<Bool> = []
+    let mut keys: List<Map<String, Bool>> = []
+    let mut has_key = false
+    let mut done = false
+    for e in events {
+        if done {
+            return Err("events continue after the root value")
+        }
+        let depth = objs.len()
+        let in_obj = depth > 0 && objs[depth - 1]
+        match e {
+            Event::Key(k) => {
+                if !in_obj || has_key {
+                    return Err(f"key `{k}` is not inside an object or follows another key")
+                }
+                let last = keys.len() - 1
+                if keys[last].contains_key(k) {
+                    return Err(f"duplicate key `{k}`")
+                }
+                keys[last].insert(k, true)
+                has_key = true
+                continue
+            },
+            Event::ObjEnd | Event::ListEnd => {
+                if depth == 0 || in_obj != (e == Event::ObjEnd) || has_key {
+                    return Err("unbalanced end event")
+                }
+                let _ = objs.pop()
+                if in_obj {
+                    let _ = keys.pop()
+                }
+                done = depth == 1
+                continue
+            },
+            _ => {},
+        }
+        if in_obj {
+            if !has_key {
+                return Err("object member is missing its key")
+            }
+            has_key = false
+        }
+        if e == Event::ObjStart {
+            objs.push(true)
+            keys.push([:])
+        } else if e == Event::ListStart {
+            objs.push(false)
+        } else {
+            done = depth == 0
+        }
+    }
+    if !done {
+        return Err("events end before the value is complete")
+    }
+    Ok(())
+}
+
+/// The kind of the value at `pointer` (`object`, `array`, `string`, `int`, `float`, `bool`,
+/// or `null`), or `None` when nothing is there.
+pub fn kind(doc: Doc, pointer: String) -> Option<String> {
+    doc.kinds.get(pointer)
+}
+
+/// The string at `pointer`, or `None` when it is missing or not a string.
+pub fn get_string(doc: Doc, pointer: String) -> Option<String> {
+    if doc.kinds.get(pointer) != Some("string") {
+        return None
+    }
+    doc.scalars.get(pointer)
+}
+
+/// The integer at `pointer`, or `None` when it is missing or not an integer.
+pub fn get_int(doc: Doc, pointer: String) -> Option<Int> {
+    if doc.kinds.get(pointer) != Some("int") {
+        return None
+    }
+    doc.scalars.get(pointer)?.parse_int()
+}
+
+/// The number at `pointer` as a float (integers convert), or `None` when it is missing or
+/// not a number.
+pub fn get_float(doc: Doc, pointer: String) -> Option<Float> {
+    match doc.kinds.get(pointer) {
+        Some("float") => doc.scalars.get(pointer)?.parse_float(),
+        Some("int") => doc.scalars.get(pointer)?.parse_int().map(|n| n.to_float()),
+        _ => None,
+    }
+}
+
+/// The boolean at `pointer`, or `None` when it is missing or not a boolean.
+pub fn get_bool(doc: Doc, pointer: String) -> Option<Bool> {
+    if doc.kinds.get(pointer) != Some("bool") {
+        return None
+    }
+    Some(doc.scalars.get(pointer) == Some("true"))
+}
+
+/// The direct children of the object or list at `pointer`, in document order: unescaped
+/// member keys for an object and `0`, `1`, ... for a list. Join a child onto its parent
+/// with `pointer + "/" + data.escape_pointer(child)`. Scalars and missing pointers have none.
+pub fn children(doc: Doc, pointer: String) -> List<String> {
+    let mut out: List<String> = []
+    let kind = doc.kinds.get(pointer).unwrap_or("")
+    if kind != "object" && kind != "array" {
+        return out
+    }
+    let lead = pointer + "/"
+    for path in doc.paths {
+        if let Some(rest) = path.strip_prefix(lead) {
+            if !rest.contains("/") {
+                out.push(unescape_pointer(rest))
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// JSON reader
+// ---------------------------------------------------------------------------------------
+
+/// What the reader expected in `state` inside a container of kind `top` (0 at the root).
+fn expected(state: Int, top: Int) -> String {
+    if state == S_VALUE {
+        "expected a value"
+    } else if state == S_FIRST_VALUE {
+        "expected a value or `]`"
+    } else if state == S_FIRST_KEY {
+        "expected a string key or `}`"
+    } else if state == S_KEY {
+        "expected a string key"
+    } else if state == S_COLON {
+        "expected `:` after the object key"
+    } else if state == S_AFTER && top == OBJ {
+        "expected `,` or `}`"
+    } else if state == S_AFTER {
+        "expected `,` or `]`"
+    } else {
+        "unexpected content after the JSON value"
+    }
+}
+
+/// The character at byte `at` of `t`, quoted for error messages.
+fn char_at(t: String, at: Int) -> String {
+    for width in 1..=4 {
+        if let Some(c) = t.slice(at, at + width) {
+            return "`" + c + "`"
+        }
+    }
+    "end of input"
+}
+
+fn hex_value(text: String) -> Option<Int> {
+    if text.byte_len() != 4 || text.matches_glob("**[!0-9A-Fa-f]**") || text.contains("/") {
+        return None
+    }
+    let mut n = 0
+    for c in text.bytes() {
+        let d = if c <= 57 {
+            c - 48
+        } else if c <= 70 {
+            c - 55
+        } else {
+            c - 87
+        }
+        n = n * 16 + d
+    }
+    Some(n)
+}
+
+/// UTF-8 text of Unicode scalar value `cp`.
+fn scalar_text(cp: Int) -> String {
+    let bytes: List<Int> = if cp < 128 {
+        [cp]
+    } else if cp < 2048 {
+        [192 + cp / 64, 128 + cp % 64]
+    } else if cp < 65536 {
+        [224 + cp / 4096, 128 + cp / 64 % 64, 128 + cp % 64]
+    } else {
+        [240 + cp / 262144, 128 + cp / 4096 % 64, 128 + cp / 64 % 64, 128 + cp % 64]
+    }
+    bytes.to_utf8().unwrap_or("�")
+}
+
+fn tail(s: String, from: Int) -> String {
+    s.slice(from, s.byte_len()).unwrap_or("")
+}
+
+/// Decode the body of a JSON string (between the quotes), or describe why it is invalid.
+fn decode_string(raw: String) -> Result<String, String> {
+    if raw.matches_glob("**[\0-\u{1f}]**") {
+        return Err("control characters in strings must be escaped")
+    }
+    if !raw.contains("\\") {
+        return Ok(raw)
+    }
+    let mut parts: List<String> = []
+    let mut r = raw
+    while let Some(at) = r.find("\\") {
+        parts.push(r.slice(0, at).unwrap_or(""))
+        let code = r.slice(at + 1, at + 2).unwrap_or("")
+        if code == "u" {
+            let Some(hi) = hex_value(r.slice(at + 2, at + 6).unwrap_or("")) else {
+                return Err("`\\u` must be followed by four hex digits")
+            }
+            let mut cp = hi
+            let mut used = 6
+            if hi >= 55296 && hi <= 56319 {
+                let lo = if r.slice(at + 6, at + 8) == Some("\\u") {
+                    hex_value(r.slice(at + 8, at + 12).unwrap_or("")).unwrap_or(-1)
+                } else {
+                    -1
+                }
+                if lo < 56320 || lo > 57343 {
+                    return Err("unpaired UTF-16 surrogate in `\\u` escape")
+                }
+                cp = 65536 + (hi - 55296) * 1024 + (lo - 56320)
+                used = 12
+            } else if hi >= 56320 && hi <= 57343 {
+                return Err("unpaired UTF-16 surrogate in `\\u` escape")
+            }
+            parts.push(scalar_text(cp))
+            r = tail(r, at + used)
+            continue
+        }
+        let escaped = match code {
+            "\"" => "\"",
+            "\\" => "\\",
+            "/" => "/",
+            "n" => "\n",
+            "t" => "\t",
+            "r" => "\r",
+            "b" => "\u{8}",
+            "f" => "\u{c}",
+            _ => "",
+        }
+        if escaped.is_empty() {
+            return Err(f"invalid escape `\\{code}` in string")
+        }
+        parts.push(escaped)
+        r = tail(r, at + 2)
+    }
+    parts.push(r)
+    Ok(parts.join(""))
+}
+
+/// Whether `token` follows the JSON number grammar `-?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?`.
+fn is_json_number(token: String) -> Bool {
+    let unsigned = token.strip_prefix("-").unwrap_or(token)
+    if !unsigned.matches_glob("[0-9]**") || unsigned.matches_glob("0[0-9]**") {
+        return false
+    }
+    let mut mantissa = unsigned
+    let mut exponent = ""
+    for mark in ["e", "E"] {
+        if let Some(at) = mantissa.find(mark) {
+            exponent = tail(mantissa, at + 1)
+            mantissa = mantissa.slice(0, at).unwrap_or("")
+        }
+    }
+    if mantissa.matches_glob("**[!0-9.]**") || mantissa.split(".").len() > 2 || mantissa.ends_with(".") {
+        return false
+    }
+    if exponent.is_empty() {
+        return !unsigned.ends_with("e") && !unsigned.ends_with("E")
+    }
+    let digits = exponent.strip_prefix("+").unwrap_or(exponent.strip_prefix("-").unwrap_or(exponent))
+    !digits.is_empty() && !digits.matches_glob("**[!0-9]**")
+}
+
+/// Convert a scanned number token to an event.
+fn number_event(token: String) -> Result<Event, String> {
+    if !is_json_number(token) {
+        return Err(f"invalid number `{token}`")
+    }
+    if !token.matches_glob("**[.eE]**") {
+        return match token.parse_int() {
+            Some(n) => Ok(Event::Int(n)),
+            None => Err(f"integer `{token}` does not fit in 64 bits"),
+        }
+    }
+    match token.parse_float() {
+        Some(x) => Ok(Event::Float(x)),
+        None => Err(f"number `{token}` is not a finite float"),
+    }
+}
+
+/// The error for byte `at` of trimmed run `t`, where `run` starts at byte `off` of `text`.
+fn run_error(text: String, off: Int, run: String, t: String, at: Int, message: String) -> ParseError {
+    error_at(text, off + run.find(t).unwrap_or(0) + at, message)
+}
+
+/// Read strict RFC 8259 JSON into an event stream.
+///
+/// The text is split at `"`; runs between strings are scanned byte by byte for structure,
+/// numbers, and literals, while strings are taken whole. Everything stays in this one
+/// function so the event list is never shared, and pushing to it stays O(1).
+pub fn parse_json_events(text: String) -> Result<List<Event>, ParseError> {
+    let parts = text.split("\"")
+    let count = parts.len()
+    let mut out: List<Event> = []
+    let mut stack: List<Int> = []
+    // Kind of the innermost open container, or 0 at the root.
+    let mut top = 0
+    let mut state = S_VALUE
+    let mut off = 0
+    let mut k = 0
+    while k < count {
+        let run = parts[k]
+        let t = run.trim()
+        // Fast paths for the most common runs between strings: a lone `:` or `,`.
+        let mut n = 0
+        if t == ":" && state == S_COLON {
+            state = S_VALUE
+        } else if t == "," && state == S_AFTER {
+            state = if top == OBJ {
+                S_KEY
+            } else {
+                S_VALUE
+            }
+        } else {
+            n = t.byte_len()
+        }
+        let b: List<Int> = if n > 0 {
+            t.bytes()
+        } else {
+            []
+        }
+        let mut j = 0
+        while j < n {
+            let c = b[j]
+            j += 1
+            if c == 44 {
+                // `,`
+                if state != S_AFTER {
+                    return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found `,`"))
+                }
+                state = if top == OBJ {
+                    S_KEY
+                } else {
+                    S_VALUE
+                }
+            } else if c == 32 || c == 10 || c == 13 || c == 9 {
+                continue
+            } else if c == 58 {
+                // `:`
+                if state != S_COLON {
+                    return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found `:`"))
+                }
+                state = S_VALUE
+            } else if c == 123 || c == 91 {
+                // `{` or `[`
+                if state != S_VALUE && state != S_FIRST_VALUE {
+                    return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found {char_at(t, j - 1)}"))
+                }
+                if stack.len() >= MAX_DEPTH {
+                    return Err(run_error(text, off, run, t, j - 1, f"nesting is deeper than {MAX_DEPTH} levels"))
+                }
+                if c == 123 {
+                    top = OBJ
+                    out.push(Event::ObjStart)
+                    state = S_FIRST_KEY
+                } else {
+                    top = LIST
+                    out.push(Event::ListStart)
+                    state = S_FIRST_VALUE
+                }
+                stack.push(top)
+            } else if c == 125 || c == 93 {
+                // `}` or `]`
+                let want = if c == 125 {
+                    OBJ
+                } else {
+                    LIST
+                }
+                let opened = if want == OBJ {
+                    S_FIRST_KEY
+                } else {
+                    S_FIRST_VALUE
+                }
+                if top == want && (state == S_KEY || state == S_VALUE) {
+                    return Err(run_error(text, off, run, t, j - 1, "trailing comma before " + char_at(t, j - 1)))
+                }
+                if top != want || state != S_AFTER && state != opened {
+                    return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found {char_at(t, j - 1)}"))
+                }
+                let _ = stack.pop()
+                out.push(
+                    if want == OBJ {
+                        Event::ObjEnd
+                    } else {
+                        Event::ListEnd
+                    },
+                )
+                top = stack.last().unwrap_or(0)
+                state = if top == 0 {
+                    S_DONE
+                } else {
+                    S_AFTER
+                }
+            } else {
+                // A literal or a number.
+                let at = j - 1
+                if state != S_VALUE && state != S_FIRST_VALUE {
+                    return Err(run_error(text, off, run, t, at, f"{expected(state, top)}, found {char_at(t, at)}"))
+                }
+                if c == 116 && t.slice(at, at + 4) == Some("true") {
+                    out.push(Event::Bool(true))
+                    j = at + 4
+                } else if c == 102 && t.slice(at, at + 5) == Some("false") {
+                    out.push(Event::Bool(false))
+                    j = at + 5
+                } else if c == 110 && t.slice(at, at + 4) == Some("null") {
+                    out.push(Event::Null)
+                    j = at + 4
+                } else if c == 45 || c >= 48 && c <= 57 {
+                    // Scan digits, `-`, `+`, `.`, `e`, and `E`; `plain` stays true for integers.
+                    let mut plain = true
+                    while j < n {
+                        let d = b[j]
+                        if d >= 48 && d <= 57 || d == 45 {
+                            j += 1
+                        } else if d == 46 || d == 101 || d == 69 || d == 43 {
+                            plain = false
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    let token = t.slice(at, j).unwrap_or("")
+                    let leading_zero = token.starts_with("0") && j - at > 1 || token.starts_with("-0") && j - at > 2
+                    let quick = if plain && !leading_zero {
+                        token.parse_int()
+                    } else {
+                        None
+                    }
+                    let e = match quick {
+                        Some(v) => Event::Int(v),
+                        None => number_event(token).map_err(|m| run_error(text, off, run, t, at, m))?,
+                    }
+                    out.push(e)
+                } else {
+                    return Err(run_error(text, off, run, t, at, f"{expected(state, top)}, found {char_at(t, at)}"))
+                }
+                state = if top == 0 {
+                    S_DONE
+                } else {
+                    S_AFTER
+                }
+            }
+        }
+        off += run.byte_len()
+        k += 1
+        if k >= count {
+            break
+        }
+        // A string starts at `off`. Join parts while the quote that ended one was escaped.
+        let start = off
+        let mut body = parts[k]
+        let mut end = off + 1 + body.byte_len()
+        while body.ends_with("\\") && trailing_backslashes(body) % 2 == 1 {
+            k += 1
+            if k >= count {
+                return Err(error_at(text, start, "string is missing its closing `\"`"))
+            }
+            body = body + "\"" + parts[k]
+            end += 1 + parts[k].byte_len()
+        }
+        if k + 1 >= count {
+            return Err(error_at(text, start, "string is missing its closing `\"`"))
+        }
+        let s = if body.contains("\\") || body.matches_glob("**[\0-\u{1f}]**") {
+            decode_string(body).map_err(|m| error_at(text, start, m))?
+        } else {
+            body
+        }
+        if state == S_FIRST_KEY || state == S_KEY {
+            out.push(Event::Key(s))
+            state = S_COLON
+        } else if state == S_VALUE || state == S_FIRST_VALUE {
+            out.push(Event::Str(s))
+            state = if top == 0 {
+                S_DONE
+            } else {
+                S_AFTER
+            }
+        } else {
+            return Err(error_at(text, start, f"{expected(state, top)}, found a string"))
+        }
+        // `end` is the offset of the closing quote; the next run starts after it.
+        off = end + 1
+        k += 1
+    }
+    if state != S_DONE {
+        return Err(error_at(text, text.byte_len(), f"{expected(state, top)}, found end of input"))
+    }
+    Ok(out)
+}
+
+fn trailing_backslashes(s: String) -> Int {
+    let mut n = 0
+    let mut r = s
+    while let Some(shorter) = r.strip_suffix("\\") {
+        n += 1
+        r = shorter
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------------------
+// JSON writer
+// ---------------------------------------------------------------------------------------
+
+fn scalar_json(e: Event) -> String {
+    match e {
+        Event::Str(s) => s.to_json(),
+        Event::Int(n) => n.to_string(),
+        Event::Float(x) => x.to_json(),
+        Event::Bool(b) => b.to_string(),
+        _ => "null",
+    }
+}
+
+/// Write `events` as JSON, compact when `indent` is 0 and indented by `indent` spaces per
+/// level otherwise.
+fn write_events(events: List<Event>, indent: Int) -> Result<String, String> {
+    let pretty = indent > 0
+    let mut pads: List<String> = ["\n"]
+    let mut spaces = ""
+    for _ in 0..indent {
+        spaces = spaces + " "
+    }
+    let mut out: List<String> = []
+    let mut kinds: List<Int> = []
+    let mut counts: List<Int> = []
+    let mut after_key = false
+    let mut done = false
+    let n = events.len()
+    let mut i = 0
+    while i < n {
+        let e = events[i]
+        i += 1
+        if done {
+            return Err("events continue after the root value")
+        }
+        let depth = kinds.len()
+        let top = if depth == 0 {
+            0
+        } else {
+            kinds[depth - 1]
+        }
+        if pretty && pads.len() <= depth + 1 {
+            pads.push(pads[pads.len() - 1] + spaces)
+        }
+        match e {
+            Event::Key(k) => {
+                if top != OBJ || after_key {
+                    return Err(f"key `{k}` is not inside an object or follows another key")
+                }
+                if counts[depth - 1] > 0 {
+                    out.push(",")
+                }
+                if pretty {
+                    out.push(pads[depth])
+                }
+                counts[depth - 1] += 1
+                out.push(k.to_json())
+                out.push(
+                    if pretty {
+                        ": "
+                    } else {
+                        ":"
+                    },
+                )
+                after_key = true
+                continue
+            },
+            Event::ObjEnd | Event::ListEnd => {
+                let want = if e == Event::ObjEnd {
+                    OBJ
+                } else {
+                    LIST
+                }
+                if top != want || after_key {
+                    return Err("unbalanced end event")
+                }
+                if pretty && counts[depth - 1] > 0 {
+                    out.push(pads[depth - 1])
+                }
+                out.push(
+                    if want == OBJ {
+                        "}"
+                    } else {
+                        "]"
+                    },
+                )
+                let _ = kinds.pop()
+                let _ = counts.pop()
+                done = depth == 1
+                continue
+            },
+            _ => {},
+        }
+        if top == OBJ {
+            if !after_key {
+                return Err("object member is missing its key")
+            }
+            after_key = false
+        } else if top == LIST {
+            if counts[depth - 1] > 0 {
+                out.push(",")
+            }
+            if pretty {
+                out.push(pads[depth])
+            }
+            counts[depth - 1] += 1
+        }
+        match e {
+            Event::ObjStart => {
+                if i < n && events[i] == Event::ObjEnd {
+                    out.push("{}")
+                    i += 1
+                    done = depth == 0
+                } else {
+                    out.push("{")
+                    kinds.push(OBJ)
+                    counts.push(0)
+                }
+            },
+            Event::ListStart => {
+                if i < n && events[i] == Event::ListEnd {
+                    out.push("[]")
+                    i += 1
+                    done = depth == 0
+                } else {
+                    out.push("[")
+                    kinds.push(LIST)
+                    counts.push(0)
+                }
+            },
+            _ => {
+                out.push(scalar_json(e))
+                done = depth == 0
+            },
+        }
+    }
+    if !done {
+        return Err("events end before the value is complete")
+    }
+    Ok(out.join(""))
+}
+
+/// Write an event stream as compact JSON with members in stream order.
+pub fn write_json_events(events: List<Event>) -> Result<String, String> {
+    write_events(events, 0)
+}
+
+/// Write an event stream as JSON indented by `indent` spaces per level (0 to 16; 0 is
+/// compact). Empty objects and lists stay `{}` and `[]`.
+pub fn write_json_pretty(events: List<Event>, indent: Int) -> Result<String, String> {
+    if indent < 0 || indent > 16 {
+        return Err(f"indent must be between 0 and 16, not {indent}")
+    }
+    write_events(events, indent)
+}
+
+const SAMPLE: String = r#"{
+  "name": "web",
+  "port": 8080,
+  "ratio": 0.5,
+  "debug": false,
+  "owner": null,
+  "tags": ["a", "b/c", "d~e"],
+  "nested": {"deep": [1, {"x": "y"}]},
+  "a/b": 1
+}"#
+
+test "pointer escaping" {
+    assert_eq(escape_pointer("a/b~c"), "a~1b~0c")
+    assert_eq(unescape_pointer("a~1b~0c"), "a/b~c")
+    assert_eq(unescape_pointer("~01"), "~1")
+    assert_eq(escape_pointer("plain"), "plain")
+}
+
+test "parse json into events" {
+    assert_eq(parse_json_events("[1, -2.5, true, null, \"s\"]"), Ok([Event::ListStart, Event::Int(1), Event::Float(-2.5), Event::Bool(true), Event::Null, Event::Str("s"), Event::ListEnd]))
+    assert_eq(parse_json_events(" {\"a\" : {}} "), Ok([Event::ObjStart, Event::Key("a"), Event::ObjStart, Event::ObjEnd, Event::ObjEnd]))
+    assert_eq(parse_json_events("\"x\""), Ok([Event::Str("x")]))
+    assert_eq(parse_json_events("0"), Ok([Event::Int(0)]))
+    assert_eq(parse_json_events("1e2"), Ok([Event::Float(100.0)]))
+    assert_eq(parse_json_events("[[],[[]]]"), Ok([Event::ListStart, Event::ListStart, Event::ListEnd, Event::ListStart, Event::ListStart, Event::ListEnd, Event::ListEnd, Event::ListEnd]))
+}
+
+test "json string escapes" {
+    assert_eq(parse_json_events(r#""q\"b\\s\/\n\t\u00e9\ud83d\ude00""#), Ok([Event::Str("q\"b\\s/\n\té😀")]))
+    assert_eq(parse_json_events(r#"["\\", "\"", "a\\\"b"]"#), Ok([Event::ListStart, Event::Str("\\"), Event::Str("\""), Event::Str("a\\\"b"), Event::ListEnd]))
+    assert_eq(parse_json_events(r#"{"\"k\"":1}"#), Ok([Event::ObjStart, Event::Key("\"k\""), Event::Int(1), Event::ObjEnd]))
+}
+
+test "malformed json is rejected with a position" {
+    assert_eq(parse_json_events(""), Err(ParseError(line: 1, col: 1, message: "expected a value, found end of input")))
+    assert_eq(parse_json_events("[1,]"), Err(ParseError(line: 1, col: 4, message: "trailing comma before `]`")))
+    assert_eq(parse_json_events("{\"a\":1,}"), Err(ParseError(line: 1, col: 8, message: "trailing comma before `}`")))
+    assert_eq(parse_json_events("{\n  \"a\" 1\n}"), Err(ParseError(line: 2, col: 7, message: "expected `:` after the object key, found `1`")))
+    assert_eq(parse_json_events("[1 2]"), Err(ParseError(line: 1, col: 4, message: "expected `,` or `]`, found `2`")))
+    assert_eq(parse_json_events("{\"a\":1} x"), Err(ParseError(line: 1, col: 9, message: "unexpected content after the JSON value, found `x`")))
+    assert_eq(parse_json_events("[\"open"), Err(ParseError(line: 1, col: 2, message: "string is missing its closing `\"`")))
+    assert_eq(parse_json_events("{1:2}"), Err(ParseError(line: 1, col: 2, message: "expected a string key or `}`, found `1`")))
+    assert_eq(parse_json_events("[01]"), Err(ParseError(line: 1, col: 2, message: "invalid number `01`")))
+    assert_eq(parse_json_events("[9223372036854775808]"), Err(ParseError(line: 1, col: 2, message: "integer `9223372036854775808` does not fit in 64 bits")))
+    assert_eq(parse_json_events("[1e999]"), Err(ParseError(line: 1, col: 2, message: "number `1e999` is not a finite float")))
+    assert_eq(parse_json_events("[\"a\\qb\"]"), Err(ParseError(line: 1, col: 2, message: "invalid escape `\\q` in string")))
+    assert_eq(parse_json_events("[\"a\tb\"]"), Err(ParseError(line: 1, col: 2, message: "control characters in strings must be escaped")))
+    assert_eq(parse_json_events("[\"\\ud800\"]"), Err(ParseError(line: 1, col: 2, message: "unpaired UTF-16 surrogate in `\\u` escape")))
+    assert(parse_json_events("[1.]").is_err())
+    assert(parse_json_events("[.5]").is_err())
+    assert(parse_json_events("[1e]").is_err())
+    assert(parse_json_events("[-]").is_err())
+    assert(parse_json_events("[tru]").is_err())
+    assert(parse_json_events("[NaN]").is_err())
+    assert(parse_json_events("{\"a\" \"b\"}").is_err())
+    assert(parse_json_events("[1] [2]").is_err())
+    assert(parse_json_events("// c\n1").is_err())
+}
+
+test "json writers" {
+    let events = parse_json_events(SAMPLE).unwrap_or([])
+    assert_eq(write_json_events(events), Ok(r#"{"name":"web","port":8080,"ratio":0.5,"debug":false,"owner":null,"tags":["a","b/c","d~e"],"nested":{"deep":[1,{"x":"y"}]},"a/b":1}"#))
+    assert_eq(write_json_pretty([Event::ObjStart, Event::Key("a"), Event::ListStart, Event::Int(1), Event::ObjStart, Event::ObjEnd, Event::ListEnd, Event::Key("b"), Event::ListStart, Event::ListEnd, Event::ObjEnd], 2), Ok("{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}"))
+    assert_eq(write_json_pretty([Event::Str("x")], 4), Ok("\"x\""))
+    assert_eq(write_json_pretty([Event::Null], 0), Ok("null"))
+    assert(write_json_pretty([Event::Null], 17).is_err())
+    assert_eq(write_json_events([Event::Float(1.0)]), Ok("1.0"))
+    assert_eq(write_json_events([Event::ListStart]), Err("events end before the value is complete"))
+    assert_eq(write_json_events([Event::ObjStart, Event::Int(1), Event::ObjEnd]), Err("object member is missing its key"))
+    assert_eq(write_json_events([Event::ListStart, Event::Key("k"), Event::ListEnd]), Err("key `k` is not inside an object or follows another key"))
+    assert_eq(write_json_events([Event::Null, Event::Null]), Err("events continue after the root value"))
+    assert_eq(write_json_events([Event::ListStart, Event::ObjEnd]), Err("unbalanced end event"))
+    assert_eq(write_json_events([]), Err("events end before the value is complete"))
+}
+
+test "doc pointer access" {
+    let doc = parse_json_events(SAMPLE).map_err(|e| describe(e)).and_then(|es| from_events(es)).unwrap_or(Doc(scalars: [:], kinds: [:], paths: []))
+    assert_eq(get_string(doc, "/name"), Some("web"))
+    assert_eq(get_int(doc, "/port"), Some(8080))
+    assert_eq(get_float(doc, "/port"), Some(8080.0))
+    assert_eq(get_float(doc, "/ratio"), Some(0.5))
+    assert_eq(get_bool(doc, "/debug"), Some(false))
+    assert_eq(kind(doc, "/owner"), Some("null"))
+    assert_eq(kind(doc, "/missing"), None)
+    assert_eq(get_string(doc, "/tags/1"), Some("b/c"))
+    assert_eq(get_string(doc, "/nested/deep/1/x"), Some("y"))
+    assert_eq(get_int(doc, "/a~1b"), Some(1))
+    assert_eq(get_int(doc, "/name"), None)
+    assert_eq(get_string(doc, "/port"), None)
+    assert_eq(get_bool(doc, "/name"), None)
+    assert_eq(children(doc, ""), ["name", "port", "ratio", "debug", "owner", "tags", "nested", "a/b"])
+    assert_eq(children(doc, "/tags"), ["0", "1", "2"])
+    assert_eq(children(doc, "/nested/deep"), ["0", "1"])
+    assert_eq(children(doc, "/name"), [])
+    assert_eq(kind(doc, ""), Some("object"))
+    assert_eq(doc.paths.len(), 16)
+}
+
+test "doc rejects malformed streams" {
+    assert_eq(from_events([Event::ObjStart, Event::Key("a"), Event::Int(1), Event::Key("a"), Event::Int(2), Event::ObjEnd]).map(|d| d.paths), Err("duplicate key `a`"))
+    assert_eq(from_events([Event::ListStart]).map(|d| d.paths), Err("events end before the value is complete"))
+    assert_eq(from_events([Event::Int(1), Event::Int(2)]).map(|d| d.paths), Err("events continue after the root value"))
+    assert_eq(from_events([Event::Str("s")]).map(|d| d.paths), Ok([""]))
+    assert_eq(from_events([Event::ObjStart, Event::ObjEnd, Event::ObjEnd]).map(|d| d.paths), Err("events continue after the root value"))
+}
+
+test "check events" {
+    assert_eq(check_events([Event::ObjStart, Event::Key("a"), Event::ListStart, Event::Int(1), Event::ListEnd, Event::ObjEnd]), Ok(()))
+    assert_eq(check_events([Event::Null]), Ok(()))
+    assert_eq(check_events([Event::ObjStart, Event::Key("a"), Event::Null, Event::Key("a"), Event::Null, Event::ObjEnd]), Err("duplicate key `a`"))
+    assert_eq(check_events([Event::ListStart, Event::ObjStart, Event::Key("a"), Event::Null, Event::ObjEnd, Event::ObjStart, Event::Key("a"), Event::Null, Event::ObjEnd, Event::ListEnd]), Ok(()))
+    assert_eq(check_events([Event::ObjStart, Event::Key("a"), Event::ObjEnd]), Err("unbalanced end event"))
+    assert_eq(check_events([Event::ObjStart, Event::Str("v"), Event::ObjEnd]), Err("object member is missing its key"))
+    assert_eq(check_events([Event::ListStart, Event::Key("k"), Event::ListEnd]), Err("key `k` is not inside an object or follows another key"))
+    assert_eq(check_events([Event::Int(1), Event::Int(2)]), Err("events continue after the root value"))
+    assert_eq(check_events([]), Err("events end before the value is complete"))
+}

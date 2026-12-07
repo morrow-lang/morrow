@@ -9,6 +9,32 @@ description = "Pure deterministic standard library modules bundled as Morrow sou
 
 [features]
 default = []
+# Every pure module except `std.regex`, which also needs the VM's `regex` builtins.
+all = [
+  "std-core",
+  "std-semver",
+  "std-ini",
+  "std-json",
+  "std-toml",
+  "std-yaml",
+  "std-kdl",
+  "std-units",
+  "std-net",
+  "std-url",
+]
+# `std.math`, `std.text`, `std.path`, and `std.encoding`.
+std-core = []
+std-semver = []
+std-ini = []
+# `std.data`: the shared event stream and JSON Pointer document the format modules build on.
+std-data = []
+std-json = ["std-data"]
+std-toml = ["std-data"]
+std-yaml = ["std-data"]
+std-kdl = ["std-data"]
+std-units = []
+std-net = []
+std-url = []
 regex = []
 
 [dependencies]
