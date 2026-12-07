@@ -1,0 +1,194 @@
+// std.regex: linear-time regular expressions. Patterns compile to a Thompson NFA that is
+// simulated without backtracking, so matching cost grows linearly with the text for every
+// pattern, including ones such as `(a+)+$` that make backtracking engines explode.
+//
+// Supported syntax: literals, `.` (any character except `\n`), `^` and `$` (start and end of
+// the whole text), classes `[a-z_]` and `[^...]`, the ASCII shorthands `\d \D \w \W \s \S`,
+// escaped punctuation such as `\.`, the escapes `\n \t \r`, groups `(...)`, alternation `|`,
+// and the quantifiers `? * +`. Backreferences, lookaround, `(?` groups, and counted repetition
+// `{m,n}` are rejected with an error. Offsets are UTF-8 byte offsets; among matches starting
+// at the leftmost position, the longest one wins.
+
+/// A regex match with half-open UTF-8 byte offsets and matched slice.
+pub record Match {
+    /// Byte offset of the first matched byte.
+    start: Int,
+    /// Byte offset just past the last matched byte.
+    end: Int,
+    /// The matched text, `text.slice(start, end)`.
+    text: String,
+}
+
+/// `Ok(())` when `pattern` is a valid regex, otherwise `Err` describing the first problem.
+pub fn validate(pattern: String) -> Result<Unit, String> {
+    let _ = "".__regex_is_match(pattern)?
+    Ok(())
+}
+
+/// Whether `pattern` matches anywhere in `text`; `Err` when the pattern is invalid.
+pub fn is_match(pattern: String, text: String) -> Result<Bool, String> {
+    text.__regex_is_match(pattern)
+}
+
+/// The leftmost-longest match of `pattern` in `text`, or `None` when nothing matches.
+pub fn find(pattern: String, text: String) -> Result<Option<Match>, String> {
+    find_from(pattern, text, 0)
+}
+
+/// The leftmost-longest match of `pattern` starting at or after byte offset `from`.
+/// `^` still means the start of the whole text. Gives `None` when `from` is negative, past
+/// the end, or not on a character boundary.
+pub fn find_from(pattern: String, text: String, from: Int) -> Result<Option<Match>, String> {
+    let found = text.__regex_find(pattern, from)?
+    if found.len() < 2 {
+        return Ok(None)
+    }
+    let start = found[0]
+    let end = found[1]
+    Ok(Some(Match(start: start, end: end, text: text.slice(start, end).unwrap_or(""))))
+}
+
+/// Byte length of the character starting at `at`, or 1 when `at` is not a character start.
+fn char_width(text: String, at: Int) -> Int {
+    for width in 1..=4 {
+        if text.slice(at, at + width).is_some() {
+            return width
+        }
+    }
+    1
+}
+
+/// Every non-overlapping leftmost-longest match of `pattern` in `text`, in order.
+/// After an empty match the search resumes one character later, so it always terminates.
+/// Each step is charged for the text left to scan, so fuel grows with matches times length.
+pub fn find_all(pattern: String, text: String) -> Result<List<Match>, String> {
+    let len = text.byte_len()
+    let mut out: List<Match> = []
+    let mut pos = 0
+    while pos <= len {
+        let found = text.__regex_find(pattern, pos)?
+        if found.len() < 2 {
+            break
+        }
+        let start = found[0]
+        let end = found[1]
+        out.push(Match(start: start, end: end, text: text.slice(start, end).unwrap_or("")))
+        if end > start {
+            pos = end
+        } else {
+            pos = end + char_width(text, end)
+        }
+    }
+    Ok(out)
+}
+
+/// The matched text of every match, for tests.
+fn find_all_text(pattern: String, text: String) -> Result<List<String>, String> {
+    let found = find_all(pattern, text)?
+    Ok(found.map(|m| m.text))
+}
+
+fn matches(pattern: String, text: String) -> Bool {
+    is_match(pattern, text).unwrap_or(false)
+}
+
+fn span(pattern: String, text: String) -> List<Int> {
+    match find(pattern, text) {
+        Ok(Some(m)) => [m.start, m.end],
+        _ => [],
+    }
+}
+
+test "literals, dot, and anchors" {
+    assert(matches("abc", "xxabcxx"))
+    assert(!matches("abd", "xxabcxx"))
+    assert(matches("", ""))
+    assert(matches("a.c", "abc"))
+    assert(!matches("a.c", "a\nc"))
+    assert(matches("^abc$", "abc"))
+    assert(!matches("^abc$", "abcd"))
+    assert(!matches("^abc$", "xabc"))
+    assert(matches("^$", ""))
+    assert_eq(span("^", "abc"), [0, 0])
+    assert_eq(span("$", "abc"), [3, 3])
+}
+
+test "classes and shorthands" {
+    assert(matches("^[a-z]+$", "hello"))
+    assert(!matches("^[a-z]+$", "Hello"))
+    assert(matches("^[^0-9]+$", "abc"))
+    assert(!matches("^[^0-9]+$", "ab1"))
+    assert(matches("^\\d+$", "0123456789"))
+    assert(!matches("\\d", "abc"))
+    assert(matches("^\\w+$", "snake_Case_9"))
+    assert(!matches("\\w", "-+ "))
+    assert(matches("^\\s+$", " \t\n"))
+    assert(matches("^\\S+$", "abc"))
+    assert(matches("^[α-ω]+$", "λογος"))
+}
+
+test "alternation, groups, and quantifiers" {
+    assert(matches("^(cat|dog)s?$", "dogs"))
+    assert(matches("^(cat|dog)s?$", "cat"))
+    assert(!matches("^(cat|dog)s?$", "cow"))
+    assert(matches("^colou?r$", "color"))
+    assert(matches("^colou?r$", "colour"))
+    assert(matches("^(ab)+$", "ababab"))
+    assert(!matches("^(ab)+$", ""))
+    assert(matches("^(ab)*$", ""))
+    assert(matches("^\\d+\\.\\d+\\.\\d+$", "1.24.0"))
+    assert(!matches("^\\d+\\.\\d+\\.\\d+$", "1x24.0"))
+}
+
+test "find reports leftmost-longest byte offsets" {
+    assert_eq(find("[0-9]+", "v12.345"), Ok(Some(Match(start: 1, end: 3, text: "12"))))
+    assert_eq(find("a|ab", "xab"), Ok(Some(Match(start: 1, end: 3, text: "ab"))))
+    assert_eq(find("q", "abc"), Ok(None))
+    assert_eq(find("本", "日本語"), Ok(Some(Match(start: 3, end: 6, text: "本"))))
+    assert_eq(find_from("[0-9]+", "a1b22c333", 2), Ok(Some(Match(start: 3, end: 5, text: "22"))))
+    assert_eq(find_from("[0-9]+", "a1b22c333", 9), Ok(None))
+    assert_eq(find_from("[0-9]+", "a1b22c333", -1), Ok(None))
+    assert_eq(find_from("^a", "aa", 1), Ok(None))
+}
+
+test "find_all walks non-overlapping matches" {
+    assert_eq(find_all_text("[0-9]+", "a1b22c333"), Ok(["1", "22", "333"]))
+    assert_eq(find_all_text("\\w+", "hi, wide world"), Ok(["hi", "wide", "world"]))
+    assert_eq(find_all_text("x", "abc"), Ok([]))
+    let all = find_all("é+", "aéébé").unwrap_or([])
+    assert_eq(all.map(|m| m.start), [1, 6])
+    assert_eq(all.map(|m| m.end), [5, 8])
+}
+
+test "find_all terminates on empty matches" {
+    let empty = find_all("a*", "bb").unwrap_or([])
+    assert_eq(empty.map(|m| m.start), [0, 1, 2])
+    assert(empty.all(|m| m.text == ""))
+    assert_eq(find_all_text("a*", "baaa"), Ok(["", "aaa", ""]))
+    assert_eq(find_all_text("", "日本").map(|xs| xs.len()), Ok(3))
+    assert_eq(find_all_text("x*", ""), Ok([""]))
+}
+
+test "pathological patterns stay linear" {
+    let mut parts: List<String> = []
+    for _ in 0..2000 {
+        parts.push("a")
+    }
+    let text = parts.join("")
+    assert_eq(is_match("^(a+)+$", text), Ok(true))
+    assert_eq(is_match("^(a+)+$", text + "!"), Ok(false))
+    assert_eq(is_match("^(a|a)*b$", text), Ok(false))
+    assert_eq(is_match("(x+x+)+y", text), Ok(false))
+}
+
+test "invalid patterns are errors" {
+    assert_eq(validate("^[a-z]+(-[a-z]+)*$"), Ok(()))
+    assert(validate("(ab").is_err())
+    assert(validate("[ab").is_err())
+    assert(validate("*a").is_err())
+    assert(validate("a{2,3}").is_err())
+    assert(validate("(a)\\1").is_err())
+    assert(is_match("(?=a)", "a").is_err())
+    assert(find("a**", "a").is_err())
+    assert(find_all("[z-a]", "a").is_err())
+}

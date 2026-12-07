@@ -1,0 +1,465 @@
+// std.ini: line-oriented INI and Git config parsing. Both parsers keep every setting in file
+// order, duplicates included, so callers decide whether the first or the last one wins. Each
+// line is scanned once, which keeps fuel and memory linear in the size of the input.
+
+/// One `key = value` setting, in file order.
+pub record Entry {
+    /// Section name; `""` for plain INI keys before the first section header.
+    section: String,
+    /// Git subsection from `[section "subsection"]`; plain INI never sets it.
+    subsection: Option<String>,
+    /// Setting name.
+    key: String,
+    /// Setting value after trimming, unquoting, and unescaping.
+    value: String,
+    /// 1-based line number where the setting starts.
+    line: Int,
+}
+
+/// Why parsing stopped, with the 1-based line number of the offending line.
+pub record ParseError {
+    /// 1-based line number.
+    line: Int,
+    /// Human-readable description of the problem.
+    message: String,
+}
+
+fn fail(line: Int, message: String) -> ParseError {
+    ParseError(line: line, message: message)
+}
+
+fn is_comment(line: String) -> Bool {
+    line.starts_with("#") || line.starts_with(";")
+}
+
+/// Parse generic INI: `[section]` headers, `key = value` lines, and whole-line `#` or `;`
+/// comments. Keys and values are trimmed; `#` and `;` inside a value are kept as text. Keys
+/// before the first header belong to section `""`.
+pub fn parse(text: String) -> Result<List<Entry>, ParseError> {
+    let mut out: List<Entry> = []
+    let mut section = ""
+    for i, raw in text.lines() {
+        let line_no = i + 1
+        let line = raw.trim()
+        if line.is_empty() || is_comment(line) {
+            continue
+        }
+        if line.starts_with("[") {
+            let Some(close) = line.find("]") else {
+                return Err(fail(line_no, "section header is missing `]`"))
+            }
+            let rest = line.slice(close + 1, line.byte_len()).unwrap_or("").trim()
+            if !rest.is_empty() && !is_comment(rest) {
+                return Err(fail(line_no, f"unexpected `{rest}` after section header"))
+            }
+            let name = line.slice(1, close).unwrap_or("").trim()
+            if name.is_empty() {
+                return Err(fail(line_no, "section name is empty"))
+            }
+            section = name
+            continue
+        }
+        let Some(eq) = line.find("=") else {
+            return Err(fail(line_no, f"expected `key = value`, found `{line}`"))
+        }
+        let key = line.slice(0, eq).unwrap_or("").trim()
+        if key.is_empty() {
+            return Err(fail(line_no, "missing key before `=`"))
+        }
+        let value = line.slice(eq + 1, line.byte_len()).unwrap_or("").trim()
+        out.push(Entry(section: section, subsection: None, key: key, value: value, line: line_no))
+    }
+    Ok(out)
+}
+
+fn is_alpha(b: Int) -> Bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+fn is_alnum(b: Int) -> Bool {
+    is_alpha(b) || b >= 48 && b <= 57
+}
+
+fn is_blank(b: Int) -> Bool {
+    b == 32 || b == 9
+}
+
+/// A Git key name: an ASCII letter followed by letters, digits, and `-`.
+fn is_key_name(name: String) -> Bool {
+    name.matches_glob("[A-Za-z]**") && !name.matches_glob("**[!A-Za-z0-9-]**") && !name.contains("/")
+}
+
+/// A Git section header and the text that follows its closing `]` on the same line.
+record Header {
+    section: String,
+    subsection: Option<String>,
+    rest: String,
+}
+
+/// Parse `[section]`, `[section "subsection"]`, or the legacy `[section.subsection]`.
+fn parse_header(line: String, line_no: Int) -> Result<Header, ParseError> {
+    let b = line.bytes()
+    let n = b.len()
+    let mut i = 1
+    while i < n && (is_alnum(b[i]) || b[i] == 45 || b[i] == 46) {
+        i += 1
+    }
+    let name = line.slice(1, i).unwrap_or("").to_ascii_lower()
+    if i >= n {
+        return Err(fail(line_no, "section header is missing `]`"))
+    }
+    if name.is_empty() {
+        return Err(fail(line_no, "section name is empty or has invalid characters"))
+    }
+    if b[i] == 93 {
+        let rest = line.slice(i + 1, n).unwrap_or("")
+        let Some(dot) = name.find(".") else {
+            return Ok(Header(section: name, subsection: None, rest: rest))
+        }
+        let section = name.slice(0, dot).unwrap_or("")
+        let sub = name.slice(dot + 1, name.byte_len()).unwrap_or("")
+        return Ok(Header(section: section, subsection: Some(sub), rest: rest))
+    }
+    if !is_blank(b[i]) {
+        return Err(fail(line_no, "section name may only use letters, digits, `-`, and `.`"))
+    }
+    while i < n && is_blank(b[i]) {
+        i += 1
+    }
+    if i >= n || b[i] != 34 {
+        return Err(fail(line_no, "expected a quoted subsection after the section name"))
+    }
+    i += 1
+    let mut parts: List<String> = []
+    let mut run = i
+    while i < n && b[i] != 34 {
+        if b[i] == 92 {
+            parts.push(line.slice(run, i).unwrap_or(""))
+            run = i + 1
+            i += 1
+        }
+        i += 1
+    }
+    if i >= n {
+        return Err(fail(line_no, "subsection is missing its closing `\"`"))
+    }
+    parts.push(line.slice(run, i).unwrap_or(""))
+    i += 1
+    while i < n && is_blank(b[i]) {
+        i += 1
+    }
+    if i >= n || b[i] != 93 {
+        return Err(fail(line_no, "expected `]` after the subsection"))
+    }
+    let rest = line.slice(i + 1, n).unwrap_or("")
+    Ok(Header(section: name, subsection: Some(parts.join("")), rest: rest))
+}
+
+/// Progress of a Git value that may continue onto the next line.
+record ValueState {
+    /// Value text produced so far.
+    parts: List<String>,
+    /// Unquoted whitespace seen since the last value character; kept only if more follows.
+    spaces: Int,
+    /// Inside a `"..."` run.
+    quoted: Bool,
+    /// The line ended with a `\` continuation.
+    continued: Bool,
+    /// Set when the value is malformed.
+    error: Option<String>,
+}
+
+fn space_text(count: Int) -> String {
+    let mut parts: List<String> = []
+    for _ in 0..count {
+        parts.push(" ")
+    }
+    parts.join("")
+}
+
+/// Scan one physical line of a Git value: quotes, escapes, comments, and whitespace. Pending
+/// internal whitespace is emitted (as spaces) only once another value character follows.
+fn scan_value(piece: String, state: ValueState) -> ValueState {
+    let b = piece.bytes()
+    let n = b.len()
+    let mut parts = state.parts
+    let mut spaces = state.spaces
+    let mut quoted = state.quoted
+    let mut run = 0
+    let mut i = 0
+    while i < n {
+        let c = b[i]
+        let blank = !quoted && is_blank(c)
+        let comment = !quoted && (c == 35 || c == 59)
+        if !blank && !comment && c != 34 && c != 92 {
+            i += 1
+            continue
+        }
+        if i > run {
+            if spaces > 0 {
+                parts.push(space_text(spaces))
+            }
+            parts.push(piece.slice(run, i).unwrap_or(""))
+            spaces = 0
+        }
+        if comment {
+            return ValueState(parts: parts, spaces: spaces, quoted: quoted, continued: false, error: None)
+        }
+        if blank {
+            if !parts.is_empty() {
+                spaces += 1
+            }
+            i += 1
+            run = i
+            continue
+        }
+        if c == 34 {
+            quoted = !quoted
+            i += 1
+            run = i
+            continue
+        }
+        if i + 1 >= n {
+            return ValueState(parts: parts, spaces: spaces, quoted: quoted, continued: true, error: None)
+        }
+        let escaped = match b[i + 1] {
+            110 => "\n",
+            116 => "\t",
+            98 => "\u{8}",
+            92 => "\\",
+            34 => "\"",
+            _ => "",
+        }
+        if escaped.is_empty() {
+            let bad = piece.slice(i, i + 2).unwrap_or("\\")
+            return ValueState(parts: parts, spaces: spaces, quoted: quoted, continued: false, error: Some(f"invalid escape `{bad}`"))
+        }
+        if spaces > 0 {
+            parts.push(space_text(spaces))
+        }
+        parts.push(escaped)
+        spaces = 0
+        i += 2
+        run = i
+    }
+    if n > run {
+        if spaces > 0 {
+            parts.push(space_text(spaces))
+        }
+        parts.push(piece.slice(run, n).unwrap_or(""))
+        spaces = 0
+    }
+    ValueState(parts: parts, spaces: spaces, quoted: quoted, continued: false, error: None)
+}
+
+/// Parse the Git config dialect used by `.git/config` and `.gitconfig`.
+///
+/// Supports `[section]` and `[section "subsection"]` headers (and the legacy
+/// `[section.subsection]`), bare boolean keys (`bare` means `"true"`), quoted values with the
+/// escapes `\"`, `\\`, `\n`, `\t`, and `\b`, `#` and `;` comments outside quotes, and lines
+/// continued by a trailing `\`. Section and key names are ASCII-lowercased; subsection case is
+/// kept. Unquoted leading and trailing whitespace is dropped; each unquoted blank between
+/// value characters becomes one space, as Git does.
+pub fn parse_git(text: String) -> Result<List<Entry>, ParseError> {
+    let lines = text.lines()
+    let count = lines.len()
+    let mut out: List<Entry> = []
+    let mut section = ""
+    let mut subsection: Option<String> = None
+    let mut in_section = false
+    let mut i = 0
+    while i < count {
+        let line_no = i + 1
+        let mut line = lines[i].trim()
+        i += 1
+        if line.starts_with("[") {
+            let header = parse_header(line, line_no)?
+            section = header.section
+            subsection = header.subsection
+            in_section = true
+            line = header.rest.trim()
+        }
+        if line.is_empty() || is_comment(line) {
+            continue
+        }
+        if !in_section {
+            return Err(fail(line_no, "setting appears before any section header"))
+        }
+        let n = line.byte_len()
+        let comment = line.find("#").unwrap_or(n).min(line.find(";").unwrap_or(n))
+        let eq = line.find("=").unwrap_or(n)
+        let name = line.slice(0, eq.min(comment)).unwrap_or("").trim()
+        if !is_key_name(name) {
+            return Err(fail(line_no, f"invalid key in `{line}`"))
+        }
+        let key = name.to_ascii_lower()
+        if eq >= comment {
+            out.push(Entry(section: section, subsection: subsection, key: key, value: "true", line: line_no))
+            continue
+        }
+        let first = line.slice(eq + 1, n).unwrap_or("")
+        if !first.contains("\"") && !first.contains("\\") && !first.contains("\t") && comment == n {
+            // Nothing to unquote, unescape, or strip: Git keeps inner spaces as they are.
+            out.push(Entry(section: section, subsection: subsection, key: key, value: first.trim(), line: line_no))
+            continue
+        }
+        let empty: List<String> = []
+        let mut state = scan_value(first, ValueState(parts: empty, spaces: 0, quoted: false, continued: false, error: None))
+        while state.continued && state.error.is_none() {
+            if i >= count {
+                return Err(fail(line_no, "line continuation at end of input"))
+            }
+            state = scan_value(lines[i], state)
+            i += 1
+        }
+        if let Some(message) = state.error {
+            return Err(fail(i, message))
+        }
+        if state.quoted {
+            return Err(fail(i, f"value of `{key}` is missing its closing `\"`"))
+        }
+        out.push(Entry(section: section, subsection: subsection, key: key, value: state.parts.join(""), line: line_no))
+    }
+    Ok(out)
+}
+
+/// Value of the last `key` in `section` outside any subsection, as stored by the parser
+/// (`parse_git` stores lowercase section and key names).
+pub fn get_last(entries: List<Entry>, section: String, key: String) -> Option<String> {
+    get_last_sub(entries, section, None, key)
+}
+
+/// Value of the last `key` in `section` with exactly the given `subsection`.
+pub fn get_last_sub(entries: List<Entry>, section: String, subsection: Option<String>, key: String) -> Option<String> {
+    let mut found: Option<String> = None
+    for e in entries {
+        if e.key == key && e.section == section && e.subsection == subsection {
+            found = Some(e.value)
+        }
+    }
+    found
+}
+
+/// Values of every `key` in `section` outside any subsection, in file order.
+pub fn get_all(entries: List<Entry>, section: String, key: String) -> List<String> {
+    entries.filter(|e| e.key == key && e.section == section && e.subsection.is_none()).map(|e| e.value)
+}
+
+/// Section names that have at least one setting, without duplicates, in first-seen order.
+pub fn sections(entries: List<Entry>) -> List<String> {
+    let mut seen: Map<String, Bool> = [:]
+    let mut out: List<String> = []
+    for e in entries {
+        if !seen.contains_key(e.section) {
+            seen.insert(e.section, true)
+            out.push(e.section)
+        }
+    }
+    out
+}
+
+/// Key names used in `section` (across all its subsections), without duplicates, in
+/// first-seen order.
+pub fn keys(entries: List<Entry>, section: String) -> List<String> {
+    let mut seen: Map<String, Bool> = [:]
+    let mut out: List<String> = []
+    for e in entries {
+        if e.section == section && !seen.contains_key(e.key) {
+            seen.insert(e.key, true)
+            out.push(e.key)
+        }
+    }
+    out
+}
+
+const GIT_CONFIG: String = r#"# Written by git init, then edited by hand.
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates
+	ignoreCase ; a bare flag with a trailing comment
+[remote "origin"]
+	url = git@github.com:morrow-lang/morrow.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+	fetch = +refs/tags/*:refs/tags/*
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+[Alias]
+	lg = log --graph   --oneline # inline comment
+	quoted = "say \"hi\" ; not a comment"
+	tabbed = "a\tb\\c"
+	long = one \
+two \
+	three
+[remote "Upstream"] url = https://example.com/up.git
+"#
+
+test "plain ini keeps order, duplicates, and raw values" {
+    let src = "; top comment\nname = demo\n\n[server]\nhost = 127.0.0.1\nport=8080\n# note\nhost = ::1\n[paths]\nroot = /srv # not a comment\n"
+    let entries = parse(src).unwrap_or([])
+    assert_eq(entries.len(), 5)
+    assert_eq(entries[0], Entry(section: "", subsection: None, key: "name", value: "demo", line: 2))
+    assert_eq(entries[2].line, 6)
+    assert_eq(get_last(entries, "server", "host"), Some("::1"))
+    assert_eq(get_all(entries, "server", "host"), ["127.0.0.1", "::1"])
+    assert_eq(get_last(entries, "paths", "root"), Some("/srv # not a comment"))
+    assert_eq(get_last(entries, "server", "missing"), None)
+    assert_eq(sections(entries), ["", "server", "paths"])
+    assert_eq(keys(entries, "server"), ["host", "port"])
+}
+
+test "plain ini rejects malformed lines" {
+    assert_eq(parse("[ok]\njust text\n"), Err(ParseError(line: 2, message: "expected `key = value`, found `just text`")))
+    assert_eq(parse("[open\n"), Err(ParseError(line: 1, message: "section header is missing `]`")))
+    assert(parse("[]\n").is_err())
+    assert(parse(" = value\n").is_err())
+    assert(parse("[a] b = c\n").is_err())
+    assert_eq(parse(""), Ok([]))
+}
+
+test "git config sections, subsections, and bare flags" {
+    let entries = parse_git(GIT_CONFIG).unwrap_or([])
+    assert_eq(sections(entries), ["core", "remote", "branch", "alias"])
+    assert_eq(keys(entries, "core"), ["repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase"])
+    assert_eq(get_last(entries, "core", "bare"), Some("false"))
+    assert_eq(get_last(entries, "core", "logallrefupdates"), Some("true"))
+    assert_eq(get_last(entries, "core", "ignorecase"), Some("true"))
+    assert_eq(get_last_sub(entries, "remote", Some("origin"), "url"), Some("git@github.com:morrow-lang/morrow.git"))
+    assert_eq(get_last_sub(entries, "branch", Some("main"), "merge"), Some("refs/heads/main"))
+    assert_eq(get_last_sub(entries, "remote", Some("Upstream"), "url"), Some("https://example.com/up.git"))
+    assert_eq(get_last_sub(entries, "remote", Some("upstream"), "url"), None)
+    assert_eq(get_last(entries, "remote", "url"), None)
+    let origin = entries.filter(|e| e.subsection == Some("origin") && e.key == "fetch").map(|e| e.value)
+    assert_eq(origin, ["+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"])
+    assert_eq(entries[0].line, 3)
+}
+
+test "git config values: quotes, escapes, comments, continuations" {
+    let entries = parse_git(GIT_CONFIG).unwrap_or([])
+    assert_eq(get_last(entries, "alias", "lg"), Some("log --graph   --oneline"))
+    assert_eq(get_last(entries, "alias", "quoted"), Some("say \"hi\" ; not a comment"))
+    assert_eq(get_last(entries, "alias", "tabbed"), Some("a\tb\\c"))
+    assert_eq(get_last(entries, "alias", "long"), Some("one two  three"))
+    let long = entries.filter(|e| e.key == "long")
+    assert_eq(long.map(|e| e.line), [19])
+    let plain = parse_git("[a]\nk =   \"  padded  \"  \nempty =\nq = x\"y z\"w\n").unwrap_or([])
+    assert_eq(plain.map(|e| e.value), ["  padded  ", "", "xy zw"])
+    assert_eq(parse_git("[legacy.Sub]\nk = v\n").map(|es| es.map(|e| e.subsection)), Ok([Some("sub")]))
+    assert_eq(parse_git("[s \"a\\\"b\\\\c\"]\nk = v\n").map(|es| es.map(|e| e.subsection)), Ok([Some("a\"b\\c")]))
+}
+
+test "git config rejects malformed input" {
+    assert_eq(parse_git("k = v\n"), Err(ParseError(line: 1, message: "setting appears before any section header")))
+    assert_eq(parse_git("[core\n"), Err(ParseError(line: 1, message: "section header is missing `]`")))
+    assert(parse_git("[co_re]\n").is_err())
+    assert(parse_git("[remote \"origin]\n").is_err())
+    assert(parse_git("[remote origin]\n").is_err())
+    assert(parse_git("[remote \"origin\"\n").is_err())
+    assert_eq(parse_git("[a]\n1key = v\n"), Err(ParseError(line: 2, message: "invalid key in `1key = v`")))
+    assert(parse_git("[a]\nkey : v\n").is_err())
+    assert_eq(parse_git("[a]\nk = \"open\n"), Err(ParseError(line: 2, message: "value of `k` is missing its closing `\"`")))
+    assert_eq(parse_git("[a]\nk = bad \\q\n"), Err(ParseError(line: 2, message: "invalid escape `\\q`")))
+    assert_eq(parse_git("[a]\nk = tail \\"), Err(ParseError(line: 2, message: "line continuation at end of input")))
+}

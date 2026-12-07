@@ -17,13 +17,25 @@ use morrow::{
     SourceSet, Vm, compile, compile_with_options, format_source, run_tests,
 };
 
-const STD_NAMES: [&str; 5] = [
+/// Modules bundled regardless of features, in `MODULES` order.
+const BASE_NAMES: [&str; 7] = [
     "std.math",
     "std.text",
     "std.path",
     "std.encoding",
     "std.semver",
+    "std.ini",
+    "std.toml",
 ];
+
+/// Every bundled module: the base set plus `std.regex` when the `regex` feature is on.
+fn std_names() -> Vec<&'static str> {
+    let mut names = BASE_NAMES.to_vec();
+    if cfg!(feature = "regex") {
+        names.push("std.regex");
+    }
+    names
+}
 
 fn options(include_tests: bool) -> CompileOptions {
     CompileOptions {
@@ -47,12 +59,20 @@ fn compile_script(src: &str) -> Arc<Program> {
 }
 
 fn call(program: &Arc<Program>, export: &str, args: &[HostValue]) -> HostValue {
+    call_with(program, export, args, Limits::default()).value
+}
+
+fn call_with(
+    program: &Arc<Program>,
+    export: &str,
+    args: &[HostValue],
+    limits: Limits,
+) -> morrow::Outcome {
     let instance = Linker::<()>::new().instantiate(program).unwrap();
     let mut vm = Vm::new();
     instance
-        .call(&mut vm, &mut (), export, args, Limits::default())
+        .call(&mut vm, &mut (), export, args, limits)
         .unwrap_or_else(|err| panic!("{export}({args:?}) failed: {err:?}"))
-        .value
 }
 
 fn call_as<T: FromValue>(program: &Arc<Program>, export: &str, args: &[HostValue]) -> T {
@@ -70,8 +90,12 @@ fn text(s: &str) -> HostValue {
 #[test]
 fn modules_are_listed_with_canonical_names() {
     let names: Vec<&str> = morrow_std::MODULES.iter().map(|&(name, _)| name).collect();
-    assert_eq!(names, STD_NAMES);
-    for name in STD_NAMES {
+    assert_eq!(names, std_names());
+    assert_eq!(
+        morrow_std::get("std.regex").is_some(),
+        cfg!(feature = "regex")
+    );
+    for name in std_names() {
         let source = morrow_std::get(name).unwrap();
         assert!(!source.is_empty(), "{name} is empty");
     }
@@ -81,7 +105,7 @@ fn modules_are_listed_with_canonical_names() {
 
 #[test]
 fn every_embedded_test_block_passes() {
-    for name in STD_NAMES {
+    for name in std_names() {
         let program = compile_std(name, true);
         assert!(!program.tests.is_empty(), "{name} has no test blocks");
         let report = run_tests(&program, Limits::default());
@@ -268,6 +292,230 @@ pub fn split(input: String) -> Option<text.Split> {
         panic!("expected a Split record");
     };
     assert_eq!(fields.as_slice(), [text("a/b"), text("c")]);
+}
+
+const CARGO_TOML: &str = r#"[package]
+name = "demo"
+version = "0.3.1"
+keywords = [
+    "scripting", # trailing comments are fine
+    "sandbox",
+]
+
+[dependencies]
+serde = "1.0"
+morrow = "0.3"
+
+[[bin]]
+name = "demo"
+"#;
+
+const GIT_CONFIG: &str = "[core]\n\tbare = false\n\tlogAllRefUpdates\n[remote \"origin\"]\n\turl = git@example.com:demo.git ; comment\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+
+#[test]
+fn toml_to_json_feeds_typed_parse_json() {
+    let program = compile_script(
+        r#"import std.toml
+
+record Package {
+    name: String,
+    version: String,
+    keywords: List<String>,
+    homepage: Option<String>,
+}
+
+record Bin {
+    name: String,
+}
+
+record Manifest {
+    package: Package,
+    dependencies: Map<String, String>,
+    bin: List<Bin>,
+}
+
+fn describe(e: toml.ParseError) -> String {
+    "line " + e.line.to_string() + ": " + e.message
+}
+
+pub fn manifest(src: String) -> Result<Manifest, String> {
+    let json = toml.to_json(src).map_err(|e| describe(e))?
+    json.parse_json()
+}
+
+pub fn summary(src: String) -> List<String> {
+    let Ok(m) = manifest(src) else {
+        return []
+    }
+    let doc = toml.parse(src).unwrap_or(toml.Document(entries: [:], arrays: [:]))
+    [
+        m.package.name,
+        m.package.version,
+        m.package.keywords.join("+"),
+        m.package.homepage.unwrap_or("-"),
+        m.dependencies.keys().join("+"),
+        m.bin.map(|b| b.name).join("+"),
+        toml.children(doc, "dependencies").join("+"),
+        toml.get_string(doc, "dependencies.serde").unwrap_or("?"),
+    ]
+}
+
+pub fn json(src: String) -> Result<String, String> {
+    toml.to_json(src).map_err(|e| describe(e))
+}
+
+"#,
+    );
+    assert!(
+        program.externs.is_empty(),
+        "std imports must not link externs"
+    );
+    let summary: Vec<String> = call_as(&program, "summary", &[text(CARGO_TOML)]);
+    assert_eq!(
+        summary,
+        [
+            "demo",
+            "0.3.1",
+            "scripting+sandbox",
+            "-",
+            "morrow+serde",
+            "demo",
+            "morrow+serde",
+            "1.0",
+        ]
+    );
+
+    let json: Result<String, String> = call_as(&program, "json", &[text(CARGO_TOML)]);
+    let json = json.unwrap();
+    assert_eq!(
+        json,
+        r#"{"bin":[{"name":"demo"}],"dependencies":{"morrow":"0.3","serde":"1.0"},"package":{"keywords":["scripting","sandbox"],"name":"demo","version":"0.3.1"}}"#
+    );
+
+    let duplicate: Result<String, String> =
+        call_as(&program, "json", &[text("[a]\nx = 1\nx = 2\n")]);
+    assert_eq!(duplicate, Err("line 3: duplicate key `a.x`".to_owned()));
+    let typed: Result<Any, String> = call_as(&program, "manifest", &[text("[package]\n")]);
+    assert!(typed.unwrap_err().contains("missing field"));
+}
+
+#[test]
+fn git_config_parses_from_scripts() {
+    let program = compile_script(
+        r#"import std.ini
+
+pub fn origin(src: String) -> List<String> {
+    let entries = ini.parse_git(src).unwrap_or([])
+    [
+        ini.get_last_sub(entries, "remote", Some("origin"), "url").unwrap_or("?"),
+        ini.get_last(entries, "core", "logallrefupdates").unwrap_or("?"),
+        ini.sections(entries).join("+"),
+    ]
+}
+
+pub fn ini_error(src: String) -> Result<List<ini.Entry>, ini.ParseError> {
+    ini.parse_git(src)
+}
+"#,
+    );
+    assert!(
+        program.externs.is_empty(),
+        "std imports must not link externs"
+    );
+    let origin: Vec<String> = call_as(&program, "origin", &[text(GIT_CONFIG)]);
+    assert_eq!(origin, ["git@example.com:demo.git", "true", "core+remote"]);
+
+    let err = call(&program, "ini_error", &[text("[core]\n\tbad key = 1\n")]);
+    let HostValue::Variant {
+        variant_name,
+        fields,
+        ..
+    } = err
+    else {
+        panic!("expected a Result variant");
+    };
+    assert_eq!(variant_name, "Err");
+    let HostValue::Record { type_name, fields } = &fields[0] else {
+        panic!("expected a ParseError record");
+    };
+    assert!(type_name.ends_with("ParseError"), "{type_name}");
+    assert_eq!(
+        fields.as_slice(),
+        [int(2), text("invalid key in `bad key = 1`")]
+    );
+}
+
+#[test]
+fn config_parsers_fit_the_default_fuel_budget() {
+    let program = compile_script(
+        "import std.toml\nimport std.ini\n\npub fn toml_size(src: String) -> Int {\n    toml.to_json(src).map(|j| j.byte_len()).unwrap_or(-1)\n}\n\npub fn ini_size(src: String) -> Int {\n    ini.parse_git(src).map(|es| es.len()).unwrap_or(-1)\n}\n",
+    );
+    // A 75-line manifest (with `to_json`) and a 200-setting Git config each fit in
+    // `Limits::default()`.
+    let mut manifest = String::from(CARGO_TOML);
+    for i in 0..30 {
+        writeln!(manifest, "[dependencies.dep-{i}]\nversion = \"1.{i}\"").unwrap();
+    }
+    let out = call_with(&program, "toml_size", &[text(&manifest)], Limits::default());
+    assert!(i64::from_value(&out.value).unwrap() > 0);
+    let mut config = String::from("[core]\n");
+    for i in 0..200 {
+        writeln!(config, "\tkey{i} = value number {i}").unwrap();
+    }
+    let out = call_with(&program, "ini_size", &[text(&config)], Limits::default());
+    assert_eq!(i64::from_value(&out.value).unwrap(), 200);
+}
+
+#[cfg(feature = "regex")]
+#[test]
+fn regex_wraps_linear_time_intrinsics() {
+    let program = compile_script(
+        r"import std.regex
+
+pub fn check(pattern: String, input: String) -> Result<Bool, String> {
+    regex.is_match(pattern, input)
+}
+
+pub fn spans(pattern: String, input: String) -> Result<List<Int>, String> {
+    let found = regex.find_all(pattern, input)?
+    Ok(found.flat_map(|m| [m.start, m.end]))
+}
+",
+    );
+    assert!(
+        program.externs.is_empty(),
+        "std imports must not link externs"
+    );
+    let spans: Result<Vec<i64>, String> =
+        call_as(&program, "spans", &[text(r"\d+"), text("a1b22c333")]);
+    assert_eq!(spans, Ok(vec![1, 2, 3, 5, 6, 9]));
+    let empty: Result<Vec<i64>, String> = call_as(&program, "spans", &[text("a*"), text("bb")]);
+    assert_eq!(empty, Ok(vec![0, 0, 1, 1, 2, 2]));
+    let invalid: Result<bool, String> = call_as(&program, "check", &[text("(a"), text("a")]);
+    assert!(invalid.unwrap_err().starts_with("invalid regex"));
+
+    // Catastrophic-backtracking patterns cost fuel linear in the input, within the default
+    // budget, and finish quickly.
+    let started = std::time::Instant::now();
+    let mut fuel = Vec::new();
+    for n in [1_000, 4_000, 16_000] {
+        let input = "a".repeat(n) + "!";
+        for pattern in ["^(a+)+$", "^(a|a)*$", "(x+x+)+y"] {
+            let out = call_with(
+                &program,
+                "check",
+                &[text(pattern), text(&input)],
+                Limits::default(),
+            );
+            let matched = <Result<bool, String>>::from_value(&out.value).unwrap();
+            assert_eq!(matched, Ok(false), "{pattern} on {n} bytes");
+            if pattern == "^(a+)+$" {
+                fuel.push(out.stats.fuel_used);
+            }
+        }
+    }
+    assert!(fuel[2] < fuel[0] * 20, "fuel is not linear: {fuel:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 /// Accepts any value, for results whose error side a test does not inspect.

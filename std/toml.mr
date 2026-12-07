@@ -1,0 +1,1074 @@
+// std.toml: the practical TOML 1.0 subset used by `Cargo.toml`, `morrow.toml`, and recipe
+// files, flattened to dotted key paths, plus a bridge to JSON for typed `parse_json()`.
+//
+// Supported: `#` comments, bare, quoted, and dotted keys, `[table]` and `[[array.of.tables]]`
+// headers, inline tables, single- and multi-line arrays of scalars, basic strings with the
+// escapes `\" \\ \n \t \r \b \f \uXXXX \UXXXXXXXX`, literal strings, booleans, 64-bit integers
+// with `_` separators, and finite floats. Not supported: multi-line strings, dates and times,
+// hex/octal/binary integers, `inf`/`nan`, nested arrays, arrays of inline tables, and quoted
+// keys that are empty or contain `.`. Everything unsupported is a `ParseError`, never a guess.
+//
+// The scanner leans on string builtins (`find`, `split`, `trim`) rather than byte loops.
+// Parsing plus `to_json` costs roughly 1,000 fuel per line or less, so a manifest of about
+// 100 lines fits the default 100,000 fuel budget; hosts raise `Limits.fuel` for larger files.
+
+/// Why parsing stopped, with the 1-based line number where the offending item starts.
+pub record ParseError {
+    /// 1-based line number.
+    line: Int,
+    /// Human-readable description of the problem.
+    message: String,
+}
+
+/// A TOML scalar value.
+pub enum Value {
+    /// A basic `"..."` or literal `'...'` string.
+    Str(String),
+    /// A signed 64-bit integer.
+    Int(Int),
+    /// A finite float.
+    Float(Float),
+    /// `true` or `false`.
+    Bool(Bool),
+}
+
+/// A parsed TOML document flattened to dotted key paths. Array-of-tables elements use their
+/// 0-based index as a path segment, so the first `[[bin]]` `name` is `bin.0.name`.
+pub record Document {
+    /// Scalars by dotted path, such as `package.name` or `dependencies.morrow.tag`.
+    entries: Map<String, Value>,
+    /// Arrays of scalars by dotted path, such as `package.keywords`.
+    arrays: Map<String, List<Value>>,
+}
+
+/// Parser state: the document plus the table structure needed for checks and JSON output.
+record State {
+    entries: Map<String, Value>,
+    arrays: Map<String, List<Value>>,
+    /// Every table path; `true` once a header or an inline table defined it.
+    tables: Map<String, Bool>,
+    /// Array-of-tables paths and their element counts.
+    aot: Map<String, Int>,
+}
+
+/// What a dotted path holds after parsing one value.
+enum Node {
+    Scalar(Value),
+    Array(List<Value>),
+    Table,
+}
+
+record Leaf {
+    path: String,
+    node: Node,
+}
+
+/// Flattened leaves of one value and the input left after it.
+record Parsed {
+    leaves: List<Leaf>,
+    rest: String,
+}
+
+record KeyCut {
+    segments: List<String>,
+    rest: String,
+}
+
+record TextCut {
+    text: String,
+    rest: String,
+}
+
+record ValueCut {
+    value: Value,
+    rest: String,
+}
+
+record ListCut {
+    items: List<Value>,
+    rest: String,
+}
+
+/// Deepest dotted path accepted, which keeps `to_json` well inside the default call depth.
+const MAX_PATH_SEGMENTS: Int = 20
+
+/// Deepest inline-table nesting accepted.
+const MAX_INLINE_DEPTH: Int = 8
+
+fn fail(line: Int, message: String) -> ParseError {
+    ParseError(line: line, message: message)
+}
+
+fn tail(s: String, from: Int) -> String {
+    s.slice(from, s.byte_len()).unwrap_or("")
+}
+
+/// The first character of `rest`, quoted for error messages.
+fn first_char(rest: String) -> String {
+    if rest.is_empty() {
+        return "end of line"
+    }
+    if rest.starts_with("\n") {
+        return "a line break"
+    }
+    for width in 1..=4 {
+        if let Some(c) = rest.slice(0, width) {
+            return "`" + c + "`"
+        }
+    }
+    "`?`"
+}
+
+/// `rest` without leading whitespace, line breaks, and `#` comments.
+fn skip_space(rest: String) -> String {
+    let mut r = rest.trim()
+    while r.starts_with("#") {
+        r = match r.find("\n") {
+            Some(nl) => tail(r, nl + 1).trim(),
+            None => "",
+        }
+    }
+    r
+}
+
+fn join(prefix: String, name: String) -> String {
+    if prefix.is_empty() {
+        name
+    } else {
+        prefix + "." + name
+    }
+}
+
+fn join_all(prefix: String, names: List<String>) -> String {
+    let mut path = prefix
+    for name in names {
+        path = join(path, name)
+    }
+    path
+}
+
+fn hex_value(text: String) -> Option<Int> {
+    if text.matches_glob("**[!0-9A-Fa-f]**") || text.contains("/") {
+        return None
+    }
+    let mut n = 0
+    for c in text.bytes() {
+        let d = if c <= 57 {
+            c - 48
+        } else if c <= 70 {
+            c - 55
+        } else {
+            c - 87
+        }
+        n = n * 16 + d
+    }
+    Some(n)
+}
+
+/// UTF-8 text of Unicode scalar value `cp`, or `None` for surrogates and out-of-range values.
+fn scalar_text(cp: Int) -> Option<String> {
+    if cp < 0 || cp > 1114111 || cp >= 55296 && cp <= 57343 {
+        return None
+    }
+    let bytes: List<Int> = if cp < 128 {
+        [cp]
+    } else if cp < 2048 {
+        [192 + cp / 64, 128 + cp % 64]
+    } else if cp < 65536 {
+        [224 + cp / 4096, 128 + cp / 64 % 64, 128 + cp % 64]
+    } else {
+        [240 + cp / 262144, 128 + cp / 4096 % 64, 128 + cp / 64 % 64, 128 + cp % 64]
+    }
+    bytes.to_utf8()
+}
+
+/// Parse a basic string at the start of `rest`, which begins with `"`.
+fn parse_basic(rest: String) -> Result<TextCut, String> {
+    if rest.starts_with("\"\"\"") {
+        return Err("multi-line strings are not supported")
+    }
+    let mut parts: List<String> = []
+    let mut r = tail(rest, 1)
+    while !r.is_empty() {
+        let Some(quote) = r.find("\"") else {
+            break
+        }
+        let run = r.slice(0, quote).unwrap_or("")
+        let Some(slash) = run.find("\\") else {
+            if run.contains("\n") {
+                break
+            }
+            parts.push(run)
+            return Ok(TextCut(text: parts.join(""), rest: tail(r, quote + 1)))
+        }
+        let before = run.slice(0, slash).unwrap_or("")
+        if before.contains("\n") {
+            break
+        }
+        parts.push(before)
+        let code = r.slice(slash + 1, slash + 2).unwrap_or("")
+        let digits = match code {
+            "u" => 4,
+            "U" => 8,
+            _ => 0,
+        }
+        if digits > 0 {
+            let hex = r.slice(slash + 2, slash + 2 + digits).unwrap_or("")
+            let text = if hex.byte_len() == digits {
+                hex_value(hex).and_then(|cp| scalar_text(cp))
+            } else {
+                None
+            }
+            let Some(text) = text else {
+                return Err("invalid Unicode escape in string")
+            }
+            parts.push(text)
+        } else {
+            let escaped = match code {
+                "\"" => "\"",
+                "\\" => "\\",
+                "n" => "\n",
+                "t" => "\t",
+                "r" => "\r",
+                "b" => "\u{8}",
+                "f" => "\u{c}",
+                _ => "",
+            }
+            if escaped.is_empty() {
+                return Err(f"invalid escape `\\{code}` in string")
+            }
+            parts.push(escaped)
+        }
+        r = tail(r, slash + 2 + digits)
+    }
+    Err("string is missing its closing `\"`")
+}
+
+/// Parse a literal string at the start of `rest`, which begins with `'`.
+fn parse_literal(rest: String) -> Result<TextCut, String> {
+    if rest.starts_with("'''") {
+        return Err("multi-line strings are not supported")
+    }
+    let r = tail(rest, 1)
+    let Some(quote) = r.find("'") else {
+        return Err("string is missing its closing `'`")
+    }
+    let text = r.slice(0, quote).unwrap_or("")
+    if text.contains("\n") {
+        return Err("string is missing its closing `'`")
+    }
+    Ok(TextCut(text: text, rest: tail(r, quote + 1)))
+}
+
+/// Whether `name` is a valid bare key: ASCII letters, digits, `_`, and `-`.
+fn is_bare_key(name: String) -> Bool {
+    !name.is_empty() && !name.matches_glob("**[!A-Za-z0-9_-]**") && !name.contains("/")
+}
+
+/// Split an unquoted dotted key such as `a . b.c` into checked segments.
+fn bare_segments(head: String) -> Result<List<String>, String> {
+    if head.trim().is_empty() {
+        return Err("missing key")
+    }
+    if !head.contains(".") {
+        let name = head.trim()
+        if !is_bare_key(name) {
+            return Err(f"invalid key `{head}`; quote keys that use characters other than letters, digits, `_`, and `-`")
+        }
+        return Ok([name])
+    }
+    let mut segments: List<String> = []
+    for part in head.split(".") {
+        let name = part.trim()
+        if !is_bare_key(name) {
+            return Err(f"invalid key `{head}`; quote keys that use characters other than letters, digits, `_`, and `-`")
+        }
+        segments.push(name)
+    }
+    Ok(segments)
+}
+
+fn check_quoted_key(name: String) -> Result<String, String> {
+    if name.is_empty() || name.contains(".") {
+        return Err("quoted keys that are empty or contain `.` are not supported")
+    }
+    Ok(name)
+}
+
+/// Parse a dotted key that may contain quoted segments; `rest` keeps what follows the key.
+fn quoted_key(text: String) -> Result<KeyCut, String> {
+    let mut segments: List<String> = []
+    let mut r = text.trim()
+    while true {
+        if r.starts_with("\"") {
+            let quoted = parse_basic(r)?
+            segments.push(check_quoted_key(quoted.text)?)
+            r = quoted.rest
+        } else if r.starts_with("'") {
+            let quoted = parse_literal(r)?
+            segments.push(check_quoted_key(quoted.text)?)
+            r = quoted.rest
+        } else {
+            let mut end = r.byte_len()
+            for stop in [".", "=", "]", " ", "\t", "\"", "'"] {
+                if let Some(at) = r.find(stop) {
+                    end = end.min(at)
+                }
+            }
+            let name = r.slice(0, end).unwrap_or("")
+            if !is_bare_key(name) {
+                return Err(f"expected a key, found {first_char(r)}")
+            }
+            segments.push(name)
+            r = tail(r, end)
+        }
+        let after = r.trim()
+        let Some(next) = after.strip_prefix(".") else {
+            return Ok(KeyCut(segments: segments, rest: r))
+        }
+        r = next.trim()
+    }
+    Err("expected a key")
+}
+
+/// Parse the key of a `key = value` pair at the start of `text`; `rest` starts at the `=`
+/// (or whatever follows the key when there is no `=`).
+fn parse_key(text: String) -> Result<KeyCut, String> {
+    if let Some(eq) = text.find("=") {
+        let head = text.slice(0, eq).unwrap_or("")
+        if !head.contains("\"") && !head.contains("'") {
+            let segments = bare_segments(head)?
+            return Ok(KeyCut(segments: segments, rest: tail(text, eq)))
+        }
+    }
+    quoted_key(text)
+}
+
+/// Byte offset where a bare scalar token (number or boolean) at the start of `rest` ends:
+/// at whitespace, `,`, `]`, `}`, `#`, or the end. Valid tokens are short, so only the first
+/// 64 bytes are scanned; a longer run is cut there and then rejected by its caller.
+fn token_end(rest: String) -> Int {
+    let window = rest.slice(0, rest.byte_len().min(64)).unwrap_or(rest)
+    let b = window.bytes()
+    let n = b.len()
+    let mut i = 0
+    while i < n {
+        let c = b[i]
+        if c <= 32 || c == 44 || c == 93 || c == 125 || c == 35 {
+            return i
+        }
+        i += 1
+    }
+    n
+}
+
+/// A number token: decimal integer or float, with `_` only between digits.
+fn parse_number(token: String) -> Result<Value, String> {
+    if token.matches_glob("**[!0-9_.eE+-]**") || token.contains("/") {
+        return Err(f"invalid value `{token}`")
+    }
+    let mut clean = token
+    if token.contains("_") {
+        // Every `_` must sit between two digits.
+        if token.starts_with("_") || token.ends_with("_") || token.matches_glob("**[!0-9]_**") || token.matches_glob("**_[!0-9]**") {
+            return Err(f"misplaced `_` in number `{token}`")
+        }
+        clean = token.replace("_", "")
+    }
+    let unsigned = clean.strip_prefix("+").unwrap_or(clean.strip_prefix("-").unwrap_or(clean))
+    if !unsigned.matches_glob("[0-9]**") {
+        return Err(f"invalid value `{token}`")
+    }
+    if unsigned.matches_glob("0[0-9]**") {
+        return Err(f"number `{token}` has a leading zero")
+    }
+    if !clean.matches_glob("**[.eE]**") {
+        if unsigned.contains("+") || unsigned.contains("-") {
+            return Err(f"invalid value `{token}`")
+        }
+        let Some(value) = clean.parse_int() else {
+            return Err(f"integer `{token}` is out of range")
+        }
+        return Ok(Value::Int(value))
+    }
+    if clean.ends_with(".") || clean.matches_glob("**.[!0-9]**") {
+        return Err(f"float `{token}` needs a digit after `.`")
+    }
+    match clean.parse_float() {
+        Some(f) => Ok(Value::Float(f)),
+        None => Err(f"invalid float `{token}`"),
+    }
+}
+
+/// Parse a string, boolean, or number at the start of `rest`.
+fn parse_scalar(rest: String) -> Result<ValueCut, String> {
+    if rest.starts_with("\"") {
+        let text = parse_basic(rest)?
+        return Ok(ValueCut(value: Value::Str(text.text), rest: text.rest))
+    }
+    if rest.starts_with("'") {
+        let text = parse_literal(rest)?
+        return Ok(ValueCut(value: Value::Str(text.text), rest: text.rest))
+    }
+    let end = token_end(rest)
+    if end == 0 {
+        return Err(f"expected a value, found {first_char(rest)}")
+    }
+    let token = rest.slice(0, end).unwrap_or("")
+    let value = match token {
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        _ => parse_number(token)?,
+    }
+    Ok(ValueCut(value: value, rest: tail(rest, end)))
+}
+
+/// Parse an array of scalars at the start of `rest`; it may span lines and hold comments.
+fn parse_array(rest: String) -> Result<ListCut, String> {
+    let mut items: List<Value> = []
+    let mut r = skip_space(tail(rest, 1))
+    while !r.is_empty() {
+        if r.starts_with("]") {
+            return Ok(ListCut(items: items, rest: tail(r, 1)))
+        }
+        if r.starts_with("[") || r.starts_with("{") {
+            return Err("nested arrays and arrays of inline tables are not supported")
+        }
+        let item = parse_scalar(r)?
+        items.push(item.value)
+        r = skip_space(item.rest)
+        if r.starts_with(",") {
+            r = skip_space(tail(r, 1))
+        } else if !r.is_empty() && !r.starts_with("]") {
+            return Err(f"expected `,` or `]` in array, found {first_char(r)}")
+        }
+    }
+    Err("array is missing its closing `]`")
+}
+
+/// Parse an inline table at the start of `rest`, flattening its keys under `path`.
+fn parse_inline(rest: String, path: String, depth: Int) -> Result<Parsed, String> {
+    let mut leaves: List<Leaf> = [Leaf(path: path, node: Node::Table)]
+    let mut r = skip_space(tail(rest, 1))
+    if r.starts_with("}") {
+        return Ok(Parsed(leaves: leaves, rest: tail(r, 1)))
+    }
+    while !r.is_empty() {
+        let key = parse_key(r)?
+        let after = key.rest.trim()
+        let Some(value) = after.strip_prefix("=") else {
+            return Err(f"expected `=` after key in inline table, found {first_char(after)}")
+        }
+        let inner = parse_value(value.trim(), join_all(path, key.segments), depth + 1)?
+        for leaf in inner.leaves {
+            leaves.push(leaf)
+        }
+        r = skip_space(inner.rest)
+        if r.starts_with("}") {
+            return Ok(Parsed(leaves: leaves, rest: tail(r, 1)))
+        }
+        if !r.starts_with(",") {
+            if r.is_empty() {
+                break
+            }
+            return Err(f"expected `,` or `}}` in inline table, found {first_char(r)}")
+        }
+        r = skip_space(tail(r, 1))
+    }
+    Err("inline table is missing its closing `}`")
+}
+
+/// Parse the value at the start of `rest` and flatten it to leaves under `path`.
+fn parse_value(rest: String, path: String, depth: Int) -> Result<Parsed, String> {
+    if depth > MAX_INLINE_DEPTH {
+        return Err(f"inline tables are nested deeper than {MAX_INLINE_DEPTH} levels")
+    }
+    if rest.is_empty() {
+        return Err("expected a value, found end of line")
+    }
+    if rest.starts_with("{") {
+        return parse_inline(rest, path, depth)
+    }
+    if rest.starts_with("[") {
+        let array = parse_array(rest)?
+        return Ok(Parsed(leaves: [Leaf(path: path, node: Node::Array(array.items))], rest: array.rest))
+    }
+    let scalar = parse_scalar(rest)?
+    Ok(Parsed(leaves: [Leaf(path: path, node: Node::Scalar(scalar.value))], rest: scalar.rest))
+}
+
+fn count_of(line: String, sep: String) -> Int {
+    line.split(sep).len() - 1
+}
+
+/// Bracket depth after scanning `line` from depth `depth`, ignoring strings and comments.
+fn bracket_depth(line: String, depth: Int) -> Int {
+    if !line.contains("\"") && !line.contains("'") && !line.contains("#") {
+        return depth + count_of(line, "[") + count_of(line, "{") - count_of(line, "]") - count_of(line, "}")
+    }
+    let b = line.bytes()
+    let n = b.len()
+    let mut d = depth
+    let mut i = 0
+    while i < n {
+        let c = b[i]
+        if c == 35 {
+            break
+        }
+        if c == 34 || c == 39 {
+            i += 1
+            while i < n && b[i] != c {
+                if c == 34 && b[i] == 92 {
+                    i += 1
+                }
+                i += 1
+            }
+        } else if c == 91 || c == 123 {
+            d += 1
+        } else if c == 93 || c == 125 {
+            d -= 1
+        }
+        i += 1
+    }
+    d
+}
+
+/// Strict ancestors of a dotted path: `a.b.c` gives `a` and `a.b`.
+fn ancestors(path: String) -> List<String> {
+    let segments = path.split(".")
+    let mut out: List<String> = []
+    let mut prefix = ""
+    for i in 0..segments.len() - 1 {
+        prefix = join(prefix, segments[i])
+        out.push(prefix)
+    }
+    out
+}
+
+fn is_value(st: State, path: String) -> Bool {
+    st.entries.contains_key(path) || st.arrays.contains_key(path)
+}
+
+/// Reject `path` when it is too deep or when one of its `prefixes` already holds a value.
+fn check_path(st: State, path: String, prefixes: List<String>) -> Result<Unit, String> {
+    if prefixes.len() >= MAX_PATH_SEGMENTS {
+        return Err(f"key `{path}` is nested deeper than {MAX_PATH_SEGMENTS} levels")
+    }
+    for prefix in prefixes {
+        if is_value(st, prefix) {
+            return Err(f"key `{prefix}` is a value, not a table")
+        }
+    }
+    Ok(())
+}
+
+/// Resolve header segments: a segment naming an array of tables refers to its last element.
+fn resolve(st: State, segments: List<String>) -> String {
+    let mut path = ""
+    for segment in segments {
+        path = join(path, segment)
+        if let Some(count) = st.aot.get(path) {
+            path = path + "." + (count - 1).to_string()
+        }
+    }
+    path
+}
+
+/// A checked `[table]` or `[[array]]` header: the table path it names and the new array
+/// element path for `[[array]]` (or `""`).
+record Header {
+    table: String,
+    element: String,
+}
+
+fn parse_header(st: State, line: String) -> Result<Header, String> {
+    let is_aot = line.starts_with("[[")
+    let body = tail(line, if is_aot { 2 } else { 1 })
+    let close = if is_aot { "]]" } else { "]" }
+    let what = if is_aot { "array-of-tables header" } else { "table header" }
+    let mut segments: List<String> = []
+    let mut rest = ""
+    if !body.contains("\"") && !body.contains("'") {
+        let end = body.find("]").unwrap_or(body.byte_len())
+        segments = bare_segments(body.slice(0, end).unwrap_or(""))?
+        rest = tail(body, end)
+    } else {
+        let key = quoted_key(body)?
+        segments = key.segments
+        rest = key.rest.trim()
+    }
+    let Some(after) = rest.strip_prefix(close) else {
+        return Err(f"{what} is missing `{close}`, found {first_char(rest)}")
+    }
+    let trailing = after.trim()
+    if !trailing.is_empty() && !trailing.starts_with("#") {
+        return Err(f"unexpected {first_char(trailing)} after {what}")
+    }
+    let count = segments.len()
+    let parent = resolve(st, segments.slice(0, count - 1))
+    let path = join(parent, segments[count - 1])
+    check_path(st, path, ancestors(path))?
+    if is_value(st, path) {
+        return Err(f"key `{path}` is already a value")
+    }
+    if is_aot {
+        let index = st.aot.get(path).unwrap_or(0)
+        if index == 0 && st.tables.contains_key(path) {
+            return Err(f"`{path}` is already a table, not an array of tables")
+        }
+        return Ok(Header(table: path, element: path + "." + index.to_string()))
+    }
+    if st.aot.contains_key(path) {
+        return Err(f"`{path}` is already an array of tables")
+    }
+    if st.tables.get(path) == Some(true) {
+        return Err(f"table `{path}` is defined more than once")
+    }
+    Ok(Header(table: path, element: ""))
+}
+
+/// Parse `text` into the internal state; shared by `parse` and `to_json`.
+fn build(text: String) -> Result<State, ParseError> {
+    let lines = text.lines()
+    let count = lines.len()
+    let mut st = State(entries: [:], arrays: [:], tables: [:], aot: [:])
+    let mut current = ""
+    let mut i = 0
+    while i < count {
+        let line_no = i + 1
+        let line = lines[i].trim()
+        i += 1
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") {
+            let header = parse_header(st, line).map_err(|m| fail(line_no, m))?
+            let table = if header.element.is_empty() {
+                header.table
+            } else {
+                header.element
+            }
+            for prefix in ancestors(table) {
+                if !st.tables.contains_key(prefix) && !st.aot.contains_key(prefix) {
+                    st.tables.insert(prefix, false)
+                }
+            }
+            if !header.element.is_empty() {
+                st.aot.insert(header.table, st.aot.get(header.table).unwrap_or(0) + 1)
+                let _ = st.tables.remove(header.table)
+            }
+            st.tables.insert(table, true)
+            current = table
+            continue
+        }
+        let key = parse_key(line).map_err(|m| fail(line_no, m))?
+        let after = key.rest.trim()
+        let Some(value) = after.strip_prefix("=") else {
+            return Err(fail(line_no, f"expected `=` after key, found {first_char(after)}"))
+        }
+        let mut prefix = current
+        for segment in key.segments {
+            prefix = join(prefix, segment)
+            if st.aot.contains_key(prefix) {
+                return Err(fail(line_no, f"cannot assign into array of tables `{prefix}` with a dotted key"))
+            }
+        }
+        let first = value.trim()
+        let mut source = first
+        if first.starts_with("[") || first.starts_with("{") {
+            let mut parts = [first]
+            let mut depth = bracket_depth(first, 0)
+            while depth > 0 {
+                if i >= count {
+                    return Err(fail(line_no, "array or inline table is missing its closing bracket"))
+                }
+                parts.push(lines[i])
+                depth = bracket_depth(lines[i], depth)
+                i += 1
+            }
+            source = parts.join("\n")
+        }
+        let parsed = parse_value(source, prefix, 0).map_err(|m| fail(line_no, m))?
+        let trailing = skip_space(parsed.rest)
+        if !trailing.is_empty() {
+            return Err(fail(line_no, f"unexpected {first_char(trailing)} after value"))
+        }
+        // A plain `key = value` lands directly in `current`, which is already a checked table.
+        let direct = if key.segments.len() == 1 {
+            prefix
+        } else {
+            ""
+        }
+        for leaf in parsed.leaves {
+            if leaf.path != direct {
+                let prefixes = ancestors(leaf.path)
+                check_path(st, leaf.path, prefixes).map_err(|m| fail(line_no, m))?
+                for ancestor in prefixes {
+                    if !st.tables.contains_key(ancestor) && !st.aot.contains_key(ancestor) {
+                        st.tables.insert(ancestor, false)
+                    }
+                }
+            }
+            if is_value(st, leaf.path) || st.tables.contains_key(leaf.path) || st.aot.contains_key(leaf.path) {
+                return Err(fail(line_no, f"duplicate key `{leaf.path}`"))
+            }
+            match leaf.node {
+                Node::Scalar(v) => st.entries.insert(leaf.path, v),
+                Node::Array(xs) => st.arrays.insert(leaf.path, xs),
+                Node::Table => st.tables.insert(leaf.path, true),
+            }
+        }
+    }
+    Ok(st)
+}
+
+/// Parse a TOML document into flat dotted paths.
+///
+/// Rejects duplicate keys, tables defined twice, malformed headers, unclosed strings, arrays,
+/// and inline tables, and every unsupported construct with a line-bearing `ParseError`.
+pub fn parse(text: String) -> Result<Document, ParseError> {
+    let st = build(text)?
+    Ok(Document(entries: st.entries, arrays: st.arrays))
+}
+
+/// The scalar at dotted `path`, such as `package.version`.
+pub fn get(doc: Document, path: String) -> Option<Value> {
+    doc.entries.get(path)
+}
+
+/// The string at `path`, or `None` when it is missing or not a string.
+pub fn get_string(doc: Document, path: String) -> Option<String> {
+    match doc.entries.get(path) {
+        Some(Value::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// The integer at `path`, or `None` when it is missing or not an integer.
+pub fn get_int(doc: Document, path: String) -> Option<Int> {
+    match doc.entries.get(path) {
+        Some(Value::Int(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// The float at `path`, or `None` when it is missing or not a float.
+pub fn get_float(doc: Document, path: String) -> Option<Float> {
+    match doc.entries.get(path) {
+        Some(Value::Float(f)) => Some(f),
+        _ => None,
+    }
+}
+
+/// The boolean at `path`, or `None` when it is missing or not a boolean.
+pub fn get_bool(doc: Document, path: String) -> Option<Bool> {
+    match doc.entries.get(path) {
+        Some(Value::Bool(b)) => Some(b),
+        _ => None,
+    }
+}
+
+/// The array at `path` when every item is a string; `None` when it is missing or mixed.
+pub fn get_strings(doc: Document, path: String) -> Option<List<String>> {
+    let items = doc.arrays.get(path)?
+    let mut out: List<String> = []
+    for item in items {
+        let Value::Str(s) = item else {
+            return None
+        }
+        out.push(s)
+    }
+    Some(out)
+}
+
+fn lead_of(prefix: String) -> String {
+    if prefix.is_empty() {
+        ""
+    } else {
+        prefix + "."
+    }
+}
+
+/// Unique direct child keys under `prefix` (`""` for top-level keys), sorted by byte order.
+/// `children(doc, "dependencies")` lists the dependency names.
+pub fn children(doc: Document, prefix: String) -> List<String> {
+    let lead = lead_of(prefix)
+    let mut names: Map<String, Bool> = [:]
+    for key in doc.entries.keys().concat(doc.arrays.keys()) {
+        if let Some(rest) = key.strip_prefix(lead) {
+            let name = match rest.find(".") {
+                Some(dot) => rest.slice(0, dot).unwrap_or(""),
+                None => rest,
+            }
+            names.insert(name, true)
+        }
+    }
+    names.keys()
+}
+
+/// Direct child names of every table path, keyed by the parent path (`""` for the root).
+fn child_map(st: State) -> Map<String, List<String>> {
+    let mut kids: Map<String, List<String>> = [:]
+    let paths = st.entries.keys().concat(st.arrays.keys()).concat(st.tables.keys()).concat(st.aot.keys())
+    for path in paths {
+        let segments = path.split(".")
+        let last = segments.len() - 1
+        let parent = segments.slice(0, last).join(".")
+        if kids.contains_key(parent) {
+            kids[parent].push(segments[last])
+        } else {
+            kids.insert(parent, [segments[last]])
+        }
+    }
+    kids
+}
+
+fn scalar_json(v: Value) -> String {
+    match v {
+        Value::Str(s) => s.to_json(),
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => f.to_json(),
+        Value::Bool(b) => b.to_string(),
+    }
+}
+
+fn object_json(st: State, kids: Map<String, List<String>>, prefix: String) -> String {
+    let empty: List<String> = []
+    let mut members: List<String> = []
+    for name in kids.get(prefix).unwrap_or(empty).sort() {
+        members.push(name.to_json() + ":" + node_json(st, kids, join(prefix, name)))
+    }
+    "{" + members.join(",") + "}"
+}
+
+fn node_json(st: State, kids: Map<String, List<String>>, path: String) -> String {
+    if let Some(v) = st.entries.get(path) {
+        return scalar_json(v)
+    }
+    if let Some(items) = st.arrays.get(path) {
+        return "[" + items.map(|v| scalar_json(v)).join(",") + "]"
+    }
+    if let Some(count) = st.aot.get(path) {
+        let mut elements: List<String> = []
+        for i in 0..count {
+            elements.push(object_json(st, kids, path + "." + i.to_string()))
+        }
+        return "[" + elements.join(",") + "]"
+    }
+    object_json(st, kids, path)
+}
+
+/// Parse TOML and render it as compact JSON with object keys in byte order: tables become
+/// objects, arrays of tables become arrays of objects, and empty tables become `{}`. The
+/// result feeds straight into typed decoding, as in `let cfg: Config = toml.to_json(src)?.parse_json()`.
+pub fn to_json(text: String) -> Result<String, ParseError> {
+    let st = build(text)?
+    Ok(object_json(st, child_map(st), ""))
+}
+
+const CARGO_TOML: String = r#"# A typical manifest.
+[package]
+name = "morrow-demo"
+version = "0.3.1"
+edition = "2024"
+keywords = ["scripting", "sandbox"] # trailing comment
+publish = false
+
+[dependencies]
+serde = "1.0"
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", features = ["compiler"] }
+
+[dependencies.regex-lite]
+version = "0.1"
+default-features = false
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"
+
+[[bin]]
+name = "tool"
+path = 'src\bin\tool.rs'
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1_000
+strip = "symbols"
+"#
+
+const MORROW_TOML: String = r#"[project]
+name = "recipes"
+entry = "main.mr"
+authors = [
+    "Ada", # first
+    "Grace",
+]
+
+[limits]
+fuel = 2_000_000
+memory_mb = 64
+ratio = 0.75
+deterministic = true
+
+[hosts."web-example"]
+allowed = true
+"#
+
+test "cargo manifest" {
+    let doc = parse(CARGO_TOML).unwrap_or(Document(entries: [:], arrays: [:]))
+    assert_eq(get_string(doc, "package.name"), Some("morrow-demo"))
+    assert_eq(get(doc, "package.edition"), Some(Value::Str("2024")))
+    assert_eq(get_bool(doc, "package.publish"), Some(false))
+    assert_eq(get_strings(doc, "package.keywords"), Some(["scripting", "sandbox"]))
+    assert_eq(get_string(doc, "dependencies.serde"), Some("1.0"))
+    assert_eq(get_string(doc, "dependencies.morrow.tag"), Some("v0.3.0"))
+    assert_eq(get_strings(doc, "dependencies.morrow.features"), Some(["compiler"]))
+    assert_eq(get_bool(doc, "dependencies.regex-lite.default-features"), Some(false))
+    assert_eq(children(doc, "dependencies"), ["morrow", "regex-lite", "serde"])
+    assert_eq(children(doc, ""), ["bin", "dependencies", "package", "profile"])
+    assert_eq(children(doc, "bin"), ["0", "1"])
+    assert_eq(get_string(doc, "bin.0.name"), Some("demo"))
+    assert_eq(get_string(doc, "bin.1.path"), Some("src\\bin\\tool.rs"))
+    assert_eq(get_int(doc, "profile.release.opt-level"), Some(3))
+    assert_eq(get_int(doc, "profile.release.codegen-units"), Some(1000))
+    assert_eq(get_int(doc, "package.name"), None)
+    assert_eq(get_strings(doc, "package.name"), None)
+    assert_eq(get(doc, "package.missing"), None)
+}
+
+test "morrow manifest with multi-line arrays and quoted keys" {
+    let doc = parse(MORROW_TOML).unwrap_or(Document(entries: [:], arrays: [:]))
+    assert_eq(get_strings(doc, "project.authors"), Some(["Ada", "Grace"]))
+    assert_eq(get_int(doc, "limits.fuel"), Some(2000000))
+    assert_eq(get_float(doc, "limits.ratio"), Some(0.75))
+    assert_eq(get_bool(doc, "limits.deterministic"), Some(true))
+    assert_eq(children(doc, "hosts"), ["web-example"])
+    assert_eq(get_bool(doc, "hosts.web-example.allowed"), Some(true))
+    assert(parse("\"a.b\" = 1\n").is_err())
+}
+
+test "scalars, strings, and dotted keys" {
+    let src = "a.b.c = 1\na.d = -7\n\"quoted key\" = 'lit \\n'\nesc = \"q\\\"b\\\\s\\tt\\u00e9\\U0001F600\"\nf1 = 1e3\nf2 = -0.5\nf3 = 6.626e-34\nbig = 9_223_372_036_854_775_807\nplus = +5\nempty = \"\"\n"
+    let doc = parse(src).unwrap_or(Document(entries: [:], arrays: [:]))
+    assert_eq(get_int(doc, "a.b.c"), Some(1))
+    assert_eq(get_int(doc, "a.d"), Some(-7))
+    assert_eq(get_string(doc, "quoted key"), Some("lit \\n"))
+    assert_eq(get_string(doc, "esc"), Some("q\"b\\s\tté😀"))
+    assert_eq(get_float(doc, "f1"), Some(1000.0))
+    assert_eq(get_float(doc, "f2"), Some(-0.5))
+    assert(get_float(doc, "f3").is_some())
+    assert_eq(get_int(doc, "big"), Some(9223372036854775807))
+    assert_eq(get_int(doc, "plus"), Some(5))
+    assert_eq(get_string(doc, "empty"), Some(""))
+    assert_eq(children(doc, "a"), ["b", "d"])
+}
+
+test "inline tables and arrays of tables" {
+    let src = "[[step]]\nrun = \"build\"\nenv = { CI = \"1\", opts = { fast = true } }\n[step.meta]\nowner = \"ci\"\n[[step]]\nrun = \"test\"\n[[step.check]]\nname = \"lint\"\n"
+    let doc = parse(src).unwrap_or(Document(entries: [:], arrays: [:]))
+    assert_eq(get_string(doc, "step.0.run"), Some("build"))
+    assert_eq(get_string(doc, "step.0.env.CI"), Some("1"))
+    assert_eq(get_bool(doc, "step.0.env.opts.fast"), Some(true))
+    assert_eq(get_string(doc, "step.0.meta.owner"), Some("ci"))
+    assert_eq(get_string(doc, "step.1.run"), Some("test"))
+    assert_eq(get_string(doc, "step.1.check.0.name"), Some("lint"))
+    assert_eq(to_json(src), Ok("{\"step\":[{\"env\":{\"CI\":\"1\",\"opts\":{\"fast\":true}},\"meta\":{\"owner\":\"ci\"},\"run\":\"build\"},{\"check\":[{\"name\":\"lint\"}],\"run\":\"test\"}]}"))
+}
+
+record Bin {
+    name: String,
+    path: String,
+}
+
+record Package {
+    name: String,
+    version: String,
+    keywords: List<String>,
+    publish: Bool,
+    homepage: Option<String>,
+}
+
+record Release {
+    lto: Bool,
+    strip: String,
+}
+
+record Profile {
+    release: Release,
+}
+
+record Manifest {
+    package: Package,
+    bin: List<Bin>,
+    profile: Profile,
+}
+
+record Project {
+    name: String,
+    entry: String,
+    authors: List<String>,
+}
+
+record Budget {
+    fuel: Int,
+    ratio: Float,
+}
+
+record Config {
+    project: Project,
+    limits: Budget,
+}
+
+test "to_json feeds typed parse_json" {
+    let json = to_json(CARGO_TOML).unwrap_or("")
+    let decoded: Result<Manifest, String> = json.parse_json()
+    let Ok(manifest) = decoded else {
+        assert_eq(decoded.is_ok(), true)
+        return
+    }
+    assert_eq(manifest.package.name, "morrow-demo")
+    assert_eq(manifest.package.keywords, ["scripting", "sandbox"])
+    assert_eq(manifest.package.publish, false)
+    assert_eq(manifest.package.homepage, None)
+    assert_eq(manifest.bin, [Bin(name: "demo", path: "src/main.rs"), Bin(name: "tool", path: "src\\bin\\tool.rs")])
+    assert_eq(manifest.profile.release, Release(lto: true, strip: "symbols"))
+    let config: Result<Config, String> = to_json(MORROW_TOML).unwrap_or("").parse_json()
+    assert_eq(config.map(|c| c.limits), Ok(Budget(fuel: 2000000, ratio: 0.75)))
+    let project: Result<Config, String> = to_json(MORROW_TOML).unwrap_or("").parse_json()
+    assert_eq(project.map(|c| c.project.authors), Ok(["Ada", "Grace"]))
+    let deps: Result<Map<String, String>, String> = to_json("serde = \"1\"\nlog = \"0.4\"\n").unwrap_or("").parse_json()
+    assert_eq(deps, Ok(["log": "0.4", "serde": "1"]))
+    assert_eq(to_json("[empty]\n[a.b]\nx = [1, 2.5, \"s\", false]\n"), Ok("{\"a\":{\"b\":{\"x\":[1,2.5,\"s\",false]}},\"empty\":{}}"))
+    assert_eq(to_json(""), Ok("{}"))
+}
+
+test "malformed toml is rejected with a line number" {
+    assert_eq(parse("a = 1\na = 2\n").map(|d| d.entries.len()), Err(ParseError(line: 2, message: "duplicate key `a`")))
+    assert_eq(to_json("[t]\nx = 1\n[t]\n"), Err(ParseError(line: 3, message: "table `t` is defined more than once")))
+    assert_eq(to_json("a = 1\n[a]\n"), Err(ParseError(line: 2, message: "key `a` is already a value")))
+    assert_eq(to_json("a = 1\na.b = 2\n"), Err(ParseError(line: 2, message: "key `a` is a value, not a table")))
+    assert_eq(to_json("[t\n"), Err(ParseError(line: 1, message: "table header is missing `]`, found end of line")))
+    assert_eq(to_json("\n[[t]\n"), Err(ParseError(line: 2, message: "array-of-tables header is missing `]]`, found `]`")))
+    assert_eq(to_json("s = \"open\n"), Err(ParseError(line: 1, message: "string is missing its closing `\"`")))
+    assert_eq(to_json("s = 'open\n"), Err(ParseError(line: 1, message: "string is missing its closing `'`")))
+    assert_eq(to_json("x = [1, 2\ny = 3\n"), Err(ParseError(line: 1, message: "array or inline table is missing its closing bracket")))
+    assert_eq(to_json("x = [1, 2\n, 3 4]\n"), Err(ParseError(line: 1, message: "expected `,` or `]` in array, found `4`")))
+    assert_eq(to_json("t = { a = 1\n"), Err(ParseError(line: 1, message: "array or inline table is missing its closing bracket")))
+    assert_eq(to_json("t = { a = 1 b = 2 }\n"), Err(ParseError(line: 1, message: "expected `,` or `}` in inline table, found `b`")))
+    assert(to_json("x = 1 2\n").is_err())
+    assert(to_json("x =\n").is_err())
+    assert(to_json("= 1\n").is_err())
+    assert(to_json("x = 01\n").is_err())
+    assert(to_json("x = 1__0\n").is_err())
+    assert(to_json("x = 9223372036854775808\n").is_err())
+    assert(to_json("x = inf\n").is_err())
+    assert(to_json("x = 1.\n").is_err())
+    assert(to_json("x = 1979-05-27\n").is_err())
+    assert(to_json("x = \"\"\"long\"\"\"\n").is_err())
+    assert(to_json("x = [[1], [2]]\n").is_err())
+    assert_eq(to_json("x = \"bad \\q\"\n"), Err(ParseError(line: 1, message: "invalid escape `\\q` in string")))
+    assert(to_json("[[a]]\n[a]\n").is_err())
+    assert(to_json("[a]\n[[a]]\n").is_err())
+    assert_eq(to_json("[[x.list]]\nn = 1\n[x]\nlist.y = 1\n"), Err(ParseError(line: 4, message: "cannot assign into array of tables `x.list` with a dotted key")))
+}

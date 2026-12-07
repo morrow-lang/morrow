@@ -9,12 +9,19 @@
 use morrow_core::{SourceError, SourceSet};
 
 /// All bundled pure Morrow standard library modules as `(module_name, source_text)`.
+///
+/// `std.regex` is present only with the `regex` feature, which a host enables together with
+/// the VM's `regex` builtins; hosts without it never carry the module.
 pub const MODULES: &[(&str, &str)] = &[
     ("std.math", include_str!("../../../std/math.mr")),
     ("std.text", include_str!("../../../std/text.mr")),
     ("std.path", include_str!("../../../std/path.mr")),
     ("std.encoding", include_str!("../../../std/encoding.mr")),
     ("std.semver", include_str!("../../../std/semver.mr")),
+    ("std.ini", include_str!("../../../std/ini.mr")),
+    ("std.toml", include_str!("../../../std/toml.mr")),
+    #[cfg(feature = "regex")]
+    ("std.regex", include_str!("../../../std/regex.mr")),
 ];
 
 /// Install every bundled `std.*` module into `sources`, preserving existing `SourceId`s.
