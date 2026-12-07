@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.3.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
+  <meta name="description" content="Morrow v0.4.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.3.0.">
+  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.4.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,10 +24,11 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.3.0</span>
+        <span class="version-pill">v0.4.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
+        <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html" class="active" aria-current="page">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>
@@ -55,6 +56,7 @@
               <li><a href="#first-script">First script</a></li>
               <li><a href="#manifest">morrow.toml</a></li>
               <li><a href="#cli">CLI reference</a></li>
+              <li><a href="#cli-config">morrow config eval, diff, and schema</a></li>
             </ol>
           </li>
           <li><a class="group" href="#language">2. Language</a>
@@ -92,6 +94,14 @@
               <li><a href="#std-regex">std.regex</a></li>
               <li><a href="#std-ini">std.ini</a></li>
               <li><a href="#std-toml">std.toml</a></li>
+              <li><a href="#std-data">std.data</a></li>
+              <li><a href="#std-json">std.json</a></li>
+              <li><a href="#std-yaml">std.yaml</a></li>
+              <li><a href="#std-kdl">std.kdl</a></li>
+              <li><a href="#std-duration">std.duration</a></li>
+              <li><a href="#std-size">std.size</a></li>
+              <li><a href="#std-net">std.net</a></li>
+              <li><a href="#std-url">std.url</a></li>
             </ol>
           </li>
           <li><a class="group" href="#prove-pause-replay">5. Prove, pause, replay</a>
@@ -106,6 +116,9 @@
           <li><a class="group" href="#embedding">6. Embedding</a>
             <ol>
               <li><a href="#rust">Rust</a></li>
+              <li><a href="#rust-features">Rust Cargo features</a></li>
+              <li><a href="#rust-config">Rust config evaluation and output</a></li>
+              <li><a href="#rust-cache">Rust bytecode caching</a></li>
               <li><a href="#bindgen">morrow bindgen</a></li>
               <li><a href="#c">C99</a></li>
               <li><a href="#cpp">C++20</a></li>
@@ -113,6 +126,7 @@
               <li><a href="#go">Go</a></li>
               <li><a href="#python">Python</a></li>
               <li><a href="#swift">Swift</a></li>
+              <li><a href="#wasm">Browser WebAssembly ABI</a></li>
             </ol>
           </li>
           <li><a class="group" href="#editors">7. LSP and editors</a>
@@ -131,7 +145,7 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.3.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.4.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your application. Scripts cannot touch files, the network, or the clock; they only call functions the host gives them, under exact fuel and memory limits. This guide covers the language, the <code>morrow</code> command-line tool, the standard library, and embedding in seven host languages.</p>
       </header>
@@ -142,19 +156,19 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries, the C and C++ headers, and <code>std/*.mr</code>.</p>
+        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries where available, and the C and C++ headers.</p>
         <pre data-lang="sh">
 # Linux x86_64
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.3.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.4.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # macOS Apple Silicon
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.3.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.4.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.3.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.4.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -193,7 +207,7 @@ test result: ok. 1 passed; 0 failed
         <pre data-lang="toml" data-title="morrow.toml">
 [package]
 name = "zdeck-plugins"
-morrow = "0.3"
+morrow = "0.4"
 
 [modules]
 roots = ["src"]              # every .mr below is a module: src/git/branches.mr is `git.branches`
@@ -219,7 +233,7 @@ depth = 64                   # call frames
             </tbody>
           </table>
         </div>
-        <p>The manifest uses a strict TOML subset: comments, section headers, bare or quoted keys, strings, non-negative integers, and string arrays. Anything else is an error with a line number. Finding the manifest is the only filesystem access in the toolchain; the compiler and VM receive finished source text.</p>
+        <p>The manifest uses a strict TOML subset: comments, section headers, bare or quoted keys, strings, non-negative integers, and string arrays. Anything else is an error with a line number. The CLI resolves files and reads their contents before passing source text to the compiler.</p>
 
         <h3 id="cli">CLI reference</h3>
         <p>Every command accepts <code>-h</code>/<code>--help</code>. Exit codes are <code>0</code> for success, <code>1</code> for diagnostics, traps, or failed tests, and <code>2</code> for usage errors. <code>--lib &lt;name&gt;=&lt;path&gt;</code> adds a module and can repeat.</p>
@@ -238,12 +252,30 @@ depth = 64                   # call frames
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
               <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code></td><td>List the host functions each export may call.</td></tr>
               <tr><td><code>replay</code></td><td><code>morrow replay [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript and verify it matches bit for bit.</td></tr>
-              <tr><td><code>bindgen</code> <span class="badge-new">0.3</span></td><td><code>morrow bindgen --lang rust --interface &lt;iface.mr&gt;</code></td><td>Generate typed Rust bindings and contract verifiers from a host interface. See <a href="#bindgen">bindgen</a>.</td></tr>
+              <tr><td><code>config eval</code></td><td><code>morrow config eval [--format json|yaml|toml|kdl] &lt;file.mr&gt;</code></td><td>Render the value of a pure export. See <a href="#cli-config">config commands</a>.</td></tr>
+              <tr><td><code>config diff</code></td><td><code>morrow config diff [--json] [--exit-code] &lt;old.mr&gt; &lt;new.mr&gt;</code></td><td>Compare two config values by JSON Pointer.</td></tr>
+              <tr><td><code>config schema</code></td><td><code>morrow config schema [--of output|input] &lt;file.mr&gt;</code></td><td>Generate JSON Schema for an export's value or parameters.</td></tr>
+              <tr><td><code>bindgen</code></td><td><code>morrow bindgen --interface [name=]&lt;iface.mr&gt; [--mode both|stepped|blocking] [--serde]</code></td><td>Generate typed Rust bindings and a contract verifier. See <a href="#bindgen">bindgen</a>.</td></tr>
               <tr><td><code>lsp</code></td><td><code>morrow lsp [--stdio]</code></td><td>Run the language server over stdin and stdout. Editors start it.</td></tr>
             </tbody>
           </table>
         </div>
         <p>A file's root module name is its file stem, or <code>main</code> if the stem is not a valid identifier. <code>morrow run</code> detects bytecode by the <code>MRBC</code> magic bytes or the <code>.mrb</code> extension.</p>
+
+        <h3 id="cli-config">Config evaluation, diff, and JSON Schema</h3>
+        <p>All three config commands take <code>--fn &lt;export&gt;</code> (default <code>main</code>) and repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>. Evaluation rejects exports that can reach an <code>extern fn</code> before running them. An outer <code>Result&lt;T, String&gt;</code> yields the value on <code>Ok</code> and fails with the supplied message on <code>Err</code>.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Command</th><th>Options</th></tr></thead>
+            <tbody>
+              <tr><td><code>config eval</code></td><td><code>--format json|yaml|toml|kdl</code> (default JSON), <code>--pretty</code> (JSON), repeatable <code>--arg &lt;name&gt;=&lt;json&gt;</code>, and <code>--fuel</code>, <code>--memory</code>, <code>--depth</code> to override the execution limits.</td></tr>
+              <tr><td><code>config eval</code> files</td><td><code>-o</code> or <code>--output</code> writes atomically. <code>--check &lt;path&gt;</code> compares exact bytes and exits 1 on drift. <code>--stamp</code> adds a source path and canonical JSON SHA-256 comment to YAML, TOML, or KDL.</td></tr>
+              <tr><td><code>config diff</code></td><td>Repeatable <code>--arg &lt;name&gt;=&lt;json&gt;</code> passes the same typed arguments to both exports. <code>--json</code> prints RFC 6902-style changes. <code>--exit-code</code> returns 1 when values differ.</td></tr>
+              <tr><td><code>config schema</code></td><td><code>--of output</code> (default) describes the value inside an outer <code>Result</code>. <code>--of input</code> describes an object keyed by parameter name. Both emit Draft 2020-12 JSON Schema from types without evaluating the export.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>TOML and KDL output require a record or map at the root. TOML omits <code>None</code> fields and returns an error for <code>None</code> inside a list. Follow the <a href="/config.html#pipeline">deployment walkthrough</a> to try these commands on a complete config.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -472,7 +504,7 @@ const GREETING: String = "Hello"
 pub const PRIORITY: Int = 50
 pub const COMMANDS: List&lt;String&gt; = ["git", "gh"]
 </pre>
-        <p><span class="badge-new">New in 0.3</span> In the root module, <code>pub const</code> declarations are written into the bytecode as metadata. Allowed types are <code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, <code>String</code>, and <code>List&lt;String&gt;</code>. Hosts read them through <code>Program::pub_consts</code> or <code>morrow schema --json</code> without linking or running the program, which makes them a good fit for plugin routing tables. See <a href="/config.html#routing">the config example</a>.</p>
+        <p>In the root module, <code>pub const</code> declarations are written into the bytecode as metadata. Allowed types are <code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, <code>String</code>, and <code>List&lt;String&gt;</code>. Hosts read them through <code>Program::pub_consts</code> or <code>morrow schema --json</code> without linking or running the program, which makes them a good fit for plugin routing tables. See <a href="/config.html#routing">the config example</a>.</p>
 
         <h3 id="tests">Tests and mocks</h3>
         <p>A <code>test "name" { ... }</code> block sits next to the code it tests. <code>mock</code> lines at the top of a test replace host functions for that test only. <code>morrow test</code> runs each test on a fresh VM with the normal fuel and memory limits. Tests are left out of production bytecode.</p>
@@ -594,7 +626,7 @@ error[E0210]: cannot assign to immutable binding `total`
         </div>
 
         <h3 id="json-output">JSON for tools and agents</h3>
-        <p>Every reporting command has <code>--json</code>. Diagnostic and trap JSON carries <code>"schema_version": 1</code>; the format only changes with a new version number. Each diagnostic includes resolved paths, 1-based line and column, byte offsets, labels, the hint, structured fixes with their edits, and a <code>rendered</code> string with the human text.</p>
+        <p>Commands such as <code>check</code>, <code>run</code>, and <code>test</code> accept <code>--json</code>. Diagnostic and trap JSON carries <code>"schema_version": 1</code>. Diagnostics include resolved paths, 1-based line and column, byte offsets, labels, hints, structured fixes, and a <code>rendered</code> string for display.</p>
         <pre data-lang="json" data-title="morrow check --json count.mr (formatted)">
 {
   "ok": false,
@@ -625,7 +657,7 @@ error[E0210]: cannot assign to immutable binding `total`
       <!-- ============================================================ -->
       <section class="doc-section">
         <h2 id="stdlib">4. Standard library</h2>
-        <p>The eight <code>std.*</code> modules are written in Morrow and have no <code>extern fn</code>s, so they are as deterministic and sandboxed as your own code. They are compiled only when imported, and unused functions are removed from the bytecode. A host that loads precompiled bytecode carries no standard library code at all.</p>
+        <p>The 16 bundled <code>std.*</code> modules are written in Morrow and have no <code>extern fn</code>s, so they are as deterministic and sandboxed as your own code. They are compiled only when imported, and unused functions are removed from the bytecode. A host that loads precompiled bytecode carries no standard library code at all.</p>
         <p>Import with a dotted path. The last segment is the name you use: <code>import std.path</code> then <code>path.join(...)</code>, or pick another name with <code>import std.math as m</code>.</p>
 
         <h3 id="std-math">std.math</h3>
@@ -671,11 +703,10 @@ error[E0210]: cannot assign to immutable binding `total`
         <pre data-lang="morrow">
 import std.text
 
-let Some(kv) = text.split_once("timeout=30", "=") else {
-    return None
+pub fn padded_timeout() -&gt; Option&lt;String&gt; {
+    let kv = text.split_once("timeout=30", "=")?
+    Some(text.pad_left(kv.after, 3, "0"))
 }
-// kv.before == "timeout", kv.after == "30"
-let id = text.pad_left("7", 3, "0")      // "007"
 </pre>
 
         <h3 id="std-path">std.path</h3>
@@ -739,7 +770,7 @@ fn supported(raw: String) -&gt; Result&lt;Bool, String&gt; {
 }
 </pre>
 
-        <h3 id="std-regex">std.regex <span class="badge-new">0.3</span></h3>
+        <h3 id="std-regex">std.regex</h3>
         <p>Regular expressions on a Thompson NFA. Matching time is linear in the input, so no pattern can cause catastrophic backtracking. The VM charges fuel up front from the pattern and text sizes, before it scans.</p>
         <div class="table-scroll">
           <table class="ref">
@@ -758,7 +789,7 @@ fn supported(raw: String) -&gt; Result&lt;Bool, String&gt; {
           <li>An invalid pattern is an <code>Err</code>, not a trap. Patterns are limited to 1,024 bytes and 32 levels of group nesting.</li>
           <li>Fuel cost: <code>p + ceil((2p + 4) &times; (t + 1) / 16) + 1</code> for a pattern of <code>p</code> bytes and a text of <code>t</code> bytes.</li>
           <li>Backreferences, lookaround, and counted repetition <code>{m,n}</code> are rejected; they cannot run in linear time.</li>
-          <li>Rust hosts can drop regex support entirely with the <code>regex</code> Cargo feature.</li>
+          <li>Disable default features and omit <code>regex</code> to drop regex support from a Rust host.</li>
         </ul>
         <pre data-lang="morrow">
 import std.regex
@@ -768,33 +799,46 @@ fn is_release_tag(tag: String) -&gt; Bool {
 }
 </pre>
 
-        <h3 id="std-ini">std.ini <span class="badge-new">0.3</span></h3>
+        <h3 id="std-ini">std.ini</h3>
         <p>Line-oriented INI and Git config parsing. Both parsers return every setting in file order (duplicates included) so callers choose first-wins, last-wins, or multi-value semantics.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>Entry</code></td><td><code>record { section, subsection: Option&lt;String&gt;, key, value, line: Int }</code></td><td>One <code>key = value</code> setting in file order.</td></tr>
+              <tr><td><code>Entry</code></td><td><code>record { section: String, subsection: Option&lt;String&gt;, key: String, value: String, line: Int }</code></td><td>One <code>key = value</code> setting in file order.</td></tr>
               <tr><td><code>ParseError</code></td><td><code>record { line: Int, message: String }</code></td><td>1-based line number and message.</td></tr>
               <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Entry&gt;, ParseError&gt;</code></td><td>Plain INI with <code>[section]</code> headers, <code>key = value</code>, and <code>;</code> or <code>#</code> comments.</td></tr>
               <tr><td><code>parse_git</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Entry&gt;, ParseError&gt;</code></td><td>Git config rules: <code>[remote "origin"]</code> sets <code>section = "remote"</code> and <code>subsection = Some("origin")</code>, handles quotes, escapes, bare flags, and continuations.</td></tr>
-              <tr><td><code>get_last</code>, <code>get_last_sub</code></td><td><code>(entries, section, [sub,] key) -&gt; Option&lt;String&gt;</code></td><td>Last value for a key (with optional subsection).</td></tr>
-              <tr><td><code>get_all</code>, <code>sections</code>, <code>keys</code></td><td><code>(entries, ...) -&gt; List&lt;String&gt;</code></td><td>All values for a key, unique section names, or unique keys in a section.</td></tr>
+              <tr><td><code>get_last</code></td><td><code>(entries: List&lt;Entry&gt;, section: String, key: String) -&gt; Option&lt;String&gt;</code></td><td>Last value for a key in a section.</td></tr>
+              <tr><td><code>get_last_sub</code></td><td><code>(entries: List&lt;Entry&gt;, section: String, subsection: Option&lt;String&gt;, key: String) -&gt; Option&lt;String&gt;</code></td><td>Last value for a key in a section and optional subsection.</td></tr>
+              <tr><td><code>get_all</code></td><td><code>(entries: List&lt;Entry&gt;, section: String, key: String) -&gt; List&lt;String&gt;</code></td><td>All values for a key in a section.</td></tr>
+              <tr><td><code>sections</code></td><td><code>(entries: List&lt;Entry&gt;) -&gt; List&lt;String&gt;</code></td><td>Unique section names.</td></tr>
+              <tr><td><code>keys</code></td><td><code>(entries: List&lt;Entry&gt;, section: String) -&gt; List&lt;String&gt;</code></td><td>Unique keys in a section.</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h3 id="std-toml">std.toml <span class="badge-new">0.3</span></h3>
+        <h3 id="std-toml">std.toml</h3>
         <p>Practical TOML 1.0 subset (used by <code>Cargo.toml</code> and <code>morrow.toml</code>) parsed into a flat <code>Document</code>, plus <code>to_json</code> so you can decode directly into typed Morrow records with <code>parse_json()</code>.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>Document</code>, <code>Value</code>, <code>ParseError</code></td><td><code>record</code> / <code>enum</code></td><td>Dotted-path scalar and array maps, scalar enum (<code>Str</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code>), and line-bearing errors.</td></tr>
-              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Document, ParseError&gt;</code></td><td>Parse into flat dotted paths (arrays of tables use 0-based segments like <code>bin.0.name</code>).</td></tr>
-              <tr><td><code>get</code>, <code>get_string</code>, <code>get_int</code>, <code>get_float</code>, <code>get_bool</code>, <code>get_strings</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;...&gt;</code></td><td>Typed lookups by dotted path.</td></tr>
-              <tr><td><code>children</code></td><td><code>(doc: Document, prefix: String) -&gt; List&lt;String&gt;</code></td><td>Sorted direct child keys under a table prefix (e.g. dependency names).</td></tr>
-              <tr><td><code>to_json</code></td><td><code>(text: String) -&gt; Result&lt;String, ParseError&gt;</code></td><td>Parse TOML and emit compact JSON ready for typed <code>parse_json()</code>.</td></tr>
+              <tr><td><code>Document</code></td><td><code>record { entries: Map&lt;String, Value&gt;, arrays: Map&lt;String, List&lt;Value&gt;&gt; }</code></td><td>Scalars and arrays keyed by dotted path.</td></tr>
+              <tr><td><code>Value</code></td><td><code>enum { Str(String), Int(Int), Float(Float), Bool(Bool) }</code></td><td>One scalar value.</td></tr>
+              <tr><td><code>ParseError</code></td><td><code>record { line: Int, message: String }</code></td><td>1-based line and error message.</td></tr>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Document, ParseError&gt;</code></td><td>Parse into flat dotted paths. Arrays of tables use 0-based segments such as <code>bin.0.name</code>.</td></tr>
+              <tr><td><code>get</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;Value&gt;</code></td><td>Look up a scalar at a dotted path.</td></tr>
+              <tr><td><code>get_string</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;String&gt;</code></td><td>Look up a string.</td></tr>
+              <tr><td><code>get_int</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;Int&gt;</code></td><td>Look up an integer.</td></tr>
+              <tr><td><code>get_float</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;Float&gt;</code></td><td>Look up a float.</td></tr>
+              <tr><td><code>get_bool</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;Bool&gt;</code></td><td>Look up a boolean.</td></tr>
+              <tr><td><code>get_strings</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;List&lt;String&gt;&gt;</code></td><td>Look up an array of strings.</td></tr>
+              <tr><td><code>children</code></td><td><code>(doc: Document, prefix: String) -&gt; List&lt;String&gt;</code></td><td>List sorted direct child keys under a dotted prefix.</td></tr>
+              <tr><td><code>to_json</code></td><td><code>(text: String) -&gt; Result&lt;String, ParseError&gt;</code></td><td>Convert TOML to compact JSON.</td></tr>
+              <tr><td><code>from_json</code></td><td><code>(json: String) -&gt; Result&lt;String, String&gt;</code></td><td>Convert object-rooted JSON to TOML.</td></tr>
+              <tr><td><code>events</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;data.Event&gt;, data.ParseError&gt;</code></td><td>Read TOML into the shared <code>std.data</code> event stream.</td></tr>
+              <tr><td><code>write</code></td><td><code>(events: List&lt;data.Event&gt;) -&gt; Result&lt;String, String&gt;</code></td><td>Write TOML from an event stream. Omit null object fields and reject unsupported arrays.</td></tr>
             </tbody>
           </table>
         </div>
@@ -817,6 +861,198 @@ pub fn crate_version(text: String) -&gt; Result&lt;String, String&gt; {
 }
 </pre>
         <p>The exact grammar each parser accepts is documented at the top of <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-std/std">std/ini.mr and std/toml.mr</a>.</p>
+
+        <h3 id="std-data">std.data</h3>
+        <p>A flat event stream shared by <code>std.json</code>, <code>std.yaml</code>, and <code>std.toml</code>. <code>Doc</code> indexes one document by RFC 6901 JSON Pointer. The root is <code>""</code> and <code>/services/0/name</code> addresses a nested value.</p>
+        <pre data-lang="morrow">
+pub enum Event {
+    ObjStart, ObjEnd, ListStart, ListEnd, Key(String),
+    Null, Bool(Bool), Int(Int), Float(Float), Str(String),
+}
+pub record ParseError {
+    line: Int,
+    col: Int,
+    message: String,
+}
+pub record Doc {
+    scalars: Map&lt;String, String&gt;,
+    kinds: Map&lt;String, String&gt;,
+    paths: List&lt;String&gt;,
+}
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>from_events</code></td><td><code>(events: List&lt;Event&gt;) -&gt; Result&lt;Doc, String&gt;</code></td><td>Index one document by pointer.</td></tr>
+              <tr><td><code>check_events</code></td><td><code>(events: List&lt;Event&gt;) -&gt; Result&lt;Unit, String&gt;</code></td><td>Validate the structure of one document's event stream.</td></tr>
+              <tr><td><code>escape_pointer</code></td><td><code>(segment: String) -&gt; String</code></td><td>Escape one segment (<code>~</code> to <code>~0</code> and <code>/</code> to <code>~1</code>).</td></tr>
+              <tr><td><code>unescape_pointer</code></td><td><code>(segment: String) -&gt; String</code></td><td>Decode escapes in one segment.</td></tr>
+              <tr><td><code>kind</code></td><td><code>(doc: Doc, pointer: String) -&gt; Option&lt;String&gt;</code></td><td>Read the kind at a pointer, for example <code>"object"</code> or <code>"int"</code>.</td></tr>
+              <tr><td><code>get_string</code></td><td><code>(doc: Doc, pointer: String) -&gt; Option&lt;String&gt;</code></td><td>Read a string value.</td></tr>
+              <tr><td><code>get_int</code></td><td><code>(doc: Doc, pointer: String) -&gt; Option&lt;Int&gt;</code></td><td>Read an integer value.</td></tr>
+              <tr><td><code>get_float</code></td><td><code>(doc: Doc, pointer: String) -&gt; Option&lt;Float&gt;</code></td><td>Read a float value.</td></tr>
+              <tr><td><code>get_bool</code></td><td><code>(doc: Doc, pointer: String) -&gt; Option&lt;Bool&gt;</code></td><td>Read a boolean value.</td></tr>
+              <tr><td><code>children</code></td><td><code>(doc: Doc, pointer: String) -&gt; List&lt;String&gt;</code></td><td>List direct child pointers in document order.</td></tr>
+              <tr><td><code>parse_json_events</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Event&gt;, ParseError&gt;</code></td><td>Parse strict JSON with signed 64-bit integers and finite floats.</td></tr>
+              <tr><td><code>write_json_events</code></td><td><code>(events: List&lt;Event&gt;) -&gt; Result&lt;String, String&gt;</code></td><td>Write compact JSON in event order.</td></tr>
+              <tr><td><code>write_json_pretty</code></td><td><code>(events: List&lt;Event&gt;, indent: Int) -&gt; Result&lt;String, String&gt;</code></td><td>Write indented JSON in event order.</td></tr>
+              <tr><td><code>describe</code></td><td><code>(e: ParseError) -&gt; String</code></td><td>Render a parse error as text.</td></tr>
+              <tr><td><code>error_at</code></td><td><code>(text: String, offset: Int, message: String) -&gt; ParseError</code></td><td>Build an error at a byte offset with 1-based line and character column.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-json">std.json</h3>
+        <p>Validate or reformat strict JSON, find a value by JSON Pointer, and apply an RFC 7386 JSON Merge Patch. Use the built-in <code>parse_json()</code> to decode a document into a typed Morrow value.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>events</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;data.Event&gt;, data.ParseError&gt;</code></td><td>Parse a document into the shared event stream.</td></tr>
+              <tr><td><code>write</code></td><td><code>(events: List&lt;data.Event&gt;) -&gt; Result&lt;String, String&gt;</code></td><td>Serialize an event stream to compact JSON.</td></tr>
+              <tr><td><code>validate</code></td><td><code>(text: String) -&gt; Result&lt;Unit, data.ParseError&gt;</code></td><td>Report invalid JSON with a line and column.</td></tr>
+              <tr><td><code>compact</code></td><td><code>(text: String) -&gt; Result&lt;String, String&gt;</code></td><td>Parse and write compact JSON.</td></tr>
+              <tr><td><code>pretty</code></td><td><code>(text: String, indent: Int) -&gt; Result&lt;String, String&gt;</code></td><td>Parse and reindent JSON.</td></tr>
+              <tr><td><code>get</code></td><td><code>(text: String, pointer: String) -&gt; Result&lt;Option&lt;String&gt;, String&gt;</code></td><td>Return compact JSON for the value at a pointer, or <code>None</code> if missing.</td></tr>
+              <tr><td><code>merge</code></td><td><code>(base: String, patch: String) -&gt; Result&lt;String, String&gt;</code></td><td>Apply an object overlay recursively. A null value in the patch removes the member.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-yaml">std.yaml</h3>
+        <p>Read and write a YAML 1.2 subset for configuration. The reader handles mappings, sequences, flow collections, and block scalars. It rejects anchors, aliases, and tags.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>events</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;data.Event&gt;, data.ParseError&gt;</code></td><td>Parse one document into the shared event stream.</td></tr>
+              <tr><td><code>write</code></td><td><code>(events: List&lt;data.Event&gt;) -&gt; Result&lt;String, String&gt;</code></td><td>Write a single YAML document from events.</td></tr>
+              <tr><td><code>to_json</code></td><td><code>(text: String) -&gt; Result&lt;String, String&gt;</code></td><td>Convert one YAML document to compact JSON.</td></tr>
+              <tr><td><code>from_json</code></td><td><code>(json: String) -&gt; Result&lt;String, String&gt;</code></td><td>Write a YAML document from JSON.</td></tr>
+              <tr><td><code>documents</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;String&gt;, String&gt;</code></td><td>Read a YAML stream as a list of compact JSON documents.</td></tr>
+              <tr><td><code>from_json_stream</code></td><td><code>(docs: List&lt;String&gt;) -&gt; Result&lt;String, String&gt;</code></td><td>Write JSON documents as a YAML stream.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-kdl">std.kdl</h3>
+        <p>Read and write KDL v2. Each node stores its depth in a flat list, starting at zero for root nodes. JSON conversion maps node names to keys and requires an object root when writing KDL.</p>
+        <pre data-lang="morrow">
+pub record ParseError {
+    line: Int,
+    col: Int,
+    message: String,
+}
+pub enum Scalar {
+    Null, Bool(Bool), Int(Int), Float(Float), Str(String),
+}
+pub record Node {
+    depth: Int,
+    name: String,
+    ty: Option&lt;String&gt;,
+    args: List&lt;Scalar&gt;,
+    props: Map&lt;String, Scalar&gt;,
+}
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Node&gt;, ParseError&gt;</code></td><td>Read KDL nodes in pre-order.</td></tr>
+              <tr><td><code>emit</code></td><td><code>(nodes: List&lt;Node&gt;) -&gt; String</code></td><td>Write KDL from a list of nodes.</td></tr>
+              <tr><td><code>to_json</code></td><td><code>(text: String) -&gt; Result&lt;String, String&gt;</code></td><td>Convert KDL to compact JSON.</td></tr>
+              <tr><td><code>from_json</code></td><td><code>(json: String) -&gt; Result&lt;String, String&gt;</code></td><td>Convert object-rooted JSON to KDL.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-duration">std.duration</h3>
+        <p>Parse values such as <code>"1h30m"</code> into integer milliseconds. Checked unit helpers return an error on overflow.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Int, String&gt;</code></td><td>Parse a duration in milliseconds.</td></tr>
+              <tr><td><code>format</code></td><td><code>(ms: Int) -&gt; String</code></td><td>Format an integer millisecond value.</td></tr>
+              <tr><td><code>seconds</code></td><td><code>(n: Int) -&gt; Result&lt;Int, String&gt;</code></td><td>Convert seconds to milliseconds.</td></tr>
+              <tr><td><code>minutes</code></td><td><code>(n: Int) -&gt; Result&lt;Int, String&gt;</code></td><td>Convert minutes to milliseconds.</td></tr>
+              <tr><td><code>hours</code></td><td><code>(n: Int) -&gt; Result&lt;Int, String&gt;</code></td><td>Convert hours to milliseconds.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-size">std.size</h3>
+        <p>Convert human-readable byte counts to integers and back. IEC units such as MiB use powers of 1024. SI units such as MB use powers of 1000.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Int, String&gt;</code></td><td>Parse an IEC or SI size in bytes.</td></tr>
+              <tr><td><code>format_iec</code></td><td><code>(bytes: Int) -&gt; String</code></td><td>Format bytes with IEC units.</td></tr>
+              <tr><td><code>format_si</code></td><td><code>(bytes: Int) -&gt; String</code></td><td>Format bytes with SI units.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-net">std.net</h3>
+        <p>Parse and normalize IPv4 and IPv6 addresses and CIDR networks. Each address word is an unsigned 32-bit value stored in an <code>Int</code>.</p>
+        <pre data-lang="morrow">
+pub enum Ip {
+    V4(Int),
+    V6(Int, Int, Int, Int),
+}
+pub record Cidr {
+    ip: Ip,
+    prefix: Int,
+}
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse_ip</code></td><td><code>(text: String) -&gt; Result&lt;Ip, String&gt;</code></td><td>Parse an IPv4 or IPv6 address.</td></tr>
+              <tr><td><code>format_ip</code></td><td><code>(ip: Ip) -&gt; String</code></td><td>Format an address canonically.</td></tr>
+              <tr><td><code>parse_cidr</code></td><td><code>(text: String) -&gt; Result&lt;Cidr, String&gt;</code></td><td>Parse a CIDR network and clear host bits.</td></tr>
+              <tr><td><code>format_cidr</code></td><td><code>(cidr: Cidr) -&gt; String</code></td><td>Format a network and prefix length.</td></tr>
+              <tr><td><code>contains</code></td><td><code>(cidr: Cidr, ip: Ip) -&gt; Bool</code></td><td>Check if an address belongs to the network.</td></tr>
+              <tr><td><code>overlaps</code></td><td><code>(a: Cidr, b: Cidr) -&gt; Bool</code></td><td>Check if two networks share any addresses.</td></tr>
+              <tr><td><code>is_loopback</code></td><td><code>(ip: Ip) -&gt; Bool</code></td><td>Identify loopback addresses.</td></tr>
+              <tr><td><code>is_private</code></td><td><code>(ip: Ip) -&gt; Bool</code></td><td>Identify RFC 1918 IPv4, unique-local IPv6, or link-local addresses.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="std-url">std.url</h3>
+        <p>Parse absolute URLs with an authority and resolve relative references. IPv6 hosts are stored without brackets. Path, query, and fragment retain percent escapes.</p>
+        <pre data-lang="morrow">
+pub record QueryParam {
+    key: String,
+    value: String,
+}
+pub record Url {
+    scheme: String,
+    host: String,
+    port: Option&lt;Int&gt;,
+    path: String,
+    query: String,
+    fragment: Option&lt;String&gt;,
+}
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Function</th><th>Signature</th><th>Use</th></tr></thead>
+            <tbody>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Url, String&gt;</code></td><td>Parse an absolute URL.</td></tr>
+              <tr><td><code>format</code></td><td><code>(url: Url) -&gt; String</code></td><td>Render the URL as text.</td></tr>
+              <tr><td><code>join</code></td><td><code>(base: Url, relative: String) -&gt; Result&lt;Url, String&gt;</code></td><td>Resolve a relative reference against an absolute base.</td></tr>
+              <tr><td><code>query_pairs</code></td><td><code>(query: String) -&gt; List&lt;QueryParam&gt;</code></td><td>Split a query string and decode valid percent escapes. A plus sign stays literal.</td></tr>
+              <tr><td><code>query_get</code></td><td><code>(query: String, key: String) -&gt; Option&lt;String&gt;</code></td><td>Return the first value for a key.</td></tr>
+              <tr><td><code>percent_encode</code></td><td><code>(text: String) -&gt; String</code></td><td>Percent-encode UTF-8 bytes outside the unreserved set.</td></tr>
+              <tr><td><code>percent_decode</code></td><td><code>(text: String) -&gt; Result&lt;String, String&gt;</code></td><td>Decode percent escapes and validate UTF-8.</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <!-- ============================================================ -->
@@ -854,7 +1090,7 @@ types:
   record lithra.Target { arch: lithra.Arch, os: lithra.Os, musl: Bool }
   ...
 </pre>
-        <p><code>--json</code> gives the same data with <code>"schema_version": 1</code>; in Rust, call <code>program_schema_json(&amp;program)</code>. From v0.3.0 the schema also lists the root module's <code>pub const</code> values.</p>
+        <p><code>--json</code> gives the same data with <code>"schema_version": 1</code>; in Rust, call <code>program_schema_json(&amp;program)</code>. The schema also lists the root module's <code>pub const</code> values.</p>
 
         <h3 id="limits">Limits</h3>
         <p>Every call runs under three limits. Hitting one traps cleanly; it never aborts the host.</p>
@@ -925,29 +1161,41 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <p>The Rust crate <code>morrow</code> is the reference API. Every other language goes through one C99 ABI (<code>c/include/morrow.h</code>, ABI version 1) with idiomatic wrappers on top. All bindings support blocking calls, stepped runs, and deferred host calls.</p>
 
         <h3 id="rust">Rust</h3>
-        <p>The core crates are <code>#![no_std]</code> with <code>alloc</code> and have no third-party dependencies. Cargo features choose how much of the toolchain your binary carries:</p>
+        <h4 id="rust-features">Cargo features</h4>
+        <p>The core crates use <code>#![no_std]</code> with <code>alloc</code> and have zero third-party dependencies. Use <code>default-features = false</code> for a VM that loads precompiled bytecode. Each selectable <code>std-*</code> feature on the <code>morrow</code> facade enables the compiler and <code>install_std</code>.</p>
         <div class="table-scroll">
           <table class="ref">
-            <thead><tr><th>Feature</th><th>Default</th><th>Adds</th></tr></thead>
+            <thead><tr><th>Feature</th><th>Enabled by default</th><th>Adds</th></tr></thead>
             <tbody>
-              <tr><td><code>compiler</code></td><td>yes</td><td><code>compile</code>, <code>compile_single</code>, <code>check</code>, <code>CompileError</code>.</td></tr>
-              <tr><td><code>stdlib</code></td><td>yes</td><td>The bundled <code>std.*</code> modules and <code>install_std</code>. Implies <code>compiler</code>.</td></tr>
-              <tr><td><code>fmt</code></td><td>yes</td><td><code>format_source</code>.</td></tr>
-              <tr><td><code>analysis</code></td><td>yes</td><td><code>analyze</code>, the partial semantic model used by the LSP. Implies <code>compiler</code>.</td></tr>
-              <tr><td><code>regex</code></td><td>yes</td><td>Regex builtins in the VM and <code>std.regex</code>.</td></tr>
+              <tr><td><code>compiler</code></td><td>Direct</td><td>Compiles source and enables <code>check</code>, <code>CompileError</code>, and <code>eval_config_source</code>.</td></tr>
+              <tr><td><code>stdlib</code></td><td>Direct</td><td>Enables the compiler and all pure modules except <code>std.regex</code>, which uses the <code>regex</code> feature.</td></tr>
+              <tr><td><code>std-core</code></td><td>Via stdlib</td><td><code>std.math</code>, <code>std.text</code>, <code>std.path</code>, and <code>std.encoding</code>.</td></tr>
+              <tr><td><code>std-semver</code></td><td>Via stdlib</td><td><code>std.semver</code>.</td></tr>
+              <tr><td><code>std-ini</code></td><td>Via stdlib</td><td><code>std.ini</code>.</td></tr>
+              <tr><td><code>std-data</code></td><td>Via stdlib</td><td>Direct feature on <code>morrow-std</code>. On the <code>morrow</code> facade, select <code>std-json</code>, <code>std-toml</code>, or <code>std-yaml</code> to include <code>std.data</code>.</td></tr>
+              <tr><td><code>std-json</code></td><td>Via stdlib</td><td><code>std.json</code> and <code>std.data</code>.</td></tr>
+              <tr><td><code>std-toml</code></td><td>Via stdlib</td><td><code>std.toml</code> and <code>std.data</code>.</td></tr>
+              <tr><td><code>std-yaml</code></td><td>Via stdlib</td><td><code>std.yaml</code> and <code>std.data</code>.</td></tr>
+              <tr><td><code>std-kdl</code></td><td>Via stdlib</td><td><code>std.kdl</code>.</td></tr>
+              <tr><td><code>std-units</code></td><td>Via stdlib</td><td><code>std.duration</code> and <code>std.size</code>.</td></tr>
+              <tr><td><code>std-net</code></td><td>Via stdlib</td><td><code>std.net</code>.</td></tr>
+              <tr><td><code>std-url</code></td><td>Via stdlib</td><td><code>std.url</code>.</td></tr>
+              <tr><td><code>fmt</code></td><td>Direct</td><td>Enables <code>format_source</code>.</td></tr>
+              <tr><td><code>analysis</code></td><td>Direct</td><td>Enables <code>analyze</code>, the partial semantic model used by the LSP. Includes the compiler.</td></tr>
+              <tr><td><code>regex</code></td><td>Direct</td><td>Enables regex builtins in the VM. Adds <code>std.regex</code> when a standard library feature is enabled.</td></tr>
             </tbody>
           </table>
         </div>
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
-# Everything: compile scripts at runtime, format, analyze
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0" }
+# Compiler, standard library, formatter, analysis, and regex
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0" }
 
-# Or: compile at runtime with std and regex, without formatter or LSP analysis
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false, features = ["stdlib", "regex"] }
+# Or compile source with only the JSON and shared data modules
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0", default-features = false, features = ["std-json"] }
 
-# Or: run precompiled .mrb only (about 221 KiB added to a stripped binary)
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false }
+# Or run precompiled .mrb only
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -985,21 +1233,57 @@ match instance.call(&amp;mut vm, &amp;mut (), "complete", &amp;[ctx], Limits::de
 </pre>
         <p>To ship bytecode instead of source, run <code>morrow compile plugin.mr -o plugin.mrb</code> and load it with <code>morrow::load_program(&amp;bytes)</code>, which validates the image before returning it. <code>IntoValue</code> and <code>FromValue</code> convert between Rust types and <code>HostValue</code>.</p>
 
-        <h3 id="bindgen">morrow bindgen <span class="badge-new">0.3</span></h3>
-        <p>Writing <code>HostValue</code> conversions by hand is repetitive and drifts from the interface file. <code>morrow bindgen --lang rust</code> reads a host interface module (and optional plugin export contract) and generates zero-dependency Rust code:</p>
+        <h4 id="rust-config">Pure config evaluation and output</h4>
+        <p>Use <code>morrow::eval_pure&lt;T&gt;</code> with a compiled program and a Rust type that implements <code>FromValue</code>. It rejects reachable host functions, unwraps an outer Morrow <code>Result</code>, and returns <code>ConfigError::Domain</code> for <code>Err</code>. Use <code>morrow::eval_config_source&lt;T&gt;</code> with the <code>compiler</code> feature to compile and evaluate in one call. It also returns the program and the augmented source set.</p>
+        <pre data-lang="rust" data-title="morrow config API">
+pub fn eval_pure&lt;T: FromValue&gt;(
+    program: &amp;Arc&lt;Program&gt;, export: &amp;str, args: &amp;[HostValue], limits: Limits,
+) -&gt; Result&lt;T, ConfigError&gt;;
+
+pub fn eval_config_source&lt;T: FromValue&gt;(
+    sources: &amp;SourceSet, root: &amp;str, export: &amp;str, args: &amp;[HostValue], limits: Limits,
+) -&gt; Result&lt;(T, Arc&lt;Program&gt;, SourceSet), ConfigError&gt;;
+
+pub fn format_value(
+    program: &amp;Program, ty: &amp;TypeRef, value: &amp;HostValue, format: ConfigFormat,
+) -&gt; Result&lt;String, ConfigError&gt;;
+
+pub fn diff_json(old_json: &amp;str, new_json: &amp;str) -&gt; Result&lt;ConfigDiff, ConfigError&gt;;
+
+pub fn json_schema_for_type(program: &amp;Program, ty: &amp;TypeRef, title: Option&lt;&amp;str&gt;) -&gt; String;
+</pre>
+        <p>To serialize an export, use <code>eval_pure_value</code> to get its <code>Outcome</code> and <code>export_output_type</code> to get its type after unwrapping <code>Result</code>. Pass those to <code>morrow::format_value</code> for JSON, pretty JSON, YAML, TOML, or KDL. Use <code>value_sha256</code> for the canonical digest.</p>
+        <p><code>morrow::diff_json</code> returns both canonical digests and changes at JSON Pointers. <code>morrow::json_schema_for_type</code> generates Draft 2020-12 JSON Schema from a program's type. Use <code>json_schema_for_params</code> to describe an export's named inputs.</p>
+
+        <h4 id="rust-cache">Bytecode caching</h4>
+        <p>Compute <code>morrow::source_fingerprint</code> over the root name and user source set, including host interface modules. It incorporates the Morrow and bytecode versions. Bundled standard library sources are skipped, so installing them leaves the fingerprint unchanged.</p>
+        <pre data-lang="rust" data-title="morrow cache API">
+pub fn source_fingerprint(sources: &amp;SourceSet, root: &amp;str) -&gt; [u8; 32];
+
+// Associated functions on CacheEnvelope
+pub fn encode(program: &amp;Program, fingerprint: [u8; 32]) -&gt; Vec&lt;u8&gt;;
+pub fn parse(bytes: &amp;[u8]) -&gt; Result&lt;CacheEnvelope, CacheError&gt;;
+pub fn decode(bytes: &amp;[u8], expected_fingerprint: [u8; 32]) -&gt; Result&lt;Arc&lt;Program&gt;, CacheError&gt;;
+</pre>
+        <p><code>morrow::CacheEnvelope::encode</code> wraps compiled bytecode with its fingerprint. On a later load, <code>decode</code> checks the expected fingerprint and validates the bytecode before returning a <code>Program</code>. Compile again on a cache miss or <code>CacheError::Stale</code>. <code>parse</code> checks the header and exposes the fingerprint, bytecode version, and image for inspection.</p>
+
+        <h3 id="bindgen">morrow bindgen v2</h3>
+        <p>Pass a host interface with <code>--interface [name=]&lt;path&gt;</code> and an optional export contract with <code>--exports &lt;path&gt;</code>. Bindgen emits Rust records and enums with <code>IntoValue</code> and <code>FromValue</code>, plus <code>verify(&amp;Program)</code> to check signatures and types at load time. Pass imported modules with repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>.</p>
         <ul>
-          <li>Rust structs and enums for every <code>pub record</code> and <code>pub enum</code>, with <code>IntoValue</code> and <code>FromValue</code> conversions.</li>
-          <li>An <code>Externs</code> trait with one typed method per <code>pub extern fn</code>, plus <code>linker</code> (blocking) and <code>deferred_linker</code> + <code>ExternCall</code> + <code>decode_pending_call</code> (stepped).</li>
-          <li>A structural <code>verify(&amp;Program)</code> check and <code>instantiate</code> helper so interface drift fails at load time instead of mid-call.</li>
-          <li>With <code>--exports</code>, typed blocking (<code>complete</code>) and stepped (<code>start_complete</code>, <code>decode_complete_return</code>) invokers for every contract export.</li>
+          <li><code>INTERFACE_SOURCE: &amp;str</code> embeds the exact interface text for the host to add to a <code>SourceSet</code>.</li>
+          <li>Interfaces with externs also get a <code>Capability</code> variant per extern. <code>reachable_capabilities(program: &amp;Program, export: &amp;str) -&gt; Option&lt;Vec&lt;Capability&gt;&gt;</code> lists reachable externs from that interface in declaration order. It returns <code>None</code> for an unknown export.</li>
+          <li><code>--mode both</code> (default) includes both host APIs. <code>--mode blocking</code> emits the <code>Externs</code> trait, <code>linker</code>, and <code>instantiate</code>. <code>--mode stepped</code> emits <code>deferred_linker</code>, <code>instantiate_deferred</code>, and, for interfaces with externs, <code>ExternCall</code> and <code>decode_pending_call</code>.</li>
+          <li>With <code>--exports</code>, bindgen emits a typed blocking call or stepped <code>start_*</code> and <code>decode_*_return</code> pair for each contract export, according to the selected mode.</li>
+          <li><code>--serde</code> derives <code>Serialize</code> and <code>Deserialize</code> on generated records, enums, <code>ExternCall</code>, and <code>Capability</code> where emitted. Enable <code>serde</code>'s <code>derive</code> feature in the host crate when using this option.</li>
         </ul>
         <pre data-lang="sh">
 morrow bindgen --lang rust \
   --interface examples/zdeck.mr \
   --exports examples/zdeck_completer.mr \
+  --mode stepped --serde \
   --out src/zdeck_bindings.rs
 </pre>
-        <p>Regenerate whenever the interface file changes. Rust is the first target in v0.3.0.</p>
+        <p>With no <code>--out</code> (or <code>-o</code>), bindgen prints to stdout. Rust is the supported target.</p>
 
         <h3 id="c">C99</h3>
         <p>Include <code>c/include/morrow.h</code> and link <code>libmorrow_ffi.a</code> (or the shared library). Every handle is opaque and has a matching <code>_free</code> function; freeing <code>NULL</code> is a no-op. Passing <code>NULL</code> limits means the defaults.</p>
@@ -1140,6 +1424,12 @@ let vm = try Vm()
 let outcome = try await vm.callAsync(instance, "f", limits: Limits(fuel: 10_000))
 print(outcome.value, outcome.stats.fuelUsed)
 </pre>
+
+        <h3 id="wasm">Browser WebAssembly ABI</h3>
+        <p><code>crates/morrow-wasm</code> builds a zero-import WebAssembly module for <code>wasm32-unknown-unknown</code>. It exports <code>memory</code>, <code>morrow_abi()</code> (currently <code>1</code>), <code>morrow_alloc(len)</code>, <code>morrow_free(ptr, len)</code>, and <code>morrow_call(ptr, len)</code>.</p>
+        <p>Allocate input in linear memory and write a UTF-8 JSON request. <code>morrow_call</code> returns a <code>BigInt</code> with the response pointer in the high 32 bits and its byte length in the low 32 bits. Refresh the memory view after calling and free both buffers with their original lengths.</p>
+        <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
+        <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
       <!-- ============================================================ -->
@@ -1166,7 +1456,7 @@ print(outcome.value, outcome.stats.fuelUsed)
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -1235,9 +1525,10 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.3.0 &middot; MIT License &middot; 113 conformance cases &middot; 2,000-seed DST verified</div>
+      <div>Morrow v0.4.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
+        <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>
