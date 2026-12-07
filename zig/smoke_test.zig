@@ -370,3 +370,169 @@ test "value roundtrip" {
     try testing.expectError(error.Type, r.field(2).?.asStr());
     try testing.expect(r.field(10) == null);
 }
+
+const deferred_iface =
+    \\pub extern fn lookup(key: String) -> Int
+    \\pub extern fn log(msg: String) -> Unit
+    \\
+;
+
+const deferred_plugin =
+    \\import host
+    \\
+    \\pub fn sum(a: String, b: String) -> Int {
+    \\    host.log(a)
+    \\    host.lookup(a) + host.lookup(b)
+    \\}
+    \\
+    \\pub fn spin(n: Int) -> Int {
+    \\    let mut i = 0
+    \\    while i < n {
+    \\        i += 1
+    \\    }
+    \\    i
+    \\}
+    \\
+;
+
+test "schema and reachability manifests" {
+    const program = try compile(&.{ .{ "host", deferred_iface }, .{ "plugin", deferred_plugin } }, "plugin");
+    defer program.deinit();
+
+    const reaches = try program.reachesJson("sum");
+    defer reaches.deinit();
+    try testing.expectEqualStrings("[\"host.log\",\"host.lookup\"]", reaches.bytes());
+    const none = try program.reachesJson("spin");
+    defer none.deinit();
+    try testing.expectEqualStrings("[]", none.bytes());
+    try testing.expectError(error.NotFound, program.reachesJson("missing"));
+
+    const schema = try program.schemaJson();
+    defer schema.deinit();
+    const json = schema.bytes();
+    try testing.expect(std.mem.startsWith(u8, json, "{\"exports\":[{\"may_call\":[],\"name\":\"spin\""));
+    try testing.expect(std.mem.indexOf(u8, json, "\"schema_version\":1") != null);
+    try testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"host.lookup\",\"params\":[\"String\"],\"returns\":\"Int\"}") != null);
+}
+
+test "fuel-sliced runs match blocking calls" {
+    const program = try compile(&.{ .{ "host", deferred_iface }, .{ "plugin", deferred_plugin } }, "plugin");
+    defer program.deinit();
+    const linker = try morrow.Linker.init();
+    defer linker.deinit();
+    try linker.deferExtern("host.lookup");
+    try linker.deferExtern("host.log");
+    const instance = try linker.instantiate(program);
+    defer instance.deinit();
+    const vm = try morrow.Vm.init();
+    defer vm.deinit();
+
+    const n = try morrow.Value.int(250);
+    defer n.deinit();
+    const blocking = try vm.call(instance, "spin", &.{n.ref()}, morrow.default_limits);
+    defer blocking.deinit();
+
+    try testing.expect(try vm.start(instance, "spin", &.{n.ref()}, morrow.default_limits) == .started);
+    try testing.expectError(error.Reentrant, vm.start(instance, "spin", &.{n.ref()}, null));
+    var slices: usize = 0;
+    const done = while (true) {
+        slices += 1;
+        const step = try vm.step(40);
+        switch (step) {
+            .yielded => continue,
+            .done => |d| break d,
+            else => return error.TestUnexpectedResult,
+        }
+    };
+    defer done.value.deinit();
+    try testing.expect(slices > 5);
+    try testing.expectEqual(@as(i64, 250), try done.value.ref().asInt());
+    try testing.expectEqual(blocking.ok.stats.fuel_used, done.stats.fuel_used);
+    try testing.expectEqual(blocking.ok.stats.mem_peak, done.stats.mem_peak);
+
+    // Cancel mid-run; the VM is idle and reusable afterwards.
+    _ = try vm.start(instance, "spin", &.{n.ref()}, null);
+    try testing.expect(try vm.step(5) == .yielded);
+    vm.cancel();
+    try testing.expectError(error.InvalidArg, vm.step(5));
+}
+
+test "deferred host calls without callbacks" {
+    const program = try compile(&.{ .{ "host", deferred_iface }, .{ "plugin", deferred_plugin } }, "plugin");
+    defer program.deinit();
+    const linker = try morrow.Linker.init();
+    defer linker.deinit();
+    try linker.deferExtern("host.lookup");
+    try linker.deferExtern("host.log");
+    try testing.expectError(error.Link, linker.deferExtern("host.log"));
+    const instance = try linker.instantiate(program);
+    const vm = try morrow.Vm.init();
+    defer vm.deinit();
+
+    const a = try morrow.Value.string("a");
+    defer a.deinit();
+    const b = try morrow.Value.string("b");
+    defer b.deinit();
+
+    try testing.expect(try vm.start(instance, "sum", &.{ a.ref(), b.ref() }, null) == .started);
+    // The run keeps the instance alive.
+    instance.deinit();
+
+    var logged: usize = 0;
+    var looked_up: usize = 0;
+    const done = while (true) {
+        const step = try vm.step(1000);
+        switch (step) {
+            .yielded => {},
+            .host_call => {
+                const pending = try vm.pendingCall();
+                try testing.expectEqual(@as(usize, 1), pending.args.len);
+                const key = try pending.args[0].asStr();
+                if (std.mem.eql(u8, pending.name, "host.log")) {
+                    logged += 1;
+                    try vm.provide(try morrow.Value.unit(), 0);
+                } else {
+                    try testing.expectEqualStrings("host.lookup", pending.name);
+                    looked_up += 1;
+                    try vm.provide(try morrow.Value.int(if (std.mem.eql(u8, key, "a")) 10 else 32), 0);
+                }
+            },
+            .done => |d| break d,
+            .trap => |t| {
+                t.deinit();
+                return error.TestUnexpectedResult;
+            },
+        }
+    };
+    defer done.value.deinit();
+    try testing.expectEqual(@as(usize, 1), logged);
+    try testing.expectEqual(@as(usize, 2), looked_up);
+    try testing.expectEqual(@as(i64, 42), try done.value.ref().asInt());
+
+    // A host-side failure ends the run; the next step reports the trap.
+    const again = try linker.instantiate(program);
+    defer again.deinit();
+    _ = try vm.start(again, "sum", &.{ a.ref(), b.ref() }, null);
+    try testing.expect(try vm.step(std.math.maxInt(u64)) == .host_call);
+    try testing.expectError(error.InvalidArg, vm.step(1));
+    try testing.expectError(error.Trap, vm.provideError("log is full"));
+    const failed = try vm.step(1);
+    defer failed.deinit();
+    try testing.expect(failed == .trap);
+    try testing.expectEqual(morrow.Trap.Kind.host_error, failed.trap.kind());
+    try testing.expectEqualStrings("log is full", failed.trap.message());
+
+    // A reply of the wrong type traps with HostTypeMismatch.
+    _ = try vm.start(again, "sum", &.{ a.ref(), b.ref() }, null);
+    try testing.expect(try vm.step(std.math.maxInt(u64)) == .host_call);
+    try testing.expectError(error.Trap, vm.provide(try morrow.Value.boolean(true), 0));
+    const mismatch = try vm.step(1);
+    defer mismatch.deinit();
+    try testing.expectEqual(morrow.Trap.Kind.host_type_mismatch, mismatch.trap.kind());
+
+    // Cancel drops a pending call.
+    _ = try vm.start(again, "sum", &.{ a.ref(), b.ref() }, null);
+    try testing.expect(try vm.step(std.math.maxInt(u64)) == .host_call);
+    vm.cancel();
+    try testing.expectError(error.InvalidArg, vm.pendingCall());
+}

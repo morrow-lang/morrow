@@ -49,11 +49,48 @@ if errors.As(err, &trap) {
 }
 ```
 
+## Stepped runs and deferred host calls
+
+A stepped run executes a plugin in small fuel slices, so a host can share a thread with a UI loop. An extern declared with `Linker.Defer` has no Go callback. When the plugin calls it, `Resume` returns `StepHostCall`, and the host answers from plain Go code. cgo never calls back into Go.
+
+```go
+_ = linker.Defer("zdeck.git_branches")
+instance, _ := linker.Instantiate(program)
+
+_ = vm.Start(instance, "complete", []morrow.ValueRef{ctx.Ref()}, &morrow.DefaultLimits)
+for {
+    kind, result, stats, err := vm.Resume(1_000) // run about 1,000 fuel, then return
+    if err != nil {
+        return err // a *morrow.Trap ends the run
+    }
+    switch kind {
+    case morrow.StepYielded:
+        continue // draw a frame, then resume
+    case morrow.StepHostCall:
+        name, args, _ := vm.PendingCall() // for example "zdeck.git_branches"
+        reply := answer(name, args)       // any Go code, on any goroutine
+        _ = vm.Provide(reply, 0)          // the second argument is extra fuel to charge
+    case morrow.StepDone:
+        defer result.Close()
+        fmt.Println(result.Ref(), stats.FuelUsed)
+        return nil
+    }
+}
+```
+
+A sliced run uses exactly the same fuel and peak memory as `VM.Call`. `VM.Cancel` abandons a run at any point. `ProvideError` fails the pending call with a `HostError` trap.
+
+## Capability manifests
+
+`Program.Reaches("complete")` lists every extern an export can call through any call path, before the plugin runs. `Program.SchemaJSON()` returns a JSON manifest of all exports (with their `may_call` lists), externs, and types, plus the SHA-256 of the bytecode.
+
 ## Ownership rules
 
 - `Push`, `InsertInt`, `InsertStr`, `Record`, and `Variant` consume the values you pass in, even when they fail. Do not `Close()` those values afterwards.
 - `ValueRef` is a borrowed view. It stays valid until the owning `Value` is closed or changed.
 - A host function returns an owned `*Value`, and Morrow takes it. If the function returns an error or panics, the call traps with `HostError` and the error text becomes the trap message.
 - Each bound Go function is kept in a `runtime/cgo.Handle`. Morrow deletes the handle once the linker and every instance that uses the binding are closed.
-- Calling `VM.Call` from a host function on the same VM returns an error wrapping `ErrReentrant`.
+- `Provide` consumes its reply value, even when it fails.
+- The arguments from `PendingCall` are borrowed. They stay valid until the next `Provide`, `ProvideError`, `Cancel`, or `Close`.
+- Calling `VM.Call` from a host function on the same VM returns an error wrapping `ErrReentrant`. So does starting a second run while one is suspended.
 - Handles are not safe for concurrent use. Use one `VM` per goroutine.

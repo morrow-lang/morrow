@@ -55,10 +55,48 @@ switch (outcome) {
 }
 ```
 
+## Stepped runs and deferred host calls
+
+A stepped run executes a plugin in small fuel slices. An extern declared with `Linker.deferExtern` has no callback: when the plugin calls it, `Vm.step` returns `.host_call`, and the host answers with `Vm.provide`.
+
+```zig
+try linker.deferExtern("zdeck.git_branches");
+const instance = try linker.instantiate(program);
+defer instance.deinit();
+
+_ = try vm.start(instance, "complete", &.{ctx.ref()}, morrow.default_limits);
+while (true) {
+    const step = try vm.step(1_000); // run about 1,000 fuel, then return
+    switch (step) {
+        .yielded => {}, // draw a frame, then step again
+        .host_call => {
+            const call = try vm.pendingCall(); // call.name, call.args
+            try vm.provide(try answer(call), 0); // the second argument is extra fuel to charge
+        },
+        .done => |done| {
+            defer done.value.deinit();
+            break;
+        },
+        .trap => |trap| {
+            defer trap.deinit();
+            return error.PluginTrapped;
+        },
+    }
+}
+```
+
+A sliced run uses exactly the same fuel and peak memory as `Vm.call`. `Vm.cancel` abandons a run, and `Vm.provideError` fails the pending call with a `HostError` trap.
+
+## Capability manifests
+
+`Program.reachesJson("complete")` returns a JSON array of every extern an export can call, before the plugin runs. `Program.schemaJson()` returns a JSON manifest of all exports (with their `may_call` lists), externs, and types, plus the SHA-256 of the bytecode.
+
 ## Ownership rules
 
 - `Value.push`, `insertInt`, `insertStr`, `record`, and `variant` take ownership of the values you pass in, even when they fail. Do not `deinit()` those values afterwards.
 - `ValueRef` is a borrowed view. It stays valid until the owning `Value` is freed or changed.
 - A host function returns an owned `Value`, and Morrow takes it. If the function returns an error, the call traps with `HostError`. The trap message is the text passed to `call.setError`, or the error name if the function did not call it.
 - The optional `deinit_ctx` argument of `Linker.bind` runs once, after the linker and every instance that uses the binding are freed.
-- Calling `Vm.call` from a host function on the same VM returns `error.Reentrant`.
+- `Vm.provide` takes ownership of the reply, even when it fails.
+- The name and arguments from `Vm.pendingCall` are borrowed. They stay valid until the next `provide`, `provideError`, `cancel`, or `deinit`.
+- Calling `Vm.call` from a host function on the same VM returns `error.Reentrant`. So does starting a second run while one is suspended.

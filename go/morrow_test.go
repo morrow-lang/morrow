@@ -1,6 +1,7 @@
 package morrow
 
 import (
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -486,3 +487,308 @@ pub fn echo(a: All) -> All {
 
 // zero hides the constant from the compiler so 1/zero() is +Inf at run time.
 func zero() float64 { return 0 }
+
+const deferredIface = `pub extern fn lookup(key: String) -> Int
+pub extern fn log(msg: String) -> Unit
+`
+
+const deferredPlugin = `import host
+
+pub fn sum(a: String, b: String) -> Int {
+    host.log(a)
+    host.lookup(a) + host.lookup(b)
+}
+
+pub fn spin(n: Int) -> Int {
+    let mut i = 0
+    while i < n {
+        i += 1
+    }
+    i
+}
+`
+
+func TestSchemaAndReachesJSON(t *testing.T) {
+	program := compile(t, "plugin", [2]string{"host", deferredIface}, [2]string{"plugin", deferredPlugin})
+	defer program.Close()
+
+	reaches, err := program.ReachesJSON("sum")
+	if err != nil || string(reaches) != `["host.log","host.lookup"]` {
+		t.Fatalf("reaches sum: %s %v", reaches, err)
+	}
+	names, err := program.Reaches("spin")
+	if err != nil || len(names) != 0 {
+		t.Fatalf("reaches spin: %v %v", names, err)
+	}
+	if _, err := program.ReachesJSON("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+
+	raw, err := program.SchemaJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		SchemaVersion int    `json:"schema_version"`
+		ProgramSHA256 string `json:"program_sha256"`
+		Exports       []struct {
+			Name    string   `json:"name"`
+			Params  []string `json:"params"`
+			Returns string   `json:"returns"`
+			MayCall []string `json:"may_call"`
+		} `json:"exports"`
+		Externs []struct {
+			Name    string   `json:"name"`
+			Params  []string `json:"params"`
+			Returns string   `json:"returns"`
+		} `json:"externs"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("schema is not JSON: %v: %s", err, raw)
+	}
+	if schema.SchemaVersion != 1 || len(schema.ProgramSHA256) != 64 {
+		t.Fatalf("bad header: %s", raw)
+	}
+	if len(schema.Exports) != 2 || schema.Exports[0].Name != "spin" || schema.Exports[1].Name != "sum" {
+		t.Fatalf("bad exports: %s", raw)
+	}
+	if got := strings.Join(schema.Exports[1].MayCall, ","); got != "host.log,host.lookup" {
+		t.Fatalf("sum may_call = %q", got)
+	}
+	if len(schema.Externs) != 2 || schema.Externs[1].Name != "host.lookup" || schema.Externs[1].Returns != "Int" {
+		t.Fatalf("bad externs: %s", raw)
+	}
+}
+
+func TestSteppedRunMatchesBlockingCall(t *testing.T) {
+	program := compile(t, "plugin", [2]string{"host", deferredIface}, [2]string{"plugin", deferredPlugin})
+	defer program.Close()
+	linker := NewLinker()
+	defer linker.Close()
+	for _, name := range []string{"host.lookup", "host.log"} {
+		if err := linker.Defer(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := instantiate(t, linker, program)
+	defer instance.Close()
+	vm := NewVM()
+	defer vm.Close()
+
+	n := Int(400)
+	defer n.Close()
+	want, wantStats, err := vm.Call(instance, "spin", []ValueRef{n.Ref()}, &DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+
+	for _, slice := range []uint64{0, 1, 25, 1 << 62} {
+		if err := vm.Start(instance, "spin", []ValueRef{n.Ref()}, &DefaultLimits); err != nil {
+			t.Fatal(err)
+		}
+		if err := vm.Start(instance, "spin", []ValueRef{n.Ref()}, nil); !errors.Is(err, ErrReentrant) {
+			t.Fatalf("want ErrReentrant for a second run, got %v", err)
+		}
+		slices := 0
+		for {
+			slices++
+			kind, value, stats, err := vm.Resume(slice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == StepYielded {
+				continue
+			}
+			if kind != StepDone {
+				t.Fatalf("unexpected step %v", kind)
+			}
+			if canonical(t, value.Ref()) != "400" || stats != wantStats {
+				t.Fatalf("slice %d: got %s %+v, want %+v", slice, value.Ref(), stats, wantStats)
+			}
+			value.Close()
+			break
+		}
+		if slice <= 25 && slices < 10 {
+			t.Fatalf("slice %d finished in only %d slices", slice, slices)
+		}
+	}
+
+	// A trap mid-run matches the blocking trap exactly.
+	tight := Limits{Fuel: 200, MemoryBytes: DefaultLimits.MemoryBytes, CallDepth: 64}
+	_, _, blockingErr := vm.Call(instance, "spin", []ValueRef{n.Ref()}, &tight)
+	var blockingTrap *Trap
+	if !errors.As(blockingErr, &blockingTrap) {
+		t.Fatalf("want trap, got %v", blockingErr)
+	}
+	if err := vm.Start(instance, "spin", []ValueRef{n.Ref()}, &tight); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		kind, _, stats, err := vm.Resume(7)
+		if err == nil && kind == StepYielded {
+			continue
+		}
+		var trap *Trap
+		if !errors.As(err, &trap) || trap.Kind != TrapOutOfFuel || stats != blockingTrap.Stats {
+			t.Fatalf("want OutOfFuel with %+v, got %v %+v", blockingTrap.Stats, err, stats)
+		}
+		break
+	}
+
+	// Cancel mid-run leaves an idle, reusable VM.
+	if err := vm.Start(instance, "spin", []ValueRef{n.Ref()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if kind, _, _, err := vm.Resume(5); err != nil || kind != StepYielded {
+		t.Fatalf("want a yield, got %v %v", kind, err)
+	}
+	vm.Cancel()
+	vm.Cancel()
+	if _, _, _, err := vm.Resume(5); !errors.Is(err, ErrInvalidArg) {
+		t.Fatalf("want ErrInvalidArg after cancel, got %v", err)
+	}
+}
+
+// TestDeferredHostCallsInPureGo drives a plugin whose externs are all answered
+// by plain Go code, without a single cgo callback. Replies are computed on
+// other goroutines, as a host would for slow I/O, and delivered on the VM's
+// goroutine.
+func TestDeferredHostCallsInPureGo(t *testing.T) {
+	program := compile(t, "plugin", [2]string{"host", deferredIface}, [2]string{"plugin", deferredPlugin})
+	defer program.Close()
+	linker := NewLinker()
+	defer linker.Close()
+	for _, name := range []string{"host.lookup", "host.log"} {
+		if err := linker.Defer(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := linker.Defer("host.log"); !errors.Is(err, ErrLink) {
+		t.Fatalf("want ErrLink for a duplicate, got %v", err)
+	}
+	if err := linker.Bind("host.log", func(*Call, []ValueRef) (*Value, error) { return Unit(), nil }); !errors.Is(err, ErrLink) {
+		t.Fatalf("want ErrLink for binding a deferred name, got %v", err)
+	}
+	instance := instantiate(t, linker, program)
+	vm := NewVM()
+	defer vm.Close()
+
+	a, b := MustString("a"), MustString("b")
+	defer a.Close()
+	defer b.Close()
+	args := []ValueRef{a.Ref(), b.Ref()}
+
+	// The blocking API cannot answer deferred externs.
+	if _, _, err := vm.Call(instance, "sum", args, nil); err == nil {
+		t.Fatal("blocking call to a deferred extern succeeded")
+	} else if trap := (*Trap)(nil); !errors.As(err, &trap) || trap.Kind != TrapHostError {
+		t.Fatalf("want HostError trap, got %v", err)
+	}
+
+	if err := vm.Start(instance, "sum", args, &DefaultLimits); err != nil {
+		t.Fatal(err)
+	}
+	// The run keeps the instance alive on its own.
+	instance.Close()
+
+	table := map[string]int64{"a": 10, "b": 32}
+	var logged []string
+	type reply struct {
+		value *Value
+		err   error
+	}
+	for {
+		kind, value, stats, err := vm.Resume(1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == StepYielded {
+			continue
+		}
+		if kind == StepDone {
+			defer value.Close()
+			if got := canonical(t, value.Ref()); got != "42" {
+				t.Fatalf("sum = %s", got)
+			}
+			if stats.FuelUsed == 0 {
+				t.Fatal("no fuel recorded")
+			}
+			break
+		}
+		name, callArgs, err := vm.PendingCall()
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := callArgs[0].Str()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan reply)
+		go func() {
+			switch name {
+			case "host.log":
+				logged = append(logged, key)
+				done <- reply{value: Unit()}
+			case "host.lookup":
+				done <- reply{value: Int(table[key])}
+			default:
+				done <- reply{err: errors.New("unknown extern " + name)}
+			}
+		}()
+		r := <-done
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if _, _, _, err := vm.Resume(1); !errors.Is(err, ErrInvalidArg) {
+			t.Fatalf("want ErrInvalidArg while a reply is pending, got %v", err)
+		}
+		if err := vm.Provide(r.value, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(logged, ",") != "a" {
+		t.Fatalf("logged %v", logged)
+	}
+
+	instance = instantiate(t, linker, program)
+	defer instance.Close()
+	waitForCall := func() {
+		t.Helper()
+		if err := vm.Start(instance, "sum", args, nil); err != nil {
+			t.Fatal(err)
+		}
+		if kind, _, _, err := vm.Resume(1 << 62); err != nil || kind != StepHostCall {
+			t.Fatalf("want a host call, got %v %v", kind, err)
+		}
+	}
+
+	// A Go-side failure ends the run; the next Resume returns the trap.
+	waitForCall()
+	if err := vm.ProvideError("log is full"); !errors.Is(err, ErrTrap) {
+		t.Fatalf("want ErrTrap, got %v", err)
+	}
+	var trap *Trap
+	if _, _, _, err := vm.Resume(1); !errors.As(err, &trap) || trap.Kind != TrapHostError || trap.Message != "log is full" {
+		t.Fatalf("want HostError trap, got %v", err)
+	}
+
+	// A reply of the wrong type traps with HostTypeMismatch.
+	waitForCall()
+	if err := vm.Provide(Bool(true), 0); !errors.Is(err, ErrTrap) {
+		t.Fatalf("want ErrTrap, got %v", err)
+	}
+	if _, _, _, err := vm.Resume(1); !errors.As(err, &trap) || trap.Kind != TrapHostTypeMismatch {
+		t.Fatalf("want HostTypeMismatch trap, got %v", err)
+	}
+
+	// Cancel drops a pending call.
+	waitForCall()
+	vm.Cancel()
+	if _, _, err := vm.PendingCall(); !errors.Is(err, ErrInvalidArg) {
+		t.Fatalf("want ErrInvalidArg after cancel, got %v", err)
+	}
+	if err := vm.Provide(Unit(), 0); !errors.Is(err, ErrInvalidArg) {
+		t.Fatalf("want ErrInvalidArg without a pending call, got %v", err)
+	}
+}

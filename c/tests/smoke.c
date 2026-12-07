@@ -559,6 +559,232 @@ static void test_values(void) {
     morrow_program_free(program);
 }
 
+/* ---------------------------------------------------------------------- */
+/* Stepped runs, deferred host calls, and capability manifests            */
+
+static int buffer_eq(morrow_buffer *buf, const char *expected) {
+    morrow_bytes bytes = morrow_buffer_bytes(buf);
+    int eq = bytes.len == strlen(expected) && memcmp(bytes.ptr, expected, bytes.len) == 0;
+    if (!eq) {
+        fprintf(stderr, "buffer mismatch: got '%.*s', want '%s'\n", (int)bytes.len,
+                (const char *)bytes.ptr, expected);
+    }
+    morrow_buffer_free(buf);
+    return eq;
+}
+
+static int stats_eq(morrow_stats a, morrow_stats b) {
+    return a.fuel_used == b.fuel_used && a.mem_peak == b.mem_peak;
+}
+
+static void test_stepped_slicing(void) {
+    const char *names[] = {"main"};
+    const char *texts[] = {"pub fn spin(n: Int) -> Int {\n"
+                           "    let mut i = 0\n"
+                           "    while i < n {\n"
+                           "        i += 1\n"
+                           "    }\n"
+                           "    i\n"
+                           "}\n"};
+    morrow_program *program = compile_modules(names, texts, 1, "main");
+    morrow_linker *linker = morrow_linker_new();
+    morrow_instance *instance = NULL;
+    morrow_vm *vm = morrow_vm_new();
+    morrow_value *n = morrow_value_int(300);
+    const morrow_value *args[1];
+    morrow_value *result = NULL;
+    morrow_trap *trap = NULL;
+    morrow_stats blocking;
+    morrow_stats stats;
+    morrow_step_kind kind = MORROW_STEP_DONE;
+    morrow_status status;
+    int slices = 0;
+
+    args[0] = n;
+    CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
+    CHECK_OK(morrow_vm_call(vm, instance, str_of("spin"), args, 1, &default_limits, &result,
+                            &trap, &blocking));
+    morrow_value_free(result);
+    result = NULL;
+
+    /* Fuel-sliced run: same result, fuel, and peak memory as the blocking call. */
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("spin"), args, 1, &default_limits, &trap));
+    CHECK(morrow_vm_start(vm, instance, str_of("spin"), args, 1, &default_limits, &trap) ==
+          MORROW_ERR_REENTRANT);
+    do {
+        status = morrow_vm_resume(vm, 50, &kind, &result, &trap, &stats);
+        slices++;
+    } while (status == MORROW_OK && kind == MORROW_STEP_YIELDED);
+    CHECK(status == MORROW_OK);
+    CHECK(kind == MORROW_STEP_DONE);
+    CHECK(slices > 5);
+    CHECK(canonical_eq(result, "300"));
+    CHECK(stats_eq(stats, blocking));
+    morrow_value_free(result);
+    result = NULL;
+
+    /* Cancel mid-run, then the VM is idle and reusable. */
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("spin"), args, 1, &default_limits, NULL));
+    CHECK_OK(morrow_vm_resume(vm, 10, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_YIELDED);
+    morrow_vm_cancel(vm);
+    morrow_vm_cancel(vm);
+    morrow_vm_cancel(NULL);
+    CHECK(morrow_vm_resume(vm, 10, &kind, NULL, NULL, NULL) == MORROW_ERR_INVALID_ARG);
+    CHECK_OK(morrow_vm_call(vm, instance, str_of("spin"), args, 1, &default_limits, &result,
+                            NULL, &stats));
+    CHECK(stats_eq(stats, blocking));
+    morrow_value_free(result);
+
+    morrow_value_free(n);
+    morrow_vm_free(vm);
+    morrow_instance_free(instance);
+    morrow_linker_free(linker);
+    morrow_program_free(program);
+}
+
+static void test_deferred_host_calls(void) {
+    const char *names[] = {"host", "plugin"};
+    const char *texts[] = {
+        "pub extern fn lookup(key: String) -> Int\n"
+        "pub extern fn log(msg: String) -> Unit\n",
+        "import host\n"
+        "\n"
+        "pub fn sum(a: String, b: String) -> Int {\n"
+        "    host.log(a)\n"
+        "    host.lookup(a) + host.lookup(b)\n"
+        "}\n"
+        "\n"
+        "pub fn pure() -> Int {\n"
+        "    1\n"
+        "}\n",
+    };
+    morrow_program *program = compile_modules(names, texts, 2, "plugin");
+    morrow_linker *linker = morrow_linker_new();
+    morrow_instance *instance = NULL;
+    morrow_vm *vm = morrow_vm_new();
+    morrow_buffer *buf = NULL;
+    morrow_value *a = string_value("a");
+    morrow_value *b = string_value("b");
+    const morrow_value *args[2];
+    const morrow_value *const *call_args = NULL;
+    size_t call_argc = 0;
+    morrow_str name;
+    morrow_str key;
+    morrow_value *result = NULL;
+    morrow_trap *trap = NULL;
+    morrow_stats stats;
+    morrow_step_kind kind = MORROW_STEP_DONE;
+    morrow_status status;
+    int logs = 0;
+    int lookups = 0;
+
+    /* Static capability reachability, before anything runs. */
+    CHECK_OK(morrow_program_reaches_json(program, str_of("sum"), &buf));
+    CHECK(buffer_eq(buf, "[\"host.log\",\"host.lookup\"]"));
+    CHECK_OK(morrow_program_reaches_json(program, str_of("pure"), &buf));
+    CHECK(buffer_eq(buf, "[]"));
+    buf = NULL;
+    CHECK(morrow_program_reaches_json(program, str_of("nope"), &buf) == MORROW_ERR_NOT_FOUND);
+    CHECK(buf == NULL);
+    CHECK_OK(morrow_program_schema_json(program, &buf));
+    {
+        morrow_bytes bytes = morrow_buffer_bytes(buf);
+        morrow_str json;
+        json.ptr = (const char *)bytes.ptr;
+        json.len = bytes.len;
+        CHECK(str_contains(json, "\"schema_version\":1"));
+        CHECK(str_contains(json, "\"program_sha256\":\""));
+        CHECK(str_contains(json, "{\"may_call\":[\"host.log\",\"host.lookup\"],\"name\":\"sum\","
+                                 "\"params\":[\"String\",\"String\"],\"returns\":\"Int\"}"));
+        CHECK(str_contains(json, "{\"name\":\"host.log\",\"params\":[\"String\"],"
+                                 "\"returns\":\"Unit\"}"));
+        morrow_buffer_free(buf);
+    }
+
+    /* Every extern is deferred: no C callbacks at all. */
+    CHECK_OK(morrow_linker_defer(linker, str_of("host.lookup")));
+    CHECK_OK(morrow_linker_defer(linker, str_of("host.log")));
+    CHECK(morrow_linker_defer(linker, str_of("host.log")) == MORROW_ERR_LINK);
+    CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
+
+    args[0] = a;
+    args[1] = b;
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, &default_limits, &trap));
+    /* The run keeps the instance alive. */
+    morrow_instance_free(instance);
+    instance = NULL;
+    for (;;) {
+        status = morrow_vm_resume(vm, 1000, &kind, &result, &trap, &stats);
+        CHECK(status == MORROW_OK);
+        if (status != MORROW_OK || kind == MORROW_STEP_DONE) {
+            break;
+        }
+        if (kind == MORROW_STEP_YIELDED) {
+            continue;
+        }
+        CHECK_OK(morrow_vm_pending_call(vm, &name, &call_args, &call_argc));
+        CHECK(call_argc == 1);
+        CHECK_OK(morrow_value_as_str(call_args[0], &key));
+        if (str_eq(name, "host.log")) {
+            logs++;
+            CHECK(str_eq(key, "a"));
+            CHECK_OK(morrow_vm_provide(vm, morrow_value_unit(), 0));
+        } else {
+            CHECK(str_eq(name, "host.lookup"));
+            lookups++;
+            CHECK_OK(morrow_vm_provide(vm, morrow_value_int(str_eq(key, "a") ? 10 : 32), 0));
+        }
+    }
+    CHECK(logs == 1);
+    CHECK(lookups == 2);
+    CHECK(kind == MORROW_STEP_DONE);
+    CHECK(canonical_eq(result, "42"));
+    CHECK(stats.fuel_used > 0);
+    morrow_value_free(result);
+    result = NULL;
+
+    /* `provide_error` ends the run; the next resume reports the HostError trap. */
+    CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, NULL, NULL));
+    CHECK_OK(morrow_vm_resume(vm, (uint64_t)-1, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK(morrow_vm_provide_error(vm, str_of("log is full")) == MORROW_ERR_TRAP);
+    CHECK(morrow_vm_resume(vm, 1, &kind, &result, &trap, &stats) == MORROW_ERR_TRAP);
+    CHECK(result == NULL);
+    CHECK(morrow_trap_kind_get(trap) == MORROW_TRAP_HOST_ERROR);
+    CHECK(str_eq(morrow_trap_message(trap), "log is full"));
+    morrow_trap_free(trap);
+    trap = NULL;
+
+    /* Cancel while a host call is pending. */
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, NULL, NULL));
+    CHECK_OK(morrow_vm_resume(vm, (uint64_t)-1, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK(morrow_vm_resume(vm, 1, &kind, NULL, NULL, NULL) == MORROW_ERR_INVALID_ARG);
+    morrow_vm_cancel(vm);
+    CHECK(morrow_vm_pending_call(vm, &name, &call_args, &call_argc) == MORROW_ERR_INVALID_ARG);
+    /* A reply nobody is waiting for is still consumed. */
+    CHECK(morrow_vm_provide(vm, morrow_value_int(1), 0) == MORROW_ERR_INVALID_ARG);
+
+    /* A blocking call cannot answer deferred externs. */
+    CHECK(morrow_vm_call(vm, instance, str_of("sum"), args, 2, NULL, &result, &trap, &stats) ==
+          MORROW_ERR_TRAP);
+    CHECK(morrow_trap_kind_get(trap) == MORROW_TRAP_HOST_ERROR);
+    morrow_trap_free(trap);
+
+    /* Freeing a VM with a suspended run releases it. */
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, NULL, NULL));
+    CHECK_OK(morrow_vm_resume(vm, (uint64_t)-1, &kind, NULL, NULL, NULL));
+    morrow_vm_free(vm);
+
+    morrow_value_free(a);
+    morrow_value_free(b);
+    morrow_instance_free(instance);
+    morrow_linker_free(linker);
+    morrow_program_free(program);
+}
+
 int main(void) {
     test_abi_and_layout();
     test_diagnostics();
@@ -566,6 +792,8 @@ int main(void) {
     test_host_callbacks();
     test_traps();
     test_values();
+    test_stepped_slicing();
+    test_deferred_host_calls();
     if (failures != 0) {
         fprintf(stderr, "morrow C smoke test: %d check(s) failed\n", failures);
         return EXIT_FAILURE;

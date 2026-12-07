@@ -1491,3 +1491,865 @@ fn value_constructors_validate_and_take_ownership() {
         morrow_value_free(empty_str);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Capability manifests
+// ---------------------------------------------------------------------------
+
+const SCHEMA_IFACE: &str = "\
+pub extern fn lookup(key: String) -> Int
+pub extern fn log(msg: String) -> Unit
+pub extern fn unused() -> Bool
+";
+
+const SCHEMA_PLUGIN: &str = "\
+import host
+
+pub record Point {
+    x: Int,
+    label: String,
+}
+
+pub enum Shape {
+    Circle(Float),
+    Dot,
+}
+
+fn helper(key: String) -> Int {
+    host.log(key)
+    host.lookup(key)
+}
+
+pub fn total(key: String) -> Int {
+    helper(key) + 1
+}
+
+pub fn pure(p: Point, tags: List<String>) -> Option<Int> {
+    Some(p.x)
+}
+";
+
+unsafe fn buffer_text(buf: *mut morrow_buffer) -> String {
+    unsafe {
+        let bytes = morrow_buffer_bytes(buf);
+        let text =
+            String::from_utf8(core::slice::from_raw_parts(bytes.ptr, bytes.len).to_vec()).unwrap();
+        morrow_buffer_free(buf);
+        text
+    }
+}
+
+#[test]
+fn schema_and_reaches_json() {
+    unsafe {
+        let program = compile(
+            &[("host", SCHEMA_IFACE), ("plugin", SCHEMA_PLUGIN)],
+            "plugin",
+        );
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_encode(program, &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        let bytes = morrow_buffer_bytes(buf);
+        let digest = morrow::sha256::sha256_hex(core::slice::from_raw_parts(bytes.ptr, bytes.len));
+        morrow_buffer_free(buf);
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_schema_json(program, &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        let json = buffer_text(buf);
+        let expected = format!(
+            "{{\"exports\":[\
+{{\"may_call\":[],\"name\":\"pure\",\"params\":[\"Point\",\"List<String>\"],\"returns\":\"Option<Int>\"}},\
+{{\"may_call\":[\"host.log\",\"host.lookup\"],\"name\":\"total\",\"params\":[\"String\"],\"returns\":\"Int\"}}],\
+\"externs\":[\
+{{\"name\":\"host.log\",\"params\":[\"String\"],\"returns\":\"Unit\"}},\
+{{\"name\":\"host.lookup\",\"params\":[\"String\"],\"returns\":\"Int\"}},\
+{{\"name\":\"host.unused\",\"params\":[],\"returns\":\"Bool\"}}],\
+\"program_sha256\":\"{digest}\",\"schema_version\":1,\
+\"types\":[\
+{{\"fields\":[{{\"name\":\"x\",\"type\":\"Int\"}},{{\"name\":\"label\",\"type\":\"String\"}}],\"kind\":\"record\",\"name\":\"Point\"}},\
+{{\"kind\":\"enum\",\"name\":\"Shape\",\"variants\":[{{\"name\":\"Circle\",\"payload\":[\"Float\"]}},{{\"name\":\"Dot\",\"payload\":[]}}]}}]}}"
+        );
+        assert_eq!(json, expected);
+
+        // The manifest is deterministic and survives a bytecode roundtrip.
+        let mut again = ptr::null_mut();
+        assert_eq!(
+            morrow_program_schema_json(program, &raw mut again),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(buffer_text(again), json);
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reaches_json(program, s("total"), &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(buffer_text(buf), "[\"host.log\",\"host.lookup\"]");
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reaches_json(program, s("pure"), &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(buffer_text(buf), "[]");
+
+        // Private functions and unknown names are not exports.
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reaches_json(program, s("helper"), &raw mut buf),
+            morrow_status::MORROW_ERR_NOT_FOUND
+        );
+        assert!(buf.is_null());
+        assert_eq!(
+            morrow_program_reaches_json(program, s("nope"), &raw mut buf),
+            morrow_status::MORROW_ERR_NOT_FOUND
+        );
+
+        // NULL handling.
+        assert_eq!(
+            morrow_program_schema_json(ptr::null(), &raw mut buf),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_schema_json(program, ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_reaches_json(ptr::null(), s("total"), &raw mut buf),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_reaches_json(program, s("total"), ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        let bad = [0xff_u8];
+        assert_eq!(
+            morrow_program_reaches_json(
+                program,
+                morrow_str {
+                    ptr: bad.as_ptr().cast(),
+                    len: 1
+                },
+                &raw mut buf
+            ),
+            morrow_status::MORROW_ERR_UTF8
+        );
+        morrow_program_free(program);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stepped runs and deferred host calls
+// ---------------------------------------------------------------------------
+
+struct StepOutcome {
+    status: morrow_status,
+    kind: morrow_step_kind,
+    result: *mut morrow_value,
+    trap: *mut morrow_trap,
+    stats: morrow_stats,
+}
+
+unsafe fn step(vm: *mut morrow_vm, slice_fuel: u64) -> StepOutcome {
+    let mut out = StepOutcome {
+        status: morrow_status::MORROW_OK,
+        kind: morrow_step_kind::MORROW_STEP_YIELDED,
+        result: ptr::null_mut(),
+        trap: ptr::null_mut(),
+        stats: morrow_stats::default(),
+    };
+    out.status = unsafe {
+        morrow_vm_resume(
+            vm,
+            slice_fuel,
+            &raw mut out.kind,
+            &raw mut out.result,
+            &raw mut out.trap,
+            &raw mut out.stats,
+        )
+    };
+    out
+}
+
+unsafe fn start(
+    vm: *mut morrow_vm,
+    instance: *const morrow_instance,
+    export: &str,
+    args: &[*const morrow_value],
+    limits: Option<morrow_limits>,
+) -> (morrow_status, *mut morrow_trap) {
+    let limits_ptr = limits.as_ref().map_or(ptr::null(), ptr::from_ref);
+    let mut trap = ptr::null_mut();
+    let status = unsafe {
+        morrow_vm_start(
+            vm,
+            instance,
+            s(export),
+            args.as_ptr(),
+            args.len(),
+            limits_ptr,
+            &raw mut trap,
+        )
+    };
+    (status, trap)
+}
+
+/// Resume until the run is done, traps, or reaches a host call; returns the final step and
+/// how many slices it took.
+unsafe fn drive(vm: *mut morrow_vm, slice_fuel: u64) -> (StepOutcome, usize) {
+    let mut slices = 0;
+    loop {
+        slices += 1;
+        let out = unsafe { step(vm, slice_fuel) };
+        if out.status != morrow_status::MORROW_OK
+            || out.kind != morrow_step_kind::MORROW_STEP_YIELDED
+        {
+            return (out, slices);
+        }
+    }
+}
+
+unsafe fn pending(vm: *const morrow_vm) -> (String, Vec<String>) {
+    unsafe {
+        let mut name = morrow_str::EMPTY;
+        let mut args: *const *const morrow_value = ptr::null();
+        let mut argc = 0usize;
+        assert_eq!(
+            morrow_vm_pending_call(vm, &raw mut name, &raw mut args, &raw mut argc),
+            morrow_status::MORROW_OK
+        );
+        let args = (0..argc).map(|i| canonical(*args.add(i))).collect();
+        (view(name), args)
+    }
+}
+
+unsafe fn instantiate(
+    linker: *const morrow_linker,
+    program: *const morrow_program,
+) -> *mut morrow_instance {
+    let mut instance = ptr::null_mut();
+    assert_eq!(
+        unsafe { morrow_linker_instantiate(linker, program, &raw mut instance) },
+        morrow_status::MORROW_OK
+    );
+    instance
+}
+
+#[test]
+fn stepped_runs_match_blocking_calls() {
+    unsafe {
+        let program = compile(&[("main", LIMITS_SRC)], "main");
+        let linker = morrow_linker_new();
+        let instance = instantiate(linker, program);
+        let vm = morrow_vm_new();
+
+        for (export, n) in [("spin", 500), ("grow", 40)] {
+            let arg = morrow_value_int(n);
+            let blocking = call(vm, instance, export, &[arg], Some(DEFAULT_LIMITS));
+            assert_eq!(blocking.status, morrow_status::MORROW_OK);
+            let expected = canonical(blocking.result);
+            morrow_value_free(blocking.result);
+
+            for slice in [0, 1, 7, 100, u64::MAX] {
+                let (status, trap) = start(vm, instance, export, &[arg], Some(DEFAULT_LIMITS));
+                assert_eq!(status, morrow_status::MORROW_OK);
+                assert!(trap.is_null());
+                let (out, slices) = drive(vm, slice);
+                assert_eq!(out.status, morrow_status::MORROW_OK);
+                assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+                assert_eq!(canonical(out.result), expected);
+                assert_eq!(out.stats, blocking.stats, "{export} slice {slice}");
+                if slice <= 7 {
+                    assert!(slices > 10, "{export} slice {slice} took {slices} slices");
+                }
+                if slice == u64::MAX {
+                    assert_eq!(slices, 1);
+                }
+                morrow_value_free(out.result);
+            }
+            morrow_value_free(arg);
+        }
+
+        // A trap mid-run reports the same kind and stats as a blocking call.
+        let limits = morrow_limits {
+            fuel: 300,
+            ..DEFAULT_LIMITS
+        };
+        let arg = morrow_value_int(10_000);
+        let blocking = call(vm, instance, "spin", &[arg], Some(limits));
+        assert_eq!(blocking.status, morrow_status::MORROW_ERR_TRAP);
+        let (status, _) = start(vm, instance, "spin", &[arg], Some(limits));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        let (out, _) = drive(vm, 13);
+        assert_eq!(out.status, morrow_status::MORROW_ERR_TRAP);
+        assert!(out.result.is_null());
+        assert_eq!(
+            morrow_trap_kind_get(out.trap),
+            morrow_trap_kind::MORROW_TRAP_OUT_OF_FUEL
+        );
+        assert_eq!(out.stats, blocking.stats);
+        assert_eq!(morrow_trap_stats(out.trap), blocking.stats);
+        morrow_trap_free(out.trap);
+        morrow_trap_free(blocking.trap);
+        morrow_value_free(arg);
+
+        // A run that ended cannot be resumed.
+        let out = step(vm, 10);
+        assert_eq!(out.status, morrow_status::MORROW_ERR_INVALID_ARG);
+
+        // Starting with no fuel at all traps immediately and leaves no run behind.
+        let arg = morrow_value_int(1);
+        let (status, trap) = start(
+            vm,
+            instance,
+            "spin",
+            &[arg],
+            Some(morrow_limits {
+                fuel: 0,
+                ..DEFAULT_LIMITS
+            }),
+        );
+        assert_eq!(status, morrow_status::MORROW_ERR_TRAP);
+        assert_eq!(
+            morrow_trap_kind_get(trap),
+            morrow_trap_kind::MORROW_TRAP_OUT_OF_FUEL
+        );
+        morrow_trap_free(trap);
+        assert_eq!(step(vm, 10).status, morrow_status::MORROW_ERR_INVALID_ARG);
+        // The trap out-parameter is optional.
+        let status = morrow_vm_start(
+            vm,
+            instance,
+            s("spin"),
+            [arg.cast_const()].as_ptr(),
+            1,
+            ptr::from_ref(&DEFAULT_LIMITS),
+            ptr::null_mut(),
+        );
+        assert_eq!(status, morrow_status::MORROW_OK);
+        morrow_vm_cancel(vm);
+
+        // Unknown exports.
+        let (status, trap) = start(vm, instance, "nope", &[], None);
+        assert_eq!(status, morrow_status::MORROW_ERR_NOT_FOUND);
+        assert!(trap.is_null());
+        morrow_value_free(arg);
+
+        morrow_vm_free(vm);
+        morrow_instance_free(instance);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+    }
+}
+
+#[test]
+fn linker_defer_rules() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    unsafe {
+        let linker = morrow_linker_new();
+        assert_eq!(
+            morrow_linker_defer(linker, s("host.lookup")),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(
+            morrow_linker_defer(linker, s("host.lookup")),
+            morrow_status::MORROW_ERR_LINK
+        );
+        // Binding a deferred name fails and still releases the userdata.
+        let counter = ptr::from_ref(&DROPS).cast_mut().cast::<c_void>();
+        assert_eq!(
+            morrow_linker_bind(
+                linker,
+                s("host.lookup"),
+                Some(lookup_cb),
+                counter,
+                Some(count_drop)
+            ),
+            morrow_status::MORROW_ERR_LINK
+        );
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            morrow_linker_bind(linker, s("host.fail"), Some(fail_cb), ptr::null_mut(), None),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(
+            morrow_linker_defer(linker, s("host.fail")),
+            morrow_status::MORROW_ERR_LINK
+        );
+        assert_eq!(
+            morrow_linker_defer(linker, s("")),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_linker_defer(ptr::null_mut(), s("x")),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        let bad = [0xff_u8];
+        assert_eq!(
+            morrow_linker_defer(
+                linker,
+                morrow_str {
+                    ptr: bad.as_ptr().cast(),
+                    len: 1
+                }
+            ),
+            morrow_status::MORROW_ERR_UTF8
+        );
+
+        // `host.burn` is still missing.
+        let program = compile(&[("host", HOST_IFACE), ("plugin", HOST_PLUGIN)], "plugin");
+        let mut instance = ptr::null_mut();
+        assert_eq!(
+            morrow_linker_instantiate(linker, program, &raw mut instance),
+            morrow_status::MORROW_ERR_LINK
+        );
+        assert_eq!(
+            morrow_linker_defer(linker, s("host.burn")),
+            morrow_status::MORROW_OK
+        );
+        let instance = instantiate(linker, program);
+
+        // A blocking call that reaches a deferred extern traps with HostError.
+        let vm = morrow_vm_new();
+        let a = string_value("a");
+        let out = call(vm, instance, "sum", &[a, a], None);
+        assert_eq!(out.status, morrow_status::MORROW_ERR_TRAP);
+        assert_eq!(
+            morrow_trap_kind_get(out.trap),
+            morrow_trap_kind::MORROW_TRAP_HOST_ERROR
+        );
+        morrow_trap_free(out.trap);
+        // Callback-bound externs keep working in the same instance.
+        let out = call(vm, instance, "explode", &[a], None);
+        assert_eq!(view(morrow_trap_message(out.trap)), "a");
+        morrow_trap_free(out.trap);
+
+        morrow_value_free(a);
+        morrow_vm_free(vm);
+        morrow_instance_free(instance);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+    }
+}
+
+#[test]
+fn deferred_host_calls_match_callbacks() {
+    unsafe {
+        let program = compile(&[("host", HOST_IFACE), ("plugin", HOST_PLUGIN)], "plugin");
+
+        // Reference: synchronous callbacks.
+        let sync_linker = morrow_linker_new();
+        let state = Box::into_raw(Box::new(HostState {
+            calls: 0,
+            drops: Box::leak(Box::new(AtomicUsize::new(0))),
+        }));
+        morrow_linker_bind(
+            sync_linker,
+            s("host.lookup"),
+            Some(lookup_cb),
+            state.cast(),
+            Some(drop_state),
+        );
+        morrow_linker_bind(
+            sync_linker,
+            s("host.fail"),
+            Some(fail_cb),
+            ptr::null_mut(),
+            None,
+        );
+        morrow_linker_bind(
+            sync_linker,
+            s("host.burn"),
+            Some(burn_cb),
+            ptr::null_mut(),
+            None,
+        );
+        let sync_instance = instantiate(sync_linker, program);
+
+        // Deferred: no callbacks at all.
+        let linker = morrow_linker_new();
+        for name in ["host.lookup", "host.fail", "host.burn"] {
+            assert_eq!(
+                morrow_linker_defer(linker, s(name)),
+                morrow_status::MORROW_OK
+            );
+        }
+        let instance = instantiate(linker, program);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+
+        let vm = morrow_vm_new();
+        let a = string_value("a");
+        let b = string_value("b");
+        let blocking = call(vm, sync_instance, "sum", &[a, b], Some(DEFAULT_LIMITS));
+        assert_eq!(blocking.status, morrow_status::MORROW_OK);
+
+        let (status, _) = start(vm, instance, "sum", &[a, b], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        // The run keeps the instance alive on its own.
+        morrow_instance_free(instance);
+
+        // Nothing is pending yet.
+        assert_eq!(
+            morrow_vm_pending_call(vm, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        // A second run or a blocking call on a busy VM is rejected.
+        let (status, _) = start(vm, sync_instance, "sum", &[a, b], None);
+        assert_eq!(status, morrow_status::MORROW_ERR_REENTRANT);
+        let busy = call(vm, sync_instance, "sum", &[a, b], None);
+        assert_eq!(busy.status, morrow_status::MORROW_ERR_REENTRANT);
+
+        let mut answers = 0;
+        let out = loop {
+            let (out, _) = drive(vm, 3);
+            if out.kind != morrow_step_kind::MORROW_STEP_HOST_CALL {
+                break out;
+            }
+            assert_eq!(out.status, morrow_status::MORROW_OK);
+            let (name, args) = pending(vm);
+            assert_eq!(name, "host.lookup");
+            let reply = match args.as_slice() {
+                [arg] if arg == "\"a\"" => 10,
+                [arg] if arg == "\"b\"" => 32,
+                other => panic!("unexpected args {other:?}"),
+            };
+            // Resuming before answering is rejected and leaves the request in place.
+            assert_eq!(step(vm, 1).status, morrow_status::MORROW_ERR_INVALID_ARG);
+            assert_eq!(pending(vm).0, "host.lookup");
+            assert_eq!(
+                morrow_vm_provide(vm, morrow_value_int(reply), 0),
+                morrow_status::MORROW_OK
+            );
+            // The request is gone once answered; a second reply is rejected (and freed).
+            assert_eq!(
+                morrow_vm_pending_call(vm, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+                morrow_status::MORROW_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                morrow_vm_provide(vm, morrow_value_int(0), 0),
+                morrow_status::MORROW_ERR_INVALID_ARG
+            );
+            answers += 1;
+        };
+        assert_eq!(answers, 2);
+        assert_eq!(out.status, morrow_status::MORROW_OK);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        assert_eq!(canonical(out.result), "42");
+        assert_eq!(out.stats, blocking.stats);
+        morrow_value_free(out.result);
+        morrow_value_free(blocking.result);
+
+        // Host fuel passed to `provide` matches `morrow_call_charge_fuel` exactly.
+        let five = morrow_value_int(5);
+        let blocking = call(vm, sync_instance, "burn", &[five], Some(DEFAULT_LIMITS));
+        assert_eq!(blocking.status, morrow_status::MORROW_OK);
+        let mut instance = ptr::null_mut();
+        let linker = morrow_linker_new();
+        for name in ["host.lookup", "host.fail", "host.burn"] {
+            morrow_linker_defer(linker, s(name));
+        }
+        let program = compile(&[("host", HOST_IFACE), ("plugin", HOST_PLUGIN)], "plugin");
+        assert_eq!(
+            morrow_linker_instantiate(linker, program, &raw mut instance),
+            morrow_status::MORROW_OK
+        );
+        let (status, _) = start(vm, instance, "burn", &[five], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        let (out, _) = drive(vm, u64::MAX);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_HOST_CALL);
+        assert_eq!(pending(vm), ("host.burn".to_owned(), vec!["5".to_owned()]));
+        assert_eq!(
+            morrow_vm_provide(vm, morrow_value_int(1), 5),
+            morrow_status::MORROW_OK
+        );
+        let (out, _) = drive(vm, u64::MAX);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        assert_eq!(canonical(out.result), "1");
+        assert_eq!(out.stats, blocking.stats);
+        morrow_value_free(out.result);
+        morrow_value_free(blocking.result);
+
+        // Too much host fuel traps; the trap is reported by `provide` and the next resume.
+        let (status, _) = start(vm, instance, "burn", &[five], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(
+            drive(vm, u64::MAX).0.kind,
+            morrow_step_kind::MORROW_STEP_HOST_CALL
+        );
+        assert_eq!(
+            morrow_vm_provide(vm, morrow_value_int(1), 1_000_000),
+            morrow_status::MORROW_ERR_TRAP
+        );
+        let out = step(vm, 1);
+        assert_eq!(out.status, morrow_status::MORROW_ERR_TRAP);
+        assert_eq!(
+            morrow_trap_kind_get(out.trap),
+            morrow_trap_kind::MORROW_TRAP_OUT_OF_FUEL
+        );
+        assert_eq!(out.stats, morrow_trap_stats(out.trap));
+        morrow_trap_free(out.trap);
+        assert_eq!(step(vm, 1).status, morrow_status::MORROW_ERR_INVALID_ARG);
+
+        // A reply of the wrong type traps with HostTypeMismatch.
+        start(vm, instance, "burn", &[five], None);
+        drive(vm, u64::MAX);
+        assert_eq!(
+            morrow_vm_provide(vm, morrow_value_bool(true), 0),
+            morrow_status::MORROW_ERR_TRAP
+        );
+        let out = step(vm, 1);
+        assert_eq!(
+            morrow_trap_kind_get(out.trap),
+            morrow_trap_kind::MORROW_TRAP_HOST_TYPE_MISMATCH
+        );
+        morrow_trap_free(out.trap);
+
+        // `provide_error` fails the run with the host's message.
+        start(vm, instance, "burn", &[five], None);
+        drive(vm, u64::MAX);
+        let bad = [0xff_u8];
+        assert_eq!(
+            morrow_vm_provide_error(
+                vm,
+                morrow_str {
+                    ptr: bad.as_ptr().cast(),
+                    len: 1
+                }
+            ),
+            morrow_status::MORROW_ERR_UTF8
+        );
+        assert_eq!(pending(vm).0, "host.burn");
+        assert_eq!(
+            morrow_vm_provide_error(vm, s("disk on fire")),
+            morrow_status::MORROW_ERR_TRAP
+        );
+        let out = step(vm, 1);
+        assert_eq!(out.status, morrow_status::MORROW_ERR_TRAP);
+        assert_eq!(
+            morrow_trap_kind_get(out.trap),
+            morrow_trap_kind::MORROW_TRAP_HOST_ERROR
+        );
+        assert_eq!(view(morrow_trap_message(out.trap)), "disk on fire");
+        morrow_trap_free(out.trap);
+        assert_eq!(
+            morrow_vm_provide_error(vm, s("late")),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+
+        // A stored trap is discarded by a new start.
+        start(vm, instance, "burn", &[five], None);
+        drive(vm, u64::MAX);
+        morrow_vm_provide_error(vm, s("x"));
+        let (status, _) = start(vm, instance, "burn", &[five], None);
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(
+            drive(vm, u64::MAX).0.kind,
+            morrow_step_kind::MORROW_STEP_HOST_CALL
+        );
+
+        // Cancel drops the pending call and the run; the VM is reusable afterwards.
+        morrow_vm_cancel(vm);
+        assert_eq!(
+            morrow_vm_pending_call(vm, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(step(vm, 1).status, morrow_status::MORROW_ERR_INVALID_ARG);
+        assert_eq!(
+            morrow_vm_provide(vm, morrow_value_int(1), 0),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        morrow_vm_cancel(vm);
+        morrow_vm_cancel(ptr::null_mut());
+        let out = call(vm, sync_instance, "burn", &[five], None);
+        assert_eq!(out.status, morrow_status::MORROW_OK);
+        morrow_value_free(out.result);
+
+        // Freeing a VM mid-run releases everything.
+        start(vm, instance, "burn", &[five], None);
+        drive(vm, u64::MAX);
+        morrow_vm_free(vm);
+
+        for v in [a, b, five] {
+            morrow_value_free(v);
+        }
+        morrow_instance_free(instance);
+        morrow_instance_free(sync_instance);
+        morrow_linker_free(linker);
+        morrow_linker_free(sync_linker);
+        morrow_program_free(program);
+    }
+}
+
+#[test]
+fn stepped_null_arguments() {
+    unsafe {
+        let mut kind = morrow_step_kind::MORROW_STEP_DONE;
+        assert_eq!(
+            morrow_vm_start(
+                ptr::null_mut(),
+                ptr::null(),
+                s("main"),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_vm_resume(
+                ptr::null_mut(),
+                1,
+                &raw mut kind,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_vm_pending_call(
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        // `provide` frees its reply even when the VM is NULL.
+        assert_eq!(
+            morrow_vm_provide(ptr::null_mut(), string_value("leak?"), 0),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_vm_provide_error(ptr::null_mut(), s("x")),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        let vm = morrow_vm_new();
+        assert_eq!(
+            morrow_vm_provide(vm, ptr::null_mut(), 0),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        // `out_kind` is required.
+        assert_eq!(
+            morrow_vm_resume(
+                vm,
+                1,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        let program = compile(&[("main", LIMITS_SRC)], "main");
+        let linker = morrow_linker_new();
+        let instance = instantiate(linker, program);
+        assert_eq!(
+            morrow_vm_start(
+                vm,
+                instance,
+                s("spin"),
+                ptr::null(),
+                1,
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        morrow_vm_free(vm);
+        morrow_instance_free(instance);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+    }
+}
+
+struct StepReentry {
+    vm: *mut morrow_vm,
+    instance: *const morrow_instance,
+    statuses: Vec<morrow_status>,
+}
+
+unsafe extern "C" fn step_reenter_cb(
+    userdata: *mut c_void,
+    _call: *mut morrow_call,
+    _args: *const *const morrow_value,
+    _argc: usize,
+    out_result: *mut *mut morrow_value,
+) -> u32 {
+    unsafe {
+        let state = &mut *userdata.cast::<StepReentry>();
+        let (status, _) = start(state.vm, state.instance, "leaf", &[], None);
+        state.statuses.push(status);
+        state.statuses.push(step(state.vm, 1).status);
+        state.statuses.push(morrow_vm_pending_call(
+            state.vm,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ));
+        state
+            .statuses
+            .push(morrow_vm_provide(state.vm, morrow_value_int(1), 0));
+        state
+            .statuses
+            .push(morrow_vm_provide_error(state.vm, s("no")));
+        // Ignored while the run is executing this callback.
+        morrow_vm_cancel(state.vm);
+        morrow_vm_free(state.vm);
+        *out_result = morrow_value_int(7);
+        0
+    }
+}
+
+#[test]
+fn callbacks_inside_stepped_runs() {
+    let iface = "pub extern fn reenter() -> Int\npub extern fn later() -> Int\n";
+    let plugin = "import h\n\npub fn main() -> Int {\n    h.reenter() + h.later()\n}\n\npub fn leaf() -> Int {\n    1\n}\n";
+    unsafe {
+        let program = compile(&[("h", iface), ("p", plugin)], "p");
+        let vm = morrow_vm_new();
+        let mut state = StepReentry {
+            vm,
+            instance: ptr::null(),
+            statuses: Vec::new(),
+        };
+        let linker = morrow_linker_new();
+        morrow_linker_bind(
+            linker,
+            s("h.reenter"),
+            Some(step_reenter_cb),
+            (&raw mut state).cast(),
+            None,
+        );
+        morrow_linker_defer(linker, s("h.later"));
+        let instance = instantiate(linker, program);
+        state.instance = instance;
+
+        let (status, _) = start(vm, instance, "main", &[], None);
+        assert_eq!(status, morrow_status::MORROW_OK);
+        let (out, _) = drive(vm, u64::MAX);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_HOST_CALL);
+        assert_eq!(state.statuses, vec![morrow_status::MORROW_ERR_REENTRANT; 5]);
+        assert_eq!(pending(vm), ("h.later".to_owned(), vec![]));
+        assert_eq!(
+            morrow_vm_provide(vm, morrow_value_int(35), 0),
+            morrow_status::MORROW_OK
+        );
+        let (out, _) = drive(vm, u64::MAX);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        assert_eq!(canonical(out.result), "42");
+        morrow_value_free(out.result);
+
+        morrow_vm_free(vm);
+        morrow_instance_free(instance);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+    }
+}

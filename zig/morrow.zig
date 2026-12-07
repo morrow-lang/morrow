@@ -147,6 +147,21 @@ pub const Program = struct {
         return c.morrow_program_logical_size(self.handle);
     }
 
+    /// Canonical JSON manifest of exports (with the externs each may call), externs,
+    /// types, and the program's SHA-256.
+    pub fn schemaJson(self: Program) Error!Buffer {
+        var buf: ?*c.morrow_buffer = null;
+        try check(c.morrow_program_schema_json(self.handle, &buf));
+        return .{ .handle = buf orelse return error.Internal };
+    }
+
+    /// Sorted JSON array of the qualified extern names `export_name` can reach.
+    pub fn reachesJson(self: Program, export_name: []const u8) Error!Buffer {
+        var buf: ?*c.morrow_buffer = null;
+        try check(c.morrow_program_reaches_json(self.handle, toStr(export_name), &buf));
+        return .{ .handle = buf orelse return error.Internal };
+    }
+
     pub fn deinit(self: Program) void {
         c.morrow_program_free(self.handle);
     }
@@ -242,6 +257,12 @@ pub const Linker = struct {
         try self.bindRaw(qualified_name, T.trampoline, ctx, if (deinit_ctx != null) T.drop else null);
     }
 
+    /// Declare `qualified_name` as deferred: a stepped run stops with `.host_call` when it
+    /// is called, and the host answers with `Vm.provide`. No callback is involved.
+    pub fn deferExtern(self: Linker, qualified_name: []const u8) Error!void {
+        try check(c.morrow_linker_defer(self.handle, toStr(qualified_name)));
+    }
+
     pub fn instantiate(self: Linker, program: Program) Error!Instance {
         var instance: ?*c.morrow_instance = null;
         try check(c.morrow_linker_instantiate(self.handle, program.handle, &instance));
@@ -275,6 +296,7 @@ pub const Trap = struct {
         host_error = c.MORROW_TRAP_HOST_ERROR,
         host_type_mismatch = c.MORROW_TRAP_HOST_TYPE_MISMATCH,
         bad_bytecode = c.MORROW_TRAP_BAD_BYTECODE,
+        assertion_failed = c.MORROW_TRAP_ASSERTION_FAILED,
     };
 
     pub fn kind(self: Trap) Kind {
@@ -308,6 +330,40 @@ pub const Outcome = union(enum) {
             .trap => |trap| trap.deinit(),
         }
     }
+};
+
+/// Result of `Vm.start`: the run is ready to step, or importing the arguments trapped.
+pub const Start = union(enum) {
+    started,
+    trap: Trap,
+};
+
+/// Result of one `Vm.step` slice.
+pub const Step = union(enum) {
+    /// The run finished; release `value` with `deinit()`.
+    done: struct { value: Value, stats: Stats },
+    /// The slice's fuel is used up; call `step` again.
+    yielded,
+    /// A deferred extern was called; inspect it with `pendingCall` and answer with
+    /// `provide` or `provideError`.
+    host_call,
+    /// The run trapped and has ended.
+    trap: Trap,
+
+    pub fn deinit(self: Step) void {
+        switch (self) {
+            .done => |done| done.value.deinit(),
+            .trap => |trap| trap.deinit(),
+            .yielded, .host_call => {},
+        }
+    }
+};
+
+/// A deferred host call the run is waiting on. Borrowed from the VM until the next
+/// `provide`, `provideError`, `cancel`, or `deinit`.
+pub const PendingCall = struct {
+    name: []const u8,
+    args: []const ValueRef,
 };
 
 /// Reusable virtual machine.
@@ -349,6 +405,76 @@ pub const Vm = struct {
             else => return err,
         };
         return .{ .ok = .{ .value = .{ .handle = result orelse return error.Internal }, .stats = stats } };
+    }
+
+    /// Begin a stepped run of `export_name`. The VM keeps its own reference to `instance`.
+    pub fn start(
+        self: Vm,
+        instance: Instance,
+        export_name: []const u8,
+        args: []const ValueRef,
+        limits: ?Limits,
+    ) Error!Start {
+        var trap: ?*c.morrow_trap = null;
+        const limits_ptr: ?*const Limits = if (limits) |*l| l else null;
+        check(c.morrow_vm_start(
+            self.handle,
+            instance.handle,
+            toStr(export_name),
+            @ptrCast(args.ptr),
+            args.len,
+            limits_ptr,
+            &trap,
+        )) catch |err| switch (err) {
+            error.Trap => return .{ .trap = .{ .handle = trap orelse return error.Internal } },
+            else => return err,
+        };
+        return .started;
+    }
+
+    /// Run until done, a trap, a deferred host call, or `slice_fuel` fuel is used.
+    pub fn step(self: Vm, slice_fuel: u64) Error!Step {
+        var kind: c.morrow_step_kind = c.MORROW_STEP_DONE;
+        var result: ?*c.morrow_value = null;
+        var trap: ?*c.morrow_trap = null;
+        var stats: Stats = undefined;
+        check(c.morrow_vm_resume(self.handle, slice_fuel, &kind, &result, &trap, &stats)) catch |err| switch (err) {
+            error.Trap => return .{ .trap = .{ .handle = trap orelse return error.Internal } },
+            else => return err,
+        };
+        return switch (kind) {
+            c.MORROW_STEP_DONE => .{ .done = .{ .value = .{ .handle = result orelse return error.Internal }, .stats = stats } },
+            c.MORROW_STEP_YIELDED => .yielded,
+            c.MORROW_STEP_HOST_CALL => .host_call,
+            else => error.Internal,
+        };
+    }
+
+    /// The deferred host call the run is waiting on.
+    pub fn pendingCall(self: Vm) Error!PendingCall {
+        var name: c.morrow_str = undefined;
+        var args: [*c]const ?*const c.morrow_value = null;
+        var argc: usize = 0;
+        try check(c.morrow_vm_pending_call(self.handle, &name, &args, &argc));
+        const refs: []const ValueRef = if (argc == 0) &.{} else @as([*]const ValueRef, @ptrCast(args))[0..argc];
+        return .{ .name = fromStr(name), .args = refs };
+    }
+
+    /// Answer the pending host call; takes ownership of `reply`, also on failure.
+    /// `host_fuel` is charged as if a callback had called `Call.chargeFuel`.
+    /// Returns `error.Trap` when the run traps; the next `step` returns that trap.
+    pub fn provide(self: Vm, reply: Value, host_fuel: u64) Error!void {
+        try check(c.morrow_vm_provide(self.handle, reply.handle, host_fuel));
+    }
+
+    /// Fail the pending host call with a `HostError` trap; the next `step` returns it.
+    pub fn provideError(self: Vm, message: []const u8) Error!void {
+        try check(c.morrow_vm_provide_error(self.handle, toStr(message)));
+    }
+
+    /// Abandon the active run, if any.
+    pub fn cancel(self: Vm) void {
+        c.morrow_vm_cancel(self.handle);
     }
 };
 

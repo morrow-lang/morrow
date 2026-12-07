@@ -1,24 +1,63 @@
-//! Reusable virtual machines and the re-entrancy guard.
+//! Reusable virtual machines, stepped runs, and the re-entrancy guard.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr;
+use std::sync::Arc;
 
-use morrow::{HostValue, Limits, Vm};
+use morrow::{HostError, HostValue, Limits, Step, Trap, Vm};
 
-use crate::link::morrow_instance;
+use crate::link::{FfiInstance, morrow_instance};
 use crate::trap::morrow_trap;
-use crate::types::{morrow_limits, morrow_stats, morrow_status, morrow_str};
-use crate::util::{handle_ref, into_handle, opt_out_slot, run, run_or, slice_arg, str_arg};
+use crate::types::{morrow_limits, morrow_stats, morrow_status, morrow_step_kind, morrow_str};
+use crate::util::{
+    FfiResult, handle_ref, into_handle, opt_out_slot, out_slot, run, run_or, slice_arg, str_arg,
+};
 use crate::value::{self, morrow_value};
 
 /// Reusable VM (`morrow_vm`).
 ///
 /// `in_call` is only ever accessed through shared references, so a host callback that
-/// re-enters `morrow_vm_call` can observe it without aliasing the `Vm` that the outer
-/// call borrows mutably through the `UnsafeCell`.
+/// re-enters the VM can observe it without aliasing the state that the outer call borrows
+/// mutably through the `UnsafeCell`.
 pub struct morrow_vm {
     in_call: Cell<bool>,
-    vm: UnsafeCell<Vm>,
+    state: UnsafeCell<VmState>,
+}
+
+/// Everything a VM owns between calls.
+struct VmState {
+    vm: Vm,
+    /// The suspended stepped run, if any.
+    run: Option<ActiveRun>,
+    /// Trap from a failed `provide`, reported again by the next `resume`.
+    failed: Option<Trap>,
+}
+
+/// A stepped run between `morrow_vm_start` and its end.
+struct ActiveRun {
+    /// Keeps the program and bindings alive even if the host frees the instance handle.
+    instance: Arc<FfiInstance>,
+    pending: Option<PendingReply>,
+}
+
+/// A deferred host call waiting for `morrow_vm_provide`.
+struct PendingReply {
+    name: String,
+    /// Owned arguments. `arg_ptrs` borrows into this vector's heap buffer, which never
+    /// moves or changes while the reply is pending.
+    args: Vec<HostValue>,
+    arg_ptrs: Vec<*const morrow_value>,
+}
+
+impl PendingReply {
+    fn new(name: String, args: Vec<HostValue>) -> Self {
+        let arg_ptrs = args.iter().map(value::borrow_ptr).collect();
+        Self {
+            name,
+            args,
+            arg_ptrs,
+        }
+    }
 }
 
 /// Clears `in_call` however the call exits, including by panic.
@@ -30,6 +69,30 @@ impl Drop for InCallGuard<'_> {
     }
 }
 
+/// Claim exclusive access to the VM state for one entry point.
+///
+/// Fails with `MORROW_ERR_INVALID_ARG` for `NULL` and `MORROW_ERR_REENTRANT` when a call on
+/// the same VM is already running (a host callback re-entering it).
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle used from one thread at a time.
+#[allow(unsafe_code)]
+unsafe fn enter<'a>(vm: *mut morrow_vm) -> FfiResult<(InCallGuard<'a>, &'a mut VmState)> {
+    // SAFETY: only a shared reference is created, which stays sound while an outer call on
+    // the same VM is running (see `morrow_vm`).
+    let handle = unsafe { handle_ref(vm.cast_const())? };
+    if handle.in_call.get() {
+        return Err(morrow_status::MORROW_ERR_REENTRANT);
+    }
+    handle.in_call.set(true);
+    let guard = InCallGuard(&handle.in_call);
+    // SAFETY: `in_call` was false and is now true, so no other entry point holds the state.
+    // Re-entrant calls stop at the check above and never touch the cell's contents.
+    let state = unsafe { &mut *handle.state.get() };
+    Ok((guard, state))
+}
+
 /// Create a VM. Returns `NULL` only on internal failure.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -37,7 +100,11 @@ pub extern "C" fn morrow_vm_new() -> *mut morrow_vm {
     run_or(ptr::null_mut(), || {
         into_handle(morrow_vm {
             in_call: Cell::new(false),
-            vm: UnsafeCell::new(Vm::new()),
+            state: UnsafeCell::new(VmState {
+                vm: Vm::new(),
+                run: None,
+                failed: None,
+            }),
         })
     })
 }
@@ -50,7 +117,7 @@ pub extern "C" fn morrow_vm_new() -> *mut morrow_vm {
 ///
 /// Returns `MORROW_OK` with `*out_result` set, `MORROW_ERR_TRAP` with `*out_trap` set,
 /// `MORROW_ERR_NOT_FOUND` for an unknown export, and `MORROW_ERR_REENTRANT` when called
-/// from a host callback running on the same `vm`.
+/// from a host callback running on the same `vm` or while a stepped run is suspended on it.
 ///
 /// # Safety
 ///
@@ -79,10 +146,9 @@ pub unsafe extern "C" fn morrow_vm_call(
                 opt_out_slot(out_stats, morrow_stats::default()),
             )
         };
-        // SAFETY: only a shared reference is created, which stays sound while an outer
-        // call on the same VM is running (see `morrow_vm`).
-        let handle = unsafe { handle_ref(vm.cast_const())? };
-        if handle.in_call.get() {
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        if state.run.is_some() {
             return Err(morrow_status::MORROW_ERR_REENTRANT);
         }
         // SAFETY: the caller guarantees the handle, view, and limits pointer are valid.
@@ -90,9 +156,7 @@ pub unsafe extern "C" fn morrow_vm_call(
             (
                 handle_ref(instance)?,
                 str_arg(export_name)?,
-                limits
-                    .as_ref()
-                    .map_or_else(Limits::default, |l| Limits::from(*l)),
+                limits_arg(limits),
             )
         };
         // SAFETY: the caller guarantees `args` holds `argc` value pointers.
@@ -101,14 +165,12 @@ pub unsafe extern "C" fn morrow_vm_call(
             .program()
             .find_export(name)
             .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
-
-        handle.in_call.set(true);
-        let _reset = InCallGuard(&handle.in_call);
-        // SAFETY: `in_call` was false and is now true, so no other call holds the `Vm`.
-        // Re-entrant calls stop at the check above and never touch the cell's contents.
-        let vm = unsafe { &mut *handle.vm.get() };
+        state.failed = None;
         let mut host = instance.host();
-        match vm.call(instance.program(), &mut host, export_idx, &args, limits) {
+        match state
+            .vm
+            .call(instance.program(), &mut host, export_idx, &args, limits)
+        {
             Ok(outcome) => {
                 if let Some(slot) = out_stats {
                     *slot = outcome.stats.into();
@@ -129,6 +191,17 @@ pub unsafe extern "C" fn morrow_vm_call(
             }
         }
     })
+}
+
+/// Read optional limits, falling back to the defaults for `NULL`.
+///
+/// # Safety
+///
+/// `limits` must be `NULL` or readable.
+#[allow(unsafe_code)]
+unsafe fn limits_arg(limits: *const morrow_limits) -> Limits {
+    // SAFETY: forwarded caller guarantee.
+    unsafe { limits.as_ref() }.map_or_else(Limits::default, |l| Limits::from(*l))
 }
 
 /// Clone the borrowed argument values into a contiguous slice for the VM.
@@ -168,6 +241,341 @@ pub unsafe extern "C" fn morrow_vm_free(vm: *mut morrow_vm) {
             // SAFETY: the caller guarantees `vm` is NULL or a live handle, and no call is
             // running on it.
             unsafe { crate::util::free_handle(vm) };
+        }
+    });
+}
+
+/// Write a trap and its stats to the optional out-parameters.
+fn report_trap(
+    trap: Trap,
+    out_trap: Option<&mut *mut morrow_trap>,
+    out_stats: Option<&mut morrow_stats>,
+) {
+    if let Some(slot) = out_stats {
+        *slot = trap.stats.into();
+    }
+    if let Some(slot) = out_trap {
+        *slot = into_handle(morrow_trap::new(trap));
+    }
+}
+
+/// Begin a stepped run of the export `export_name` without executing any instruction.
+///
+/// - `args` are borrowed; the caller keeps ownership.
+/// - `limits` may be `NULL` to use the default limits. The fuel limit covers the whole run,
+///   across every slice.
+/// - `out_trap` may be `NULL` to discard the trap.
+///
+/// The VM keeps its own reference to `instance`, so the instance handle may be freed while
+/// the run is suspended. Drive the run with `morrow_vm_resume`.
+///
+/// Returns `MORROW_ERR_NOT_FOUND` for an unknown export, `MORROW_ERR_REENTRANT` when a run is
+/// already active or a host callback on the same `vm` is running, and `MORROW_ERR_TRAP` with
+/// `*out_trap` set when importing the arguments fails (no run is then active).
+///
+/// # Safety
+///
+/// `vm` and `instance` must be `NULL` or live handles; `args` must point to `argc` live
+/// value pointers; `limits` must be `NULL` or readable; `out_trap` must be `NULL` or valid
+/// for writes.
+#[allow(unsafe_code, clippy::similar_names)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_start(
+    vm: *mut morrow_vm,
+    instance: *const morrow_instance,
+    export_name: morrow_str,
+    args: *const *const morrow_value,
+    argc: usize,
+    limits: *const morrow_limits,
+    out_trap: *mut *mut morrow_trap,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees `out_trap` is NULL or writable.
+        let out_trap = unsafe { opt_out_slot(out_trap, ptr::null_mut()) };
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        if state.run.is_some() {
+            return Err(morrow_status::MORROW_ERR_REENTRANT);
+        }
+        // SAFETY: the caller guarantees the handle, view, and limits pointer are valid.
+        let (instance, name, limits) = unsafe {
+            (
+                handle_ref(instance)?,
+                str_arg(export_name)?,
+                limits_arg(limits),
+            )
+        };
+        // SAFETY: the caller guarantees `args` holds `argc` value pointers.
+        let args = unsafe { collect_args(args, argc)? };
+        let (export_idx, _) = instance
+            .program()
+            .find_export(name)
+            .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
+        state.failed = None;
+        match state
+            .vm
+            .start(instance.program(), export_idx, &args, limits)
+        {
+            Ok(()) => {
+                state.run = Some(ActiveRun {
+                    instance: instance.shared(),
+                    pending: None,
+                });
+                Ok(())
+            }
+            Err(trap) => {
+                report_trap(trap, out_trap, None);
+                Err(morrow_status::MORROW_ERR_TRAP)
+            }
+        }
+    })
+}
+
+/// Execute the active run until it finishes, traps, reaches a deferred host call, or has
+/// used at least `slice_fuel` fuel in this slice. At least one instruction runs per call,
+/// and yielding charges no fuel.
+///
+/// `out_kind` is required; `out_result`, `out_trap`, and `out_stats` may each be `NULL`.
+///
+/// - `MORROW_OK` with `MORROW_STEP_DONE`: the run ended; `*out_result` and `*out_stats` are set.
+/// - `MORROW_OK` with `MORROW_STEP_YIELDED`: call `morrow_vm_resume` again.
+/// - `MORROW_OK` with `MORROW_STEP_HOST_CALL`: read the request with `morrow_vm_pending_call`
+///   and answer it with `morrow_vm_provide` or `morrow_vm_provide_error` before resuming.
+/// - `MORROW_ERR_TRAP`: the run ended; `*out_trap` and `*out_stats` are set. This is also how
+///   a trap raised by a failed `morrow_vm_provide` is reported once more.
+///
+/// Callback-bound externs still run synchronously inside this call. Returns
+/// `MORROW_ERR_INVALID_ARG` when no run is active or a host reply is still pending, and
+/// `MORROW_ERR_REENTRANT` from a host callback running on the same `vm`.
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle; each out-parameter must be `NULL` or valid for
+/// writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_resume(
+    vm: *mut morrow_vm,
+    slice_fuel: u64,
+    out_kind: *mut morrow_step_kind,
+    out_result: *mut *mut morrow_value,
+    out_trap: *mut *mut morrow_trap,
+    out_stats: *mut morrow_stats,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees each out-parameter is NULL or writable.
+        let (out_kind, out_result, out_trap, out_stats) = unsafe {
+            (
+                out_slot(out_kind, morrow_step_kind::MORROW_STEP_DONE)?,
+                opt_out_slot(out_result, ptr::null_mut()),
+                opt_out_slot(out_trap, ptr::null_mut()),
+                opt_out_slot(out_stats, morrow_stats::default()),
+            )
+        };
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        if let Some(trap) = state.failed.take() {
+            report_trap(trap, out_trap, out_stats);
+            return Err(morrow_status::MORROW_ERR_TRAP);
+        }
+        let active = state
+            .run
+            .as_ref()
+            .ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
+        if active.pending.is_some() {
+            return Err(morrow_status::MORROW_ERR_INVALID_ARG);
+        }
+        let instance = Arc::clone(&active.instance);
+        let mut host = instance.host();
+        match state.vm.resume(instance.program(), &mut host, slice_fuel) {
+            Ok(Step::Done(outcome)) => {
+                state.run = None;
+                *out_kind = morrow_step_kind::MORROW_STEP_DONE;
+                if let Some(slot) = out_stats {
+                    *slot = outcome.stats.into();
+                }
+                if let Some(slot) = out_result {
+                    *slot = value::into_owned(outcome.value);
+                }
+                Ok(())
+            }
+            Ok(Step::Yielded) => {
+                *out_kind = morrow_step_kind::MORROW_STEP_YIELDED;
+                Ok(())
+            }
+            Ok(Step::HostCall(call)) => {
+                let name = usize::try_from(call.extern_idx)
+                    .ok()
+                    .and_then(|idx| instance.program().externs.get(idx))
+                    .map(|ext| ext.qualified_name.clone())
+                    .unwrap_or_default();
+                if let Some(active) = state.run.as_mut() {
+                    active.pending = Some(PendingReply::new(name, call.args));
+                }
+                *out_kind = morrow_step_kind::MORROW_STEP_HOST_CALL;
+                Ok(())
+            }
+            Err(trap) => {
+                state.run = None;
+                report_trap(trap, out_trap, out_stats);
+                Err(morrow_status::MORROW_ERR_TRAP)
+            }
+        }
+    })
+}
+
+/// Inspect the deferred host call the active run is waiting on.
+///
+/// `*out_name` is the extern's qualified name and `*out_args`/`*out_argc` its arguments.
+/// Both views are borrowed from the VM and stay valid until the next `morrow_vm_provide`,
+/// `morrow_vm_provide_error`, `morrow_vm_cancel`, or `morrow_vm_free`. Each out-parameter
+/// may be `NULL`.
+///
+/// Returns `MORROW_ERR_INVALID_ARG` when no host call is pending and `MORROW_ERR_REENTRANT`
+/// from a host callback running on the same `vm`.
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle; each out-parameter must be `NULL` or valid for
+/// writes.
+#[allow(unsafe_code, clippy::similar_names)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_pending_call(
+    vm: *const morrow_vm,
+    out_name: *mut morrow_str,
+    out_args: *mut *const *const morrow_value,
+    out_argc: *mut usize,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees each out-parameter is NULL or writable.
+        let (out_name, out_args, out_argc) = unsafe {
+            (
+                opt_out_slot(out_name, morrow_str::EMPTY),
+                opt_out_slot(out_args, ptr::null()),
+                opt_out_slot(out_argc, 0),
+            )
+        };
+        // SAFETY: only a shared reference is created (see `morrow_vm`).
+        let handle = unsafe { handle_ref(vm)? };
+        if handle.in_call.get() {
+            return Err(morrow_status::MORROW_ERR_REENTRANT);
+        }
+        // SAFETY: no entry point is running on this VM (`in_call` is false), so nothing
+        // holds a mutable borrow of the state; this shared borrow ends before returning.
+        let state = unsafe { &*handle.state.get() };
+        let pending = state
+            .run
+            .as_ref()
+            .and_then(|r| r.pending.as_ref())
+            .ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
+        if let Some(slot) = out_name {
+            *slot = morrow_str::borrow(&pending.name);
+        }
+        if let Some(slot) = out_args {
+            *slot = pending.arg_ptrs.as_ptr();
+        }
+        if let Some(slot) = out_argc {
+            *slot = pending.args.len();
+        }
+        Ok(())
+    })
+}
+
+/// Deliver a reply to the pending deferred host call.
+///
+/// Ownership of `reply` always moves to the VM, even when this call fails. `host_fuel` is
+/// charged first, as if a synchronous callback had called `morrow_call_charge_fuel`, and
+/// the reply is then checked against the extern's declared return type.
+///
+/// Returns `MORROW_ERR_TRAP` when the run traps (for example `OutOfFuel` or
+/// `HostTypeMismatch`). The run has then ended, and the next `morrow_vm_resume` reports the
+/// trap with its stats. Returns `MORROW_ERR_INVALID_ARG` for a `NULL` reply or when no host
+/// call is pending; the run is then unchanged.
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle; `reply` must be `NULL` or an owned value handle
+/// that is not used afterwards.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_provide(
+    vm: *mut morrow_vm,
+    reply: *mut morrow_value,
+    host_fuel: u64,
+) -> morrow_status {
+    // SAFETY: the caller transfers ownership of `reply`; taking it first means every exit
+    // path, including a caught panic, frees it exactly once.
+    let reply = unsafe { value::take_owned(reply) };
+    run(move || {
+        let reply = reply.ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        deliver(state, Ok(reply), host_fuel)
+    })
+}
+
+/// Fail the pending deferred host call with a `HostError` trap carrying `message`.
+///
+/// The run ends and this returns `MORROW_ERR_TRAP`; the next `morrow_vm_resume` reports the
+/// trap with its stats. Returns `MORROW_ERR_UTF8` for an invalid message and
+/// `MORROW_ERR_INVALID_ARG` when no host call is pending, leaving the run unchanged.
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle; `message` must be a valid view.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_provide_error(
+    vm: *mut morrow_vm,
+    message: morrow_str,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees `message` is a valid view.
+        let message = unsafe { str_arg(message)? };
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        deliver(state, Err(HostError::new(message)), 0)
+    })
+}
+
+/// Hand a host reply to the VM and record the trap if the run ends.
+fn deliver(state: &mut VmState, reply: Result<HostValue, HostError>, host_fuel: u64) -> FfiResult {
+    let active = state
+        .run
+        .as_mut()
+        .ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
+    if active.pending.take().is_none() {
+        return Err(morrow_status::MORROW_ERR_INVALID_ARG);
+    }
+    let instance = Arc::clone(&active.instance);
+    match state.vm.provide(instance.program(), reply, host_fuel) {
+        Ok(()) => Ok(()),
+        Err(trap) => {
+            state.run = None;
+            state.failed = Some(trap);
+            Err(morrow_status::MORROW_ERR_TRAP)
+        }
+    }
+}
+
+/// Abandon the active stepped run.
+///
+/// Releases everything the run owns, including any pending host call and the retained
+/// instance. A no-op for `NULL`, an idle VM, or when called from a host callback running
+/// on the same `vm`.
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_cancel(vm: *mut morrow_vm) {
+    run_or((), || {
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        if let Ok((_guard, state)) = unsafe { enter(vm) } {
+            state.vm.cancel();
+            state.run = None;
+            state.failed = None;
         }
     });
 }

@@ -1,9 +1,10 @@
 //! Source sets, compilation, bytecode programs, and diagnostics.
 
+use core::fmt::Write as _;
 use core::ptr;
 use std::sync::Arc;
 
-use morrow::{Program, SourceSet};
+use morrow::{Program, SourceSet, TypeDef, TypeRef};
 
 use crate::buffer::morrow_buffer;
 use crate::types::{morrow_status, morrow_str};
@@ -209,6 +210,212 @@ pub unsafe extern "C" fn morrow_program_logical_size(program: *const morrow_prog
         // SAFETY: the caller guarantees `program` is NULL or a live handle.
         unsafe { handle_ref(program) }.map_or(0, |p| p.program.logical_size())
     })
+}
+
+/// Version of the manifest produced by `morrow_program_schema_json`.
+const SCHEMA_VERSION: u32 = 1;
+
+/// Capability and type manifest of `program` as canonical JSON.
+///
+/// The object keys are sorted, and so are the exports, externs, and types (by name):
+///
+/// ```json
+/// {"exports":[{"may_call":["host.log"],"name":"main","params":["Int"],"returns":"Int"}],
+///  "externs":[{"name":"host.log","params":["String"],"returns":"Unit"}],
+///  "program_sha256":"<hex digest of the MRBC image>","schema_version":1,
+///  "types":[{"fields":[{"name":"x","type":"Int"}],"kind":"record","name":"Point"},
+///           {"kind":"enum","name":"Shape","variants":[{"name":"Dot","payload":[]}]}]}
+/// ```
+///
+/// `may_call` lists every extern the export can reach through any call path.
+///
+/// # Safety
+///
+/// `program` must be `NULL` or a live handle; `out_buf` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_program_schema_json(
+    program: *const morrow_program,
+    out_buf: *mut *mut morrow_buffer,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees `out_buf` is NULL or writable.
+        let out = unsafe { out_slot(out_buf, ptr::null_mut())? };
+        // SAFETY: the caller guarantees `program` is NULL or a live handle.
+        let program = unsafe { handle_ref(program)? };
+        *out = into_handle(morrow_buffer::new(
+            schema_json(&program.program).into_bytes(),
+        ));
+        Ok(())
+    })
+}
+
+/// Sorted qualified names of every extern the export `export_name` can reach, as a JSON
+/// array of strings (for example `["host.log","host.read"]`).
+///
+/// Returns `MORROW_ERR_NOT_FOUND` for an unknown export.
+///
+/// # Safety
+///
+/// `program` must be `NULL` or a live handle; `export_name` must be a valid view;
+/// `out_buf` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_program_reaches_json(
+    program: *const morrow_program,
+    export_name: morrow_str,
+    out_buf: *mut *mut morrow_buffer,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees `out_buf` is NULL or writable.
+        let out = unsafe { out_slot(out_buf, ptr::null_mut())? };
+        // SAFETY: the caller guarantees the handle and view are valid.
+        let (program, name) = unsafe { (handle_ref(program)?, str_arg(export_name)?) };
+        let (idx, _) = program
+            .program
+            .find_export(name)
+            .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
+        let mut json = String::new();
+        push_str_array(&mut json, reachable_names(&program.program, idx));
+        *out = into_handle(morrow_buffer::new(json.into_bytes()));
+        Ok(())
+    })
+}
+
+/// Sorted, unique qualified names of the externs reachable from function `func_idx`.
+fn reachable_names(program: &Program, func_idx: u32) -> Vec<&str> {
+    let mut names: Vec<&str> = program
+        .reachable_externs(func_idx)
+        .into_iter()
+        .filter_map(|ext| usize::try_from(ext).ok())
+        .filter_map(|ext| program.externs.get(ext))
+        .map(|ext| ext.qualified_name.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn schema_json(program: &Program) -> String {
+    let ty = |t: &TypeRef| t.display_with(&program.types);
+    let mut out = String::from("{\"exports\":[");
+
+    let mut exports: Vec<(u32, &str, &morrow::FnSig)> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.is_export)
+        .filter_map(|(i, f)| Some((u32::try_from(i).ok()?, f.name.as_str(), &f.sig)))
+        .collect();
+    exports.sort_by(|a, b| a.1.cmp(b.1));
+    for (n, (idx, name, sig)) in exports.into_iter().enumerate() {
+        push_sep(&mut out, n);
+        out.push_str("{\"may_call\":");
+        push_str_array(&mut out, reachable_names(program, idx));
+        out.push_str(",\"name\":");
+        push_json_str(&mut out, name);
+        push_sig(&mut out, sig, ty);
+        out.push('}');
+    }
+
+    out.push_str("],\"externs\":[");
+    let mut externs: Vec<&morrow::ExternSig> = program.externs.iter().collect();
+    externs.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    for (n, ext) in externs.into_iter().enumerate() {
+        push_sep(&mut out, n);
+        out.push_str("{\"name\":");
+        push_json_str(&mut out, &ext.qualified_name);
+        push_sig(&mut out, &ext.sig, ty);
+        out.push('}');
+    }
+
+    out.push_str("],\"program_sha256\":");
+    push_json_str(
+        &mut out,
+        &morrow::sha256::sha256_hex(&morrow::encode(program)),
+    );
+    let _ = write!(out, ",\"schema_version\":{SCHEMA_VERSION},\"types\":[");
+
+    let mut types: Vec<&TypeDef> = program.types.defs().iter().collect();
+    types.sort_by(|a, b| a.name().cmp(b.name()));
+    for (n, def) in types.into_iter().enumerate() {
+        push_sep(&mut out, n);
+        match def {
+            TypeDef::Record { name, fields } => {
+                out.push_str("{\"fields\":[");
+                for (m, field) in fields.iter().enumerate() {
+                    push_sep(&mut out, m);
+                    out.push_str("{\"name\":");
+                    push_json_str(&mut out, &field.name);
+                    out.push_str(",\"type\":");
+                    push_json_str(&mut out, &ty(&field.ty));
+                    out.push('}');
+                }
+                out.push_str("],\"kind\":\"record\",\"name\":");
+                push_json_str(&mut out, name);
+            }
+            TypeDef::Enum { name, variants } => {
+                out.push_str("{\"kind\":\"enum\",\"name\":");
+                push_json_str(&mut out, name);
+                out.push_str(",\"variants\":[");
+                for (m, variant) in variants.iter().enumerate() {
+                    push_sep(&mut out, m);
+                    out.push_str("{\"name\":");
+                    push_json_str(&mut out, &variant.name);
+                    out.push_str(",\"payload\":");
+                    push_str_array(&mut out, variant.payload.iter().map(ty));
+                    out.push('}');
+                }
+                out.push(']');
+            }
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Append `,"params":[...],"returns":"..."` for a signature.
+fn push_sig(out: &mut String, sig: &morrow::FnSig, ty: impl Fn(&TypeRef) -> String) {
+    out.push_str(",\"params\":");
+    push_str_array(out, sig.params.iter().map(&ty));
+    out.push_str(",\"returns\":");
+    push_json_str(out, &ty(&sig.ret));
+}
+
+/// Append a comma before every element but the first.
+fn push_sep(out: &mut String, index: usize) {
+    if index > 0 {
+        out.push(',');
+    }
+}
+
+fn push_str_array<S: AsRef<str>>(out: &mut String, items: impl IntoIterator<Item = S>) {
+    out.push('[');
+    for (n, item) in items.into_iter().enumerate() {
+        push_sep(out, n);
+        push_json_str(out, item.as_ref());
+    }
+    out.push(']');
+}
+
+/// Append `text` as an RFC 8259 JSON string.
+fn push_json_str(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Free a program. Instances created from it stay valid. `NULL` is a no-op.

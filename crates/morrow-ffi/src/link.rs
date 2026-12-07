@@ -5,7 +5,7 @@ use core::ptr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use morrow::{Host, HostCtx, HostError, HostValue, Program};
+use morrow::{Host, HostCtx, HostError, HostReply, HostValue, Program};
 
 use crate::compile::morrow_program;
 use crate::types::{morrow_status, morrow_str};
@@ -71,19 +71,27 @@ struct HostBinding {
     userdata: Userdata,
 }
 
-/// Registry of host callbacks (`morrow_linker`).
+/// How one extern is provided: a synchronous callback or a deferred reply.
+#[derive(Clone)]
+enum Binding {
+    Callback(Arc<HostBinding>),
+    Deferred,
+}
+
+/// Registry of host callbacks and deferred externs (`morrow_linker`).
 #[derive(Default)]
 pub struct morrow_linker {
-    bindings: BTreeMap<String, Arc<HostBinding>>,
+    bindings: BTreeMap<String, Binding>,
 }
 
-/// Program linked against host callbacks (`morrow_instance`).
-pub struct morrow_instance {
+/// Program plus resolved bindings, shared by an instance handle and every stepped run
+/// started from it.
+pub struct FfiInstance {
     program: Arc<Program>,
-    bindings: Vec<Arc<HostBinding>>,
+    bindings: Vec<Binding>,
 }
 
-impl morrow_instance {
+impl FfiInstance {
     pub fn program(&self) -> &Program {
         &self.program
     }
@@ -94,6 +102,30 @@ impl morrow_instance {
             program: &self.program,
             bindings: &self.bindings,
         }
+    }
+}
+
+/// Program linked against host callbacks (`morrow_instance`).
+///
+/// A stepped run retains the shared state, so freeing the handle while a run is
+/// suspended is safe.
+pub struct morrow_instance {
+    inner: Arc<FfiInstance>,
+}
+
+impl morrow_instance {
+    pub fn program(&self) -> &Program {
+        self.inner.program()
+    }
+
+    /// Host dispatcher for one VM invocation.
+    pub fn host(&self) -> impl Host + '_ {
+        self.inner.host()
+    }
+
+    /// Shared state to retain for a stepped run.
+    pub fn shared(&self) -> Arc<FfiInstance> {
+        Arc::clone(&self.inner)
     }
 }
 
@@ -109,17 +141,11 @@ pub struct morrow_call {
 
 struct FfiHost<'a> {
     program: &'a Program,
-    bindings: &'a [Arc<HostBinding>],
+    bindings: &'a [Binding],
 }
 
-impl Host for FfiHost<'_> {
-    #[allow(unsafe_code)]
-    fn call(
-        &mut self,
-        extern_idx: u32,
-        args: &[HostValue],
-        ctx: &mut HostCtx<'_>,
-    ) -> Result<HostValue, HostError> {
+impl FfiHost<'_> {
+    fn lookup(&self, extern_idx: u32) -> Result<(&Binding, &str), HostError> {
         let idx =
             usize::try_from(extern_idx).map_err(|_| HostError::new("extern index out of range"))?;
         let binding = self
@@ -131,6 +157,39 @@ impl Host for FfiHost<'_> {
             .externs
             .get(idx)
             .map_or("<unknown>", |ext| ext.qualified_name.as_str());
+        Ok((binding, name))
+    }
+}
+
+impl Host for FfiHost<'_> {
+    fn call(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostValue, HostError> {
+        match self.call_step(extern_idx, args, ctx)? {
+            HostReply::Value(value) => Ok(value),
+            HostReply::Pending => {
+                let (_, name) = self.lookup(extern_idx)?;
+                Err(HostError::new(format!(
+                    "host function `{name}` is deferred and needs a stepped run"
+                )))
+            }
+        }
+    }
+
+    #[allow(unsafe_code)]
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        let (binding, name) = self.lookup(extern_idx)?;
+        let Binding::Callback(binding) = binding else {
+            return Ok(HostReply::Pending);
+        };
 
         let arg_ptrs: Vec<*const morrow_value> = args.iter().map(value::borrow_ptr).collect();
         let mut call = morrow_call {
@@ -154,7 +213,7 @@ impl Host for FfiHost<'_> {
         // ownership it transferred to us, per the header contract.
         let result = unsafe { value::take_owned(out) };
         if status == 0 {
-            result.ok_or_else(|| {
+            result.map(HostReply::Value).ok_or_else(|| {
                 HostError::new(format!(
                     "host function `{name}` returned MORROW_OK without a result"
                 ))
@@ -259,16 +318,51 @@ pub unsafe extern "C" fn morrow_linker_bind(
         if linker.bindings.contains_key(name) {
             return Err(morrow_status::MORROW_ERR_LINK);
         }
-        linker
-            .bindings
-            .insert(name.to_owned(), Arc::new(HostBinding { func, userdata }));
+        linker.bindings.insert(
+            name.to_owned(),
+            Binding::Callback(Arc::new(HostBinding { func, userdata })),
+        );
+        Ok(())
+    })
+}
+
+/// Declare the extern `qualified_name` as deferred.
+///
+/// A deferred extern has no callback. During a stepped run (`morrow_vm_start` and
+/// `morrow_vm_resume`) a call to it suspends the run with `MORROW_STEP_HOST_CALL`; the host
+/// reads the request with `morrow_vm_pending_call` and answers with `morrow_vm_provide` or
+/// `morrow_vm_provide_error`. A blocking `morrow_vm_call` that reaches a deferred extern
+/// traps with `MORROW_TRAP_HOST_ERROR`.
+///
+/// Returns `MORROW_ERR_LINK` when the name is already bound or deferred and
+/// `MORROW_ERR_INVALID_ARG` for an empty name.
+///
+/// # Safety
+///
+/// `linker` must be `NULL` or a live handle; `qualified_name` must be a valid view.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_linker_defer(
+    linker: *mut morrow_linker,
+    qualified_name: morrow_str,
+) -> morrow_status {
+    run(|| {
+        // SAFETY: the caller guarantees the handle and view are valid.
+        let (linker, name) = unsafe { (handle_mut(linker)?, str_arg(qualified_name)?) };
+        if name.is_empty() {
+            return Err(morrow_status::MORROW_ERR_INVALID_ARG);
+        }
+        if linker.bindings.contains_key(name) {
+            return Err(morrow_status::MORROW_ERR_LINK);
+        }
+        linker.bindings.insert(name.to_owned(), Binding::Deferred);
         Ok(())
     })
 }
 
 /// Resolve every `extern fn` of `program` against the linker's bindings.
 ///
-/// Returns `MORROW_ERR_LINK` when an extern is unbound.
+/// Returns `MORROW_ERR_LINK` when an extern is neither bound nor deferred.
 ///
 /// # Safety
 ///
@@ -294,11 +388,13 @@ pub unsafe extern "C" fn morrow_linker_instantiate(
                 linker
                     .bindings
                     .get(&ext.qualified_name)
-                    .map(Arc::clone)
+                    .cloned()
                     .ok_or(morrow_status::MORROW_ERR_LINK)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        *out = into_handle(morrow_instance { program, bindings });
+        *out = into_handle(morrow_instance {
+            inner: Arc::new(FfiInstance { program, bindings }),
+        });
         Ok(())
     })
 }
@@ -315,11 +411,12 @@ pub unsafe extern "C" fn morrow_linker_free(linker: *mut morrow_linker) {
     run_or((), || unsafe { free_handle(linker) });
 }
 
-/// Free an instance. `NULL` is a no-op.
+/// Free an instance. `NULL` is a no-op. A suspended stepped run keeps its own reference,
+/// so it stays valid.
 ///
 /// # Safety
 ///
-/// `instance` must be `NULL` or a live handle that no running call uses.
+/// `instance` must be `NULL` or a live handle that no running blocking call uses.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn morrow_instance_free(instance: *mut morrow_instance) {

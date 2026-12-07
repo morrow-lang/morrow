@@ -23,6 +23,7 @@ void morrow_go_drop_handle(void *userdata);
 import "C"
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/cgo"
@@ -195,6 +196,40 @@ func (p *Program) Encode() ([]byte, error) {
 
 func (p *Program) LogicalSize() uint64 { return uint64(C.morrow_program_logical_size(p.p)) }
 
+// SchemaJSON returns the program's canonical capability manifest: every export
+// with the externs it may call, every extern, every user type, and the SHA-256
+// of the bytecode image.
+func (p *Program) SchemaJSON() ([]byte, error) {
+	var buf *C.morrow_buffer
+	if err := statusErr("schema json", C.morrow_program_schema_json(p.p, &buf)); err != nil {
+		return nil, err
+	}
+	return takeBuffer(buf), nil
+}
+
+// ReachesJSON returns the sorted qualified names of the externs export can
+// reach, as a JSON array. Unknown exports fail with ErrNotFound.
+func (p *Program) ReachesJSON(export string) ([]byte, error) {
+	var buf *C.morrow_buffer
+	if err := statusErr("reaches json "+export, C.morrow_program_reaches_json(p.p, cstr(export), &buf)); err != nil {
+		return nil, err
+	}
+	return takeBuffer(buf), nil
+}
+
+// Reaches is ReachesJSON decoded into a slice.
+func (p *Program) Reaches(export string) ([]string, error) {
+	data, err := p.ReachesJSON(export)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	if err := json.Unmarshal(data, &names); err != nil {
+		return nil, fmt.Errorf("reaches %s: %w", export, err)
+	}
+	return names, nil
+}
+
 func (p *Program) Close() {
 	C.morrow_program_free(p.p)
 	p.p = nil
@@ -260,6 +295,14 @@ func (l *Linker) Bind(qualifiedName string, fn HostFunc) error {
 	return statusErr("bind "+qualifiedName, status)
 }
 
+// Defer declares qualifiedName as a deferred extern. It needs no Go callback:
+// a stepped run (Start and Resume) stops with StepHostCall when the plugin
+// calls it, and the host answers with Provide or ProvideError. A blocking Call
+// that reaches a deferred extern traps with TrapHostError.
+func (l *Linker) Defer(qualifiedName string) error {
+	return statusErr("defer "+qualifiedName, C.morrow_linker_defer(l.p, cstr(qualifiedName)))
+}
+
 // Instantiate links program against the bound host functions.
 func (l *Linker) Instantiate(program *Program) (*Instance, error) {
 	var instance *C.morrow_instance
@@ -297,6 +340,7 @@ const (
 	TrapHostError         TrapKind = C.MORROW_TRAP_HOST_ERROR
 	TrapHostTypeMismatch  TrapKind = C.MORROW_TRAP_HOST_TYPE_MISMATCH
 	TrapBadBytecode       TrapKind = C.MORROW_TRAP_BAD_BYTECODE
+	TrapAssertionFailed   TrapKind = C.MORROW_TRAP_ASSERTION_FAILED
 )
 
 // Trap is a runtime trap. It is returned as an error and wraps ErrTrap.
@@ -321,42 +365,153 @@ func (vm *VM) Close() {
 	vm.p = nil
 }
 
+// argv converts borrowed arguments into a C pointer array. The slice is Go
+// memory that holds only C pointers, so it may be passed for one call.
+func argv(args []ValueRef) (**C.morrow_value, C.size_t) {
+	if len(args) == 0 {
+		return nil, 0
+	}
+	ptrs := make([]*C.morrow_value, len(args))
+	for i, a := range args {
+		ptrs[i] = a.p
+	}
+	return &ptrs[0], C.size_t(len(args))
+}
+
+func climits(limits *Limits) *C.morrow_limits {
+	if limits == nil {
+		return nil
+	}
+	return &C.morrow_limits{
+		fuel:         C.uint64_t(limits.Fuel),
+		memory_bytes: C.uint64_t(limits.MemoryBytes),
+		call_depth:   C.uint32_t(limits.CallDepth),
+	}
+}
+
+// takeTrap copies a trap into Go and frees the C handle.
+func takeTrap(trap *C.morrow_trap) *Trap {
+	defer C.morrow_trap_free(trap)
+	return &Trap{
+		Kind:    TrapKind(C.morrow_trap_kind_get(trap)),
+		Message: gostr(C.morrow_trap_message(trap)),
+		JSON:    gostr(C.morrow_trap_json(trap)),
+		Stats:   statsOf(C.morrow_trap_stats(trap)),
+	}
+}
+
 // Call runs export on instance. args are borrowed. A nil limits uses the
 // library defaults. A trap is returned as a *Trap error.
 func (vm *VM) Call(instance *Instance, export string, args []ValueRef, limits *Limits) (*Value, Stats, error) {
-	var argv **C.morrow_value
-	if len(args) > 0 {
-		ptrs := make([]*C.morrow_value, len(args))
-		for i, a := range args {
-			ptrs[i] = a.p
-		}
-		argv = &ptrs[0]
-	}
-	var climits *C.morrow_limits
-	if limits != nil {
-		climits = &C.morrow_limits{
-			fuel:         C.uint64_t(limits.Fuel),
-			memory_bytes: C.uint64_t(limits.MemoryBytes),
-			call_depth:   C.uint32_t(limits.CallDepth),
-		}
-	}
+	ptrs, argc := argv(args)
 	var result *C.morrow_value
 	var trap *C.morrow_trap
 	var stats C.morrow_stats
-	status := C.morrow_vm_call(vm.p, instance.p, cstr(export),
-		(**C.morrow_value)(unsafe.Pointer(argv)), C.size_t(len(args)),
-		climits, &result, &trap, &stats)
+	status := C.morrow_vm_call(vm.p, instance.p, cstr(export), ptrs, argc,
+		climits(limits), &result, &trap, &stats)
 	if status == C.MORROW_ERR_TRAP && trap != nil {
-		defer C.morrow_trap_free(trap)
-		return nil, statsOf(stats), &Trap{
-			Kind:    TrapKind(C.morrow_trap_kind_get(trap)),
-			Message: gostr(C.morrow_trap_message(trap)),
-			JSON:    gostr(C.morrow_trap_json(trap)),
-			Stats:   statsOf(C.morrow_trap_stats(trap)),
-		}
+		return nil, statsOf(stats), takeTrap(trap)
 	}
 	if err := statusErr("call "+export, status); err != nil {
 		return nil, Stats{}, err
 	}
 	return &Value{p: result}, statsOf(stats), nil
+}
+
+// ---------------------------------------------------------------------------
+// Stepped runs
+// ---------------------------------------------------------------------------
+
+// StepKind is the outcome of one Resume slice.
+type StepKind uint32
+
+const (
+	// StepDone means the run finished and Resume returned its value.
+	StepDone StepKind = C.MORROW_STEP_DONE
+	// StepYielded means the slice's fuel is used up; call Resume again.
+	StepYielded StepKind = C.MORROW_STEP_YIELDED
+	// StepHostCall means a deferred extern was called; read it with
+	// PendingCall and answer with Provide or ProvideError.
+	StepHostCall StepKind = C.MORROW_STEP_HOST_CALL
+)
+
+// Start begins a stepped run of export without executing any instruction.
+// args are borrowed. A nil limits uses the library defaults; the fuel limit
+// covers the whole run. The VM keeps its own reference to instance, so the
+// instance may be closed while the run is suspended. A trap while importing
+// the arguments is returned as a *Trap error and leaves no run behind.
+func (vm *VM) Start(instance *Instance, export string, args []ValueRef, limits *Limits) error {
+	ptrs, argc := argv(args)
+	var trap *C.morrow_trap
+	status := C.morrow_vm_start(vm.p, instance.p, cstr(export), ptrs, argc, climits(limits), &trap)
+	if status == C.MORROW_ERR_TRAP && trap != nil {
+		return takeTrap(trap)
+	}
+	return statusErr("start "+export, status)
+}
+
+// Resume runs the active run until it finishes, traps, calls a deferred
+// extern, or has used at least sliceFuel fuel in this slice. The value and
+// stats are set only for StepDone. A trap ends the run and is returned as a
+// *Trap error; this includes a trap caused by the previous Provide.
+func (vm *VM) Resume(sliceFuel uint64) (StepKind, *Value, Stats, error) {
+	var kind C.morrow_step_kind
+	var result *C.morrow_value
+	var trap *C.morrow_trap
+	var stats C.morrow_stats
+	status := C.morrow_vm_resume(vm.p, C.uint64_t(sliceFuel), &kind, &result, &trap, &stats)
+	if status == C.MORROW_ERR_TRAP && trap != nil {
+		return StepDone, nil, statsOf(stats), takeTrap(trap)
+	}
+	if err := statusErr("resume", status); err != nil {
+		return StepDone, nil, Stats{}, err
+	}
+	if StepKind(kind) == StepDone {
+		return StepDone, &Value{p: result}, statsOf(stats), nil
+	}
+	return StepKind(kind), nil, Stats{}, nil
+}
+
+// PendingCall reports the deferred extern the run is waiting on. The
+// arguments are borrowed from the VM and stay valid until the next Provide,
+// ProvideError, Cancel, or Close. It fails with ErrInvalidArg when no host
+// call is pending.
+func (vm *VM) PendingCall() (string, []ValueRef, error) {
+	var name C.morrow_str
+	var args **C.morrow_value
+	var argc C.size_t
+	if err := statusErr("pending call", C.morrow_vm_pending_call(vm.p, &name, &args, &argc)); err != nil {
+		return "", nil, err
+	}
+	refs := make([]ValueRef, int(argc))
+	if argc > 0 {
+		for i, p := range unsafe.Slice(args, int(argc)) {
+			refs[i] = ValueRef{p: p}
+		}
+	}
+	return gostr(name), refs, nil
+}
+
+// Provide answers the pending deferred call with reply, which is consumed
+// even on failure. hostFuel is charged as if a callback had called
+// Call.ChargeFuel. An error wrapping ErrTrap means the run trapped (for
+// example on a reply of the wrong type); the next Resume returns the *Trap.
+func (vm *VM) Provide(reply *Value, hostFuel uint64) error {
+	var p *C.morrow_value
+	if reply != nil {
+		p = reply.release()
+	}
+	return statusErr("provide", C.morrow_vm_provide(vm.p, p, C.uint64_t(hostFuel)))
+}
+
+// ProvideError fails the pending deferred call with a HostError trap carrying
+// message. It returns an error wrapping ErrTrap; the next Resume returns the
+// *Trap.
+func (vm *VM) ProvideError(message string) error {
+	return statusErr("provide error", C.morrow_vm_provide_error(vm.p, cstr(message)))
+}
+
+// Cancel abandons the active run, if any, and releases everything it holds.
+func (vm *VM) Cancel() {
+	C.morrow_vm_cancel(vm.p)
 }
