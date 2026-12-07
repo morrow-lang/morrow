@@ -554,9 +554,9 @@ module.exports = grammar({
       token.immediate('"'),
     ),
 
-    string_content: _ => token.immediate(prec(1, /[^"\\\n]+/)),
+    string_content: _ => token.immediate(prec(3, /[^"\\\n]+/)),
 
-    _format_string_content: _ => token.immediate(prec(1, /[^"\\{}\n]+/)),
+    _format_string_content: _ => token.immediate(prec(3, /[^"\\{}\n]+/)),
 
     escape_sequence: _ => token.immediate(seq(
       '\\',

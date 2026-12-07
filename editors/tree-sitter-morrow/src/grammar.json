@@ -3169,7 +3169,7 @@
       "type": "IMMEDIATE_TOKEN",
       "content": {
         "type": "PREC",
-        "value": 1,
+        "value": 3,
         "content": {
           "type": "PATTERN",
           "value": "[^\"\\\\\\n]+"
@@ -3180,7 +3180,7 @@
       "type": "IMMEDIATE_TOKEN",
       "content": {
         "type": "PREC",
-        "value": 1,
+        "value": 3,
         "content": {
           "type": "PATTERN",
           "value": "[^\"\\\\{}\\n]+"
