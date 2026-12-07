@@ -1,0 +1,47 @@
+//! call: main()
+//! expect: value Report(8, 5, Err("missing"), Some(3), Some(8), None, 4, Ok(9), Some(4), Some("boom"), Err("loading: boom"), Ok([1, 2, 3]), Err("bad x"), None)
+// Lazy `Option`/`Result` combinators evaluate their fallback only on the failing variant:
+// each fallback on the passing variant divides by zero and would trap if it ran.
+// `try_map` stops at the first failure without running the rest of the list.
+record Report {
+    o_unwrap_or_else: Int,
+    o_unwrap_or_else_none: Int,
+    o_ok_or_else: Result<Int, String>,
+    o_or_else: Option<Int>,
+    o_filter_keep: Option<Int>,
+    o_filter_drop: Option<Int>,
+    r_unwrap_or_else: Int,
+    r_or_else: Result<Int, String>,
+    r_ok: Option<Int>,
+    r_err: Option<String>,
+    r_context: Result<Int, String>,
+    try_ok: Result<List<Int>, String>,
+    try_err: Result<List<Int>, String>,
+    try_none: Option<List<Int>>,
+}
+
+pub fn main() -> Report {
+    let zero = 0
+    let some: Option<Int> = Some(8)
+    let none: Option<Int> = None
+    let good: Result<Int, String> = Ok(4)
+    let bad: Result<Int, String> = Err("boom")
+    let words = ["1", "2", "3"]
+    let broken = ["1", "x", "0"]
+    Report(
+        o_unwrap_or_else: some.unwrap_or_else(|| 1 / zero),
+        o_unwrap_or_else_none: none.unwrap_or_else(|| 5),
+        o_ok_or_else: none.ok_or_else(|| "missing"),
+        o_or_else: none.or_else(|| Some(3)),
+        o_filter_keep: some.filter(|x| x > 5),
+        o_filter_drop: some.filter(|x| x > 10),
+        r_unwrap_or_else: good.unwrap_or_else(|e| 1 / zero),
+        r_or_else: bad.or_else(|e| Ok(9)),
+        r_ok: good.ok(),
+        r_err: bad.err(),
+        r_context: bad.context("loading"),
+        try_ok: words.try_map(|t| t.parse_int().ok_or("bad " + t)),
+        try_err: broken.try_map(|t| if t == "0" { Ok(1 / zero) } else { t.parse_int().ok_or("bad " + t) }),
+        try_none: broken.try_map(|t| if t == "0" { Some(1 / zero) } else { t.parse_int() }),
+    )
+}

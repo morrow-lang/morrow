@@ -14,6 +14,10 @@
 //! - `E0032`: chained non-associative operator.
 //! - `E0034`: invalid `const` value.
 //!
+//! Recovery: a postfix `.` that is not followed by a field or method name reports
+//! `E0030` but keeps the receiver expression, so editors can still type the receiver
+//! (for example to offer dot-completions on `value.`).
+//!
 //! Contextual keywords: `test` starts a top-level test item only when followed
 //! by a string literal, and `mock` starts a mock declaration only at the start
 //! of a test block and when followed by an identifier.
@@ -31,9 +35,9 @@ use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 
 use crate::ast::{
     AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, ExternFnDecl, FieldDecl,
-    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param, Pattern,
-    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr,
-    TypeExprKind, UnaryOp, VariantDecl,
+    FnDecl, Ident, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param,
+    Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl,
+    TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::lex_with_base;
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -179,7 +183,7 @@ const fn suppresses_newline(kind: &T) -> bool {
 const fn is_item_start(kind: &T) -> bool {
     matches!(
         kind,
-        T::Import | T::Pub | T::Const | T::Record | T::Enum | T::Fn | T::Extern
+        T::Import | T::Pub | T::Const | T::Record | T::Enum | T::Fn | T::Extern | T::Type
     )
 }
 
@@ -221,6 +225,7 @@ fn describe(kind: &T) -> String {
         T::Return => "`return`",
         T::True => "`true`",
         T::False => "`false`",
+        T::Type => "`type`",
         T::Ident(name) => return format!("identifier `{name}`"),
         T::Int(_) | T::IntMinMagnitude => "integer literal",
         T::Float(_) => "float literal",
@@ -271,6 +276,42 @@ fn describe(kind: &T) -> String {
     s.to_string()
 }
 
+/// Local binding names of every `import a.b [as alias]` declaration in `tokens`.
+///
+/// Used before parsing so `m.f(args)` can be recognized as a module-qualified call.
+fn import_bindings(tokens: &[Token]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(token) = tokens.get(i) {
+        i = i.saturating_add(1);
+        if !matches!(token.kind, T::Import) {
+            continue;
+        }
+        let mut last: Option<&String> = None;
+        while let Some(T::Ident(name)) = tokens.get(i).map(|t| &t.kind) {
+            last = Some(name);
+            i = i.saturating_add(1);
+            if matches!(tokens.get(i).map(|t| &t.kind), Some(T::Dot)) {
+                i = i.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        if let (Some(T::Ident(word)), Some(T::Ident(alias))) = (
+            tokens.get(i).map(|t| &t.kind),
+            tokens.get(i.saturating_add(1)).map(|t| &t.kind),
+        ) && word == "as"
+        {
+            last = Some(alias);
+            i = i.saturating_add(2);
+        }
+        if let Some(name) = last {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
 struct Parser<'d> {
     source: SourceId,
     tokens: Vec<Token>,
@@ -294,15 +335,7 @@ impl<'d> Parser<'d> {
         limits: &CompileLimits,
         diags: &'d mut Vec<Diagnostic>,
     ) -> Self {
-        let mut imports = Vec::new();
-        for pair in tokens.windows(2) {
-            if let [first, second] = pair
-                && matches!(first.kind, T::Import)
-                && let T::Ident(name) = &second.kind
-            {
-                imports.push(name.clone());
-            }
-        }
+        let imports = import_bindings(&tokens);
         Self {
             source,
             tokens,
@@ -610,14 +643,8 @@ impl<'d> Parser<'d> {
         let start = self.peek_span();
         let is_pub = self.eat(&T::Pub);
         match self.peek() {
-            T::Import if !is_pub => {
-                self.bump();
-                let (name, _) = self.expect_ident("module name after `import`")?;
-                Some(Item::Import(ImportDecl {
-                    name,
-                    span: self.span_from(start),
-                }))
-            }
+            T::Import if !is_pub => self.parse_import(start).map(Item::Import),
+            T::Type => self.parse_type_alias(start, is_pub).map(Item::TypeAlias),
             T::Const => self.parse_const(start, is_pub).map(Item::Const),
             T::Record => self.parse_record(start, is_pub).map(Item::Record),
             T::Enum => self.parse_enum(start, is_pub).map(Item::Enum),
@@ -639,11 +666,52 @@ impl<'d> Parser<'d> {
             }
             _ => {
                 self.error_expected(
-                    "an item (`import`, `const`, `record`, `enum`, `fn`, `extern fn`, or `test`)",
+                    "an item (`import`, `const`, `type`, `record`, `enum`, `fn`, `extern fn`, or `test`)",
                 );
                 None
             }
         }
+    }
+
+    /// Parse `import a.b [as alias]`; the current token is `import`.
+    fn parse_import(&mut self, start: Span) -> Option<ImportDecl> {
+        self.bump();
+        let (first, first_span) = self.expect_ident("module name after `import`")?;
+        let mut path = alloc::vec![Ident {
+            name: first,
+            span: first_span,
+        }];
+        while self.at(&T::Dot) {
+            self.bump();
+            let (name, span) = self.expect_ident("module path segment after `.`")?;
+            path.push(Ident { name, span });
+        }
+        let alias = if matches!(self.peek(), T::Ident(word) if word == "as") {
+            self.bump();
+            let (name, span) = self.expect_ident("alias name after `as`")?;
+            Some(Ident { name, span })
+        } else {
+            None
+        };
+        Some(ImportDecl {
+            path,
+            alias,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Parse `type Name = TypeExpr`; the current token is `type`.
+    fn parse_type_alias(&mut self, start: Span, is_pub: bool) -> Option<TypeAliasDecl> {
+        self.bump();
+        let (name, _) = self.expect_ident("type alias name")?;
+        self.expect(&T::Eq, "`=`")?;
+        let ty = self.parse_type()?;
+        Some(TypeAliasDecl {
+            is_pub,
+            name,
+            ty,
+            span: self.span_from(start),
+        })
     }
 
     fn parse_const(&mut self, start: Span, is_pub: bool) -> Option<ConstDecl> {
@@ -1054,9 +1122,21 @@ impl<'d> Parser<'d> {
             T::For => self.parse_for()?,
             T::While => {
                 self.bump();
-                let cond = self.parse_expr()?;
-                let body = self.parse_block()?;
-                StmtKind::While { cond, body }
+                if self.eat(&T::Let) {
+                    let pattern = self.parse_pattern()?;
+                    self.expect(&T::Eq, "`=`")?;
+                    let value = self.parse_expr()?;
+                    let body = self.parse_block()?;
+                    StmtKind::WhileLet(Box::new(WhileLetStmt {
+                        pattern,
+                        value,
+                        body,
+                    }))
+                } else {
+                    let cond = self.parse_expr()?;
+                    let body = self.parse_block()?;
+                    StmtKind::While { cond, body }
+                }
             }
             T::Break => {
                 self.bump();
@@ -1480,6 +1560,14 @@ impl<'d> Parser<'d> {
     /// `.field`, `.method(args)`, `module.func(args)`, or `module.Name(field: ...)`.
     fn parse_dot(&mut self, target: Expr) -> Option<Expr> {
         self.bump();
+        if matches!(
+            self.peek(),
+            T::Eof | T::Newline | T::Semi | T::Comma | T::RParen | T::RBrace | T::RBracket
+        ) {
+            // Keep the receiver so editors can still infer its type (`value.` completion).
+            self.error_expected("field or method name after `.`");
+            return Some(target);
+        }
         let (name, name_span) = self.expect_ident("field or method name after `.`")?;
         if !self.at(&T::LParen) {
             return Some(Expr {

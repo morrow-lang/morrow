@@ -22,9 +22,8 @@ use morrow_core::{Diagnostic, SourceId, Span};
 use crate::token::{FStringTokenPart, Token, TokenKind};
 
 /// Words reserved for future versions of the language.
-pub const RESERVED_WORDS: [&str; 11] = [
-    "async", "await", "trait", "impl", "type", "comptime", "defer", "loop", "struct", "self",
-    "Self",
+pub const RESERVED_WORDS: [&str; 10] = [
+    "async", "await", "trait", "impl", "comptime", "defer", "loop", "struct", "self", "Self",
 ];
 
 /// Magnitude of `i64::MIN`, valid only as the operand of unary minus.
@@ -81,6 +80,7 @@ pub(crate) fn keyword(word: &str) -> Option<TokenKind> {
         "return" => TokenKind::Return,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
+        "type" => TokenKind::Type,
         _ => return None,
     };
     Some(kind)

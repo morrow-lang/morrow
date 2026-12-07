@@ -1,0 +1,9 @@
+pub type Count = Int
+
+pub fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+pub fn double(x: Int) -> Int {
+    x * 2
+}

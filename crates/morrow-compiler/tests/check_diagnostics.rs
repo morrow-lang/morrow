@@ -1117,7 +1117,8 @@ fn all_builtin_methods_typecheck() {
         .enumerate()
         .map(|(i, c)| let_(&format!("v{i}"), c))
         .collect();
-    let program = compile_main(vec![func(
+    // `f` is exported so dead-function pruning keeps it.
+    let program = compile_main(vec![pub_func(
         "f",
         vec![
             ("xs", t_list(ty("Int"))),

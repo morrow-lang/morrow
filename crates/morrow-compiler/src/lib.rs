@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod analysis;
 pub mod check;
 pub mod emit;
 pub mod hir;
@@ -9,8 +10,12 @@ pub mod resolve;
 
 use alloc::vec::Vec;
 use morrow_bytecode::Program;
-use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet};
+use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet, sort_diagnostics};
 
+pub use analysis::{
+    Analysis, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind,
+    TestSymbolInfo, analyze,
+};
 pub use hir::HirProgram;
 
 /// Compilation options controlling limits and whether `test "..."` blocks are emitted.
@@ -44,6 +49,7 @@ pub fn check_sources_with_options(
 ) -> Result<HirProgram, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let hir = check::check_with_options(sources, root_module, options, &mut diags);
+    sort_diagnostics(&mut diags);
     let has_error = diags.iter().any(|d| d.severity == Severity::Error);
     if has_error {
         return Err(diags);

@@ -14,3 +14,5 @@ mod parser;
 mod robustness;
 #[cfg(test)]
 mod v02;
+#[cfg(test)]
+mod v02_language;

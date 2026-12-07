@@ -465,7 +465,14 @@ pub fn enum_(is_pub: bool, name: &str, variants: Vec<(&str, Vec<TypeExpr>)>) -> 
 }
 pub fn import(name: &str) -> Item {
     Item::Import(ImportDecl {
-        name: name.to_owned(),
+        path: name
+            .split('.')
+            .map(|seg| morrow_syntax::Ident {
+                name: seg.to_owned(),
+                span: sp(),
+            })
+            .collect(),
+        alias: None,
         span: sp(),
     })
 }
@@ -1160,6 +1167,30 @@ fn builtin(id: BuiltinId, args: Vec<V>) -> Result<V, String> {
         },
         B::StringSha256 => match next() {
             V::Str(s) => V::Str(morrow_core::sha256::sha256_hex(s.as_bytes())),
+            other => panic!("{other:?}"),
+        },
+        B::StringBytes => match next() {
+            V::Str(s) => V::List(s.bytes().map(|b| V::Int(i64::from(b))).collect()),
+            other => panic!("{other:?}"),
+        },
+        B::StringChars => match next() {
+            V::Str(s) => V::List(s.chars().map(|c| V::Str(c.to_string())).collect()),
+            other => panic!("{other:?}"),
+        },
+        B::ListToUtf8 => match next() {
+            V::List(items) => {
+                let bytes: Option<Vec<u8>> = items
+                    .iter()
+                    .map(|v| match v {
+                        V::Int(n) => u8::try_from(*n).ok(),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                match bytes.and_then(|b| String::from_utf8(b).ok()) {
+                    Some(s) => V::Var(0, 1, vec![V::Str(s)]),
+                    None => V::Var(0, 0, vec![]),
+                }
+            }
             other => panic!("{other:?}"),
         },
         other => panic!("builtin {other:?} not implemented in the test interpreter"),

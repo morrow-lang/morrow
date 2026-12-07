@@ -35,7 +35,8 @@ fn parses_all_item_kinds() {
     let Item::Import(import) = &module.items[0] else {
         panic!()
     };
-    assert_eq!(import.name, "git");
+    assert_eq!(import.module_name(), "git");
+    assert_eq!(import.binding_name(), "git");
     assert_eq!(import.span, span_of(src, "import git"));
     let Item::Const(c) = &module.items[1] else {
         panic!()

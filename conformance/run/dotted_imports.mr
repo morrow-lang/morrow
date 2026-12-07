@@ -1,0 +1,12 @@
+//! lib: util.math=dotted_imports/math.mr
+//! lib: util.text=dotted_imports/text.mr
+//! call: main()
+//! expect: value "7 and 12!"
+// `import a.b` binds the last segment (`math`); `import a.b as t` binds the alias instead.
+import util.math
+import util.text as t
+
+pub fn main() -> String {
+    let n: math.Count = math.add(3, 4)
+    t.shout(f"{n} and {math.double(6)}")
+}

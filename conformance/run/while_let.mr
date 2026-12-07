@@ -1,0 +1,33 @@
+//! call: main()
+//! expect: value [60, 4, 9]
+// `while let` repeats while the pattern matches and stops on the first mismatch;
+// `break` and `continue` work inside the body like in `while`.
+fn next(i: Int) -> Option<Int> {
+    if i < 4 {
+        Some(i * 10)
+    } else {
+        None
+    }
+}
+
+pub fn main() -> List<Int> {
+    let mut i = 0
+    let mut sum = 0
+    while let Some(v) = next(i) {
+        sum += v
+        i += 1
+    }
+    let mut odd = 0
+    let mut n = 0
+    while let Some(k) = Some(n) {
+        n += 1
+        if k == 6 {
+            break
+        }
+        if k % 2 == 0 {
+            continue
+        }
+        odd += k
+    }
+    [sum, i, odd]
+}

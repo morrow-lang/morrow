@@ -1,0 +1,26 @@
+//! call: main()
+//! expect: value Report([104, 195, 169], ["h", "é"], Some("hé"), None, None, Some(""))
+// `String.bytes` gives UTF-8 bytes, `String.chars` gives one-character strings, and
+// `List<Int>.to_utf8` decodes bytes back, returning `None` for invalid UTF-8 or values
+// outside 0..=255.
+record Report {
+    bytes: List<Int>,
+    chars: List<String>,
+    roundtrip: Option<String>,
+    invalid: Option<String>,
+    out_of_range: Option<String>,
+    empty: Option<String>,
+}
+
+pub fn main() -> Report {
+    let word = "hé"
+    let nothing: List<Int> = []
+    Report(
+        bytes: word.bytes(),
+        chars: word.chars(),
+        roundtrip: word.bytes().to_utf8(),
+        invalid: [255].to_utf8(),
+        out_of_range: [300].to_utf8(),
+        empty: nothing.to_utf8(),
+    )
+}

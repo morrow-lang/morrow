@@ -192,6 +192,7 @@ const fn item_span(item: &Item) -> Span {
         Item::Fn(d) => d.span,
         Item::ExternFn(d) => d.span,
         Item::Test(d) => d.span,
+        Item::TypeAlias(d) => d.span,
     }
 }
 
@@ -439,7 +440,18 @@ impl Formatter<'_> {
         match item {
             Item::Import(d) => {
                 self.push("import ");
+                self.push(&d.module_name());
+                if let Some(alias) = &d.alias {
+                    self.push(" as ");
+                    self.push(&alias.name);
+                }
+            }
+            Item::TypeAlias(d) => {
+                self.visibility(d.is_pub);
+                self.push("type ");
                 self.push(&d.name);
+                self.push(" = ");
+                self.type_expr(&d.ty);
             }
             Item::Const(d) => self.const_decl(d),
             Item::Record(d) => self.record_decl(d),
@@ -773,6 +785,14 @@ impl Formatter<'_> {
                 self.expr(cond, indent);
                 self.push(" ");
                 self.block(body, indent, true);
+            }
+            StmtKind::WhileLet(w) => {
+                self.push("while let ");
+                self.pattern(&w.pattern);
+                self.push(" = ");
+                self.expr(&w.value, indent);
+                self.push(" ");
+                self.block(&w.body, indent, true);
             }
             StmtKind::Break => self.push("break"),
             StmtKind::Continue => self.push("continue"),

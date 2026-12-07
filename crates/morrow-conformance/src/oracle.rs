@@ -271,6 +271,9 @@ pub fn eval_module(
     let mut defs = Defs::default();
     for item in &module.items {
         match item {
+            Item::TypeAlias(_) => {
+                return OracleResult::Unsupported(String::from("type aliases are not supported"));
+            }
             Item::Import(_) => {
                 return OracleResult::Unsupported(String::from("imports are not supported"));
             }
@@ -451,6 +454,7 @@ impl Interp<'_> {
                 Ok(())
             }
             StmtKind::LetElse { .. } => unsupported("let-else"),
+            StmtKind::WhileLet(_) => unsupported("while-let"),
             StmtKind::Assign { target, op, value } => {
                 let steps: Vec<PStep<'_>> = target
                     .steps
@@ -1199,7 +1203,9 @@ fn stmt_mentions(stmt: &Stmt, root: &str) -> bool {
         }
         StmtKind::For { iter, body, .. } => expr_mentions(iter, root) || block_mentions(body, root),
         StmtKind::While { cond, body } => expr_mentions(cond, root) || block_mentions(body, root),
-        StmtKind::Break | StmtKind::Continue | StmtKind::LetElse { .. } => true,
+        StmtKind::Break | StmtKind::Continue | StmtKind::LetElse { .. } | StmtKind::WhileLet(_) => {
+            true
+        }
         StmtKind::Return(value) => value.as_ref().is_some_and(|e| expr_mentions(e, root)),
     }
 }

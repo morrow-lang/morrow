@@ -261,6 +261,12 @@ pub fn stmt_sexpr(s: &Stmt) -> String {
             sexpr(value),
             block_sexpr(else_block)
         ),
+        StmtKind::WhileLet(w) => format!(
+            "while let {} = {} {}",
+            pattern_sexpr(&w.pattern),
+            sexpr(&w.value),
+            block_sexpr(&w.body)
+        ),
     }
 }
 
@@ -457,7 +463,19 @@ pub fn module_sexpr(module: &Module) -> String {
         .items
         .iter()
         .map(|item| match item {
-            Item::Import(d) => format!("import {}", d.name),
+            Item::Import(d) => {
+                let alias = d
+                    .alias
+                    .as_ref()
+                    .map_or_else(String::new, |a| format!(" as {}", a.name));
+                format!("import {}{alias}", d.module_name())
+            }
+            Item::TypeAlias(d) => format!(
+                "{}type {} = {}",
+                if d.is_pub { "pub " } else { "" },
+                d.name,
+                type_sexpr(&d.ty)
+            ),
             Item::Const(d) => format!(
                 "{}const {}{} = {:?}",
                 if d.is_pub { "pub " } else { "" },

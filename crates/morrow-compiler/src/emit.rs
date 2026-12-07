@@ -25,6 +25,10 @@
 //!   guard after binding; on failure it resets the arm's bindings to `Unit` and falls through.
 //! - `for i in a..=b` tests `a <= b` once, then exits after the iteration where `i == b`,
 //!   so it never increments past `b` (no overflow at `i64::MAX`).
+//! - Dead functions are pruned: only functions reachable through calls from exports and
+//!   from included tests (and their mocks) are emitted, in their original relative order,
+//!   with `Call` operands and test descriptors remapped. Importing a large module therefore
+//!   only ships the functions a program actually calls.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -41,8 +45,47 @@ use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 use crate::hir::{
     HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind, HirMatchArm,
     HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirResultHofKind, HirStmt,
-    HirStmtKind,
+    HirStmtKind, direct_calls,
 };
+
+/// New index of every function reachable from exports and tests (`None` when pruned).
+fn reachable_funcs(hir: &HirProgram) -> Vec<Option<u32>> {
+    let mut keep = alloc::vec![false; hir.funcs.len()];
+    let mut work: Vec<u32> = Vec::new();
+    for (idx, func) in hir.funcs.iter().enumerate() {
+        if func.is_export
+            && let Ok(idx) = u32::try_from(idx)
+        {
+            work.push(idx);
+        }
+    }
+    for test in &hir.tests {
+        work.push(test.func_idx);
+        work.extend(test.mocks.iter().map(|(_, mock)| *mock));
+    }
+    while let Some(idx) = work.pop() {
+        let Some(slot) = usize::try_from(idx).ok().and_then(|i| keep.get_mut(i)) else {
+            continue;
+        };
+        if *slot {
+            continue;
+        }
+        *slot = true;
+        if let Some(func) = usize::try_from(idx).ok().and_then(|i| hir.funcs.get(i)) {
+            work.extend(direct_calls(func).0);
+        }
+    }
+    let mut next: u32 = 0;
+    keep.into_iter()
+        .map(|kept| {
+            kept.then(|| {
+                let idx = next;
+                next = next.saturating_add(1);
+                idx
+            })
+        })
+        .collect()
+}
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.
 pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
@@ -51,10 +94,19 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
     let mut funcs: Vec<FuncDesc> = Vec::with_capacity(hir.funcs.len());
     let mut debug_entries: Vec<DebugEntry> = Vec::new();
     let bad_bytecode = encode_inst(Op::Trap, TrapKind::BadBytecode.code()).unwrap_or(0);
+    let remap = reachable_funcs(hir);
+    let new_idx = |old: u32| {
+        usize::try_from(old)
+            .ok()
+            .and_then(|i| remap.get(i).copied().flatten())
+            .unwrap_or(u32::MAX)
+    };
 
-    for (idx, func) in hir.funcs.iter().enumerate() {
-        let func_idx = u32::try_from(idx).unwrap_or(u32::MAX);
-        let mut emitter = FnEmitter::new(&mut pool, func.local_count);
+    for (func, mapped) in hir.funcs.iter().zip(&remap) {
+        let Some(func_idx) = *mapped else {
+            continue;
+        };
+        let mut emitter = FnEmitter::new(&mut pool, func.local_count, &remap);
         emitter.emit_fn(func);
         let out = emitter.finish();
         let code_start = u32::try_from(code.len()).unwrap_or(u32::MAX);
@@ -105,8 +157,12 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
             .iter()
             .map(|test| TestDesc {
                 name: test.name.clone(),
-                func_idx: test.func_idx,
-                mocks: test.mocks.clone(),
+                func_idx: new_idx(test.func_idx),
+                mocks: test
+                    .mocks
+                    .iter()
+                    .map(|(ext, mock)| (*ext, new_idx(*mock)))
+                    .collect(),
             })
             .collect(),
     }
@@ -315,6 +371,8 @@ struct FnOutput {
 
 struct FnEmitter<'p> {
     pool: &'p mut Pool,
+    /// Old function index -> emitted function index (`None` when pruned).
+    remap: &'p [Option<u32>],
     code: Vec<(Op, u32)>,
     labels: Vec<Label>,
     fixups: Vec<(usize, usize)>,
@@ -329,9 +387,10 @@ struct FnEmitter<'p> {
 }
 
 impl<'p> FnEmitter<'p> {
-    fn new(pool: &'p mut Pool, local_count: u32) -> Self {
+    fn new(pool: &'p mut Pool, local_count: u32, remap: &'p [Option<u32>]) -> Self {
         Self {
             pool,
+            remap,
             code: Vec::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
@@ -564,6 +623,12 @@ impl<'p> FnEmitter<'p> {
                 self.emit_expr(right);
                 self.at(stmt.span);
                 self.op(Op::AssertEq);
+            }
+            HirStmtKind::Fail { message } => {
+                self.emit_expr(message);
+                self.at(stmt.span);
+                self.op(Op::Pop);
+                self.op1(Op::Trap, TrapKind::AssertionFailed.code());
             }
             HirStmtKind::While { cond, body } => {
                 let base = self.height;
@@ -1158,7 +1223,11 @@ impl<'p> FnEmitter<'p> {
                     self.emit_expr(arg);
                 }
                 self.at(span);
-                self.raw(Op::Call, *func_idx, len_u32(args.len()), 1);
+                let target = usize::try_from(*func_idx)
+                    .ok()
+                    .and_then(|i| self.remap.get(i).copied().flatten())
+                    .unwrap_or(u32::MAX);
+                self.raw(Op::Call, target, len_u32(args.len()), 1);
             }
             HirExprKind::CallExtern { extern_idx, args } => {
                 for arg in args {
@@ -1878,6 +1947,7 @@ fn hazard_stmt(stmt: &HirStmt, slot: u32) -> bool {
             start, end, body, ..
         } => hazard_expr(start, slot) || hazard_expr(end, slot) || hazard_block(body, slot),
         HirStmtKind::Assert { cond } => hazard_expr(cond, slot),
+        HirStmtKind::Fail { message } => hazard_expr(message, slot),
         HirStmtKind::AssertEq { left, right } => {
             hazard_expr(left, slot) || hazard_expr(right, slot)
         }

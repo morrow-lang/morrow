@@ -1,0 +1,33 @@
+//! call: main()
+//! expect: value ["6", "3", "ok"]
+// Type aliases are transparent: `Score` is `Int` and `Scores` is `List<Int>`, so values flow
+// between the alias and the aliased type without conversion.
+type Score = Int
+type Scores = List<Score>
+type Outcome = Result<Score, String>
+
+fn total(xs: Scores) -> Score {
+    let mut t: Int = 0
+    for x in xs {
+        t += x
+    }
+    t
+}
+
+fn check(n: Score) -> Outcome {
+    if n > 0 {
+        Ok(n)
+    } else {
+        Err("negative")
+    }
+}
+
+pub fn main() -> List<String> {
+    let xs: List<Int> = [1, 2, 3]
+    let best: Score = 3
+    let status = match check(best) {
+        Ok(_) => "ok",
+        Err(e) => e,
+    }
+    [total(xs).to_string(), best.to_string(), status]
+}

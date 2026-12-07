@@ -25,6 +25,7 @@ pub enum TokenKind {
     Return,
     True,
     False,
+    Type,
 
     // Identifiers and literals
     Ident(String),

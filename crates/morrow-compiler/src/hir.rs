@@ -140,6 +140,11 @@ pub enum HirStmtKind {
     Continue,
     Return(Option<HirExpr>),
     Expr(HirExpr),
+    /// Evaluate `message` (a `String`), discard it, and trap with `AssertionFailed`
+    /// (the failure branch of `expect`).
+    Fail {
+        message: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -344,4 +349,213 @@ pub enum HirExprKind {
         arms: Vec<HirMatchArm>,
     },
     Block(HirBlock),
+}
+
+/// Call `f` on every expression nested anywhere in `block` (pre-order).
+pub fn visit_block(block: &HirBlock, f: &mut dyn FnMut(&HirExpr)) {
+    for stmt in &block.stmts {
+        visit_stmt(stmt, f);
+    }
+    if let Some(tail) = &block.tail {
+        visit_expr(tail, f);
+    }
+}
+
+fn visit_place(place: &HirLValue, f: &mut dyn FnMut(&HirExpr)) {
+    for step in &place.steps {
+        match step {
+            HirLValueStep::Field { .. } => {}
+            HirLValueStep::ListIndex { index: e, .. } | HirLValueStep::MapIndex { key: e, .. } => {
+                visit_expr(e, f);
+            }
+        }
+    }
+}
+
+/// Call `f` on every expression nested anywhere in `stmt` (pre-order).
+pub fn visit_stmt(stmt: &HirStmt, f: &mut dyn FnMut(&HirExpr)) {
+    match &stmt.kind {
+        HirStmtKind::Let { value: e, .. }
+        | HirStmtKind::Expr(e)
+        | HirStmtKind::Assert { cond: e }
+        | HirStmtKind::Fail { message: e }
+        | HirStmtKind::Return(Some(e)) => visit_expr(e, f),
+        HirStmtKind::Assign { target, value, .. } => {
+            visit_place(target, f);
+            visit_expr(value, f);
+        }
+        HirStmtKind::ForList {
+            list: iter, body, ..
+        }
+        | HirStmtKind::ForListIndexed {
+            list: iter, body, ..
+        }
+        | HirStmtKind::ForMap {
+            map: iter, body, ..
+        }
+        | HirStmtKind::While { cond: iter, body } => {
+            visit_expr(iter, f);
+            visit_block(body, f);
+        }
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        }
+        | HirStmtKind::ForRangeInclusive {
+            start, end, body, ..
+        } => {
+            visit_expr(start, f);
+            visit_expr(end, f);
+            visit_block(body, f);
+        }
+        HirStmtKind::AssertEq { left, right } => {
+            visit_expr(left, f);
+            visit_expr(right, f);
+        }
+        HirStmtKind::Break | HirStmtKind::Continue | HirStmtKind::Return(None) => {}
+    }
+}
+
+/// Call `f` on `expr` and every expression nested inside it (pre-order).
+#[allow(clippy::too_many_lines)]
+pub fn visit_expr(expr: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
+    f(expr);
+    match &expr.kind {
+        HirExprKind::Unit
+        | HirExprKind::Bool(_)
+        | HirExprKind::Int(_)
+        | HirExprKind::Float(_)
+        | HirExprKind::String(_)
+        | HirExprKind::Local(_) => {}
+        HirExprKind::FString(items)
+        | HirExprKind::List(items)
+        | HirExprKind::RecordInit { fields: items, .. }
+        | HirExprKind::VariantInit { args: items, .. }
+        | HirExprKind::CallFn { args: items, .. }
+        | HirExprKind::CallExtern { args: items, .. }
+        | HirExprKind::CallBuiltin { args: items, .. } => {
+            for item in items {
+                visit_expr(item, f);
+            }
+        }
+        HirExprKind::Map(entries) => {
+            for (k, v) in entries {
+                visit_expr(k, f);
+                visit_expr(v, f);
+            }
+        }
+        HirExprKind::Unary { expr: inner, .. }
+        | HirExprKind::FieldGet { target: inner, .. }
+        | HirExprKind::ListLen(inner)
+        | HirExprKind::MapLen(inner)
+        | HirExprKind::TryOption(inner)
+        | HirExprKind::TryResult(inner)
+        | HirExprKind::JsonDecode { input: inner, .. }
+        | HirExprKind::JsonEncode { value: inner, .. }
+        | HirExprKind::Digest { value: inner, .. } => visit_expr(inner, f),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::ListGet {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::MapGet {
+            target: left,
+            key: right,
+        } => {
+            visit_expr(left, f);
+            visit_expr(right, f);
+        }
+        HirExprKind::MutMethod { target, op } => {
+            visit_place(target, f);
+            match &**op {
+                HirMutOp::ListPush(value) | HirMutOp::MapRemove { key: value } => {
+                    visit_expr(value, f);
+                }
+                HirMutOp::ListPop => {}
+                HirMutOp::ListSet { index: a, value: b }
+                | HirMutOp::MapInsert { key: a, value: b } => {
+                    visit_expr(a, f);
+                    visit_expr(b, f);
+                }
+            }
+        }
+        HirExprKind::If {
+            cond,
+            then_block,
+            else_expr,
+        } => {
+            visit_expr(cond, f);
+            visit_block(then_block, f);
+            if let Some(e) = else_expr {
+                visit_expr(e, f);
+            }
+        }
+        HirExprKind::Match { scrutinee, arms } => {
+            visit_expr(scrutinee, f);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    visit_expr(guard, f);
+                }
+                visit_expr(&arm.body, f);
+            }
+        }
+        HirExprKind::Block(block) => visit_block(block, f),
+        HirExprKind::RecordUpdate {
+            base, overrides, ..
+        } => {
+            visit_expr(base, f);
+            for (_, value) in overrides {
+                visit_expr(value, f);
+            }
+        }
+        HirExprKind::ListHof { list, kind } => {
+            visit_expr(list, f);
+            match kind {
+                HirListHofKind::Fold { init, body, .. } => {
+                    visit_expr(init, f);
+                    visit_expr(body, f);
+                }
+                HirListHofKind::Map { body, .. }
+                | HirListHofKind::Filter { body, .. }
+                | HirListHofKind::Any { body, .. }
+                | HirListHofKind::All { body, .. }
+                | HirListHofKind::Find { body, .. }
+                | HirListHofKind::FlatMap { body, .. }
+                | HirListHofKind::SortByKey { body, .. }
+                | HirListHofKind::GroupBy { body, .. } => visit_expr(body, f),
+            }
+        }
+        HirExprKind::OptionHof { opt, kind } => {
+            visit_expr(opt, f);
+            match kind {
+                HirOptionHofKind::Map { body, .. } | HirOptionHofKind::AndThen { body, .. } => {
+                    visit_expr(body, f);
+                }
+                HirOptionHofKind::OkOr { err } => visit_expr(err, f),
+            }
+        }
+        HirExprKind::ResultHof { res, kind } => {
+            visit_expr(res, f);
+            match kind {
+                HirResultHofKind::Map { body, .. }
+                | HirResultHofKind::MapErr { body, .. }
+                | HirResultHofKind::AndThen { body, .. } => visit_expr(body, f),
+            }
+        }
+    }
+}
+
+/// Indices of the internal functions and externs called directly by `func`.
+pub fn direct_calls(func: &HirFn) -> (Vec<u32>, Vec<u32>) {
+    let mut fns = Vec::new();
+    let mut externs = Vec::new();
+    visit_block(&func.body, &mut |e| match &e.kind {
+        HirExprKind::CallFn { func_idx, .. } => fns.push(*func_idx),
+        HirExprKind::CallExtern { extern_idx, .. } => externs.push(*extern_idx),
+        _ => {}
+    });
+    fns.sort_unstable();
+    fns.dedup();
+    externs.sort_unstable();
+    externs.dedup();
+    (fns, externs)
 }

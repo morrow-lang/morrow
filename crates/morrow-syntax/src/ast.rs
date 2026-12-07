@@ -20,6 +20,23 @@ pub enum Item {
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
     Test(TestDecl),
+    TypeAlias(TypeAliasDecl),
+}
+
+/// Identifier with its exact source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// Non-generic type alias: `[pub] type Name = TypeExpr`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAliasDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,10 +56,51 @@ pub struct TestDecl {
     pub span: Span,
 }
 
+/// `import a.b` or `import a.b as alias`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportDecl {
-    pub name: String,
+    /// Dotted module path segments (never empty for a parsed import).
+    pub path: Vec<Ident>,
+    pub alias: Option<Ident>,
     pub span: Span,
+}
+
+impl ImportDecl {
+    /// Canonical dotted module name (`a.b`).
+    pub fn module_name(&self) -> String {
+        let mut out = String::new();
+        for (idx, seg) in self.path.iter().enumerate() {
+            if idx > 0 {
+                out.push('.');
+            }
+            out.push_str(&seg.name);
+        }
+        out
+    }
+
+    /// Local name the import binds: the alias, or the last path segment.
+    pub fn binding_name(&self) -> &str {
+        self.alias
+            .as_ref()
+            .or_else(|| self.path.last())
+            .map_or("", |ident| ident.name.as_str())
+    }
+
+    /// Span of the binding name (the alias, or the last path segment).
+    pub fn binding_span(&self) -> Span {
+        self.alias
+            .as_ref()
+            .or_else(|| self.path.last())
+            .map_or(self.span, |ident| ident.span)
+    }
+
+    /// Span covering the dotted module path.
+    pub fn path_span(&self) -> Span {
+        match (self.path.first(), self.path.last()) {
+            (Some(first), Some(last)) => first.span.merge(last.span),
+            _ => self.span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,10 +264,20 @@ pub enum StmtKind {
         cond: Expr,
         body: Block,
     },
+    /// `while let PATTERN = value { body }` (boxed to keep `Stmt` compact).
+    WhileLet(Box<WhileLetStmt>),
     Break,
     Continue,
     Return(Option<Expr>),
     Expr(Expr),
+}
+
+/// `while let PATTERN = value { body }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhileLetStmt {
+    pub pattern: Pattern,
+    pub value: Expr,
+    pub body: Block,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
