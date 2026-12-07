@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use morrow::{
     ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
-    Outcome, PendingCall, Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap, Vm,
-    compile_single, diff_json, encode, eval_pure_value, export_output_type, format_value,
-    install_std, json_schema_for_type, program_schema_json, replay_transcript, value_sha256,
-    value_to_typed_json,
+    Outcome, PendingCall, Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap,
+    TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value, export_output_type,
+    format_value, install_std, json_schema_for_type, program_schema_json, replay_transcript,
+    value_sha256, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -32,6 +32,7 @@ struct Session {
     vm: Vm,
     limits: Limits,
     defer_all: bool,
+    tagged: bool,
     pending: Option<u32>,
 }
 
@@ -131,6 +132,9 @@ impl Store {
         };
 
         let mut response = Response::new(true);
+        if !matches!(op, CompileOp::Tests) && request.tagged()? {
+            value::write_tagged_consts(response.field("consts_tagged"), &program);
+        }
         match op {
             CompileOp::Check => {
                 response.raw("diagnostics", "[]");
@@ -160,14 +164,10 @@ impl Store {
             .program
             .find_export(export)
             .ok_or_else(|| format!("unknown export `{export}`"))?;
-        let args = request.optional_json("args_json")?;
-        let args = match args.as_ref() {
-            Some(args) => args.as_array().ok_or("args_json must be an array")?,
-            None => &[],
-        };
-        let args = value::decode_arguments(args, &function.sig.params, &compiled.program.types)?;
+        let args = request.arguments(&function.sig.params, &compiled.program.types)?;
         let limits = request.limits()?;
         let defer_all = request.flag("defer_all", true)?;
+        let tagged = request.tagged()?;
         let mut vm = Vm::new();
         if let Err(trap) = vm.start(&compiled.program, index, &args, limits) {
             return Ok(trap_response(&trap, &compiled.sources).finish());
@@ -177,6 +177,7 @@ impl Store {
             vm,
             limits,
             defer_all,
+            tagged,
             pending: None,
         })?;
         let mut response = Response::new(true);
@@ -209,7 +210,7 @@ impl Store {
                 (response, false)
             }
             Ok(Step::HostCall(call)) => (session.host_call(&call)?, false),
-            Ok(Step::Done(outcome)) => (done_response(&outcome), true),
+            Ok(Step::Done(outcome)) => (done_response(&outcome, session.tagged), true),
             Err(trap) => (trap_response(&trap, &session.compiled.sources), true),
         };
         if finished {
@@ -233,10 +234,15 @@ impl Store {
         let reply = match request.0.get("error") {
             Some(Json::String(message)) => Err(HostError::new(message)),
             Some(Json::Null) | None => {
-                let json = request
-                    .optional_json("value_json")?
-                    .ok_or("missing value_json")?;
-                Ok(value::decode(&json, &ext.sig.ret, &program.types)?)
+                let value = if let Some(json) = request.0.get("value_tagged") {
+                    value::decode_tagged(json, &ext.sig.ret, &program.types)?
+                } else {
+                    let json = request
+                        .optional_json("value_json")?
+                        .ok_or("missing value_json")?;
+                    value::decode(&json, &ext.sig.ret, &program.types)?
+                };
+                Ok(value)
             }
             Some(_) => return Err("error must be a string or null".to_owned()),
         };
@@ -262,6 +268,10 @@ impl Session {
         self.pending = Some(call.extern_idx);
         let mut response = state("host_call", self.vm.stats());
         response.text("extern_name", &ext.qualified_name);
+        if self.tagged {
+            value::write_tagged_values(response.field("args_tagged"), &call.args);
+            return Ok(response);
+        }
         let w = response.field("args_json");
         w.push_char('[');
         for (i, arg) in call.args.iter().enumerate() {
@@ -341,6 +351,24 @@ impl<'a> Request<'a> {
         }
     }
 
+    fn tagged(&self) -> Result<bool, String> {
+        let alias = self.flag("tagged_values", false)?;
+        self.flag("tagged", alias)
+    }
+
+    fn arguments(&self, params: &[TypeRef], types: &TypeTable) -> Result<Vec<HostValue>, String> {
+        if let Some(args) = self.0.get("args_tagged") {
+            let args = args.as_array().ok_or("args_tagged must be an array")?;
+            return value::decode_arguments(args, params, types, true);
+        }
+        let args = self.optional_json("args_json")?;
+        let args = match args.as_ref() {
+            Some(args) => args.as_array().ok_or("args_json must be an array")?,
+            None => &[],
+        };
+        value::decode_arguments(args, params, types, false)
+    }
+
     fn optional_json(&self, key: &str) -> Result<Option<Json>, String> {
         match self.0.get(key) {
             Some(Json::String(text)) => json::parse(text).map(Some),
@@ -401,10 +429,14 @@ fn state(name: &str, stats: RunStats) -> Response {
     response
 }
 
-fn done_response(outcome: &Outcome) -> Response {
+fn done_response(outcome: &Outcome, tagged: bool) -> Response {
     let mut response = state("done", outcome.stats);
     response.text("value_canonical", &outcome.value.format_canonical());
-    outcome.value.write_json(response.field("value_json"));
+    if tagged {
+        value::write_tagged(response.field("value_tagged"), &outcome.value);
+    } else {
+        outcome.value.write_json(response.field("value_json"));
+    }
     response
 }
 
@@ -457,7 +489,7 @@ fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> 
     let report =
         replay_transcript(&compiled.program, &transcript).map_err(|err| err.to_string())?;
     let mut response = match &report.outcome {
-        Ok(outcome) => done_response(outcome),
+        Ok(outcome) => done_response(outcome, false),
         Err(trap) => trap_response(trap, &compiled.sources),
     };
     response.raw("verified", "true");
@@ -479,12 +511,7 @@ fn config_eval(request: &Request<'_>) -> Result<String, String> {
     let (_, function) = program
         .find_export(export)
         .ok_or_else(|| format!("unknown export `{export}`"))?;
-    let args = request.optional_json("args_json")?;
-    let args = match args.as_ref() {
-        Some(args) => args.as_array().ok_or("args_json must be an array")?,
-        None => &[],
-    };
-    let args = value::decode_arguments(args, &function.sig.params, &program.types)?;
+    let args = request.arguments(&function.sig.params, &program.types)?;
     let out_ty =
         export_output_type(&program, export).ok_or_else(|| format!("unknown export `{export}`"))?;
     let outcome = match eval_pure_value(&program, export, &args, limits) {

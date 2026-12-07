@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+
+import { Morrow, MorrowCompileError, MorrowTrapError } from "@morrow-lang/morrow";
+
+const wasm = process.env.MORROW_WASM || new URL(
+  "../../target/wasm32-unknown-unknown/size/morrow_wasm.wasm",
+  import.meta.url,
+);
+const runtime = await Morrow.load(process.env.MORROW_WASM ? undefined : wasm);
+const min = -9223372036854775808n;
+const max = 9223372036854775807n;
+const loop = { main: "pub fn main() -> Int {\n    while true {}\n    0\n}" };
+
+test("loads the zero-import ABI from paths, bytes, modules, URLs, and responses", async () => {
+  const bytes = await readFile(wasm);
+  const mod = await WebAssembly.compile(bytes);
+  const { buffer, byteOffset, byteLength } = bytes;
+  const url = new URL(`data:application/wasm;base64,${bytes.toString("base64")}`);
+  const runtimes = await Promise.all([
+    Morrow.load(wasm), Morrow.load(bytes), Morrow.load(buffer.slice(byteOffset, byteOffset + byteLength)),
+    Morrow.load(mod), Morrow.load(new Response(bytes)), Morrow.load(url), Morrow.load(url.href),
+  ]);
+  for (const loaded of [runtime, ...runtimes]) {
+    assert.equal(loaded.importsCount, 0);
+    assert.match(loaded.version, /^\d+\.\d+\.\d+/);
+    assert.ok(loaded.stdModules.includes("std.regex"));
+  }
+  assert.deepEqual(WebAssembly.Module.exports(mod).map(({ name }) => name).sort(),
+    ["memory", "morrow_abi", "morrow_alloc", "morrow_call", "morrow_free"]);
+  const importing = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, // WASM header
+    2, 8, 1, 1, 120, 1, 121, 3, 127, 0, // One imported immutable i32 global
+  ]);
+  await assert.rejects(() => Morrow.load(importing), /zero imports/);
+});
+
+test("compiles, checks, formats, and applies machine-applicable fixes", async () => {
+  const sources = {
+    alpha: "pub fn helper() -> Int { 1 }",
+    main: "import alpha\npub fn main() -> Int {\n    let x = alpha.helper()\n    x = 2\n    x\n}",
+  };
+  assert.throws(() => runtime.compile(sources), (error) => {
+    assert.ok(error instanceof MorrowCompileError);
+    assert.match(error.rendered, /immutable/);
+    assert.ok(error.diagnostics[0].line > 0);
+    assert.ok(error.fixes[0].edits.some(({ new_text }) => new_text.includes("mut")));
+    return true;
+  });
+  assert.equal(runtime.check(sources).ok, false);
+  const fixed = runtime.applyFixes(sources);
+  assert.equal(fixed.applied, 1);
+  assert.match(fixed.source, /let mut x/);
+  const valid = { ...sources, main: runtime.format(fixed.source) };
+  const report = runtime.check(valid);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.diagnostics, []);
+  const program = runtime.compile(valid);
+  assert.equal(program.sha256, report.schema.program_sha256);
+  assert.equal((await program.call("main")).value, 2);
+  program[Symbol.dispose]();
+  program.dispose();
+  assert.throws(() => program.start("main"), /disposed/);
+});
+
+test("round-trips signed Int bounds and preserves exact exported constants", async () => {
+  const program = runtime.compile({ main: `
+    pub const MAX = 9223372036854775807
+    pub fn echo(x: Int) -> Int { x }
+  ` });
+  try {
+    assert.match(program.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(program.consts.find(({ name }) => name === "MAX").value, max);
+    for (const value of [min, max, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 42]) {
+      assert.equal((await program.call("echo", [value])).value, value);
+    }
+    assert.equal((await program.call("echo", [42], { bigInt: true })).value, 42n);
+    await assert.rejects(() => program.call("echo", [Number(max)]), /Use bigint/);
+    await assert.rejects(() => program.call("echo", [max + 1n]), /64-bit range/);
+  } finally {
+    program.dispose();
+  }
+});
+
+test("round-trips Unit, Option, Result, records, variants, lists, and maps", async () => {
+  const program = runtime.compile({ main: `
+    enum Choice { Empty, Value(Int) }
+    record Payload {
+        flag: Bool,
+        items: List<Float>,
+        scores: Map<Int, String>,
+        labels: Map<String, Int>,
+        unit: Unit,
+        nothing: Option<Unit>,
+        something: Option<Unit>,
+        good: Result<Choice, String>,
+        bad: Result<Int, List<Option<Float>>>,
+    }
+    pub fn echo(x: Payload) -> Payload { x }
+  ` });
+  try {
+    const payload = Morrow.record("Payload", [
+      true,
+      [1, 3.14],
+      new Map([[max, "max"], [min, "min"], [4, "four"]]),
+      new Map([["$map", max]]),
+      Morrow.unit,
+      Morrow.none,
+      Morrow.some(Morrow.unit),
+      Morrow.ok(Morrow.variant("Choice", "Value", [max])),
+      Morrow.err([Morrow.some(5)]),
+    ]);
+    const result = await program.call("echo", [payload]);
+    assert.deepEqual(result.value, payload);
+    assert.equal(result.value.fields[4], Morrow.unit);
+    assert.equal(result.value.fields[5], Morrow.none);
+    assert.notEqual(Morrow.unit, Morrow.none);
+    const allBigInts = await program.call("echo", [payload], { bigInt: true });
+    assert.equal(allBigInts.value.fields[2].get(4n), "four");
+    assert.deepEqual(allBigInts.value.fields[1], [1, 3.14]);
+    await assert.rejects(() => program.call("echo", [Morrow.record("Other", [])]), /Payload/);
+  } finally {
+    program.dispose();
+  }
+});
+
+const hostModules = {
+  main: 'import host\npub fn complete(cwd: String) -> List<Int> { host.lookup(cwd) }',
+  host: "pub extern fn lookup(cwd: String) -> List<Int>",
+};
+
+test("awaits async host replies and reports rejected, thrown, and missing host functions", async () => {
+  const program = runtime.compile(hostModules);
+  try {
+    const complete = await program.call("complete", ["/tmp/café"], {
+      hosts: { "host.lookup": async (cwd) => {
+        assert.equal(cwd, "/tmp/café");
+        await Promise.resolve();
+        return [min, max];
+      } },
+    });
+    assert.deepEqual(complete.value, [min, max]);
+    const sync = await program.call("complete", ["/tmp"], { hosts: { "host.lookup": () => [8] } });
+    assert.deepEqual(sync.value, [8]);
+    for (const hosts of [
+      { "host.lookup": async () => { throw new Error("offline"); } },
+      { "host.lookup": () => { throw new Error("offline"); } },
+      {},
+    ]) {
+      await assert.rejects(program.call("complete", ["/tmp"], { hosts }), (error) => {
+        assert.ok(error instanceof MorrowTrapError);
+        assert.equal(error.trap.trap, "HostError");
+        assert.match(error.rendered, /offline|No host function/);
+        assert.ok(error.fuelUsed > 0 && error.memPeak > 0);
+        return true;
+      });
+    }
+  } finally {
+    program.dispose();
+  }
+});
+
+test("steps a raw session, retries a rejected reply, and releases closed sessions", () => {
+  const program = runtime.compile(hostModules);
+  const session = program.start("complete", ["cwd"]);
+  const failing = program.start("complete", ["cwd"]);
+  const cancelled = program.start("complete", ["cwd"]);
+  program.dispose();
+
+  assert.equal(session.step(1).state, "yielded");
+  const pending = session.step();
+  assert.equal(pending.state, "host_call");
+  assert.equal(pending.name, "host.lookup");
+  assert.deepEqual(pending.args, ["cwd"]);
+  assert.throws(() => session.step(), /waiting/);
+  assert.throws(() => session.provide(Morrow.none), /List<Int>/);
+  session.provide([max]);
+  assert.deepEqual(session.step().value, [max]);
+  assert.throws(() => session.step(), /closed/);
+  assert.equal(failing.step().state, "host_call");
+  assert.equal(failing.provideError("offline").trap.trap, "HostError");
+  cancelled.cancel();
+  cancelled.cancel();
+  assert.throws(() => cancelled.step(), /closed/);
+});
+
+test("cancels a running VM and a call awaiting a host reply", async () => {
+  const program = runtime.compile(loop);
+  const pending = runtime.compile(hostModules);
+  try {
+    const vmAbort = new AbortController();
+    const reason = new Error("cancelled loop");
+    const running = program.call("main", [], { limits: { fuel: 1_000_000 }, sliceFuel: 7, signal: vmAbort.signal });
+    setTimeout(() => vmAbort.abort(reason), 0);
+    await assert.rejects(running, (error) => error === reason);
+
+    const hostAbort = new AbortController();
+    let entered;
+    const hostStarted = new Promise((resolve) => { entered = resolve; });
+    const waiting = pending.call("complete", ["cwd"], {
+      signal: hostAbort.signal,
+      hosts: { "host.lookup": async () => {
+        entered();
+        return new Promise(() => {});
+      } },
+    });
+    await hostStarted;
+    hostAbort.abort();
+    await assert.rejects(waiting, { name: "AbortError" });
+    assert.deepEqual((await pending.call("complete", ["cwd"],
+      { hosts: { "host.lookup": () => [max] } })).value, [max]);
+    await assert.rejects(pending.call("complete", ["cwd"], { signal: hostAbort.signal }), { name: "AbortError" });
+  } finally {
+    pending.dispose();
+    program.dispose();
+  }
+});
+
+test("keeps result, fuel, and memory identical across slices", async () => {
+  const program = runtime.compile({ main: `
+    pub fn main() -> Int {
+        let mut i = 0
+        let mut total = 0
+        while i < 80 {
+            total += i
+            i += 1
+        }
+        total
+    }
+  ` });
+  try {
+    const small = await program.call("main", [], { sliceFuel: 7 });
+    const large = await program.call("main", [], { sliceFuel: 1000 });
+    assert.equal(small.value, 3160);
+    assert.ok(small.fuelUsed > 7 && small.memPeak > 0);
+    assert.deepEqual(small, large);
+  } finally {
+    program.dispose();
+  }
+});
+
+test("reports OutOfFuel with deterministic counters", async () => {
+  const program = runtime.compile(loop);
+  try {
+    await assert.rejects(() => program.call("main", [], { limits: { fuel: 100 } }), (error) => {
+      assert.ok(error instanceof MorrowTrapError);
+      assert.equal(error.trap.trap, "OutOfFuel");
+      assert.equal(error.fuelUsed, 100);
+      assert.ok(error.memPeak > 0);
+      assert.match(error.rendered, /fuel/i);
+      return true;
+    });
+  } finally {
+    program.dispose();
+  }
+});
+
+test("evaluates config into JSON, YAML, TOML, KDL, and JSON Schema and diffs snapshots", () => {
+  const modules = { config: `
+    record App { port: Int, title: String }
+    pub fn make(port: Int) -> App { App(port: port, title: "demo") }
+  ` };
+  const config = runtime.evalConfig(modules, { root: "config", export: "make", args: [8080] });
+  assert.deepEqual(JSON.parse(config.json), { port: 8080, title: "demo" });
+  assert.deepEqual(JSON.parse(config.json_pretty), JSON.parse(config.json));
+  assert.match(config.yaml, /port: 8080/);
+  assert.match(config.toml, /port = 8080/);
+  assert.match(config.kdl, /8080/);
+  assert.equal(config.json_schema.$defs.App.properties.port.type, "integer");
+  const exact = runtime.evalConfig(modules, { root: "config", export: "make", args: [max] });
+  assert.match(exact.json, /9223372036854775807/);
+  const diff = runtime.diffConfig(config.json, '{"port":8081,"title":"demo"}');
+  assert.equal(diff.diff.identical, false);
+  assert.equal(diff.diff.changes[0].path, "/port");
+  assert.equal(diff.diff.changes[0].value, 8081);
+  assert.match(diff.rendered, /8080 -> 8081/);
+});
+
+test("keeps wide integers exact in nested config diff values", () => {
+  const diff = runtime.diffConfig(
+    '{"old":9223372036854775807}',
+    '{"value":{"9007199254740993":[-9223372036854775808,"i9223372036854775807","quote: \\"","s",1.25e2]}}',
+  );
+  assert.deepEqual(diff.diff.changes, [
+    { path: "/old", op: "remove", old_value: max },
+    { path: "/value", op: "add", value: { "9007199254740993": [min, "i9223372036854775807", 'quote: "', "s", 125] } },
+  ]);
+});
+
+test("runs Morrow tests with mocks and describes reachable externs and constants", () => {
+  const sources = { ...hostModules, main: `
+    ${hostModules.main}
+    pub const LABEL = "demo"
+    pub fn pure() -> Int { 1 }
+    test "mock lookup" {
+        mock host.lookup = |cwd| [cwd.byte_len()]
+        assert_eq(complete("abc"), [3])
+    }
+    test "fails" {
+        assert_eq(pure(), 2)
+    }
+  ` };
+  const program = runtime.compile(sources);
+  try {
+    assert.deepEqual(program.reaches("complete"), ["host.lookup"]);
+    assert.deepEqual(program.reaches("pure"), []);
+    assert.deepEqual(program.schema.externs[0], { name: "host.lookup", params: ["String"], return: "List<Int>" });
+    assert.deepEqual(program.consts, [{ name: "LABEL", type: "String", value: "demo" }]);
+    const report = runtime.runTests(sources, "main", { fuel: 10000 });
+    assert.equal(report.passed, 1);
+    assert.equal(report.failed, 1);
+    assert.equal(report.tests.find(({ name }) => name === "mock lookup").ok, true);
+    assert.equal(report.tests.find(({ name }) => name === "fails").error.trap, "AssertionFailed");
+  } finally {
+    program.dispose();
+  }
+});

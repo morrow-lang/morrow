@@ -6,10 +6,18 @@ use morrow::{
 
 use crate::json::Json;
 
+mod tagged;
+
+pub use tagged::{
+    decode as decode_tagged, write as write_tagged, write_consts as write_tagged_consts,
+    write_values as write_tagged_values,
+};
+
 pub fn decode_arguments(
     args: &[Json],
     params: &[TypeRef],
     types: &TypeTable,
+    tagged: bool,
 ) -> Result<Vec<HostValue>, String> {
     if args.len() != params.len() {
         return Err(format!(
@@ -22,7 +30,12 @@ pub fn decode_arguments(
         .zip(params)
         .enumerate()
         .map(|(i, (json, ty))| {
-            decode(json, ty, types).map_err(|err| format!("argument {i}: {err}"))
+            let value = if tagged {
+                decode_tagged(json, ty, types)
+            } else {
+                decode(json, ty, types)
+            };
+            value.map_err(|err| format!("argument {i}: {err}"))
         })
         .collect()
 }
@@ -126,7 +139,11 @@ fn map(
             entries.push((key, decode(value, inner, types)?));
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    sorted_map(entries)
+}
+
+fn sorted_map(mut entries: Vec<(MapKey, HostValue)>) -> Result<HostValue, String> {
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     if entries
         .iter()
         .zip(entries.iter().skip(1))

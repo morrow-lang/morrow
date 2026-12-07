@@ -1,0 +1,262 @@
+import { decode, encode, unit, none, some, ok, err, record, variant } from "./values.js";
+import { loadWasm } from "./wasm.js";
+
+function checked(reply) {
+  if (reply.ok) return reply;
+  if (reply.diagnostics) throw new MorrowCompileError(reply);
+  throw new Error(reply.rendered || reply.error);
+}
+
+function limitFields({ fuel, memoryBytes, callDepth } = {}) {
+  const fields = { fuel, memory: memoryBytes, depth: callDepth };
+  for (const [name, value] of Object.entries(fields)) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      throw new RangeError(`Invalid Morrow limit ${name}`);
+    }
+  }
+  return fields;
+}
+
+function schemaWithExactConsts(schema, tagged, bigInt) {
+  if (!Array.isArray(tagged)) throw new Error("Morrow WASM lacks tagged value support");
+  return { ...schema, consts: schema.consts.map((c, i) => ({ ...c, value: decode(tagged[i], bigInt) })) };
+}
+
+function signature(schema, name) {
+  const entry = schema.exports.find((entry) => entry.name === name);
+  if (!entry) throw new Error(`Unknown Morrow export ${name}`);
+  return entry;
+}
+
+export class MorrowCompileError extends Error {
+  constructor({ diagnostics, rendered, fixes }) {
+    super(rendered || "Morrow compilation failed");
+    this.name = "MorrowCompileError";
+    this.diagnostics = diagnostics;
+    this.rendered = rendered;
+    this.fixes = fixes;
+  }
+}
+
+export class MorrowTrapError extends Error {
+  constructor({ trap, rendered, fuelUsed, memPeak }) {
+    super(rendered || trap.message);
+    this.name = "MorrowTrapError";
+    this.trap = trap;
+    this.rendered = rendered;
+    this.fuelUsed = fuelUsed;
+    this.memPeak = memPeak;
+  }
+}
+
+export class Morrow {
+  static unit = unit;
+  static none = none;
+  static some = some;
+  static ok = ok;
+  static err = err;
+  static record = record;
+  static variant = variant;
+
+  static async load(source, { bigInt = false } = {}) {
+    const { request, importsCount } = await loadWasm(source);
+    return new Morrow(request, importsCount, bigInt);
+  }
+
+  #rpc;
+  #bigInt;
+
+  constructor(request, importsCount, bigInt) {
+    this.#rpc = request;
+    this.#bigInt = bigInt;
+    const version = checked(request({ op: "version" }));
+    this.importsCount = importsCount;
+    this.version = version.version;
+    this.stdModules = version.std_modules;
+  }
+
+  compile(modules, root = "main") {
+    const built = checked(this.#rpc({ op: "compile", root, sources: modules, tagged: true }));
+    const schema = schemaWithExactConsts(built.schema, built.consts_tagged, this.#bigInt);
+    return new Program(this.#rpc, built.handle, built.sha256, schema, this.#bigInt);
+  }
+
+  check(modules, root = "main") {
+    const reply = this.#rpc({ op: "check", root, sources: modules, tagged: true });
+    if (!reply.ok && reply.diagnostics) return reply;
+    checked(reply);
+    const { schema_json, consts_tagged, ...result } = reply;
+    return { ...result, schema: schemaWithExactConsts(schema_json, consts_tagged, this.#bigInt) };
+  }
+
+  format(source) {
+    return checked(this.#rpc({ op: "format", source })).source;
+  }
+
+  applyFixes(modules, root = "main") {
+    return checked(this.#rpc({ op: "apply_fixes", root, sources: modules }));
+  }
+
+  runTests(modules, root = "main", limits) {
+    return checked(this.#rpc({ op: "run_tests", root, sources: modules, ...limitFields(limits) }));
+  }
+
+  evalConfig(modules, { root = "main", export: name = "main", args = [], limits } = {}) {
+    let args_tagged;
+    if (args.length) {
+      const { schema } = checked(this.check(modules, root));
+      const { params } = signature(schema, name);
+      args_tagged = args.map((value, i) => encode(value, params[i], schema.types));
+    }
+    return checked(this.#rpc({ op: "config_eval", root, sources: modules, export: name, args_tagged, ...limitFields(limits) }));
+  }
+
+  diffConfig(oldJson, newJson) {
+    return checked(this.#rpc({ op: "config_diff", old_json: oldJson, new_json: newJson }));
+  }
+}
+
+export class Program {
+  #rpc;
+  #handle;
+  #bigInt;
+
+  constructor(request, handle, sha256, schema, bigInt) {
+    this.#rpc = request;
+    this.#handle = handle;
+    this.#bigInt = bigInt;
+    this.sha256 = sha256;
+    this.schema = schema;
+  }
+
+  get consts() { return this.schema.consts; }
+
+  reaches(name) { return signature(this.schema, name).may_call; }
+
+  start(name, args = [], { limits, bigInt = this.#bigInt } = {}) {
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    const { params } = signature(this.schema, name);
+    const args_tagged = args.map((v, i) => encode(v, params[i], this.schema.types));
+    const reply = checked(this.#rpc({
+      op: "start", handle: this.#handle, export: name, tagged: true, args_tagged, ...limitFields(limits),
+    }));
+    if (reply.state === "trap") throw new MorrowTrapError(trapped(reply));
+    return new Session(this.#rpc, reply.session, this.schema, bigInt);
+  }
+
+  async call(name, args = [], { hosts = {}, limits, bigInt, sliceFuel = 1000, signal } = {}) {
+    signal?.throwIfAborted();
+    const session = this.start(name, args, { limits, bigInt });
+    let yields = 0;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        const step = session.step(sliceFuel);
+        if (step.state === "done") return step;
+        if (step.state === "trap") throw new MorrowTrapError(step);
+        if (step.state === "host_call") {
+          const host = Object.hasOwn(hosts, step.name) ? hosts[step.name] : undefined;
+          let reply;
+          try {
+            reply = await hostReply(host, step, signal);
+          } catch (error) {
+            signal?.throwIfAborted();
+            const trap = session.provideError(error instanceof Error ? error.message : String(error));
+            if (trap) throw new MorrowTrapError(trap);
+            throw error;
+          }
+          signal?.throwIfAborted();
+          const trap = session.provide(reply);
+          if (trap) throw new MorrowTrapError(trap);
+        }
+        // Yield to timers and UI events as well as promise callbacks.
+        if (++yields % 32 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    } finally {
+      session.cancel();
+    }
+  }
+
+  dispose() {
+    if (this.#handle === undefined) return;
+    checked(this.#rpc({ op: "drop", handle: this.#handle }));
+    this.#handle = undefined;
+  }
+
+  [Symbol.dispose]() { this.dispose(); }
+}
+
+async function hostReply(host, step, signal) {
+  if (typeof host !== "function") throw new Error(`No host function registered for ${step.name}`);
+  if (!signal) return host(...step.args);
+  let onAbort;
+  const abort = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const reply = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return host(...step.args);
+  });
+  try {
+    return await Promise.race([abort, reply]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+const stats = (reply) => ({ fuelUsed: reply.fuel_used, memPeak: reply.mem_peak });
+const trapped = (reply) => ({ state: "trap", trap: reply.trap, rendered: reply.rendered, ...stats(reply) });
+
+export class Session {
+  #rpc;
+  #id;
+  #schema;
+  #bigInt;
+  #pending;
+
+  constructor(request, id, schema, bigInt) {
+    this.#rpc = request;
+    this.#id = id;
+    this.#schema = schema;
+    this.#bigInt = bigInt;
+  }
+
+  #request(op, fields = {}) {
+    if (this.#id === undefined) throw new Error("Morrow session is closed");
+    const reply = checked(this.#rpc({ op, session: this.#id, ...fields }));
+    if (op === "cancel" || reply.state === "done" || reply.state === "trap") this.#id = undefined;
+    return reply;
+  }
+
+  step(sliceFuel = 1000) {
+    if (!Number.isSafeInteger(sliceFuel) || sliceFuel < 1) throw new RangeError("sliceFuel must be a positive safe integer");
+    const reply = this.#request("step", { slice_fuel: sliceFuel });
+    switch (reply.state) {
+      case "yielded": return { state: "yielded", fuelRemaining: reply.fuel_remaining, ...stats(reply) };
+      case "host_call":
+        this.#pending = this.#schema.externs.find((entry) => entry.name === reply.extern_name);
+        return { state: "host_call", name: reply.extern_name, args: reply.args_tagged.map((v) => decode(v, this.#bigInt)), ...stats(reply) };
+      case "done":
+        return { state: "done", value: decode(reply.value_tagged, this.#bigInt), canonical: reply.value_canonical, ...stats(reply) };
+      case "trap": return trapped(reply);
+      default: throw new Error(`Unknown Morrow session state ${reply.state}`);
+    }
+  }
+
+  #provide(fields) {
+    const reply = this.#request("provide", fields);
+    this.#pending = undefined;
+    return reply.state === "trap" ? trapped(reply) : undefined;
+  }
+
+  provide(value) {
+    return this.#provide({ value_tagged: encode(value, this.#pending?.return, this.#schema.types) });
+  }
+
+  provideError(error) { return this.#provide({ error }); }
+
+  cancel() {
+    if (this.#id !== undefined) this.#request("cancel");
+  }
+}

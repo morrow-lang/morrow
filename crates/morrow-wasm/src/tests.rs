@@ -120,3 +120,64 @@ pub fn main() -> Int { reply() }
     assert_eq!(closed.get("ok"), Some(&json::Json::Bool(false)));
     Ok(())
 }
+
+#[test]
+fn exact_tagged_values_round_trip_through_a_deferred_host() -> Result<(), String> {
+    let handle = compile(
+        r"
+record Payload {
+    numbers: List<Int>,
+    keys: Map<Int, String>,
+    unit: Unit,
+    none: Option<Unit>,
+    some: Option<Unit>,
+}
+
+extern fn echo(payload: Payload) -> Payload
+pub fn main(payload: Payload) -> Payload { echo(payload) }
+",
+    )?;
+    let payload = r#"{"$t":"record","name":"Payload","fields":[
+        {"$t":"list","v":[{"$t":"int","v":"-9223372036854775808"},{"$t":"int","v":"9223372036854775807"}]},
+        {"$t":"map","v":[[{"$t":"int","v":"9223372036854775807"},{"$t":"str","v":"max"}]]},
+        {"$t":"unit"},{"$t":"none"},{"$t":"some","v":{"$t":"unit"}}
+    ]}"#;
+    let tagged = json::parse(payload)?;
+    let start = reply(&format!(
+        r#"{{"op":"start","handle":{handle},"export":"main","tagged_values":true,"args_tagged":[{payload}]}}"#
+    ))?;
+    let session = id(&start, "session")?;
+    let call = reply(&format!(r#"{{"op":"step","session":{session}}}"#))?;
+    assert_eq!(
+        call.get("state").and_then(json::Json::as_str),
+        Some("host_call")
+    );
+    assert_eq!(
+        call.get("args_tagged"),
+        Some(&json::Json::Array(vec![tagged.clone()]))
+    );
+    assert_eq!(call.get("args_json"), None);
+
+    for invalid in [
+        payload.replace("9223372036854775807", "9223372036854775808"),
+        payload.replace(r#""$t":"unit""#, r#""$t":"none""#),
+    ] {
+        let rejected = reply(&format!(
+            r#"{{"op":"provide","session":{session},"value_tagged":{invalid}}}"#
+        ))?;
+        assert_eq!(rejected.get("ok"), Some(&json::Json::Bool(false)));
+    }
+    let provided = reply(&format!(
+        r#"{{"op":"provide","session":{session},"value_tagged":{payload}}}"#
+    ))?;
+    assert_eq!(provided.get("ok"), Some(&json::Json::Bool(true)));
+
+    let done = reply(&format!(r#"{{"op":"step","session":{session}}}"#))?;
+    assert_eq!(done.get("value_tagged"), Some(&tagged));
+    assert_eq!(done.get("value_json"), None);
+    assert_eq!(
+        reply(&format!(r#"{{"op":"drop","handle":{handle}}}"#))?.get("ok"),
+        Some(&json::Json::Bool(true))
+    );
+    Ok(())
+}

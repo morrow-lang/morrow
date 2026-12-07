@@ -1,0 +1,14 @@
+{
+  "name": "@morrow-lang/morrow",
+  "version": "0.6.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/morrow.d.ts",
+      "default": "./src/morrow.js"
+    }
+  },
+  "files": ["src", "morrow.wasm"],
+  "dependencies": {},
+  "devDependencies": {}
+}
