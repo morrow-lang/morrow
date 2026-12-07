@@ -349,10 +349,12 @@ Options:
   --lang <lang>             Target language (default and only choice: rust)
   --interface [<name>=]<path>
                             Host interface module with the `pub record`, `pub enum`,
-                            and `pub extern fn` items plugins import (required). Its
-                            module name is <name>, or the file stem by default
-  --exports <path>          Contract module whose root `pub fn` items are the exports
-                            every plugin must provide (optional)
+                            and `pub extern fn` items plugins import (required).
+                            Use `expect pub fn` and `expect pub const` in the same file
+                            to declare guest exports and metadata. The module name is
+                            <name>, or the file stem by default
+  --exports <path>          Optional contract module with additional root `pub fn`
+                            exports. Shared exports must match the interface
   --mode <mode>             Host style to generate: `both` (default), `stepped`
                             (deferred externs only), or `blocking` (Externs trait only)
   --serde                   Also derive `serde::Serialize` and `serde::Deserialize` on
@@ -367,13 +369,13 @@ The Rust output depends only on `std` and the `morrow` crate (plus `serde` with
 --serde). It contains `INTERFACE_SOURCE` (the interface module's exact text), a Rust
 type with `IntoValue` and `FromValue` for every record and enum, a `Capability`
 enum with one variant per extern and `reachable_capabilities(&Program, export)`,
-a structural `verify(&Program)` contract check, and per mode:
+a structural `verify(&Program)` contract check, typed metadata accessors, and per mode:
 
   blocking  `trait Externs` with one method per extern, `linker`, `instantiate`,
-            and, with --exports, a typed `<export>` call per export
+            and a typed `<export>` call per contract export
   stepped   `deferred_linker`, `instantiate_deferred`, `ExternCall`,
-            `decode_pending_call`, and, with --exports, `start_<export>` and
-            `decode_<export>_return`
+            `decode_pending_call`, and `start_<export>` and
+            `decode_<export>_return` per contract export
   both      everything above
 
 No `morrow.toml` is read: pass every imported module with --lib.

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use morrow::MapKeyType;
 
-use super::{Function, Model, Nominal, Param, Shape, Ty};
+use super::{ConstTy, ExpectedConst, Function, Model, Nominal, Param, Shape, Ty};
 use crate::args::BindgenMode;
 
 /// Rust keywords (2024 edition, strict and reserved) that need a raw identifier.
@@ -68,6 +68,79 @@ const RESULT: &str = "::std::result::Result";
 const OK: &str = "::std::result::Result::Ok";
 const ERR: &str = "::std::result::Result::Err";
 const VCE: &str = "::morrow::ValueConversionError";
+const OPTION: &str = "::std::option::Option";
+const SOME: &str = "::std::option::Option::Some";
+const NONE: &str = "::std::option::Option::None";
+
+const CONTRACT_ERROR: &str = r#"/// A plugin program does not match the interface contract. See [`verify`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractError {
+    /// An export or extern does not match the interface.
+    Signature(VerifyError),
+    /// The program omits a required public constant.
+    MissingConst {
+        /// The constant's Morrow name.
+        name: &'static str,
+        /// The expected Morrow type.
+        expected: &'static str,
+    },
+    /// The program declares a public constant with the wrong type or an invalid string reference.
+    ConstTypeMismatch {
+        /// The constant's Morrow name.
+        name: &'static str,
+        /// The expected Morrow type.
+        expected: &'static str,
+        /// The actual Morrow type or a description of invalid metadata.
+        actual: ::std::string::String,
+    },
+}
+
+impl ::core::fmt::Display for ContractError {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        match self {
+            Self::Signature(err) => ::core::fmt::Display::fmt(err, f),
+            Self::MissingConst { name, expected } => {
+                write!(f, "plugin must declare `pub const {name}: {expected}`")
+            }
+            Self::ConstTypeMismatch { name, expected, actual } => {
+                write!(f, "public constant `{name}` has `{actual}`, expected `{expected}`")
+            }
+        }
+    }
+}
+
+impl ::std::error::Error for ContractError {
+    fn source(&self) -> ::std::option::Option<&(dyn ::std::error::Error + 'static)> {
+        match self {
+            Self::Signature(err) => ::std::option::Option::Some(err),
+            Self::MissingConst { .. } | Self::ConstTypeMismatch { .. } => ::std::option::Option::None,
+        }
+    }
+}
+
+impl ::std::convert::From<VerifyError> for ContractError {
+    fn from(err: VerifyError) -> Self {
+        Self::Signature(err)
+    }
+}
+
+"#;
+
+const CHECK_CONSTS: &str = r"    for &(name, expected, optional) in BINDGEN_CONSTS {
+        if let ::std::option::Option::Some(found) = program.find_pub_const(name) {
+            let actual = found.value.type_name();
+            if actual != expected {
+                return ::std::result::Result::Err(ContractError::ConstTypeMismatch {
+                    name,
+                    expected,
+                    actual: actual.to_owned(),
+                });
+            }
+        } else if !optional {
+            return ::std::result::Result::Err(ContractError::MissingConst { name, expected });
+        }
+    }
+";
 
 /// Private helpers behind the generated `verify`: the runtime twin of `super::contract`.
 const SIGNATURE_HELPERS: &str = "/// Compare a program's signature with the contract by structure.
@@ -354,11 +427,15 @@ struct Naming {
     members: BTreeMap<String, Vec<String>>,
     externs: Vec<ExternNames>,
     exports: Vec<ExportNames>,
+    consts: Vec<String>,
 }
 
 impl Naming {
     fn new(model: &Model) -> Self {
         let mut taken: BTreeSet<String> = RESERVED_TYPES.iter().map(|s| (*s).to_owned()).collect();
+        if !model.consts.is_empty() {
+            taken.insert(String::from("ContractError"));
+        }
         let mut types = BTreeMap::new();
         let mut members = BTreeMap::new();
         for nominal in &model.types {
@@ -435,6 +512,7 @@ impl Naming {
                         &["args", "host", "instance", "limits", "outcome", "vm"],
                     ),
                 };
+                fns.insert(names.call.clone());
                 fns.insert(base);
                 fns.insert(names.start.clone());
                 fns.insert(names.decode.clone());
@@ -442,16 +520,124 @@ impl Naming {
             })
             .collect();
 
+        let consts = model
+            .consts
+            .iter()
+            .map(|expected| claim(&mut fns, &escape(&to_snake(&expected.name)), "_"))
+            .collect();
+
         Self {
             types,
             members,
             externs,
             exports,
+            consts,
         }
     }
 }
 
 // ----- output helpers ---------------------------------------------------------------------
+
+fn render_const_accessor(out: &mut String, expected: &ExpectedConst, name: &str) {
+    let constant = lit(&expected.name);
+    let ty = lit(expected.ty.morrow());
+    if let Some(text) = &expected.doc {
+        morrow_doc(out, "", text);
+        doc(out, "", "");
+    }
+    let (rust_ty, pattern, read) = match expected.ty {
+        ConstTy::Unit => ("()", "Unit", "()"),
+        ConstTy::Bool => ("bool", "Bool(value)", "*value"),
+        ConstTy::Int => ("i64", "Int(value)", "*value"),
+        ConstTy::Float => ("f64", "Float(value)", "*value"),
+        ConstTy::String => (
+            "::std::string::String",
+            "String(index)",
+            "program.string(*index).map(::std::borrow::ToOwned::to_owned)",
+        ),
+        ConstTy::StringList => (
+            "::std::vec::Vec<::std::string::String>",
+            "StringList(indices)",
+            "indices.iter()
+        .map(|&index| program.string(index).map(::std::borrow::ToOwned::to_owned))
+        .collect::<::std::option::Option<_>>()",
+        ),
+    };
+    let is_text = matches!(expected.ty, ConstTy::String | ConstTy::StringList);
+    let (lookup, result, mismatch, value) = if expected.optional {
+        let value = if is_text {
+            read.to_owned()
+        } else {
+            format!("{SOME}({read})")
+        };
+        let _ = write!(
+            out,
+            "/// Read `{}` as `{}`. Returns `None` if it is absent or has the wrong type.
+#[must_use]
+",
+            expected.name,
+            expected.ty.morrow(),
+        );
+        (
+            format!("let found = program.find_pub_const({constant})?;"),
+            format!("{OPTION}<{rust_ty}>"),
+            NONE.to_owned(),
+            value,
+        )
+    } else {
+        let value = if is_text {
+            format!(
+                "{read}.ok_or_else(|| ContractError::ConstTypeMismatch {{
+        name: {constant},
+        expected: {ty},
+        actual: \"an invalid string pool reference\".to_owned(),
+    }})"
+            )
+        } else {
+            format!("{OK}({read})")
+        };
+        let _ = write!(
+            out,
+            "/// Read the required `{}` as `{}`.
+///
+/// # Errors
+///
+/// Returns [`ContractError::MissingConst`] if it is absent or
+/// [`ContractError::ConstTypeMismatch`] if its value does not match the contract.
+",
+            expected.name,
+            expected.ty.morrow(),
+        );
+        (
+            format!(
+                "let {SOME}(found) = program.find_pub_const({constant}) else {{
+        return {ERR}(ContractError::MissingConst {{ name: {constant}, expected: {ty} }});
+    }};"
+            ),
+            format!("{RESULT}<{rust_ty}, ContractError>"),
+            format!(
+                "{ERR}(ContractError::ConstTypeMismatch {{
+            name: {constant},
+            expected: {ty},
+            actual: found.value.type_name().to_owned(),
+        }})"
+            ),
+            value,
+        )
+    };
+    let _ = write!(
+        out,
+        "pub fn {name}(program: &::morrow::Program) -> {result} {{
+    {lookup}
+    let ::morrow::PublicConstValue::{pattern} = &found.value else {{
+        return {mismatch};
+    }};
+    {value}
+}}
+
+"
+    );
+}
 
 /// Doc comment lines from Morrow source, made safe for rustdoc: fenced code becomes `text`
 /// (so it is never compiled as a doctest) and indentation is capped below a code block.
@@ -541,6 +727,7 @@ pub fn render(model: &Model, mode: BindgenMode, serde: bool) -> String {
         generator.extern_call();
     }
     generator.verify();
+    generator.const_accessors();
     if !model.exports.is_empty() {
         generator.invokers();
     }
@@ -725,44 +912,6 @@ pub const INTERFACE_SOURCE: &str = {};
             .iter()
             .map(|names| format!("        Self::{},", names.variant))
             .collect();
-        let mut name_arms = String::new();
-        let mut from_arms = String::new();
-        for (ext, names) in self.model.externs.iter().zip(&self.names.externs) {
-            let name_lit = lit(&ext.name);
-            let _ = writeln!(
-                name_arms,
-                "            Self::{} => {name_lit},",
-                names.variant
-            );
-            let _ = writeln!(
-                from_arms,
-                "            {name_lit} => ::std::option::Option::Some(Self::{}),",
-                names.variant
-            );
-        }
-        let name_fn = format!(
-            "    /// Qualified Morrow name of the extern, e.g. `{}`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {{
-        match self {{
-{name_arms}        }}
-    }}
-",
-            self.model
-                .externs
-                .first()
-                .map_or("", |ext| ext.name.as_str())
-        );
-        let from_fn = format!(
-            "    /// The capability for a qualified extern name, or `None` outside the `{iface}` interface.
-    #[must_use]
-    pub fn from_name(name: &str) -> ::std::option::Option<Self> {{
-        match name {{
-{from_arms}            _ => ::std::option::Option::None,
-        }}
-    }}
-"
-        );
         let _ = write!(
             out,
             "impl Capability {{
@@ -774,13 +923,64 @@ pub const INTERFACE_SOURCE: &str = {};
 {}
 {}}}
 
+impl ::core::fmt::Display for Capability {{
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{
+        f.write_str(self.name())
+    }}
+}}
+
 ",
             all.join("\n"),
-            long_fn("    ", &name_fn),
-            long_fn("    ", &from_fn)
+            self.capability_name_fns("name", "qualified", |ext| &ext.name),
+            self.capability_name_fns("short_name", "unqualified", |ext| &ext.short)
         );
         self.out.push_str(&out);
         self.reachable_capabilities();
+    }
+
+    fn capability_name_fns(
+        &self,
+        method: &str,
+        kind: &str,
+        name: impl Fn(&Function) -> &str,
+    ) -> String {
+        let iface = self.iface();
+        let mut name_arms = String::new();
+        let mut from_arms = String::new();
+        for (ext, names) in self.model.externs.iter().zip(&self.names.externs) {
+            let name_lit = lit(name(ext));
+            let variant = &names.variant;
+            let _ = writeln!(name_arms, "            Self::{variant} => {name_lit},");
+            let _ = writeln!(
+                from_arms,
+                "            {name_lit} => ::std::option::Option::Some(Self::{variant}),"
+            );
+        }
+        let example = self.model.externs.first().map_or("", name);
+        let name_fn = format!(
+            "    /// The {kind} Morrow name of the extern, e.g. `{example}`.
+    #[must_use]
+    pub const fn {method}(self) -> &'static str {{
+        match self {{
+{name_arms}        }}
+    }}
+"
+        );
+        let from_fn = format!(
+            "    /// The capability for a {kind} extern name, or `None` for names outside the `{iface}` interface.
+    #[must_use]
+    pub fn from_{method}(name: &str) -> ::std::option::Option<Self> {{
+        match name {{
+{from_arms}            _ => ::std::option::Option::None,
+        }}
+    }}
+"
+        );
+        format!(
+            "{}\n{}",
+            long_fn("    ", &name_fn),
+            long_fn("    ", &from_fn)
+        )
     }
 
     /// `reachable_capabilities`, mapping `morrow::export_reaches` onto `Capability`.
@@ -1541,6 +1741,7 @@ pub const fn deferred_linker<S>() -> {RESULT}<::morrow::Linker<S>, ::morrow::Lin
 
     fn verify(&mut self) {
         let iface = self.iface().to_owned();
+        let error = self.verify_error();
         let has_signatures = !self.model.externs.is_empty() || !self.model.exports.is_empty();
         let mut out = String::new();
         let linkers = match self.mode {
@@ -1566,11 +1767,18 @@ impl ::std::fmt::Display for VerifyError {{
 
 impl ::std::error::Error for VerifyError {{}}
 
-/// Why {linkers} could not link a plugin program.
+"
+        );
+        if !self.model.consts.is_empty() {
+            out.push_str(CONTRACT_ERROR);
+        }
+        let _ = write!(
+            out,
+            "/// Why {linkers} could not link a plugin program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {{
     /// The program does not match the contract.
-    Verify(VerifyError),
+    Verify({error}),
     /// The program needs an extern that the `{iface}` interface does not declare.
     Link(::morrow::LinkError),
 }}
@@ -1593,8 +1801,8 @@ impl ::std::error::Error for BindError {{
     }}
 }}
 
-impl ::std::convert::From<VerifyError> for BindError {{
-    fn from(err: VerifyError) -> Self {{
+impl ::std::convert::From<{error}> for BindError {{
+    fn from(err: {error}) -> Self {{
         Self::Verify(err)
     }}
 }}
@@ -1650,6 +1858,12 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
     fn verify_fns(&mut self) {
         let iface = self.iface().to_owned();
         let prefix_lit = lit(&format!("{iface}."));
+        let error = self.verify_error();
+        let convert = if self.model.consts.is_empty() {
+            ""
+        } else {
+            ".into()"
+        };
         let mut out = String::new();
         let mut checks = String::new();
         if !self.model.exports.is_empty() {
@@ -1662,7 +1876,7 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
                     \"plugin does not export `{{}}`, which the contract requires\",
                     expected.name
                 ),
-            }});
+            }}{convert});
         }};
         bindgen_check_signature(\"export\", expected, &program.types, &func.sig)?;
     }}
@@ -1682,7 +1896,7 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
                 \"plugin imports extern `{{}}`, which the `{iface}` interface does not declare\",
                 ext.qualified_name
             ),
-        }});
+        }}{convert});
     }}
 "
             );
@@ -1704,13 +1918,19 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
                     \"plugin imports extern `{{}}`, which the `{iface}` interface does not declare\",
                     ext.qualified_name
                 ),
-            }});
+            }}{convert});
         }};
         bindgen_check_signature(\"extern\", expected, &program.types, &ext.sig)?;
     }}
 "
             );
         }
+        let metadata = if self.model.consts.is_empty() {
+            ""
+        } else {
+            checks.push_str(CHECK_CONSTS);
+            "/// Checks that required public constants are present and that each declared constant has the expected type.\n///\n"
+        };
         let what = if self.model.exports.is_empty() {
             "Check that every"
         } else {
@@ -1721,13 +1941,13 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
             out,
             "/// {what} `{iface}` extern it imports matches the interface.
 ///
-/// Types are compared by structure: qualified names, field names and types in order, and
+{metadata}/// Types are compared by structure: qualified names, field names and types in order, and
 /// variant names and payloads in order. Numeric type IDs are never compared.
 ///
 /// # Errors
 ///
-/// Returns a [`VerifyError`] naming the first export, extern, or type that differs.
-pub fn verify(program: &::morrow::Program) -> {RESULT}<(), VerifyError> {{
+/// Returns a [`{error}`] describing the first contract violation.
+pub fn verify(program: &::morrow::Program) -> {RESULT}<(), {error}> {{
 {checks}    {OK}(())
 }}
 
@@ -1735,6 +1955,38 @@ pub fn verify(program: &::morrow::Program) -> {RESULT}<(), VerifyError> {{
         );
         self.out.push_str(&out);
         self.instantiators();
+    }
+
+    const fn verify_error(&self) -> &'static str {
+        if self.model.consts.is_empty() {
+            "VerifyError"
+        } else {
+            "ContractError"
+        }
+    }
+
+    fn const_accessors(&mut self) {
+        if self.model.consts.is_empty() {
+            return;
+        }
+        self.out.push_str(
+            "/// Expected guest metadata as (name, type, optional).
+const BINDGEN_CONSTS: &[(&str, &str, bool)] = &[
+",
+        );
+        for expected in &self.model.consts {
+            let _ = writeln!(
+                self.out,
+                "    ({}, {}, {}),",
+                lit(&expected.name),
+                lit(expected.ty.morrow()),
+                expected.optional
+            );
+        }
+        self.out.push_str("];\n\n");
+        for (expected, name) in self.model.consts.iter().zip(&self.names.consts) {
+            render_const_accessor(&mut self.out, expected, name);
+        }
     }
 
     /// `instantiate` (blocking) and `instantiate_deferred` (stepped), per mode.

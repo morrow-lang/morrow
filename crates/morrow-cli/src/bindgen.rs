@@ -2,8 +2,8 @@
 //!
 //! The interface is compiled behind a synthetic root module that only imports it, so every
 //! record, enum, and extern carries the qualified name a plugin sees at runtime
-//! (`zdeck.Candidate`, `zdeck.git_branches`). The optional contract module is compiled as its
-//! own root; its exports define the functions every plugin must provide.
+//! (`zdeck.Candidate`, `zdeck.git_branches`). The interface declares guest exports and metadata
+//! with `expect`. An optional contract module can supply additional guest exports.
 //!
 //! Each signature is also rendered into a canonical structural form (nominal names plus the
 //! ordered fields and variants of every type it reaches). The generated `verify` renders a
@@ -66,8 +66,53 @@ pub struct Model {
     pub types: Vec<Nominal>,
     /// Every extern declared by the interface module, in declaration order.
     pub externs: Vec<Function>,
-    /// Every export of the contract module, in declaration order.
+    /// Expected exports from the interface, followed by additional contract module exports.
     pub exports: Vec<Function>,
+    /// Public constants expected from the guest, in interface declaration order.
+    pub consts: Vec<ExpectedConst>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedConst {
+    pub name: String,
+    pub optional: bool,
+    pub ty: ConstTy,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstTy {
+    Unit,
+    Bool,
+    Int,
+    Float,
+    String,
+    StringList,
+}
+
+impl ConstTy {
+    fn from_ref(ty: &TypeRef) -> Option<Self> {
+        Some(match ty {
+            TypeRef::Unit => Self::Unit,
+            TypeRef::Bool => Self::Bool,
+            TypeRef::Int => Self::Int,
+            TypeRef::Float => Self::Float,
+            TypeRef::String => Self::String,
+            TypeRef::List(inner) if **inner == TypeRef::String => Self::StringList,
+            _ => return None,
+        })
+    }
+
+    pub const fn morrow(self) -> &'static str {
+        match self {
+            Self::Unit => "Unit",
+            Self::Bool => "Bool",
+            Self::Int => "Int",
+            Self::Float => "Float",
+            Self::String => "String",
+            Self::StringList => "List<String>",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,6 +556,24 @@ fn function(
     let names = docs
         .and_then(|d| param_names(&d.detail, sig.params.len()))
         .unwrap_or_else(|| (0..sig.params.len()).map(|i| format!("arg{i}")).collect());
+    function_with_docs(
+        types,
+        name,
+        short,
+        sig,
+        names,
+        docs.and_then(|d| d.doc.clone()),
+    )
+}
+
+fn function_with_docs(
+    types: &TypeTable,
+    name: &str,
+    short: &str,
+    sig: &FnSig,
+    names: impl IntoIterator<Item = String>,
+    doc: Option<String>,
+) -> Result<Function, Failure> {
     let params = sig
         .params
         .iter()
@@ -527,7 +590,7 @@ fn function(
         short: short.to_owned(),
         params,
         ret: Ty::from_ref(types, &sig.ret)?,
-        doc: docs.and_then(|d| d.doc.clone()),
+        doc,
         contract: contract(types, sig),
     })
 }
@@ -571,10 +634,22 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
     }
 
     let externs = interface_externs(&iface.program, iface_name, &index)?;
-    let exports = match &contract {
-        Some((compiled, root)) => contract_exports(&compiled.program, root, &index)?,
-        None => Vec::new(),
-    };
+    let (mut exports, consts) = interface_contract(&iface.analysis, iface_name)?;
+    if let Some((compiled, root)) = &contract {
+        for export in contract_exports(&compiled.program, root, &index)? {
+            if let Some(expected) = exports.iter().find(|f| f.name == export.name) {
+                if expected.contract != export.contract {
+                    return Err(Failure::Error(format!(
+                        "export `{}` in --exports conflicts with the interface's `expect pub fn`: \
+                         found `{}`, expected `{}` (signatures and referenced types must match)",
+                        export.name, export.contract.signature, expected.contract.signature
+                    )));
+                }
+            } else {
+                exports.push(export);
+            }
+        }
+    }
     let contract_root = contract.as_ref().map_or(SYNTHETIC_ROOT, |(_, name)| *name);
     let programs: Vec<&Program> = std::iter::once(&*iface.program)
         .chain(contract.as_ref().map(|(compiled, _)| &*compiled.program))
@@ -594,7 +669,52 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
         types,
         externs,
         exports,
+        consts,
     })
+}
+
+fn interface_contract(
+    analysis: &Analysis,
+    iface: &str,
+) -> Result<(Vec<Function>, Vec<ExpectedConst>), Failure> {
+    let module = analysis.module_named(iface).ok_or_else(|| {
+        Failure::Error(format!(
+            "interface module `{iface}` is missing from compiler analysis"
+        ))
+    })?;
+    let exports = module
+        .expect_exports
+        .iter()
+        .map(|export| {
+            function_with_docs(
+                &analysis.types,
+                &export.name,
+                &export.name,
+                &export.sig(),
+                export.params.iter().map(|(name, _)| name.clone()),
+                export.doc.clone(),
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let consts = module
+        .expect_consts
+        .iter()
+        .map(|expected| {
+            let ty = ConstTy::from_ref(&expected.ty).ok_or_else(|| {
+                Failure::Error(format!(
+                    "unsupported type of expected public constant `{}`",
+                    expected.name
+                ))
+            })?;
+            Ok(ExpectedConst {
+                name: expected.name.clone(),
+                optional: expected.optional,
+                ty,
+                doc: expected.doc.clone(),
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((exports, consts))
 }
 
 /// Whether `name` is an item of module `iface` itself (`zdeck.x`, not `zdeck.sub.x`).

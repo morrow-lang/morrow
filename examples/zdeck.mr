@@ -1,6 +1,6 @@
 /// Host interface for zdeck, a shell completion engine that loads Morrow completer plugins.
 ///
-/// The host implements every `extern fn` below and calls a plugin's `pub fn complete`.
+/// The host implements the externs below. Plugins supply the expected export and metadata.
 
 /// What a completion candidate inserts.
 pub enum Kind {
@@ -33,3 +33,9 @@ pub extern fn git_remotes(cwd: String) -> List<String>
 
 /// Value of environment variable `name`, if the host chooses to expose it.
 pub extern fn env(name: String) -> Option<String>
+
+/// Completion candidates for the current command line.
+expect pub fn complete(ctx: Context) -> List<Candidate>
+
+/// Command names the host can use to route requests to this plugin.
+expect pub const COMMANDS?: List<String>

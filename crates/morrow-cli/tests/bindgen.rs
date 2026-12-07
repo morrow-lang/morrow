@@ -113,14 +113,27 @@ pub fn noArgs() -> Unit {}
 /// An interface without externs.
 const BARE_INTERFACE: &str = "pub record Point {\n    x: Float,\n    y: Float,\n}\n";
 
+/// A metadata-only contract, including Rust keywords and generated function names.
+const METADATA_INTERFACE: &str = "\
+expect pub const VERSION: Int
+expect pub const ENABLED: Bool
+expect pub const RATE: Float
+expect pub const NAME: String
+expect pub const ALIASES: List<String>
+expect pub const TYPE?: Unit
+expect pub const VERIFY?: String
+";
+
 /// Generate every binding file the tests compile.
 fn generate(dir: &Path) {
     let edgy = dir.join("edgy.mr");
     let edgy_plugin = dir.join("edgy_plugin.mr");
     let bare = dir.join("bare.mr");
+    let metadata = dir.join("metadata.mr");
     fs::write(&edgy, EDGY_INTERFACE).unwrap();
     fs::write(&edgy_plugin, EDGY_PLUGIN).unwrap();
     fs::write(&bare, BARE_INTERFACE).unwrap();
+    fs::write(&metadata, METADATA_INTERFACE).unwrap();
     bindgen(
         &["--interface", path(&edgy), "--exports", path(&edgy_plugin)],
         &dir.join("edgy_bindings.rs"),
@@ -143,16 +156,15 @@ fn generate(dir: &Path) {
         &["--interface", path(&zdeck)],
         &dir.join("zdeck_interface.rs"),
     );
+    for mode in ["both", "stepped", "blocking"] {
+        bindgen(
+            &["--interface", path(&metadata), "--mode", mode],
+            &dir.join(format!("metadata_{mode}.rs")),
+        );
+    }
     for mode in ["stepped", "blocking"] {
         bindgen(
-            &[
-                "--interface",
-                path(&zdeck),
-                "--exports",
-                path(&completer),
-                "--mode",
-                mode,
-            ],
+            &["--interface", path(&zdeck), "--mode", mode],
             &dir.join(format!("zdeck_{mode}.rs")),
         );
         bindgen(
@@ -186,6 +198,9 @@ const GENERATED: &[&str] = &[
     "edgy_blocking",
     "bare_stepped",
     "bare_blocking",
+    "metadata_both",
+    "metadata_stepped",
+    "metadata_blocking",
 ];
 
 /// Where Cargo put the `morrow` rlib and every crate it depends on.
@@ -370,9 +385,16 @@ fn bindgen_output_is_deterministic_and_complete() {
     let interface_only = text(&interface_only.stdout);
     assert!(interface_only.contains("pub trait Externs {"));
     assert!(interface_only.contains("pub fn verify("));
-    assert!(!interface_only.contains("InvokeError"));
-    assert!(!interface_only.contains("pub fn complete<H>("));
-    assert!(!interface_only.contains("pub fn start_complete"));
+    assert!(interface_only.contains("pub fn complete<H>("));
+    assert!(interface_only.contains("pub fn start_complete"));
+    assert!(interface_only.contains("pub fn commands("));
+    assert!(interface_only.contains("/// Command names the host can use to route requests"));
+    let body_start = "\n/// Exact source of the Morrow interface module";
+    assert_eq!(
+        written.split_once(body_start).unwrap().1,
+        interface_only.split_once(body_start).unwrap().1,
+        "matching --exports should add only the contract name to the header"
+    );
 
     for needle in [
         "pub const INTERFACE_SOURCE: &str = r\"/// Host interface for zdeck",
@@ -386,6 +408,51 @@ fn bindgen_output_is_deterministic_and_complete() {
     ] {
         assert!(written.contains(needle), "missing `{needle}`:\n{written}");
     }
+}
+
+#[test]
+fn bindgen_merges_matching_exports_and_rejects_conflicts() {
+    let dir = scratch("merge-exports");
+    let zdeck = example("zdeck.mr");
+    let contract = dir.join("plugin.mr");
+    let generate = || {
+        morrow(&[
+            "bindgen",
+            "--interface",
+            path(&zdeck),
+            "--exports",
+            path(&contract),
+        ])
+    };
+    fs::write(
+        &contract,
+        "import zdeck\n\
+         pub fn complete(line: zdeck.Context) -> List<zdeck.Candidate> { [] }\n\
+         pub fn extra() -> Int { 1 }\n",
+    )
+    .unwrap();
+    let out = generate();
+    assert_exit(&out, 0);
+    let bindings = text(&out.stdout);
+    assert_eq!(bindings.matches("pub fn start_complete<H>(").count(), 1);
+    assert!(bindings.contains("/// Completion candidates for the current command line."));
+    assert!(bindings.contains("pub fn start_extra<H>("));
+    assert!(bindings.contains("ctx: Context"));
+
+    fs::write(
+        &contract,
+        "import zdeck\npub fn complete(ctx: zdeck.Context) -> List<String> { [] }\n",
+    )
+    .unwrap();
+    let out = generate();
+    assert!(!out.status.success());
+    let error = text(&out.stderr);
+    assert!(
+        error.contains("export `complete` in --exports conflicts"),
+        "{error}"
+    );
+    assert!(error.contains("List<zdeck.Candidate>"), "{error}");
+    assert!(error.contains("List<String>"), "{error}");
 }
 
 /// Top-level items each `--mode` must and must not emit.
@@ -594,6 +661,18 @@ fn generated_bindings_pass_strict_clippy() {
                 "clippy::string_slice",
                 "-D",
                 "clippy::unreachable",
+                "-D",
+                "clippy::unimplemented",
+                "-D",
+                "clippy::unchecked_time_subtraction",
+                "-D",
+                "clippy::todo",
+                "-D",
+                "clippy::panic_in_result_fn",
+                "-D",
+                "clippy::exit",
+                "-F",
+                "unsafe_code",
             ],
         );
     }
@@ -615,6 +694,11 @@ mod zdeck {
 #[allow(dead_code)]
 mod zdeck_interface {
     include!("zdeck_interface.rs");
+}
+
+#[allow(dead_code)]
+mod metadata {
+    include!("metadata_both.rs");
 }
 
 #[allow(dead_code)]
@@ -878,12 +962,75 @@ fn zdeck_capabilities(zdeck_src: &str, completer: &str) {
     );
     for cap in zdeck::Capability::ALL {
         assert_eq!(zdeck::Capability::from_name(cap.name()), Some(*cap));
+        assert_eq!(zdeck::Capability::from_short_name(cap.short_name()), Some(*cap));
+        assert_eq!(cap.to_string(), cap.name());
     }
+    assert_eq!(zdeck::Capability::GitBranches.short_name(), "git_branches");
+    assert_eq!(zdeck::Capability::GitBranches.to_string(), "zdeck.git_branches");
+    assert_eq!(zdeck::Capability::from_short_name("zdeck.git_branches"), None);
     assert_eq!(zdeck::Capability::Env.name(), "zdeck.env");
     assert_eq!(zdeck::Capability::from_name("zdeck.secret"), None);
 
     let pure = compile(&[("plain", "import zdeck\npub fn main() -> Int { 1 }\n"), ("zdeck", zdeck_src)]);
     assert_eq!(zdeck::reachable_capabilities(&pure, "main"), Some(Vec::new()));
+}
+
+fn zdeck_metadata(zdeck_src: &str) {
+    let plugin = |source| compile(&[("plugin", source), ("zdeck", zdeck_src)]);
+    let program = plugin(EMPTY_COMPLETER);
+    zdeck_stepped::verify(&program).unwrap();
+    assert_eq!(zdeck_stepped::commands(&program), None);
+
+    let source = format!("{EMPTY_COMPLETER}\npub const COMMANDS: List<String> = [\"git\", \"gh\"]\n");
+    let program = plugin(&source);
+    zdeck_stepped::verify(&program).unwrap();
+    assert_eq!(zdeck_stepped::commands(&program), Some(vec![s("git"), s("gh")]));
+
+    let source = format!("{EMPTY_COMPLETER}\npub const COMMANDS: Int = 1\n");
+    let program = plugin(&source);
+    assert_eq!(zdeck_stepped::commands(&program), None);
+    assert_eq!(
+        zdeck_stepped::verify(&program),
+        Err(zdeck_stepped::ContractError::ConstTypeMismatch {
+            name: "COMMANDS",
+            expected: "List<String>",
+            actual: s("Int"),
+        })
+    );
+}
+
+fn required_metadata() {
+    let program = compile(&[("plugin", "const VERSION: Int = 99\n")]);
+    let missing = metadata::ContractError::MissingConst { name: "VERSION", expected: "Int" };
+    assert_eq!(metadata::verify(&program), Err(missing.clone()));
+    assert_eq!(metadata::version(&program), Err(missing));
+
+    let program = compile(&[("plugin", "pub const VERSION: String = \"v7\"\n")]);
+    let mismatch = metadata::ContractError::ConstTypeMismatch {
+        name: "VERSION",
+        expected: "Int",
+        actual: s("String"),
+    };
+    assert_eq!(metadata::verify(&program), Err(mismatch.clone()));
+    assert_eq!(metadata::version(&program), Err(mismatch));
+
+    let program = compile(&[("plugin", r#"
+pub const VERSION: Int = 7
+pub const ENABLED: Bool = true
+pub const RATE: Float = 1.5
+pub const NAME: String = "example"
+pub const ALIASES: List<String> = ["one", "two"]
+pub const TYPE: Unit = ()
+pub const VERIFY: String = "verify"
+"#)]);
+    metadata::verify(&program).unwrap();
+    assert_eq!(metadata::version(&program), Ok(7));
+    assert_eq!(metadata::enabled(&program), Ok(true));
+    assert_eq!(metadata::rate(&program), Ok(1.5));
+    assert_eq!(metadata::name(&program), Ok(s("example")));
+    assert_eq!(metadata::aliases(&program), Ok(vec![s("one"), s("two")]));
+    assert_eq!(metadata::r#type(&program), Some(()));
+    assert_eq!(metadata::verify_2(&program), Some(s("verify")));
 }
 
 fn zdeck_mismatches(zdeck_src: &str) {
@@ -894,7 +1041,7 @@ fn zdeck_mismatches(zdeck_src: &str) {
     ]);
     let err = zdeck::verify(&program).unwrap_err();
     assert_eq!(
-        err.message,
+        err.to_string(),
         "export `complete` has signature `(zdeck.Context) -> List<String>`, \
          but the contract expects `(zdeck.Context) -> List<zdeck.Candidate>`"
     );
@@ -902,8 +1049,10 @@ fn zdeck_mismatches(zdeck_src: &str) {
         zdeck::instantiate::<Git>(&program),
         Err(zdeck::BindError::Verify(_))
     ));
-    // The interface-only bindings check externs alone, so they accept it.
-    zdeck_interface::verify(&program).unwrap();
+    assert!(matches!(
+        zdeck_interface::verify(&program),
+        Err(zdeck_interface::ContractError::Signature(_))
+    ));
 
     // The export is missing.
     let program = compile(&[
@@ -911,7 +1060,7 @@ fn zdeck_mismatches(zdeck_src: &str) {
         ("zdeck", zdeck_src),
     ]);
     let err = zdeck::verify(&program).unwrap_err();
-    assert!(err.message.contains("does not export `complete`"), "{err}");
+    assert!(err.to_string().contains("does not export `complete`"), "{err}");
 
     // The plugin was built against a drifted interface: same names, different field type.
     let drifted = zdeck_src.replace("weight: Int = 0", "weight: Float = 0.0");
@@ -919,7 +1068,7 @@ fn zdeck_mismatches(zdeck_src: &str) {
     let program = compile(&[("plugin", EMPTY_COMPLETER), ("zdeck", &drifted)]);
     let err = zdeck::verify(&program).unwrap_err();
     assert_eq!(
-        err.message,
+        err.to_string(),
         "type `zdeck.Candidate` of export `complete` is \
          `record { value: String, description: Option<String>, kind: zdeck.Kind, weight: Float }`, \
          but the contract expects \
@@ -937,7 +1086,7 @@ fn zdeck_mismatches(zdeck_src: &str) {
     let program = compile(&[("plugin", EMPTY_COMPLETER), ("zdeck", &drifted)]);
     let err = zdeck::verify(&program).unwrap_err();
     assert_eq!(
-        err.message,
+        err.to_string(),
         "extern `zdeck.env` has signature `(String) -> String`, \
          but the contract expects `(String) -> Option<String>`"
     );
@@ -947,7 +1096,7 @@ fn zdeck_mismatches(zdeck_src: &str) {
     let extended = format!("{zdeck_src}\npub extern fn secret() -> String\n");
     let program = compile(&[("plugin", EMPTY_COMPLETER), ("zdeck", &extended)]);
     let err = zdeck::verify(&program).unwrap_err();
-    assert!(err.message.contains("extern `zdeck.secret`"), "{err}");
+    assert!(err.to_string().contains("extern `zdeck.secret`"), "{err}");
 }
 
 fn lithra_package(lithra_src: &str, package: &str) {
@@ -1056,6 +1205,8 @@ fn main() {
     zdeck_mismatches(&zdeck_src);
     zdeck_stepped_only(&zdeck_src, &completer);
     zdeck_capabilities(&zdeck_src, &completer);
+    zdeck_metadata(&zdeck_src);
+    required_metadata();
     lithra_package(&lithra_src, &package);
     edgy_names(&read(&args[4]), &read(&args[5]));
     println!("harness ok");

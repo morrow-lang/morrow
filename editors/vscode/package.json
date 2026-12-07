@@ -2,7 +2,7 @@
   "name": "morrow",
   "displayName": "Morrow",
   "description": "Morrow language support: syntax highlighting, diagnostics, hover, inlay hints, and tests through `morrow lsp`.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "morrow-lang",
   "license": "MIT",
   "repository": {

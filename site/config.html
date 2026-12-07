@@ -53,7 +53,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.4.0</span>
+        <span class="version-pill">v0.5.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
@@ -267,6 +267,7 @@ test result: ok. 2 passed; 0 failed
               </div>
               <ul class="showcase-points">
                 <li>Fields with defaults (<code>replicas: Int = 2</code>) can be left out. Fields without one must be given, or <code>morrow check</code> fails with <code>E0206</code>.</li>
+                <li>Use <code>None</code> for an optional field, <code>[]</code> for an empty list, and <code>[:]</code> for an empty map. A nested default such as <code>plugins: Plugins = Plugins()</code> fills in the defaults declared on <code>Plugins</code>.</li>
                 <li><code>Service(..base(), replicas: 4)</code> copies every field from the base and replaces only the named ones. The override is the diff.</li>
                 <li><code>morrow config eval</code> unwraps a successful <code>Result</code> and prints the validation message on <code>Err</code>. CI sees exit code 1.</li>
                 <li>Use <code>morrow config eval service.mr --fn staging</code> to export staging instead of production.</li>
@@ -708,7 +709,7 @@ morrow config diff old.mr new.mr --exit-code
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.4.0 &middot; MIT License</div>
+      <div>Morrow v0.5.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/playground.html">Playground</a>

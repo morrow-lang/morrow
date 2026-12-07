@@ -19,12 +19,18 @@
 
 Morrow compiles typed scripts to 32-bit bytecode and runs them in a zero-dependency virtual machine. Embed it for plugins or programmable configuration where the host needs to control which functions scripts can call and how much work they can do.
 
-## New in v0.4.0
+## New in v0.5.0
+
+- **Record defaults.** Omit fields with defaults such as `None`, `[]`, `[:]`, or a nested record constructor like `Plugins()`.
+- **Single-file plugin contracts.** Declare guest exports with `expect pub fn` and metadata with `expect pub const` alongside the host externs. Bindgen generates typed calls and metadata readers from that file.
+- **Capability names.** Read the unqualified extern name with `Capability::short_name()` and print the qualified name with `Display`.
+
+## Config and host tooling
 
 - **Config materialization.** Evaluate a pure export (one with no reachable host calls) into JSON, YAML, TOML, or KDL. Generate JSON Schema and compare two revisions by value. Stamp generated files with a canonical SHA-256 digest and check them for drift in CI.
 - **16 pure standard library modules.** Parse and write data formats, work with durations and byte sizes, and validate IP addresses, networks, and URLs. Cargo features let Rust hosts select the modules they embed.
-- **Rust host APIs.** Bindgen v2 embeds `INTERFACE_SOURCE` and generates a typed `Capability` enum. Select generated APIs with `--mode` and add Serde derives with `--serde`. Use `eval_pure<T>` for typed config values and `CacheEnvelope` to validate cached bytecode against current sources.
-- **Browser runtime.** The compiler, standard library, and VM run in a WebAssembly worker with zero imports. The bundled module compresses to 387,474 bytes (about 378 KiB) with gzip. [Browser ABI](crates/morrow-wasm/) · [Playground](https://morrow-lang.org/playground.html) · [Config Studio](https://morrow-lang.org/config.html#config-studio)
+- **Rust host APIs.** Bindgen embeds `INTERFACE_SOURCE` and generates a typed `Capability` enum. Select generated APIs with `--mode` and add Serde derives with `--serde`. Use `eval_pure<T>` for typed config values and `CacheEnvelope` to validate cached bytecode against current sources.
+- **Browser runtime.** The compiler, standard library, and VM run in a WebAssembly worker with zero imports. [Browser ABI](crates/morrow-wasm/) · [Playground](https://morrow-lang.org/playground.html) · [Config Studio](https://morrow-lang.org/config.html#config-studio)
 
 ## Prove, Pause, Replay
 
@@ -128,7 +134,7 @@ morrow replay examples/hello.mr run.json
 # 6. Explain an error code, apply safe fixes, or generate typed Rust host bindings
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
-morrow bindgen --interface examples/zdeck.mr --exports examples/zdeck_completer.mr --mode stepped --out src/zdeck_bindings.rs
+morrow bindgen --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs
 ```
 
 Projects can also place a `morrow.toml` manifest at the repo root to declare `[modules]` roots, `[libs]` host interfaces, and default `[limits]` across both the CLI and LSP. Root `pub const` values (`Unit`, `Bool`, `Int`, `Float`, `String`, and `List<String>`) are persisted in `MRBC v3` bytecode so hosts can read routing tables via `Program::pub_consts` or `morrow schema --json` without running any script code.
@@ -138,15 +144,24 @@ Projects can also place a `morrow.toml` manifest at the repo root to declare `[m
 Save a pure export as `deploy.mr`.
 
 ```morrow
+record Plugins {
+    allow_env: List<String> = [],
+}
+
 record Deploy {
     service: String,
     replicas: Int = 2,
+    image: Option<String> = None,
+    labels: Map<String, String> = [:],
+    plugins: Plugins = Plugins(),
 }
 
 pub fn main() -> Deploy {
     Deploy(service: "api", replicas: 4)
 }
 ```
+
+The field types determine the types of empty lists and maps. `Plugins()` fills its own omitted fields from their defaults.
 
 ```sh
 morrow config eval deploy.mr --pretty
@@ -257,7 +272,18 @@ Choose Lua for a mature ecosystem or JIT throughput in tight numeric loops. Choo
 
 ### Rust (blocking, stepped, or generated bindings)
 
-Generate typed host bindings with `morrow bindgen --interface zdeck.mr --exports completer.mr --mode both --out src/bindings.rs`. The output embeds the original interface as `INTERFACE_SOURCE` and exposes `reachable_capabilities` to audit a plugin's host calls. Use `--mode blocking` or `--mode stepped` for one calling style. Add `--serde` when your host needs Serde derives.
+Generate typed Rust bindings with `morrow bindgen --interface examples/zdeck.mr --out src/bindings.rs`. The interface declares the types and externs that plugins import, plus the exports and metadata that plugins supply.
+
+```morrow
+expect pub fn complete(ctx: Context) -> List<Candidate>
+expect pub const COMMANDS?: List<String>
+```
+
+The generated `verify(&program)` checks the guest contract before execution. The `?` lets a plugin omit `COMMANDS`. When the constant is present, `verify` checks its type and `commands(&program)` reads it as `Option<Vec<String>>`. A required declaration such as `expect pub const VERSION: Int` generates `version(&program)` returning `Result<i64, ContractError>`.
+
+The output embeds the interface as `INTERFACE_SOURCE` and exposes `reachable_capabilities` to audit a plugin's host calls. `Capability::GitBranches.short_name()` returns `git_branches`. `Capability::from_short_name("git_branches")` looks up that variant, and `Display` prints `zdeck.git_branches`.
+
+Use `--exports <path>` to add exports from a separate guest file. Shared declarations must agree. Use `--mode blocking` or `--mode stepped` for one calling style, and add `--serde` when the host needs Serde derives.
 
 For pure configs, `morrow::eval_pure<T>` evaluates an export from compiled bytecode and converts its value into a Rust `FromValue` type. With the compiler enabled, `eval_config_source<T>` also compiles the source. Store bytecode with `CacheEnvelope::encode` and `source_fingerprint` to check cache entries before loading. See the [Rust config and cache APIs](https://morrow-lang.org/docs.html#rust-config).
 

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.4.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
+  <meta name="description" content="Morrow v0.5.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.4.0.">
+  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.5.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.4.0</span>
+        <span class="version-pill">v0.5.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
@@ -145,7 +145,7 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.4.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.5.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your application. Scripts cannot touch files, the network, or the clock; they only call functions the host gives them, under exact fuel and memory limits. This guide covers the language, the <code>morrow</code> command-line tool, the standard library, and embedding in seven host languages.</p>
       </header>
@@ -156,19 +156,19 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries where available, and the C and C++ headers.</p>
+        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries where available, and the C and C++ headers.</p>
         <pre data-lang="sh">
 # Linux x86_64
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.4.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.5.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # macOS Apple Silicon
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.4.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.5.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.4.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.5.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -347,7 +347,25 @@ regions[0][0] = "eu-2"         // nested paths work too
         <p><code>let</code> bindings and function parameters are immutable. Assigning to one is error <code>E0210</code>, which <code>morrow fix</code> repairs by adding <code>mut</code>.</p>
 
         <h3 id="records">Records</h3>
-        <p>A <code>record</code> is a named type with named fields. A field can have a default literal (<code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, or <code>String</code>). Construction names every field that has no default.</p>
+        <p>A <code>record</code> is a named type with named fields. Name every field without a default when you construct it. Defaults can use scalar literals, <code>None</code>, <code>Some</code>, <code>Ok</code>, <code>Err</code>, enum variants, list and map literals, nested record constructors, and references to constants in scope.</p>
+        <pre data-lang="morrow">
+pub record Plugins {
+    allow_env: List&lt;String&gt; = [],
+}
+
+pub record Config {
+    theme: Option&lt;String&gt; = None,
+    commands: List&lt;String&gt; = [],
+    aliases: Map&lt;String, String&gt; = [:],
+    plugins: Plugins = Plugins(),
+}
+
+pub fn config() -&gt; Config {
+    Config(theme: Some("tokyo-night"))
+}
+</pre>
+        <p>The field's type determines the types of <code>[]</code> and <code>[:]</code>. A nested record constructor such as <code>Plugins()</code> fills its own omitted fields from their defaults. The compiler resolves defaults in the module that declares the record.</p>
+
         <pre data-lang="morrow">
 pub record Endpoint {
     host: String,
@@ -1189,13 +1207,13 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.4.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -1267,19 +1285,27 @@ pub fn decode(bytes: &amp;[u8], expected_fingerprint: [u8; 32]) -&gt; Result&lt;
 </pre>
         <p><code>morrow::CacheEnvelope::encode</code> wraps compiled bytecode with its fingerprint. On a later load, <code>decode</code> checks the expected fingerprint and validates the bytecode before returning a <code>Program</code>. Compile again on a cache miss or <code>CacheError::Stale</code>. <code>parse</code> checks the header and exposes the fingerprint, bytecode version, and image for inspection.</p>
 
-        <h3 id="bindgen">morrow bindgen v2</h3>
-        <p>Pass a host interface with <code>--interface [name=]&lt;path&gt;</code> and an optional export contract with <code>--exports &lt;path&gt;</code>. Bindgen emits Rust records and enums with <code>IntoValue</code> and <code>FromValue</code>, plus <code>verify(&amp;Program)</code> to check signatures and types at load time. Pass imported modules with repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>.</p>
+        <h3 id="bindgen">morrow bindgen</h3>
+        <p>Pass the host interface with <code>--interface [name=]&lt;path&gt;</code>. Declare the exports and public constants that a guest plugin supplies in the same file as the types and externs it imports.</p>
+        <pre data-lang="morrow">
+expect pub fn complete(ctx: Context) -&gt; List&lt;Candidate&gt;
+expect pub const COMMANDS?: List&lt;String&gt;
+expect pub const VERSION: Int
+</pre>
+        <p>Bindgen emits Rust records and enums with <code>IntoValue</code> and <code>FromValue</code>. Call <code>verify(&amp;program)</code> to check signatures and metadata before running the plugin. With <code>--exports &lt;path&gt;</code>, bindgen also reads the root <code>pub fn</code> exports from a separate guest file. Shared exports must have matching signatures and types. Pass imported modules with repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>.</p>
         <ul>
           <li><code>INTERFACE_SOURCE: &amp;str</code> embeds the exact interface text for the host to add to a <code>SourceSet</code>.</li>
-          <li>Interfaces with externs also get a <code>Capability</code> variant per extern. <code>reachable_capabilities(program: &amp;Program, export: &amp;str) -&gt; Option&lt;Vec&lt;Capability&gt;&gt;</code> lists reachable externs from that interface in declaration order. It returns <code>None</code> for an unknown export.</li>
+          <li>Interfaces with externs get a <code>Capability</code> variant per extern. <code>short_name()</code> returns the unqualified name, such as <code>git_branches</code>. <code>from_short_name()</code> looks up the variant by that name. <code>Display</code> prints the qualified name, such as <code>zdeck.git_branches</code>.</li>
+          <li><code>reachable_capabilities(program: &amp;Program, export: &amp;str) -&gt; Option&lt;Vec&lt;Capability&gt;&gt;</code> lists reachable externs from that interface in declaration order. It returns <code>None</code> for an unknown export.</li>
+          <li>The <code>?</code> makes <code>COMMANDS</code> optional. The generated <code>commands(&amp;program)</code> returns <code>Option&lt;Vec&lt;String&gt;&gt;</code>. It returns <code>None</code> if the constant is missing or has the wrong type. The required <code>version(&amp;program)</code> returns <code>Result&lt;i64, ContractError&gt;</code>.</li>
+          <li>When the interface declares expected constants, <code>verify</code> returns <code>ContractError</code> for a missing required constant, a metadata type mismatch, or a signature error.</li>
           <li><code>--mode both</code> (default) includes both host APIs. <code>--mode blocking</code> emits the <code>Externs</code> trait, <code>linker</code>, and <code>instantiate</code>. <code>--mode stepped</code> emits <code>deferred_linker</code>, <code>instantiate_deferred</code>, and, for interfaces with externs, <code>ExternCall</code> and <code>decode_pending_call</code>.</li>
-          <li>With <code>--exports</code>, bindgen emits a typed blocking call or stepped <code>start_*</code> and <code>decode_*_return</code> pair for each contract export, according to the selected mode.</li>
+          <li>Each contract export gets a typed blocking call, a stepped <code>start_*</code> and <code>decode_*_return</code> pair, or both, according to the selected mode.</li>
           <li><code>--serde</code> derives <code>Serialize</code> and <code>Deserialize</code> on generated records, enums, <code>ExternCall</code>, and <code>Capability</code> where emitted. Enable <code>serde</code>'s <code>derive</code> feature in the host crate when using this option.</li>
         </ul>
         <pre data-lang="sh">
 morrow bindgen --lang rust \
   --interface examples/zdeck.mr \
-  --exports examples/zdeck_completer.mr \
   --mode stepped --serde \
   --out src/zdeck_bindings.rs
 </pre>
@@ -1456,7 +1482,7 @@ print(outcome.value, outcome.stats.fuelUsed)
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -1525,7 +1551,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.4.0 &middot; MIT License</div>
+      <div>Morrow v0.5.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/playground.html">Playground</a>
