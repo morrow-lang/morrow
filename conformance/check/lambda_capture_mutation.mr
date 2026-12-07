@@ -1,0 +1,10 @@
+//! expect: diagnostics E0312
+// A lambda may read enclosing locals but never assign or mutate them.
+pub fn main(xs: List<Int>) -> Int {
+    let mut count = 0
+    let ys = xs.map(|x| {
+        count += 1
+        x * 2
+    })
+    count + ys.len()
+}

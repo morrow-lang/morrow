@@ -11,6 +11,14 @@
 //!   tweaks, random instruction words, and structural program edits) and requires that
 //!   decoding and execution never panic, never hang, never exceed limits, and always leave
 //!   the arena empty.
+//! - **Workload 3** replays every generated program plus a seeded v0.2 base program
+//!   (pipelines, lambdas, JSON, digests, patterns, host calls inside lambdas) through
+//!   `Vm::start` + `Vm::resume` with single-instruction slices and with a random seeded
+//!   slice in `2..=37` (host replies immediate or deferred through `Vm::provide`), and
+//!   requires the exact value or trap, `fuel_used`, and `mem_peak` of a blocking call. It
+//!   then starts a run, steps `1..=5` slices (sometimes stopping at a pending host call),
+//!   cancels it, and requires an empty arena, an idle VM, and identical follow-up runs on
+//!   the same VM.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,13 +26,15 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use morrow::{
-    CompileLimits, HostValue, Limits, NoopHost, Program, RunStats, SourceId, TrapKind, TypeRef, Vm,
-    compile_single, format_source,
+    CompileLimits, HostValue, Limits, NoopHost, Outcome, Program, RunStats, SourceId, SourceSet,
+    Step, Trap, TrapKind, TypeRef, Vm, compile, compile_single, format_source,
 };
 use morrow_bytecode::{ConstValue, Op, decode, encode, encode_inst};
 use morrow_syntax::ast::Module;
 
+use crate::corpus::{HostMode, execute_detailed, execute_stepped};
 use crate::oracle::{self, OracleConfig, OracleResult};
+use crate::testhost::{TESTHOST_MODULE, TESTHOST_SOURCE, TesthostDispatch, deferred_reply};
 
 /// Default number of seeds per workload when `MORROW_DST_SEEDS` is unset.
 pub const DEFAULT_SEEDS: u64 = 250;
@@ -2028,6 +2038,428 @@ pub fn run_workload2(config: DstConfig) -> Workload2Stats {
     stats
 }
 
+// ---------------------------------------------------------------------------------------
+// Workload 3: stepped slicing and mid-run cancellation
+// ---------------------------------------------------------------------------------------
+
+/// Aggregate workload 3 statistics.
+#[derive(Debug, Default, Clone)]
+pub struct Workload3Stats {
+    pub seeds: u64,
+    /// Programs checked (one generated and one v0.2 base program per seed).
+    pub programs: u64,
+    pub values: u64,
+    pub traps: BTreeMap<String, u64>,
+    /// `Vm::resume` calls made by the single-instruction (`slice_fuel = 1`) replays.
+    pub single_step_slices: u64,
+    /// `Vm::resume` calls made by the random-slice replays.
+    pub random_slices: u64,
+    /// Host calls answered through `Vm::provide`.
+    pub provided: u64,
+    /// Runs cancelled while still active, and how many of those were awaiting a host reply.
+    pub cancelled_mid_run: u64,
+    pub cancelled_pending: u64,
+    /// Runs that ended before the chosen number of slices, so `cancel` was a no-op.
+    pub finished_before_cancel: u64,
+    pub failures: Vec<DstFailure>,
+}
+
+impl fmt::Display for Workload3Stats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "workload3: seeds={} programs={} values={} traps={:?} single_step_slices={} \
+             random_slices={} provided={} cancelled_mid_run={} cancelled_pending={} \
+             finished_before_cancel={} failures={}",
+            self.seeds,
+            self.programs,
+            self.values,
+            self.traps,
+            self.single_step_slices,
+            self.random_slices,
+            self.provided,
+            self.cancelled_mid_run,
+            self.cancelled_pending,
+            self.finished_before_cancel,
+            self.failures.len()
+        )
+    }
+}
+
+/// Fixed v0.2 programs replayed by workload 3 next to the generated v0.1 programs. `{N}` is
+/// replaced by a seed-derived size so runs differ in length and slice boundaries.
+const SLICE_BASES: [&str; 4] = [
+    "record Item {
+    name: String,
+    size: Int = 1,
+}
+
+pub fn main() -> Int {
+    let n = {N}
+    let mut xs: List<Int> = []
+    for i in 0..=n {
+        xs.push(i * 7 % 11 - 5)
+    }
+    let items = xs.map(|x| Item(name: x.to_string(), size: x * x))
+    let groups = items.sort_by_key(|it| it.size).group_by(|it| it.size % 4)
+    let flat = xs.flat_map(|x| [x, -x]).filter(|x| x > 0)
+    let found = xs.find(|x| x > 3).map(|x| x * 100).unwrap_or(-1)
+    groups.len() + flat.fold(0, |acc, x| acc + x) + found + items.len()
+}
+",
+    "enum Kind {
+    Plain,
+    Sized(Int),
+}
+
+record Entry {
+    name: String,
+    kind: Kind,
+    tags: List<String>,
+    note: Option<String>,
+}
+
+pub fn main() -> Result<Int, String> {
+    let n = {N}
+    let mut entries: List<Entry> = []
+    for i in 0..n {
+        let kind = if i % 2 == 0 { Kind::Plain } else { Kind::Sized(i) }
+        entries.push(Entry(name: f\"e{i}\", kind: kind, tags: [\"t\", i.to_string()], note: None))
+    }
+    let text = entries.to_json()
+    let back: List<Entry> = text.parse_json()?
+    let bad: Result<List<Entry>, String> = \"[{\\\"name\\\": 1}]\".parse_json()
+    let digest = back.digest()
+    if back != entries || bad.is_ok() || digest != text.sha256() {
+        return Err(\"mismatch\")
+    }
+    Ok(text.byte_len() + digest.byte_len())
+}
+",
+    "record Point {
+    x: Int,
+    y: Int,
+}
+
+fn classify(p: Point) -> Int {
+    match p {
+        Point(x: 0, y: 0) => 0,
+        Point(x, y) if x == y => 1,
+        Point(x: 1 | 2, ..) => 2,
+        _ => 3,
+    }
+}
+
+fn parse(s: String) -> Int {
+    let Some(rest) = s.strip_prefix(\"n\") else {
+        return -1
+    }
+    if let Some(v) = rest.parse_int() { v } else { -2 }
+}
+
+pub fn main() -> Int {
+    let n = {N}
+    let mut total = 0
+    for i, x in [\"n1\", \"x\", \"n9\", \"nq\", \"src/a.rs\"] {
+        total += i * parse(x)
+        if x.matches_glob(\"**/*.rs\") {
+            total += 100
+        }
+    }
+    let base = Point(x: 0, y: 0)
+    for i in -2..=n {
+        let p = Point(..base, x: i % 4)
+        total += classify(p) + classify(Point(..p, y: p.x))
+    }
+    let words = r\"alpha
+beta\".lines()
+    total + [3, 1, 2].sort().fold(0, |acc, x| acc * 10 + x) + words.len()
+}
+",
+    "import testhost
+
+pub fn main() -> Int {
+    let n = testhost.echo_int({N})
+    let label = testhost.echo_str(f\"{n}\")
+    let mut xs: List<Int> = []
+    for i in 0..n {
+        xs.push(i)
+    }
+    let echoed = xs.map(|x| testhost.echo_int(x) + 1)
+    let charged = echoed.filter(|x| testhost.charge_fuel(x % 3) == 0)
+    echoed.fold(0, |acc, x| acc + x) + charged.len() + label.byte_len()
+}
+",
+];
+
+/// Program the same `Vm` runs right after a cancellation to show it is reusable.
+const CANCEL_FOLLOWUP: &str = "pub fn main() -> List<String> {
+    let words = [\"b\", \"a\", \"c\"]
+    words.sort().map(|w| w + \"!\")
+}
+";
+
+/// Compile `src` as module `main` next to the standard `testhost` interface module.
+fn compile_with_testhost(src: &str) -> Result<std::sync::Arc<Program>, String> {
+    let mut sources = SourceSet::new();
+    sources
+        .add("main", src)
+        .map_err(|e| format!("add main: {e}"))?;
+    sources
+        .add(TESTHOST_MODULE, TESTHOST_SOURCE)
+        .map_err(|e| format!("add testhost: {e}"))?;
+    compile(&sources, "main", &CompileLimits::default()).map_err(|d| {
+        format!(
+            "program failed to compile: {}",
+            d.iter()
+                .map(|x| format!("{} {}", x.code, x.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })
+}
+
+fn tally(stats: &mut Workload3Stats, out: &Result<Outcome, Trap>) {
+    match out {
+        Ok(_) => stats.values = stats.values.saturating_add(1),
+        Err(trap) => {
+            let e = stats.traps.entry(trap.kind.to_string()).or_insert(0);
+            *e = e.saturating_add(1);
+        }
+    }
+}
+
+fn describe_full(out: &Result<Outcome, Trap>) -> String {
+    match out {
+        Ok(o) => format!(
+            "value {} (fuel {}, mem_peak {})",
+            o.value.format_canonical(),
+            o.stats.fuel_used,
+            o.stats.mem_peak
+        ),
+        Err(t) => format!(
+            "trap {} `{}` (fuel {}, mem_peak {}, {} frames)",
+            t.kind,
+            t.message,
+            t.stats.fuel_used,
+            t.stats.mem_peak,
+            t.frames.len()
+        ),
+    }
+}
+
+/// Workload 3 checks for one program: slicing invariance, then cancellation and VM reuse.
+fn check_slicing(
+    program: &std::sync::Arc<Program>,
+    followup: &(std::sync::Arc<Program>, Result<Outcome, Trap>),
+    rng: &mut Rng,
+    stats: &mut Workload3Stats,
+) -> Result<(), String> {
+    let mut vm = Vm::new();
+    let blocking = execute_detailed(program, "main", &[], DST_LIMITS, true, &mut vm)?;
+    tally(stats, &blocking);
+
+    // 1. Single-instruction slices, then a random slice with a random host mode.
+    let (single, c1) =
+        execute_stepped(program, "main", &[], DST_LIMITS, 1, HostMode::Sync, &mut vm)?;
+    if single != blocking {
+        return Err(format!(
+            "slice_fuel=1 differs from blocking call: {} vs {}",
+            describe_full(&single),
+            describe_full(&blocking)
+        ));
+    }
+    let slice = rng.below(36).saturating_add(2);
+    let mode = if rng.chance(50) {
+        HostMode::Deferred
+    } else {
+        HostMode::Sync
+    };
+    let (random, c2) = execute_stepped(program, "main", &[], DST_LIMITS, slice, mode, &mut vm)?;
+    if random != blocking {
+        return Err(format!(
+            "slice_fuel={slice} ({mode:?} host) differs from blocking call: {} vs {}",
+            describe_full(&random),
+            describe_full(&blocking)
+        ));
+    }
+    stats.single_step_slices = stats.single_step_slices.saturating_add(c1.slices);
+    stats.random_slices = stats.random_slices.saturating_add(c2.slices);
+    stats.provided = stats
+        .provided
+        .saturating_add(c1.provided)
+        .saturating_add(c2.provided);
+
+    // 2. Start, step 1..=5 slices, cancel: the arena must be empty and the VM idle.
+    let wanted = rng.below(5).saturating_add(1);
+    let (export_idx, _) = program
+        .find_export("main")
+        .ok_or_else(|| String::from("export `main` missing"))?;
+    let mut host = TesthostDispatch::new(program, mode == HostMode::Deferred);
+    let mut active = vm.start(program, export_idx, &[], DST_LIMITS).is_ok();
+    let mut pending = false;
+    let mut taken = 0u64;
+    while active && taken < wanted {
+        taken = taken.saturating_add(1);
+        match vm.resume(program, &mut host, slice) {
+            Ok(Step::Yielded) => {}
+            Ok(Step::HostCall(call)) => {
+                // Cancel while the host still owes a reply half of the time.
+                if rng.chance(50) {
+                    pending = true;
+                    break;
+                }
+                let name = host.extern_name(call.extern_idx).unwrap_or("");
+                let (reply, host_fuel) = deferred_reply(name, &call.args);
+                stats.provided = stats.provided.saturating_add(1);
+                active = vm.provide(program, reply, host_fuel).is_ok();
+            }
+            Ok(Step::Done(_)) | Err(_) => active = false,
+        }
+    }
+    if active {
+        stats.cancelled_mid_run = stats.cancelled_mid_run.saturating_add(1);
+        if pending {
+            stats.cancelled_pending = stats.cancelled_pending.saturating_add(1);
+        }
+    } else {
+        stats.finished_before_cancel = stats.finished_before_cancel.saturating_add(1);
+    }
+    vm.cancel();
+    if vm.live_objects() != 0 || vm.live_bytes() != 0 || vm.is_suspended() {
+        return Err(format!(
+            "after cancel (slice {slice}, {taken} slices, pending={pending}): live_objects={} \
+             live_bytes={} suspended={}",
+            vm.live_objects(),
+            vm.live_bytes(),
+            vm.is_suspended()
+        ));
+    }
+    // A cancelled VM rejects further steps without touching its (empty) arena.
+    if vm.resume(program, &mut host, slice).is_ok() || vm.live_objects() != 0 {
+        return Err(String::from("resume after cancel was accepted"));
+    }
+
+    // 3. The same VM immediately runs another program, then this one, unchanged.
+    let (followup_program, followup_ref) = followup;
+    let next = execute_detailed(followup_program, "main", &[], DST_LIMITS, false, &mut vm)?;
+    if &next != followup_ref {
+        return Err(format!(
+            "follow-up program after cancel differs: {} vs {}",
+            describe_full(&next),
+            describe_full(followup_ref)
+        ));
+    }
+    let again = execute_detailed(program, "main", &[], DST_LIMITS, true, &mut vm)?;
+    if again != blocking {
+        return Err(format!(
+            "rerun after cancel differs: {} vs {}",
+            describe_full(&again),
+            describe_full(&blocking)
+        ));
+    }
+    Ok(())
+}
+
+/// Source of the v0.2 base program workload 3 replays for `seed`.
+pub fn slice_base_program(seed: u64) -> String {
+    let len = u64::try_from(SLICE_BASES.len()).unwrap_or(1);
+    let pick = usize::try_from(seed.checked_rem(len).unwrap_or(0)).unwrap_or(0);
+    let size = seed.checked_rem(16).unwrap_or(0).saturating_add(3);
+    SLICE_BASES
+        .get(pick)
+        .map_or_else(String::new, |base| base.replace("{N}", &size.to_string()))
+}
+
+/// Run every workload 3 check for one seed.
+pub fn check_slicing_seed(
+    seed: u64,
+    followup: &(std::sync::Arc<Program>, Result<Outcome, Trap>),
+    stats: &mut Workload3Stats,
+) -> Result<(), DstFailure> {
+    let mut rng = Rng::new(seed ^ 0x51_1CE5_CA9C_E100);
+    for src in [generate_program(seed), slice_base_program(seed)] {
+        let fail = |message: String| DstFailure {
+            workload: "workload3",
+            seed,
+            message,
+            source: Some(src.clone()),
+        };
+        let program = compile_with_testhost(&src).map_err(&fail)?;
+        stats.programs = stats.programs.saturating_add(1);
+        check_slicing(&program, followup, &mut rng, stats).map_err(&fail)?;
+    }
+    Ok(())
+}
+
+/// Run workload 3 over the configured seed range, collecting (not stopping at) failures.
+pub fn run_workload3(config: DstConfig) -> Workload3Stats {
+    let mut stats = Workload3Stats::default();
+    let followup = compile_with_testhost(CANCEL_FOLLOWUP).and_then(|program| {
+        let mut vm = Vm::new();
+        let reference = execute_detailed(&program, "main", &[], DST_LIMITS, false, &mut vm)?;
+        Ok((program, reference))
+    });
+    let followup = match followup {
+        Ok(f) => f,
+        Err(message) => {
+            stats.failures.push(DstFailure {
+                workload: "workload3",
+                seed: 0,
+                message: format!("follow-up program: {message}"),
+                source: Some(String::from(CANCEL_FOLLOWUP)),
+            });
+            return stats;
+        }
+    };
+    for seed in config.range() {
+        stats.seeds = stats.seeds.saturating_add(1);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let mut local = Workload3Stats::default();
+            let r = check_slicing_seed(seed, &followup, &mut local);
+            (r, local)
+        }));
+        match outcome {
+            Ok((result, local)) => {
+                merge3(&mut stats, &local);
+                if let Err(f) = result {
+                    stats.failures.push(f);
+                }
+            }
+            Err(_) => stats.failures.push(DstFailure {
+                workload: "workload3",
+                seed,
+                message: String::from("panic while checking seed"),
+                source: Some(generate_program(seed)),
+            }),
+        }
+    }
+    stats
+}
+
+fn merge3(into: &mut Workload3Stats, from: &Workload3Stats) {
+    into.programs = into.programs.saturating_add(from.programs);
+    into.values = into.values.saturating_add(from.values);
+    for (k, v) in &from.traps {
+        let e = into.traps.entry(k.clone()).or_insert(0);
+        *e = e.saturating_add(*v);
+    }
+    into.single_step_slices = into
+        .single_step_slices
+        .saturating_add(from.single_step_slices);
+    into.random_slices = into.random_slices.saturating_add(from.random_slices);
+    into.provided = into.provided.saturating_add(from.provided);
+    into.cancelled_mid_run = into
+        .cancelled_mid_run
+        .saturating_add(from.cancelled_mid_run);
+    into.cancelled_pending = into
+        .cancelled_pending
+        .saturating_add(from.cancelled_pending);
+    into.finished_before_cancel = into
+        .finished_before_cancel
+        .saturating_add(from.finished_before_cancel);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2048,6 +2480,19 @@ mod tests {
     fn generation_is_deterministic() {
         assert_eq!(generate_program(7), generate_program(7));
         assert_ne!(generate_program(7), generate_program(8));
+    }
+
+    #[test]
+    fn slice_bases_compile_and_succeed() {
+        for seed in 0..8u64 {
+            let src = slice_base_program(seed);
+            let program = compile_with_testhost(&src).unwrap();
+            let mut vm = Vm::new();
+            let out = execute_detailed(&program, "main", &[], DST_LIMITS, true, &mut vm).unwrap();
+            let value = out.unwrap().value.format_canonical();
+            assert!(!value.contains("mismatch"), "seed {seed}: {value}");
+            println!("seed {seed}: {value}");
+        }
     }
 
     #[test]

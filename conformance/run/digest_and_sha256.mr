@@ -1,0 +1,34 @@
+//! call: main()
+//! expect: value ["ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "d75166f5df1e2c40176a689e6b41b410ae5dd6bff9c2e3844dfcdb066e1d5fa6", "true", "false", "true", "{\"name\":\"build\",\"env\":{\"HOME\":\"/root\",\"LANG\":\"C\",\"PATH\":\"/bin\"},\"steps\":[\"fetch\",\"make\"],\"retries\":null}", "a615eeaee21de5179de080de8c3052c8da901138406ba71c38c032845f7d54f4", "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049"]
+// `String.sha256()` is lowercase hex SHA-256 of the UTF-8 bytes (FIPS 180-2 vectors).
+// `value.digest()` hashes the canonical JSON, so map insertion order never matters.
+record Plan {
+    name: String,
+    env: Map<String, String>,
+    steps: List<String>,
+    retries: Option<Int>,
+}
+
+pub fn main() -> List<String> {
+    let mut env_a = ["PATH": "/bin"]
+    env_a.insert("HOME", "/root")
+    env_a.insert("LANG", "C")
+    let mut env_b = ["LANG": "C"]
+    env_b.insert("PATH", "/bin")
+    env_b.insert("HOME", "/root")
+    let a = Plan(name: "build", env: env_a, steps: ["fetch", "make"], retries: None)
+    let b = Plan(name: "build", env: env_b, steps: ["fetch", "make"], retries: None)
+    let c = Plan(..a, retries: Some(2))
+    [
+        "abc".sha256(),
+        "".sha256(),
+        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".sha256(),
+        a.digest(),
+        (a.digest() == b.digest()).to_string(),
+        (a.digest() == c.digest()).to_string(),
+        (a.digest() == a.to_json().sha256()).to_string(),
+        a.to_json(),
+        [1, 2, 3].digest(),
+        42.digest(),
+    ]
+}

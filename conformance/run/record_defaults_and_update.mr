@@ -1,0 +1,30 @@
+//! call: main()
+//! expect: value [Config("base", 4, 0.5, false, [], "^\\d+$"), Config("base", 16, 0.5, true, [], "^\\d+$"), Config("tagged", 16, 0.5, true, ["a", "b"], "^\\d+$"), Config("x", 1, 2.0, true, ["t"], ""), Config("1,7;99,7;106,0", 4, -1.25, false, [], "^\\d+$")]
+// Field defaults fill omitted fields; `Name(..base, f: v)` copies `base` and overrides only
+// the listed fields. Updates are value copies: the base never changes. Defaults are
+// restricted to scalar and plain string literals, so `tags` stays required.
+record Config {
+    name: String,
+    jobs: Int = 4,
+    ratio: Float = 0.5,
+    verbose: Bool = false,
+    tags: List<String>,
+    pattern: String = r"^\d+$",
+}
+
+record Point {
+    x: Int,
+    y: Int = 7,
+}
+
+pub fn main() -> List<Config> {
+    let base = Config(name: "base", tags: [])
+    let fast = Config(..base, jobs: 16, verbose: true)
+    let mut tagged = Config(..fast, name: "tagged", tags: ["a"])
+    tagged.tags.push("b")
+    let explicit = Config(name: "x", jobs: 1, ratio: 2.0, verbose: true, tags: ["t"], pattern: "")
+    let p = Point(x: 1)
+    let q = Point(..p, x: 99)
+    let r = Point(..Point(..q, y: 0), x: q.x + p.y)
+    [base, fast, tagged, explicit, Config(tags: [], name: f"{p.x},{p.y};{q.x},{q.y};{r.x},{r.y}", ratio: -1.25)]
+}

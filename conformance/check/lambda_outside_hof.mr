@@ -1,0 +1,6 @@
+//! expect: diagnostics E0310
+// Lambdas are only allowed as the argument of a built-in combinator; they are not values.
+pub fn main(xs: List<Int>) -> Int {
+    let f = |x| x + 1
+    xs.len()
+}

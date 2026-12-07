@@ -1,0 +1,15 @@
+//! call: main(3)
+//! expect: trap AssertionFailed
+// A failing `assert_eq` traps with `AssertionFailed` and releases everything it held.
+record P {
+    x: Int,
+    tags: List<String>,
+}
+
+pub fn main(n: Int) -> Int {
+    let a = P(x: n, tags: ["left"])
+    let b = P(x: n, tags: ["right"])
+    assert_eq(a.x, b.x)
+    assert_eq(a, b)
+    n
+}

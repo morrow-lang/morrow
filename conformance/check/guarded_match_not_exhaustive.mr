@@ -1,0 +1,8 @@
+//! expect: diagnostics E0240
+// Guarded arms never count toward exhaustiveness.
+pub fn main(o: Option<Int>) -> Int {
+    match o {
+        Some(x) if x > 0 => x,
+        None => 0,
+    }
+}

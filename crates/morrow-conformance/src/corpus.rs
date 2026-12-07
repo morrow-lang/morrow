@@ -12,6 +12,10 @@
 //! - round-trip it through `encode` + `load_program` and execute again;
 //! - compile the formatted sources and execute a third time;
 //! - require identical value or trap kind, `fuel_used`, and `mem_peak` across all three runs;
+//! - replay the program through `Vm::start` + `Vm::resume` in [`STEP_SLICE_FUEL`]-fuel slices
+//!   and require a bit-for-bit identical `Outcome` or `Trap` (message, frames, and stats);
+//! - for host cases, replay it again with every host call deferred (`HostReply::Pending`
+//!   answered through `Vm::provide`), both sliced and unsliced, with the same requirement;
 //! - require an empty VM arena after every run;
 //! - cross-check pure single-module cases against the independent AST oracle.
 
@@ -21,16 +25,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use morrow::{
-    CallError, CompileLimits, Diagnostic, HostValue, Limits, Linker, Program, RunStats, SourceSet,
-    TrapKind, Vm, compile, diagnostics_to_json, encode, format_source, load_program, validate,
+    CallError, CompileLimits, Diagnostic, HostValue, Limits, Linker, Outcome, Program, RunStats,
+    SourceSet, Step, Trap, TrapKind, Vm, compile, diagnostics_to_json, encode, format_source,
+    load_program, validate,
 };
 
 use crate::json::is_valid_json;
 use crate::oracle::{self, OracleResult};
-use crate::testhost::bind_testhost;
+use crate::testhost::{TesthostDispatch, bind_testhost, deferred_reply};
 
 /// Root module name every case's own source is registered under.
 pub const ROOT_MODULE: &str = "main";
+
+/// Fuel per `Vm::resume` slice when replaying run cases step by step.
+pub const STEP_SLICE_FUEL: u64 = 7;
 
 /// Default execution limits when a case has no `//! limits:` directive.
 pub const DEFAULT_LIMITS: Limits = Limits {
@@ -87,6 +95,8 @@ pub struct CaseReport {
     pub name: String,
     pub stats: Option<RunStats>,
     pub oracle: OracleCheck,
+    /// Slices and deferred host replies of the stepped replays (run cases only).
+    pub stepped: Option<SteppedRun>,
 }
 
 /// Aggregate corpus results.
@@ -454,6 +464,18 @@ pub fn execute(
     host: bool,
     vm: &mut Vm,
 ) -> Result<RunResult, String> {
+    execute_detailed(program, func, args, limits, host, vm).map(|raw| summarize(&raw))
+}
+
+/// Like [`execute`], but keep the full `Outcome` or `Trap` (message, frames, and stats).
+pub fn execute_detailed(
+    program: &Arc<Program>,
+    func: &str,
+    args: &[HostValue],
+    limits: Limits,
+    host: bool,
+    vm: &mut Vm,
+) -> Result<Result<Outcome, Trap>, String> {
     let mut linker = Linker::<()>::new();
     if host {
         bind_testhost(&mut linker).map_err(|e| format!("bind testhost: {e}"))?;
@@ -462,24 +484,160 @@ pub fn execute(
         .instantiate(program)
         .map_err(|e| format!("instantiate: {e}"))?;
     let out = instance.call(vm, &mut (), func, args, limits);
+    ensure_empty_arena(vm, "run")?;
+    match out {
+        Ok(outcome) => Ok(Ok(outcome)),
+        Err(CallError::Trap(trap)) => Ok(Err(trap)),
+        Err(CallError::ExportNotFound(name)) => Err(format!("export `{name}` not found")),
+    }
+}
+
+/// Reduce a detailed result to the value-or-trap-kind plus stats compared across runs.
+pub fn summarize(raw: &Result<Outcome, Trap>) -> RunResult {
+    match raw {
+        Ok(outcome) => RunResult {
+            result: Ok(outcome.value.clone()),
+            stats: outcome.stats,
+        },
+        Err(trap) => RunResult {
+            result: Err(trap.kind),
+            stats: trap.stats,
+        },
+    }
+}
+
+fn ensure_empty_arena(vm: &Vm, what: &str) -> Result<(), String> {
     if vm.live_objects() != 0 || vm.live_bytes() != 0 {
         return Err(format!(
-            "arena leak after run: live_objects={} live_bytes={}",
+            "arena leak after {what}: live_objects={} live_bytes={}",
             vm.live_objects(),
             vm.live_bytes()
         ));
     }
-    match out {
-        Ok(outcome) => Ok(RunResult {
-            result: Ok(outcome.value),
-            stats: outcome.stats,
-        }),
-        Err(CallError::Trap(trap)) => Ok(RunResult {
-            result: Err(trap.kind),
-            stats: trap.stats,
-        }),
-        Err(CallError::ExportNotFound(name)) => Err(format!("export `{name}` not found")),
+    if vm.is_suspended() {
+        return Err(format!("VM still has an active run after {what}"));
     }
+    Ok(())
+}
+
+/// How a stepped replay answers host calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMode {
+    /// Host callbacks reply immediately inside `Vm::resume`.
+    Sync,
+    /// Every host call returns `HostReply::Pending`; the driver answers through `Vm::provide`.
+    Deferred,
+}
+
+/// Counters of one stepped replay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SteppedRun {
+    /// Number of `Vm::resume` calls.
+    pub slices: u64,
+    /// Number of host calls answered through `Vm::provide`.
+    pub provided: u64,
+}
+
+/// Drive `func(args)` through `Vm::start` + `Vm::resume(slice_fuel)` with the standard test
+/// host, answering deferred host calls through `Vm::provide`. Requires an empty arena and no
+/// active run afterwards.
+pub fn execute_stepped(
+    program: &Program,
+    func: &str,
+    args: &[HostValue],
+    limits: Limits,
+    slice_fuel: u64,
+    mode: HostMode,
+    vm: &mut Vm,
+) -> Result<(Result<Outcome, Trap>, SteppedRun), String> {
+    let (export_idx, _) = program
+        .find_export(func)
+        .ok_or_else(|| format!("export `{func}` not found"))?;
+    let mut host = TesthostDispatch::new(program, mode == HostMode::Deferred);
+    let mut counters = SteppedRun::default();
+    if let Err(trap) = vm.start(program, export_idx, args, limits) {
+        ensure_empty_arena(vm, "failed start")?;
+        return Ok((Err(trap), counters));
+    }
+    // Every slice runs at least one instruction and every instruction costs fuel, so a run
+    // can never need more slices than it has fuel; the bound only guards against VM bugs.
+    let max_slices = limits.fuel.saturating_add(2);
+    let out = loop {
+        if counters.slices >= max_slices {
+            vm.cancel();
+            return Err(format!(
+                "stepped run (slice {slice_fuel}) made no progress after {max_slices} slices"
+            ));
+        }
+        counters.slices = counters.slices.saturating_add(1);
+        match vm.resume(program, &mut host, slice_fuel) {
+            Ok(Step::Done(outcome)) => break Ok(outcome),
+            Ok(Step::Yielded) => {}
+            Ok(Step::HostCall(pending)) => {
+                if mode == HostMode::Sync {
+                    vm.cancel();
+                    return Err(String::from("synchronous host produced a pending call"));
+                }
+                let name = host.extern_name(pending.extern_idx).unwrap_or("");
+                let (reply, host_fuel) = deferred_reply(name, &pending.args);
+                counters.provided = counters.provided.saturating_add(1);
+                if let Err(trap) = vm.provide(program, reply, host_fuel) {
+                    break Err(trap);
+                }
+            }
+            Err(trap) => break Err(trap),
+        }
+    };
+    ensure_empty_arena(
+        vm,
+        &format!("stepped run (slice {slice_fuel}, {mode:?} host)"),
+    )?;
+    Ok((out, counters))
+}
+
+fn describe_detailed(raw: &Result<Outcome, Trap>) -> String {
+    match raw {
+        Ok(outcome) => summarize(raw).describe() + &format!(" {outcome:?}"),
+        Err(trap) => format!("{} {trap:?}", summarize(raw).describe()),
+    }
+}
+
+/// Replay a run case step by step and require bit-for-bit agreement with the blocking run.
+fn check_stepped(
+    case: &Case,
+    call: &CallSpec,
+    program: &Program,
+    blocking: &Result<Outcome, Trap>,
+    vm: &mut Vm,
+) -> Result<SteppedRun, String> {
+    let mut modes = vec![(STEP_SLICE_FUEL, HostMode::Sync)];
+    if case.host {
+        modes.push((STEP_SLICE_FUEL, HostMode::Deferred));
+        modes.push((u64::MAX, HostMode::Deferred));
+    }
+    let mut total = SteppedRun::default();
+    for (slice, mode) in modes {
+        let (stepped, counters) = execute_stepped(
+            program,
+            &call.func,
+            &call.args,
+            case.limits,
+            slice,
+            mode,
+            vm,
+        )?;
+        if &stepped != blocking {
+            return Err(format!(
+                "stepped run (slice {slice}, {mode:?} host) differs from blocking call:\n  \
+                 stepped:  {}\n  blocking: {}",
+                describe_detailed(&stepped),
+                describe_detailed(blocking)
+            ));
+        }
+        total.slices = total.slices.saturating_add(counters.slices);
+        total.provided = total.provided.saturating_add(counters.provided);
+    }
+    Ok(total)
 }
 
 fn codes_of(diags: &[Diagnostic]) -> Vec<String> {
@@ -543,7 +701,7 @@ pub fn run_case(case: &Case) -> Result<CaseReport, String> {
     }
 
     let mut vm = Vm::new();
-    let first = execute(
+    let blocking = execute_detailed(
         &program,
         &call.func,
         &call.args,
@@ -551,6 +709,7 @@ pub fn run_case(case: &Case) -> Result<CaseReport, String> {
         case.host,
         &mut vm,
     )?;
+    let first = summarize(&blocking);
 
     // Bytecode round-trip: encode -> load_program -> identical run; re-encoding is stable.
     let bytes = encode(&program);
@@ -594,12 +753,16 @@ pub fn run_case(case: &Case) -> Result<CaseReport, String> {
         ));
     }
 
+    // Stepped slicing and deferred host replies must not change anything observable.
+    let stepped = check_stepped(case, call, &program, &blocking, &mut vm)?;
+
     check_expectations(case, &first)?;
     let oracle = cross_check_oracle(case, call, &first)?;
     Ok(CaseReport {
         name: case.name.clone(),
         stats: Some(first.stats),
         oracle,
+        stepped: Some(stepped),
     })
 }
 
@@ -652,6 +815,7 @@ fn run_check_case(
         name: case.name.clone(),
         stats: None,
         oracle: OracleCheck::NotApplicable,
+        stepped: None,
     })
 }
 

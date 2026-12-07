@@ -2,8 +2,11 @@
 
 use morrow_conformance::corpus::{OracleCheck, default_corpus_root, run_corpus};
 
-/// Minimum number of cases per category required by the v0.1 corpus plan.
-const MIN_CASES: [(&str, usize); 4] = [("check/", 12), ("run/", 20), ("limits/", 5), ("host/", 4)];
+/// Minimum number of cases per category (the v0.2 corpus); guards against silent deletions.
+const MIN_CASES: [(&str, usize); 4] = [("check/", 33), ("run/", 53), ("limits/", 13), ("host/", 8)];
+
+/// Minimum total number of cases.
+const MIN_TOTAL: usize = 107;
 
 #[test]
 fn conformance_corpus_passes() {
@@ -14,12 +17,15 @@ fn conformance_corpus_passes() {
         let stats = report.stats.map_or_else(String::new, |s| {
             format!(" fuel={} mem_peak={}", s.fuel_used, s.mem_peak)
         });
+        let stepped = report.stepped.map_or_else(String::new, |s| {
+            format!(" slices={} provided={}", s.slices, s.provided)
+        });
         let oracle = match &report.oracle {
             OracleCheck::Agreed => String::from(" oracle=agreed"),
             OracleCheck::Skipped(why) => format!(" oracle=skipped({why})"),
             OracleCheck::NotApplicable => String::new(),
         };
-        println!("PASS {}{stats}{oracle}", report.name);
+        println!("PASS {}{stats}{stepped}{oracle}", report.name);
     }
     for (name, msg) in &summary.failures {
         println!("FAIL {name}: {msg}");
@@ -44,7 +50,7 @@ fn conformance_corpus_passes() {
             .join("\n")
     );
     assert!(
-        summary.total() >= 40,
+        summary.total() >= MIN_TOTAL,
         "corpus has only {} cases",
         summary.total()
     );

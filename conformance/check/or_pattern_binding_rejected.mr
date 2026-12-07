@@ -1,0 +1,7 @@
+//! expect: diagnostics E0245
+// Or-pattern alternatives may not bind variables.
+pub fn main(o: Option<Int>) -> Int {
+    match o {
+        Some(x) | None => 1,
+    }
+}

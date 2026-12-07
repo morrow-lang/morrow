@@ -1,0 +1,79 @@
+//! call: main()
+//! expect: value ["[{\"name\":\"a\\\"b\",\"kind\":\"Plain\",\"weight\":1.5,\"note\":null,\"tags\":[\"x\",\"y\"],\"meta\":{\"alpha\":2,\"mid\":3,\"zeta\":1},\"status\":{\"Ok\":1}},{\"name\":\"c\",\"kind\":{\"Sized\":-3},\"weight\":0.0,\"note\":\"n\",\"tags\":[],\"meta\":{},\"status\":{\"Err\":\"bad\"}},{\"name\":\"d\",\"kind\":{\"Pair\":[\"p\",true]},\"weight\":100.0,\"note\":null,\"tags\":[\"only\"],\"meta\":{\"k\":0},\"status\":{\"Ok\":0}}]", "true", "{\"name\":\"s\",\"kind\":\"Plain\",\"weight\":2.0,\"note\":null,\"tags\":[],\"meta\":{},\"status\":{\"Ok\":5}}", "{\"a\":[],\"b\":[1,2]}", "null", "null", "3", "\"tab\\tquote\\\"slash\\\\\"", "[1.0,0.25,1000000000000000000000.0]"]
+// `to_json()` writes canonical JSON (record fields in declaration order, map keys sorted);
+// `parse_json()` decodes into the expected type and fills missing `Option` fields with None.
+enum Kind {
+    Plain,
+    Sized(Int),
+    Pair(String, Bool),
+}
+
+record Entry {
+    name: String,
+    kind: Kind,
+    weight: Float,
+    note: Option<String>,
+    tags: List<String>,
+    meta: Map<String, Int>,
+    status: Result<Int, String>,
+}
+
+fn decode(text: String) -> Result<Entry, String> {
+    let e: Entry = text.parse_json()?
+    Ok(e)
+}
+
+pub fn main() -> List<String> {
+    let mut meta = ["zeta": 1, "alpha": 2]
+    meta.insert("mid", 3)
+    let entries = [
+        Entry(
+            name: "a\"b",
+            kind: Kind::Plain,
+            weight: 1.5,
+            note: None,
+            tags: ["x", "y"],
+            meta: meta,
+            status: Ok(1),
+        ),
+        Entry(
+            name: "c",
+            kind: Kind::Sized(-3),
+            weight: -0.0,
+            note: Some("n"),
+            tags: [],
+            meta: [:],
+            status: Err("bad"),
+        ),
+        Entry(
+            name: "d",
+            kind: Kind::Pair("p", true),
+            weight: 100.0,
+            note: None,
+            tags: ["only"],
+            meta: ["k": 0],
+            status: Ok(0),
+        ),
+    ]
+    let json = entries.to_json()
+    let back: Result<List<Entry>, String> = json.parse_json()
+    let same = match back {
+        Ok(list) => list == entries,
+        Err(_) => false,
+    }
+    let sparse = decode(r#"{"name":"s","kind":"Plain","weight":2,"tags":[],"meta":{},"status":{"Ok":5},"extra":[1,{"x":null}]}"#)
+    let ints: Result<Map<String, List<Int>>, String> = r#" { "b" : [1, 2], "a": [] } "#.parse_json()
+    let unit_json = ().to_json()
+    let opt: Option<Int> = None
+    [
+        json,
+        same.to_string(),
+        sparse.map(|e| e.to_json()).unwrap_or("decode failed"),
+        ints.map(|m| m.to_json()).unwrap_or("decode failed"),
+        unit_json,
+        opt.to_json(),
+        Some(3).to_json(),
+        "tab\tquote\"slash\\".to_json(),
+        [1.0, 0.25, 1e21].to_json(),
+    ]
+}

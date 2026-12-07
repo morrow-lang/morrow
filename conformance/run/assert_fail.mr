@@ -1,0 +1,11 @@
+//! call: main([1, 2, 3])
+//! expect: trap AssertionFailed
+// A failing `assert` inside a loop traps on the first violating element.
+pub fn main(xs: List<Int>) -> Int {
+    let mut total = 0
+    for x in xs {
+        assert(x < 3)
+        total += x
+    }
+    total
+}

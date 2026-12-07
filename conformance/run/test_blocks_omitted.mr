@@ -1,0 +1,16 @@
+//! call: main(4)
+//! expect: value 16
+// `test` blocks and their mocks are type-checked only when tests are included; a production
+// build omits them entirely, so they never affect exports or execution.
+pub fn square(n: Int) -> Int {
+    n * n
+}
+
+pub fn main(n: Int) -> Int {
+    square(n)
+}
+
+test "square works" {
+    assert_eq(square(3), 9)
+    assert(square(-2) == 4)
+}

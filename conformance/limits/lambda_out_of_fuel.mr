@@ -1,0 +1,13 @@
+//! call: main(1000)
+//! limits: fuel=500
+//! expect: trap OutOfFuel
+//! fuel: 500
+//! mem_peak: *
+// Lowered combinator loops are metered like any other loop.
+pub fn main(n: Int) -> Int {
+    let mut xs: List<Int> = []
+    for i in 0..n {
+        xs.push(i)
+    }
+    xs.map(|x| x * 2).filter(|x| x % 3 == 0).fold(0, |acc, x| acc + x)
+}

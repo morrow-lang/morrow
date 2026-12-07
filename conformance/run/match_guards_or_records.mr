@@ -1,0 +1,78 @@
+//! call: main()
+//! expect: value ["tiny", "tiny", "negative", "even 8", "odd", "warmish", "light", "edge", "cool", "cool", "origin", "x-axis 5 e", "y-axis -2", "diagonal 4", "elsewhere p", "small flagged", "small", "big", "other", "other"]
+// Guards run after the pattern binds and fall through on `false`; or-patterns match any
+// alternative; record patterns match fields by name with optional renames and `..`.
+enum Color {
+    Red,
+    Green,
+    Blue,
+    Gray(Int),
+}
+
+record Point {
+    x: Int,
+    y: Int,
+    label: String,
+}
+
+fn classify(n: Int) -> String {
+    match n {
+        0 | 1 => "tiny",
+        x if x < 0 => "negative",
+        x if x % 2 == 0 => f"even {x}",
+        _ => "odd",
+    }
+}
+
+fn warm(c: Color) -> String {
+    match c {
+        Color::Red | Color::Green => "warmish",
+        Color::Gray(n) if n > 50 => "light",
+        Color::Gray(0 | 100) => "edge",
+        Color::Gray(_) | Color::Blue => "cool",
+    }
+}
+
+fn where_is(p: Point) -> String {
+    match p {
+        Point(x: 0, y: 0, ..) => "origin",
+        Point(x: px, y: 0, label) => f"x-axis {px} {label}",
+        Point(x: 0, y, ..) => f"y-axis {y}",
+        Point(x, y, ..) if x == y => f"diagonal {x}",
+        Point(label, ..) => f"elsewhere {label}",
+    }
+}
+
+fn opt_pair(o: Option<Int>, flag: Bool) -> String {
+    match o {
+        Some(1 | 2 | 3) if flag => "small flagged",
+        Some(1 | 2 | 3) => "small",
+        Some(n) if n > 100 => "big",
+        Some(_) | None => "other",
+    }
+}
+
+pub fn main() -> List<String> {
+    [
+        classify(0),
+        classify(1),
+        classify(-7),
+        classify(8),
+        classify(9),
+        warm(Color::Green),
+        warm(Color::Gray(70)),
+        warm(Color::Gray(0)),
+        warm(Color::Gray(20)),
+        warm(Color::Blue),
+        where_is(Point(x: 0, y: 0, label: "o")),
+        where_is(Point(x: 5, y: 0, label: "e")),
+        where_is(Point(x: 0, y: -2, label: "n")),
+        where_is(Point(x: 4, y: 4, label: "d")),
+        where_is(Point(x: 1, y: 2, label: "p")),
+        opt_pair(Some(2), true),
+        opt_pair(Some(2), false),
+        opt_pair(Some(500), true),
+        opt_pair(Some(50), true),
+        opt_pair(None, true),
+    ]
+}

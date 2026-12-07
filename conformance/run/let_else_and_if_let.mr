@@ -1,0 +1,86 @@
+//! call: main()
+//! expect: value ["hello", "single", "-1", "4", "9", "42", "bad: x", "10", "move 3,4", "say yo", "quit", "5", "0"]
+// `let PATTERN = value else { diverge }` binds on match; `if let` / `else if let` chains try
+// patterns in order and keep their bindings scoped to the taken branch.
+enum Cmd {
+    Move(Int, Int),
+    Say(String),
+    Quit,
+}
+
+fn first_word(s: String) -> String {
+    let Some(i) = s.find(" ") else {
+        return s
+    }
+    s.slice(0, i).unwrap_or("")
+}
+
+fn sum_pair(xs: List<Int>) -> Int {
+    let Some(a) = xs.get(0) else {
+        return -1
+    }
+    let Some(b) = xs.get(1) else {
+        return a
+    }
+    a + b
+}
+
+fn parse_all(xs: List<String>) -> Result<Int, String> {
+    let mut total = 0
+    for x in xs {
+        let Some(n) = x.parse_int() else {
+            return Err(f"bad: {x}")
+        }
+        total += n
+    }
+    Ok(total)
+}
+
+fn count_moves(cmds: List<Cmd>) -> Int {
+    let mut n = 0
+    for c in cmds {
+        let Cmd::Move(dx, dy) = c else {
+            continue
+        }
+        n += dx + dy
+    }
+    n
+}
+
+fn describe(c: Cmd) -> String {
+    if let Cmd::Move(x, y) = c {
+        f"move {x},{y}"
+    } else if let Cmd::Say(text) = c {
+        f"say {text}"
+    } else {
+        "quit"
+    }
+}
+
+fn lookup(m: Map<String, Int>, k: String) -> Int {
+    let mut out = 0
+    if let Some(v) = m.get(k) {
+        out = v
+    }
+    out
+}
+
+pub fn main() -> List<String> {
+    let cmds = [Cmd::Move(1, 2), Cmd::Say("hi"), Cmd::Quit, Cmd::Move(10, -3)]
+    let m = ["a": 5]
+    [
+        first_word("hello big world"),
+        first_word("single"),
+        sum_pair([]).to_string(),
+        sum_pair([4]).to_string(),
+        sum_pair([4, 5, 6]).to_string(),
+        parse_all(["1", "2", "39"]).unwrap_or(-1).to_string(),
+        if let Err(e) = parse_all(["1", "x"]) { e } else { "?" },
+        count_moves(cmds).to_string(),
+        describe(Cmd::Move(3, 4)),
+        describe(Cmd::Say("yo")),
+        describe(Cmd::Quit),
+        lookup(m, "a").to_string(),
+        lookup(m, "z").to_string(),
+    ]
+}

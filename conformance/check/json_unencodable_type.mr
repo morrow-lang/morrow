@@ -1,0 +1,9 @@
+//! expect: diagnostics E0320
+// `Map<Int, _>` has no JSON object form, so it cannot be encoded, decoded, or digested.
+record Holder {
+    counts: Map<Int, Int>,
+}
+
+pub fn main(h: Holder) -> String {
+    h.to_json()
+}

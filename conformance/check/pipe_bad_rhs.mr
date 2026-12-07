@@ -1,0 +1,5 @@
+//! expect: diagnostics E0207
+// The right-hand side of `|>` must be a function name or a function call.
+pub fn main(n: Int) -> Int {
+    n |> 2
+}

@@ -10,7 +10,7 @@
 //! pub extern fn bad_type() -> Int
 //! ```
 
-use morrow::{HostCtx, HostError, HostValue, LinkError, Linker};
+use morrow::{Host, HostCtx, HostError, HostReply, HostValue, LinkError, Linker, Program};
 
 /// Module name every host stub is qualified with.
 pub const TESTHOST_MODULE: &str = "testhost";
@@ -92,4 +92,79 @@ pub fn bind_testhost<S: 'static>(linker: &mut Linker<S>) -> Result<(), LinkError
         Ok(HostValue::String(String::from("not an Int")))
     })?;
     Ok(())
+}
+
+/// Reply a deferred host would deliver for `testhost.<name>(args)` through `Vm::provide`:
+/// the callback result plus the fuel a synchronous callback would have charged through
+/// `HostCtx::charge_fuel`.
+pub fn deferred_reply(
+    qualified_name: &str,
+    args: &[HostValue],
+) -> (Result<HostValue, HostError>, u64) {
+    match qualified_name {
+        "testhost.echo_int" => (echo_int(args), 0),
+        "testhost.echo_str" => (echo_str(args), 0),
+        "testhost.fail_with" => (fail_with(args), 0),
+        "testhost.bad_type" => (Ok(HostValue::String(String::from("not an Int"))), 0),
+        "testhost.charge_fuel" => match single_arg(args) {
+            Ok(HostValue::Int(n)) => u64::try_from(*n).map_or_else(
+                |_| (Err(HostError::new("charge_fuel: negative amount")), 0),
+                |amount| (Ok(HostValue::Int(*n)), amount),
+            ),
+            Ok(_) => (Err(HostError::new("charge_fuel: expected Int")), 0),
+            Err(e) => (Err(e), 0),
+        },
+        other => (Err(HostError::new(format!("unbound extern `{other}`"))), 0),
+    }
+}
+
+/// `Host` implementation of the standard stubs for driving stepped runs directly on a `Vm`.
+///
+/// Externs are resolved by their qualified name in `program`. In deferred mode every call
+/// returns `HostReply::Pending`; the driver answers it with [`deferred_reply`] through
+/// `Vm::provide`, which must behave exactly like the synchronous callback.
+pub struct TesthostDispatch<'p> {
+    program: &'p Program,
+    deferred: bool,
+}
+
+impl<'p> TesthostDispatch<'p> {
+    pub const fn new(program: &'p Program, deferred: bool) -> Self {
+        Self { program, deferred }
+    }
+
+    /// Qualified name of extern `extern_idx`, if it exists.
+    pub fn extern_name(&self, extern_idx: u32) -> Option<&'p str> {
+        let program: &'p Program = self.program;
+        let idx = usize::try_from(extern_idx).ok()?;
+        program.externs.get(idx).map(|e| e.qualified_name.as_str())
+    }
+}
+
+impl Host for TesthostDispatch<'_> {
+    fn call(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostValue, HostError> {
+        match self.extern_name(extern_idx) {
+            Some("testhost.charge_fuel") => charge_fuel(ctx, args),
+            Some(name) => deferred_reply(name, args).0,
+            None => Err(HostError::new(format!("unbound extern index {extern_idx}"))),
+        }
+    }
+
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        if self.deferred {
+            Ok(HostReply::Pending)
+        } else {
+            self.call(extern_idx, args, ctx).map(HostReply::Value)
+        }
+    }
 }

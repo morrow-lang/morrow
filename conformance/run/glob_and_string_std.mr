@@ -1,0 +1,46 @@
+//! call: main()
+//! expect: value ["1011111101010101010", "1.2.3", "-", "report.tar", "-", "4", "-1", "3", "alpha|beta|gamma", "3", "0", "no newline"]
+// `matches_glob`: `*` and `?` stay within one path segment, `**` crosses `/`, `[a-z]` and
+// `[!a]` are classes, and `\` escapes the next character.
+fn g(text: String, pattern: String) -> String {
+    if text.matches_glob(pattern) { "1" } else { "0" }
+}
+
+pub fn main() -> List<String> {
+    let globs = [
+        g("main.rs", "*.rs"),
+        g("src/main.rs", "*.rs"),
+        g("src/main.rs", "**/*.rs"),
+        g("main.rs", "**/*.rs"),
+        g("a/b/c/d.rs", "a/**/d.rs"),
+        g("a/d.rs", "a/**/d.rs"),
+        g("a/b/c", "a/**"),
+        g("cat", "c?t"),
+        g("c/t", "c?t"),
+        g("b9", "[a-c][0-9]"),
+        g("d9", "[a-c][0-9]"),
+        g("b", "[!a]"),
+        g("a", "[!a]"),
+        g("*.rs", "\\*.rs"),
+        g("x.rs", "\\*.rs"),
+        g("", "*"),
+        g("", "?"),
+        g("abc", "abc"),
+        g("abc", "ab"),
+    ]
+    let text = "alpha\nbeta\r\ngamma\n"
+    [
+        globs.join(""),
+        "v1.2.3".strip_prefix("v").unwrap_or("-"),
+        "v1.2.3".strip_prefix("x").unwrap_or("-"),
+        "report.tar.gz".strip_suffix(".gz").unwrap_or("-"),
+        "report.tar.gz".strip_suffix(".zip").unwrap_or("-"),
+        "hello world".find("o").unwrap_or(-1).to_string(),
+        "hello world".find("xyz").unwrap_or(-1).to_string(),
+        "héllo".find("l").unwrap_or(-1).to_string(),
+        text.lines().join("|"),
+        text.lines().len().to_string(),
+        "".lines().len().to_string(),
+        "no newline".lines().join("|"),
+    ]
+}

@@ -1,0 +1,15 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main([1, 2, 3, 4])
+//! expect: value ["10", "n=7", "2,4,6,8", "2,4"]
+// Host calls inside lambda bodies run once per element, in order, and suspend cleanly
+// mid-loop when the host defers its reply.
+import testhost
+
+pub fn main(xs: List<Int>) -> List<String> {
+    let doubled = xs.map(|x| testhost.echo_int(x) * 2)
+    let kept = xs.filter(|x| testhost.charge_fuel(x) % 2 == 0)
+    let total = xs.fold(0, |acc, x| acc + testhost.echo_int(x))
+    let label = Some(7).map(|n| testhost.echo_str(f"n={n}")).unwrap_or("none")
+    [f"{total}", label, doubled.map(|d| d.to_string()).join(","), kept.map(|k| k.to_string()).join(",")]
+}

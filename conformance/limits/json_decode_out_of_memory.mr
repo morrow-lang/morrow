@@ -1,0 +1,13 @@
+//! call: main()
+//! limits: memory=512
+//! expect: trap OutOfMemory
+// Decoding allocates every list and string it builds against the memory limit; running out
+// is a trap, not a decode error.
+pub fn main() -> Int {
+    let text = r#"["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "cccccccccccccccc", "dddddddddddddddd", "eeeeeeeeeeeeeeee", "ffffffffffffffff", "gggggggggggggggg", "hhhhhhhhhhhhhhhh", "iiiiiiiiiiiiiiii", "jjjjjjjjjjjjjjjj"]"#
+    let parsed: Result<List<String>, String> = text.parse_json()
+    match parsed {
+        Ok(xs) => xs.len(),
+        Err(_) => -1,
+    }
+}

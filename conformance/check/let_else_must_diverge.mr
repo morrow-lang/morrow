@@ -1,0 +1,8 @@
+//! expect: diagnostics E0225
+// The `else` block of `let PATTERN = value else { ... }` must return, break, or continue.
+pub fn main(o: Option<Int>) -> Int {
+    let Some(x) = o else {
+        let fallback = 0
+    }
+    x
+}

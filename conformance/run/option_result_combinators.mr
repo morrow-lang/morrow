@@ -1,0 +1,60 @@
+//! call: main()
+//! expect: value Report(Some(1020), None, Some("10"), None, None, Ok(20), Err("missing"), Ok(42), Ok(7), Err(4), Ok(5), Err("negative: -3"), Err("boom"), Ok(43))
+// `Option.map/and_then/ok_or` and `Result.map/map_err/and_then` evaluate their lambda only
+// on the matching variant and pass the other variant through unchanged.
+record Report {
+    o_map: Option<Int>,
+    o_map_none: Option<Int>,
+    o_then: Option<String>,
+    o_then_none: Option<String>,
+    o_then_inner_none: Option<String>,
+    ok_or_some: Result<Int, String>,
+    ok_or_none: Result<Int, String>,
+    r_map: Result<Int, String>,
+    r_map_err_passthrough: Result<Int, String>,
+    r_map_err: Result<Int, Int>,
+    r_then: Result<Int, String>,
+    r_then_fail: Result<Int, String>,
+    r_then_skip: Result<Int, String>,
+    chained: Result<Int, String>,
+}
+
+fn half(n: Int) -> Option<Int> {
+    if n % 2 == 0 {
+        Some(n / 2)
+    } else {
+        None
+    }
+}
+
+fn checked(n: Int) -> Result<Int, String> {
+    if n < 0 {
+        Err(f"negative: {n}")
+    } else {
+        Ok(n)
+    }
+}
+
+pub fn main() -> Report {
+    let some: Option<Int> = Some(20)
+    let none: Option<Int> = None
+    let ok: Result<Int, String> = Ok(7)
+    let err: Result<Int, String> = Err("boom")
+    let bonus = 1000
+    Report(
+        o_map: some.map(|x| x + bonus),
+        o_map_none: none.map(|x| x + bonus),
+        o_then: some.and_then(|x| half(x)).map(|h| h.to_string()),
+        o_then_none: none.and_then(|x| half(x)).map(|h| h.to_string()),
+        o_then_inner_none: Some(3).and_then(|x| half(x)).map(|h| h.to_string()),
+        ok_or_some: some.ok_or("missing"),
+        ok_or_none: none.ok_or("missing"),
+        r_map: ok.map(|x| x * 6),
+        r_map_err_passthrough: ok.map_err(|e| e + "!"),
+        r_map_err: err.map_err(|e| e.byte_len()),
+        r_then: ok.and_then(|x| checked(x - 2)),
+        r_then_fail: ok.and_then(|x| checked(x - 10)),
+        r_then_skip: err.and_then(|x| checked(x)),
+        chained: "42".parse_int().ok_or("not a number").and_then(|n| checked(n)).map(|n| n + 1),
+    )
+}

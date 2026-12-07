@@ -3,7 +3,7 @@
 //! Seed count defaults to 250 per workload; raise it for soak runs with
 //! `MORROW_DST_SEEDS=5000` and shift the range with `MORROW_DST_SEED_START`.
 
-use morrow_conformance::dst::{DstConfig, run_workload1, run_workload2};
+use morrow_conformance::dst::{DstConfig, run_workload1, run_workload2, run_workload3};
 
 fn report(failures: &[morrow_conformance::dst::DstFailure]) -> String {
     failures
@@ -44,4 +44,34 @@ fn dst_workload2_bytecode_mutation_fuzzer() {
         report(&stats.failures)
     );
     assert_eq!(stats.iterations, config.seeds);
+}
+
+#[test]
+fn dst_workload3_stepped_slicing_and_cancellation() {
+    let config = DstConfig::from_env();
+    let stats = run_workload3(config);
+    println!("seed range {}..+{}: {stats}", config.start, config.seeds);
+    assert!(
+        stats.failures.is_empty(),
+        "{} workload3 failure(s); first ones:\n{}",
+        stats.failures.len(),
+        report(&stats.failures)
+    );
+    assert_eq!(stats.seeds, config.seeds);
+    assert_eq!(stats.programs, config.seeds.saturating_mul(2));
+    if config.seeds >= 20 {
+        assert!(
+            stats.cancelled_mid_run > 0,
+            "no run was cancelled mid-flight"
+        );
+        assert!(stats.provided > 0, "no host call was deferred");
+        assert!(
+            stats.cancelled_pending > 0,
+            "no run was cancelled while awaiting a host reply"
+        );
+        assert!(
+            stats.single_step_slices > stats.random_slices,
+            "single-instruction slicing did not split runs"
+        );
+    }
 }

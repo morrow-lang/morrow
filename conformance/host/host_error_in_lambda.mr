@@ -1,0 +1,10 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main(["ok", "fail", "never"])
+//! expect: trap HostError
+// A host error raised inside a lambda traps the whole run and releases the partial result.
+import testhost
+
+pub fn main(xs: List<String>) -> List<String> {
+    xs.map(|s| if s == "fail" { testhost.fail_with("boom").to_string() } else { testhost.echo_str(s) })
+}

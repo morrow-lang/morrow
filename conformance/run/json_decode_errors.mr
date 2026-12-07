@@ -1,0 +1,53 @@
+//! call: main()
+//! expect: value ["$.items[0]: invalid JSON at byte 33: expected a JSON value", "$: duplicate key `id`", "$: missing field `name`", "$.id: expected Int, found string", "$.items[1].n: expected Int, found boolean", "$.note: expected String, found number", "$: expected Doc, found array", "$[1]: expected Int, found a number with a fraction or exponent", "$: integer out of range for Int", "$: invalid JSON at byte 2: trailing characters after the JSON value", "$: invalid JSON at byte 0: unexpected end of input", "$.Maybe: unknown variant `Maybe`"]
+// Every malformed or mistyped document decodes to `Err` with a `$`-rooted path; none trap.
+record Inner {
+    n: Int,
+}
+
+record Doc {
+    id: Int,
+    name: String,
+    items: List<Inner>,
+    note: Option<String>,
+}
+
+fn err_of(r: Result<Doc, String>) -> String {
+    match r {
+        Ok(_) => "unexpected ok",
+        Err(e) => e,
+    }
+}
+
+fn parse_doc(text: String) -> String {
+    err_of(text.parse_json())
+}
+
+fn int_err(r: Result<Int, String>) -> String {
+    if let Err(e) = r { e } else { "unexpected ok" }
+}
+
+pub fn main() -> List<String> {
+    let ints: Result<List<Int>, String> = "[1, 2.5]".parse_json()
+    let overflow: Result<Int, String> = "9223372036854775808".parse_json()
+    let trailing: Result<Int, String> = "1 2".parse_json()
+    let empty: Result<Int, String> = "".parse_json()
+    let bad_variant: Result<Result<Int, String>, String> = r#"{"Maybe": 1}"#.parse_json()
+    [
+        parse_doc(r#"{"id": 1, "name": "x", "items": [}"#),
+        parse_doc(r#"{"id": 1, "id": 2, "name": "x", "items": []}"#),
+        parse_doc(r#"{"id": 1, "items": []}"#),
+        parse_doc(r#"{"id": "one", "name": "x", "items": []}"#),
+        parse_doc(r#"{"id": 1, "name": "x", "items": [{"n": 1}, {"n": true}]}"#),
+        parse_doc(r#"{"id": 1, "name": "x", "items": [], "note": 5}"#),
+        parse_doc("[]"),
+        int_err(ints.map(|xs| xs.len())),
+        int_err(overflow),
+        int_err(trailing),
+        int_err(empty),
+        match bad_variant {
+            Ok(_) => "unexpected ok",
+            Err(e) => e,
+        },
+    ]
+}

@@ -1,0 +1,66 @@
+//! call: main([3, -1, 4, 1, -5, 9, 2, 6])
+//! expect: value Report(22, [9, 1, 16, 1, 25, 81, 4, 36], [3, 4, 1, 9, 2, 6], true, true, Some(4), None, [1, 10, 2, 20, 3, 30], "bcda", "abcd", [-2: [-5], -1: [-1], 0: [3, 9, 6], 1: [4, 1], 2: [2]], ["a": ["apple", "avocado"], "b": ["banana", "blueberry"], "c": ["cherry"]], [104, 102, 106], [3, 3, 0], 25)
+// Pipelines feed the left value as the first argument of a function; inline lambdas on the
+// built-in combinators lower to snapshot loops and may read (not mutate) enclosing locals.
+record Item {
+    name: String,
+    size: Int,
+}
+
+record Report {
+    piped: Int,
+    squares: List<Int>,
+    positives: List<Int>,
+    has_neg: Bool,
+    all_small: Bool,
+    first_big: Option<Int>,
+    missing: Option<Int>,
+    pairs: List<Int>,
+    by_size: String,
+    by_name: String,
+    groups: Map<Int, List<Int>>,
+    by_letter: Map<String, List<String>>,
+    shifted: List<Int>,
+    nested: List<Int>,
+    total: Int,
+}
+
+fn double(x: Int) -> Int {
+    x * 2
+}
+
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn total(xs: List<Int>) -> Int {
+    xs.filter(|x| x > 0).fold(0, |acc, x| acc + x)
+}
+
+pub fn main(xs: List<Int>) -> Report {
+    let items = [
+        Item(name: "c", size: 3),
+        Item(name: "a", size: 9),
+        Item(name: "b", size: 1),
+        Item(name: "d", size: 3),
+    ]
+    let words = ["apple", "avocado", "banana", "cherry", "blueberry"]
+    let offset = 100
+    Report(
+        piped: 5 |> double |> add(1) |> double,
+        squares: xs.map(|x| x * x),
+        positives: xs.filter(|x| x > 0),
+        has_neg: xs.any(|x| x < 0),
+        all_small: xs.all(|x| x < 10),
+        first_big: xs.find(|x| x > 3),
+        missing: xs.find(|x| x > 100),
+        pairs: [1, 2, 3].flat_map(|x| [x, x * 10]),
+        by_size: items.sort_by_key(|it| it.size).map(|it| it.name).join(""),
+        by_name: items.sort_by_key(|it: Item| it.name).map(|it| it.name).join(""),
+        groups: xs.group_by(|x| x % 3),
+        by_letter: words.group_by(|w| w.slice(0, 1).unwrap_or("?")),
+        shifted: xs.map(|x| x + offset).filter(|x| x % 2 == 0),
+        nested: [[1, 2], [3], []].map(|row| row.fold(0, |acc, x| acc + x)),
+        total: xs |> total,
+    )
+}

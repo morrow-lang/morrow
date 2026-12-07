@@ -1,0 +1,32 @@
+//! call: main()
+//! expect: value Report([-2, -2, 0, 3, 5, 9, 9223372036854775807], [-1.0, 0.0, 0.0, 0.1, 2.5, 10000000000.0], ["", "Apple", "apple", "banana", "pear", "Äpfel"], [5, -2, 9, 0, -2, 9223372036854775807, 3], Some(5), Some(9223372036854775807), None, None, [])
+// `sort()` orders `Int`, `Float`, and `String` (byte order) ascending and returns a new
+// list; `first()` / `last()` return `Option`.
+record Report {
+    ints: List<Int>,
+    floats: List<Float>,
+    strings: List<String>,
+    original: List<Int>,
+    first: Option<Int>,
+    last: Option<Int>,
+    empty_first: Option<String>,
+    empty_last: Option<String>,
+    sorted_empty: List<Int>,
+}
+
+pub fn main() -> Report {
+    let ints = [5, -2, 9, 0, -2, 9223372036854775807, 3]
+    let empty: List<String> = []
+    let no_ints: List<Int> = []
+    Report(
+        ints: ints.sort(),
+        floats: [2.5, -1.0, 0.0, -0.0, 1e10, 0.1].sort(),
+        strings: ["pear", "Apple", "apple", "", "Äpfel", "banana"].sort(),
+        original: ints,
+        first: ints.first(),
+        last: ints.sort().last(),
+        empty_first: empty.first(),
+        empty_last: empty.last(),
+        sorted_empty: no_ints.sort(),
+    )
+}
