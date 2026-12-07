@@ -32,6 +32,7 @@ typedef enum morrow_status {
     MORROW_ERR_BAD_BYTECODE = 8,
     MORROW_ERR_UTF8 = 9,
     MORROW_ERR_NON_FINITE = 10,
+    MORROW_ERR_BAD_STATE = 11,
     MORROW_ERR_INTERNAL = 255
 } morrow_status;
 
@@ -139,6 +140,17 @@ morrow_status morrow_program_reaches_json(
     morrow_str export_name,
     morrow_buffer **out_buf
 );
+/* Replay offline with recorded host replies. Invalid JSON or transcript versions return
+ * MORROW_ERR_INVALID_ARG. Divergence returns MORROW_ERR_BAD_STATE. On success, the
+ * caller owns *out_report_json. On failure it is NULL. */
+morrow_status morrow_replay_json(
+    const morrow_program *program,
+    morrow_str transcript_json,
+    morrow_buffer **out_report_json
+);
+/* Borrow the current thread's error message from the recorder or replay API. The view
+ * is empty after success and expires on the next recorder or replay call on this thread. */
+morrow_str morrow_last_error(void);
 void morrow_program_free(morrow_program *program);
 
 /* Diagnostics */
@@ -182,6 +194,12 @@ void morrow_instance_free(morrow_instance *instance);
 
 /* Virtual machine execution */
 morrow_vm *morrow_vm_new(void);
+/* Recording is off by default. This setting applies when the next run starts. */
+morrow_status morrow_vm_set_recording(morrow_vm *vm, bool enabled);
+/* Take the most recent completed recording, including a run that trapped. Cancellation
+ * preserves the previous recording. The caller owns *out_json on success.
+ * Returns MORROW_ERR_NOT_FOUND when no recording is available. */
+morrow_status morrow_vm_take_transcript_json(morrow_vm *vm, morrow_buffer **out_json);
 morrow_status morrow_vm_call(
     morrow_vm *vm,
     const morrow_instance *instance,

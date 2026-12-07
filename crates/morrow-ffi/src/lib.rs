@@ -30,6 +30,7 @@
 mod buffer;
 mod compile;
 mod link;
+mod replay;
 mod trap;
 mod types;
 mod util;
@@ -49,6 +50,7 @@ pub use link::{
     morrow_instance, morrow_instance_free, morrow_linker, morrow_linker_bind, morrow_linker_defer,
     morrow_linker_free, morrow_linker_instantiate, morrow_linker_new,
 };
+pub use replay::{morrow_last_error, morrow_replay_json};
 pub use trap::{
     morrow_trap, morrow_trap_free, morrow_trap_json, morrow_trap_kind_get, morrow_trap_message,
     morrow_trap_stats,
@@ -69,7 +71,7 @@ pub use value::{
 pub use vm::{
     morrow_vm, morrow_vm_call, morrow_vm_cancel, morrow_vm_free, morrow_vm_new,
     morrow_vm_pending_call, morrow_vm_provide, morrow_vm_provide_error, morrow_vm_resume,
-    morrow_vm_start,
+    morrow_vm_set_recording, morrow_vm_start, morrow_vm_take_transcript_json,
 };
 
 /// ABI version implemented by this library (`MORROW_ABI_VERSION`).

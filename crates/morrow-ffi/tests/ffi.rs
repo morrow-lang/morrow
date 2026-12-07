@@ -148,6 +148,7 @@ fn abi_version_and_layout_match_header() {
     assert_eq!(size_of::<morrow_value_kind>(), 4);
     assert_eq!(morrow_status::MORROW_ERR_INTERNAL as u32, 255);
     assert_eq!(morrow_status::MORROW_ERR_NON_FINITE as u32, 10);
+    assert_eq!(morrow_status::MORROW_ERR_BAD_STATE as u32, 11);
     assert_eq!(morrow_trap_kind::MORROW_TRAP_BAD_BYTECODE as u32, 11);
     assert_eq!(morrow_value_kind::MORROW_VAL_VARIANT as u32, 8);
 }
@@ -168,6 +169,8 @@ fn header_declares_every_exported_symbol() {
         "morrow_program_logical_size",
         "morrow_program_schema_json",
         "morrow_program_reaches_json",
+        "morrow_replay_json",
+        "morrow_last_error",
         "morrow_program_free",
         "morrow_diagnostics_count",
         "morrow_diagnostics_json",
@@ -181,6 +184,8 @@ fn header_declares_every_exported_symbol() {
         "morrow_linker_free",
         "morrow_instance_free",
         "morrow_vm_new",
+        "morrow_vm_set_recording",
+        "morrow_vm_take_transcript_json",
         "morrow_vm_call",
         "morrow_vm_start",
         "morrow_vm_resume",
@@ -238,6 +243,40 @@ fn header_declares_every_exported_symbol() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn flight_recorder_errors_are_thread_local() {
+    let vm = morrow_vm_new();
+    let mut buffer = ptr::null_mut();
+    unsafe {
+        assert_eq!(
+            morrow_vm_take_transcript_json(vm, &raw mut buffer),
+            morrow_status::MORROW_ERR_NOT_FOUND
+        );
+        assert!(buffer.is_null());
+        assert_eq!(
+            view(morrow_last_error()),
+            "no recorded transcript is available"
+        );
+        std::thread::spawn(|| {
+            assert_eq!(morrow_last_error().len, 0);
+            assert_eq!(
+                morrow_vm_set_recording(ptr::null_mut(), true),
+                morrow_status::MORROW_ERR_INVALID_ARG
+            );
+            assert_eq!(view(morrow_last_error()), "invalid argument");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            view(morrow_last_error()),
+            "no recorded transcript is available"
+        );
+        assert_eq!(morrow_vm_set_recording(vm, true), morrow_status::MORROW_OK);
+        assert_eq!(morrow_last_error().len, 0);
+        morrow_vm_free(vm);
     }
 }
 

@@ -4,9 +4,11 @@ use core::cell::{Cell, UnsafeCell};
 use core::ptr;
 use std::sync::Arc;
 
-use morrow::{HostError, HostValue, Limits, Step, Trap, Vm};
+use morrow::{HostError, HostValue, Limits, Outcome, Recorder, Step, Transcript, Trap, Vm};
 
+use crate::buffer::morrow_buffer;
 use crate::link::{FfiInstance, morrow_instance};
+use crate::replay::run_with_error;
 use crate::trap::morrow_trap;
 use crate::types::{morrow_limits, morrow_stats, morrow_status, morrow_step_kind, morrow_str};
 use crate::util::{
@@ -31,6 +33,8 @@ struct VmState {
     run: Option<ActiveRun>,
     /// Trap from a failed `provide`, reported again by the next `resume`.
     failed: Option<Trap>,
+    recording: bool,
+    transcript: Option<Transcript>,
 }
 
 /// A stepped run between `morrow_vm_start` and its end.
@@ -38,6 +42,38 @@ struct ActiveRun {
     /// Keeps the program and bindings alive even if the host frees the instance handle.
     instance: Arc<FfiInstance>,
     pending: Option<PendingReply>,
+    recorder: Option<RunRecorder>,
+}
+
+/// Keeps the program borrowed by the recorder alive across FFI calls.
+struct RunRecorder {
+    recorder: Recorder<'static>,
+    _owner: Arc<FfiInstance>,
+}
+
+impl RunRecorder {
+    #[allow(unsafe_code)]
+    fn new(
+        owner: Arc<FfiInstance>,
+        name: &str,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> FfiResult<Self> {
+        // SAFETY: the program lives in an Arc owned by FfiInstance. Moving the owner
+        // does not move the program. The recorder is private, is dropped before the
+        // owner, and only its owned transcript can escape.
+        let program = unsafe { &*ptr::from_ref(owner.program()) };
+        let recorder = Recorder::new(program, name, args, limits)
+            .map_err(|_| morrow_status::MORROW_ERR_NOT_FOUND)?;
+        Ok(Self {
+            recorder,
+            _owner: owner,
+        })
+    }
+
+    fn finish(self) -> Option<Transcript> {
+        self.recorder.finish()
+    }
 }
 
 /// A deferred host call waiting for `morrow_vm_provide`.
@@ -104,8 +140,56 @@ pub extern "C" fn morrow_vm_new() -> *mut morrow_vm {
                 vm: Vm::new(),
                 run: None,
                 failed: None,
+                recording: false,
+                transcript: None,
             }),
         })
+    })
+}
+
+/// Set whether subsequent runs are recorded.
+///
+/// # Safety
+///
+/// `vm` must be NULL or a live VM used from one thread at a time.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_set_recording(
+    vm: *mut morrow_vm,
+    enabled: bool,
+) -> morrow_status {
+    run_with_error(|| {
+        // SAFETY: the caller guarantees the VM handle is valid.
+        let (_guard, state) = unsafe { enter(vm)? };
+        state.recording = enabled;
+        Ok(())
+    })
+}
+
+/// Take the latest completed transcript, leaving the slot empty.
+///
+/// # Safety
+///
+/// `vm` must be NULL or a live VM used from one thread at a time, and `out_json`
+/// must be NULL or writable.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_take_transcript_json(
+    vm: *mut morrow_vm,
+    out_json: *mut *mut morrow_buffer,
+) -> morrow_status {
+    run_with_error(|| {
+        // SAFETY: the caller guarantees the output slot is valid.
+        let out = unsafe { out_slot(out_json, ptr::null_mut())? };
+        // SAFETY: the caller guarantees the VM handle is valid.
+        let (_guard, state) = unsafe { enter(vm)? };
+        let transcript = state
+            .transcript
+            .as_ref()
+            .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
+        *out = into_handle(morrow_buffer::new(transcript.to_json().into_bytes()));
+        state.transcript = None;
+        Ok(())
     })
 }
 
@@ -167,10 +251,18 @@ pub unsafe extern "C" fn morrow_vm_call(
             .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
         state.failed = None;
         let mut host = instance.host();
-        match state
-            .vm
-            .call(instance.program(), &mut host, export_idx, &args, limits)
-        {
+        let result = if state.recording {
+            let mut recorder = Recorder::new(instance.program(), name, &args, limits)
+                .map_err(|_| morrow_status::MORROW_ERR_NOT_FOUND)?;
+            let result = call_recorded(&mut state.vm, &mut recorder, &mut host);
+            state.transcript = recorder.finish();
+            result
+        } else {
+            state
+                .vm
+                .call(instance.program(), &mut host, export_idx, &args, limits)
+        };
+        match result {
             Ok(outcome) => {
                 if let Some(slot) = out_stats {
                     *slot = outcome.stats.into();
@@ -191,6 +283,28 @@ pub unsafe extern "C" fn morrow_vm_call(
             }
         }
     })
+}
+
+fn call_recorded(
+    vm: &mut Vm,
+    recorder: &mut Recorder<'_>,
+    host: &mut dyn morrow::Host,
+) -> Result<Outcome, Trap> {
+    recorder.start(vm)?;
+    loop {
+        match recorder.resume(vm, host, u64::MAX)? {
+            Step::Done(outcome) => return Ok(outcome),
+            Step::Yielded => {}
+            Step::HostCall(call) => {
+                // Match Vm::call's blocking error while recording it as a replayable reply.
+                let error = HostError::new(format!(
+                    "extern {} returned a pending reply during a blocking call",
+                    call.extern_idx
+                ));
+                recorder.provide(vm, Err(error), 0)?;
+            }
+        }
+    }
 }
 
 /// Read optional limits, falling back to the defaults for `NULL`.
@@ -312,18 +426,30 @@ pub unsafe extern "C" fn morrow_vm_start(
             .find_export(name)
             .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
         state.failed = None;
-        match state
-            .vm
-            .start(instance.program(), export_idx, &args, limits)
-        {
+        let mut recorder = if state.recording {
+            Some(RunRecorder::new(instance.shared(), name, &args, limits)?)
+        } else {
+            None
+        };
+        let result = match &mut recorder {
+            Some(run) => run.recorder.start(&mut state.vm),
+            None => state
+                .vm
+                .start(instance.program(), export_idx, &args, limits),
+        };
+        match result {
             Ok(()) => {
                 state.run = Some(ActiveRun {
                     instance: instance.shared(),
                     pending: None,
+                    recorder,
                 });
                 Ok(())
             }
             Err(trap) => {
+                if let Some(run) = recorder {
+                    state.transcript = run.finish();
+                }
                 report_trap(trap, out_trap, None);
                 Err(morrow_status::MORROW_ERR_TRAP)
             }
@@ -380,16 +506,20 @@ pub unsafe extern "C" fn morrow_vm_resume(
         }
         let active = state
             .run
-            .as_ref()
+            .as_mut()
             .ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
         if active.pending.is_some() {
             return Err(morrow_status::MORROW_ERR_INVALID_ARG);
         }
         let instance = Arc::clone(&active.instance);
         let mut host = instance.host();
-        match state.vm.resume(instance.program(), &mut host, slice_fuel) {
+        let step = match &mut active.recorder {
+            Some(run) => run.recorder.resume(&mut state.vm, &mut host, slice_fuel),
+            None => state.vm.resume(instance.program(), &mut host, slice_fuel),
+        };
+        match step {
             Ok(Step::Done(outcome)) => {
-                state.run = None;
+                state.finish_run();
                 *out_kind = morrow_step_kind::MORROW_STEP_DONE;
                 if let Some(slot) = out_stats {
                     *slot = outcome.stats.into();
@@ -409,14 +539,12 @@ pub unsafe extern "C" fn morrow_vm_resume(
                     .and_then(|idx| instance.program().externs.get(idx))
                     .map(|ext| ext.qualified_name.clone())
                     .unwrap_or_default();
-                if let Some(active) = state.run.as_mut() {
-                    active.pending = Some(PendingReply::new(name, call.args));
-                }
+                active.pending = Some(PendingReply::new(name, call.args));
                 *out_kind = morrow_step_kind::MORROW_STEP_HOST_CALL;
                 Ok(())
             }
             Err(trap) => {
-                state.run = None;
+                state.finish_run();
                 report_trap(trap, out_trap, out_stats);
                 Err(morrow_status::MORROW_ERR_TRAP)
             }
@@ -547,13 +675,26 @@ fn deliver(state: &mut VmState, reply: Result<HostValue, HostError>, host_fuel: 
     if active.pending.take().is_none() {
         return Err(morrow_status::MORROW_ERR_INVALID_ARG);
     }
-    let instance = Arc::clone(&active.instance);
-    match state.vm.provide(instance.program(), reply, host_fuel) {
+    let result = match &mut active.recorder {
+        Some(run) => run.recorder.provide(&mut state.vm, reply, host_fuel),
+        None => state
+            .vm
+            .provide(active.instance.program(), reply, host_fuel),
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(trap) => {
-            state.run = None;
+            state.finish_run();
             state.failed = Some(trap);
             Err(morrow_status::MORROW_ERR_TRAP)
+        }
+    }
+}
+
+impl VmState {
+    fn finish_run(&mut self) {
+        if let Some(recorder) = self.run.take().and_then(|run| run.recorder) {
+            self.transcript = recorder.finish();
         }
     }
 }

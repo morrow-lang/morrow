@@ -785,6 +785,116 @@ static void test_deferred_host_calls(void) {
     morrow_program_free(program);
 }
 
+static morrow_str buffer_view(const morrow_buffer *buffer) {
+    morrow_bytes bytes = morrow_buffer_bytes(buffer);
+    morrow_str view = {(const char *)bytes.ptr, bytes.len};
+    return view;
+}
+
+static void check_recording(morrow_vm *vm, const morrow_program *program, const char *outcome) {
+    morrow_buffer *transcript = NULL;
+    morrow_buffer *report = NULL;
+    morrow_str json;
+    char *different;
+    char *reply;
+
+    CHECK_OK(morrow_vm_take_transcript_json(vm, &transcript));
+    json = buffer_view(transcript);
+    CHECK(str_contains(json, "\"extern\":\"host.lookup\""));
+    CHECK_OK(morrow_replay_json(program, json, &report));
+    CHECK(str_contains(buffer_view(report), "{\"ok\":true,\"export\":\"run\",\"calls\":1,"));
+    CHECK(str_contains(buffer_view(report), outcome));
+    CHECK(morrow_last_error().len == 0);
+    morrow_buffer_free(report);
+    report = NULL;
+
+    /* The JSON stays valid, but the recorded host function no longer matches. */
+    different = malloc(json.len + 1);
+    CHECK(different != NULL);
+    if (different != NULL && json.len != 0) {
+        memcpy(different, json.ptr, json.len);
+        different[json.len] = '\0';
+        reply = strstr(different, "\"extern\":\"host.lookup\"");
+        CHECK(reply != NULL);
+        if (reply != NULL) {
+            reply[strlen("\"extern\":\"host.")] = 'z';
+            CHECK(morrow_replay_json(program, str_of(different), &report) == MORROW_ERR_BAD_STATE);
+            CHECK(report == NULL);
+            CHECK(str_contains(morrow_last_error(), "host call #0 diverged"));
+        }
+    }
+    free(different);
+
+    CHECK(morrow_replay_json(program, str_of("{"), &report) == MORROW_ERR_INVALID_ARG);
+    CHECK(report == NULL);
+    CHECK(str_contains(morrow_last_error(), "invalid transcript"));
+    CHECK_OK(morrow_replay_json(program, json, &report));
+    CHECK(morrow_last_error().len == 0);
+    morrow_buffer_free(report);
+    morrow_buffer_free(transcript);
+    transcript = NULL;
+    CHECK(morrow_vm_take_transcript_json(vm, &transcript) == MORROW_ERR_NOT_FOUND);
+    CHECK(transcript == NULL);
+}
+
+static void test_flight_recorder(void) {
+    const char *names[] = {"host", "plugin"};
+    const char *texts[] = {
+        "pub extern fn lookup(key: String) -> Int\n",
+        "import host\npub fn run() -> Int { host.lookup(\"a\") + 32 }\n",
+    };
+    morrow_program *program = compile_modules(names, texts, 2, "plugin");
+    morrow_linker *sync = morrow_linker_new();
+    morrow_linker *deferred = morrow_linker_new();
+    morrow_instance *instance = NULL;
+    morrow_vm *vm = morrow_vm_new();
+    morrow_buffer *buffer = NULL;
+    morrow_trap *trap = NULL;
+    morrow_step_kind kind;
+    host_state host = {0};
+
+    CHECK_OK(morrow_linker_bind(sync, str_of("host.lookup"), lookup_cb, &host, NULL));
+    CHECK_OK(morrow_linker_instantiate(sync, program, &instance));
+    CHECK_OK(morrow_vm_call(vm, instance, str_of("run"), NULL, 0, NULL, NULL, NULL, NULL));
+    CHECK(morrow_vm_take_transcript_json(vm, &buffer) == MORROW_ERR_NOT_FOUND);
+    CHECK_OK(morrow_vm_set_recording(vm, true));
+    CHECK_OK(morrow_vm_call(vm, instance, str_of("run"), NULL, 0, NULL, NULL, NULL, NULL));
+    check_recording(vm, program, "\"outcome\":{\"value\":42}");
+    CHECK(host.lookups == 2);
+    morrow_instance_free(instance);
+
+    CHECK_OK(morrow_linker_defer(deferred, str_of("host.lookup")));
+    CHECK_OK(morrow_linker_instantiate(deferred, program, &instance));
+    CHECK(morrow_vm_call(vm, instance, str_of("run"), NULL, 0, NULL, NULL, &trap, NULL) ==
+          MORROW_ERR_TRAP);
+    CHECK(str_contains(morrow_trap_message(trap), "returned a pending reply during a blocking call"));
+    morrow_trap_free(trap);
+    check_recording(vm, program, "\"trap\":\"HostError\"");
+
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("run"), NULL, 0, NULL, NULL));
+    CHECK_OK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK(morrow_vm_provide_error(vm, str_of("recorded host failure")) == MORROW_ERR_TRAP);
+    /* The trap is recorded as soon as the reply ends the run. */
+    check_recording(vm, program, "recorded host failure");
+    CHECK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL) == MORROW_ERR_TRAP);
+
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("run"), NULL, 0, NULL, NULL));
+    morrow_instance_free(instance);
+    CHECK_OK(morrow_vm_set_recording(vm, false));
+    CHECK_OK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK_OK(morrow_vm_provide(vm, morrow_value_int(10), 7));
+    CHECK_OK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_DONE);
+    check_recording(vm, program, "\"outcome\":{\"value\":42}");
+
+    morrow_vm_free(vm);
+    morrow_linker_free(deferred);
+    morrow_linker_free(sync);
+    morrow_program_free(program);
+}
+
 int main(void) {
     test_abi_and_layout();
     test_diagnostics();
@@ -794,6 +904,7 @@ int main(void) {
     test_values();
     test_stepped_slicing();
     test_deferred_host_calls();
+    test_flight_recorder();
     if (failures != 0) {
         fprintf(stderr, "morrow C smoke test: %d check(s) failed\n", failures);
         return EXIT_FAILURE;
