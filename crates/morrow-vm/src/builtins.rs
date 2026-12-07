@@ -19,6 +19,19 @@
 //!
 //! All other builtins (scalar math, length queries, `Option`/`Result` helpers) cost only
 //! the base dispatch fuel.
+//!
+//! # v0.2 additions (builtin table version 2)
+//!
+//! - `ListSort`: `sort_fuel(len, total_string_bytes)`; `ListSortByKeys`:
+//!   `sort_fuel(len, total_key_string_bytes)`. Both are stable and sort `Int` and `Float`
+//!   numerically and `String` by unsigned UTF-8 bytes.
+//! - `ListFirst`, `ListLast`: no extra fuel beyond the `Some(..)` allocation.
+//! - `StringStripPrefix`, `StringStripSuffix`: `work_fuel(affix_len)`.
+//! - `StringFind`: `work_fuel(haystack_len)`; returns the byte offset of the first match.
+//! - `StringLines`: `work_fuel(len)`; splits like Rust `str::lines` (`\n` or `\r\n`).
+//! - `StringMatchesGlob`: `glob_fuel(pattern_len, text_len)`. The matcher is a
+//!   Thompson-style state-set simulation over pattern tokens, so it never backtracks.
+//! - `StringSha256`: `sha256_fuel(len)`; returns 64 lowercase hex digits.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -26,8 +39,10 @@ use core::cmp::Ordering;
 
 use morrow_bytecode::{BuiltinId, Program};
 use morrow_core::costs::{
-    alloc_fuel, list_logical_bytes, map_lookup_fuel, string_logical_bytes, work_fuel,
+    alloc_fuel, glob_fuel, list_logical_bytes, map_lookup_fuel, sha256_fuel, sort_fuel,
+    string_logical_bytes, work_fuel,
 };
+use morrow_core::sha256::sha256_hex;
 use morrow_core::{
     OPTION_TYPE_ID, RESULT_TYPE_ID, TrapKind, canonicalize_float, format_float_canonical,
 };
@@ -135,7 +150,7 @@ pub(crate) fn some_owned(heap: &mut Heap, v: Value) -> Result<Value, TrapKind> {
 }
 
 /// Allocate a runtime string, checking the budget before copying any bytes.
-fn new_string(heap: &mut Heap, s: &str) -> Result<Value, TrapKind> {
+pub(crate) fn new_string(heap: &mut Heap, s: &str) -> Result<Value, TrapKind> {
     ensure_alloc(heap, string_logical_bytes(len_u64(s.len())))?;
     heap.alloc_string(String::from(s))
 }
@@ -758,7 +773,7 @@ fn dispatch(
         | BuiltinId::StringFind
         | BuiltinId::StringLines
         | BuiltinId::StringMatchesGlob
-        | BuiltinId::StringSha256 => Err(TrapKind::BadBytecode),
+        | BuiltinId::StringSha256 => v02_builtin(id, program, heap, args),
     }
 }
 
@@ -1130,4 +1145,384 @@ fn sum_builtin(id: BuiltinId, heap: &mut Heap, args: &[Value]) -> Result<Out, Tr
         }
         _ => Err(TrapKind::BadBytecode),
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// v0.2 builtins
+// ---------------------------------------------------------------------------------------
+
+fn v02_builtin(
+    id: BuiltinId,
+    program: &Program,
+    heap: &mut Heap,
+    args: &[Value],
+) -> Result<Out, TrapKind> {
+    match id {
+        BuiltinId::ListSort => list_sort(program, heap, args),
+        BuiltinId::ListSortByKeys => list_sort_by_keys(program, heap, args),
+        BuiltinId::ListFirst | BuiltinId::ListLast => {
+            let items = list_items(heap, arg(args, 0)?)?;
+            let elem = if id == BuiltinId::ListFirst {
+                items.first()
+            } else {
+                items.last()
+            };
+            let Some(&elem) = elem else {
+                return Ok(Out::fresh(none()));
+            };
+            heap.retain(elem)?;
+            some_owned(heap, elem).map(Out::fresh)
+        }
+        BuiltinId::StringStripPrefix | BuiltinId::StringStripSuffix => {
+            strip_affix(program, heap, args, id == BuiltinId::StringStripPrefix)
+        }
+        BuiltinId::StringFind => {
+            let len = str_len(heap, program, arg(args, 0)?)?;
+            heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+            let hay = str_arg(heap, program, args, 0)?;
+            let needle = str_arg(heap, program, args, 1)?;
+            // A needle longer than the haystack cannot match; skipping keeps work linear.
+            let found = if needle.len() > hay.len() {
+                None
+            } else {
+                hay.find(needle)
+            };
+            match found {
+                Some(pos) => {
+                    let pos = int_value(pos)?;
+                    some_owned(heap, pos).map(Out::fresh)
+                }
+                None => Ok(Out::fresh(none())),
+            }
+        }
+        BuiltinId::StringLines => string_lines(program, heap, args),
+        BuiltinId::StringMatchesGlob => {
+            let text_len = str_len(heap, program, arg(args, 0)?)?;
+            let pat_len = str_len(heap, program, arg(args, 1)?)?;
+            heap.meter
+                .charge_fuel(glob_fuel(len_u64(pat_len), len_u64(text_len)))?;
+            let text = str_arg(heap, program, args, 0)?;
+            let pattern = str_arg(heap, program, args, 1)?;
+            Ok(Out::fresh(Value::Bool(glob_match(pattern, text))))
+        }
+        BuiltinId::StringSha256 => {
+            let len = str_len(heap, program, arg(args, 0)?)?;
+            heap.meter.charge_fuel(sha256_fuel(len_u64(len)))?;
+            ensure_alloc(heap, string_logical_bytes(64))?;
+            let hex = sha256_hex(str_arg(heap, program, args, 0)?.as_bytes());
+            heap.alloc_string(hex).map(Out::fresh)
+        }
+        _ => Err(TrapKind::BadBytecode),
+    }
+}
+
+/// Element kind accepted by the sort builtins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKind {
+    Int,
+    Float,
+    Str,
+}
+
+/// Check that `items` share one sortable kind and return the total string bytes.
+fn sort_measure(heap: &Heap, program: &Program, items: &[Value]) -> Result<u64, TrapKind> {
+    let mut kind: Option<SortKind> = None;
+    let mut total = 0u64;
+    for &v in items {
+        let k = match v {
+            Value::Int(_) => SortKind::Int,
+            Value::Float(_) => SortKind::Float,
+            _ => {
+                total = total.saturating_add(len_u64(str_len(heap, program, v)?));
+                SortKind::Str
+            }
+        };
+        if kind.is_some_and(|prev| prev != k) {
+            return Err(TrapKind::BadBytecode);
+        }
+        kind = Some(k);
+    }
+    Ok(total)
+}
+
+/// Total order on validated sort keys (all `Int`, all `Float`, or all strings).
+fn sort_cmp(heap: &Heap, program: &Program, a: Value, b: Value) -> Ordering {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(&y),
+        // Floats are finite with canonical zero, so `total_cmp` is numeric order.
+        (Value::Float(x), Value::Float(y)) => x.total_cmp(&y),
+        _ => match (heap.str_ref(a, program), heap.str_ref(b, program)) {
+            (Ok(x), Ok(y)) => x.as_bytes().cmp(y.as_bytes()),
+            _ => Ordering::Equal,
+        },
+    }
+}
+
+fn list_sort(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let items = list_items(heap, arg(args, 0)?)?;
+    let len = items.len();
+    let total = sort_measure(heap, program, items)?;
+    heap.meter.charge_fuel(sort_fuel(len_u64(len), total))?;
+    ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
+    let mut sorted = list_items(heap, arg(args, 0)?)?.to_vec();
+    sorted.sort_by(|&a, &b| sort_cmp(heap, program, a, b));
+    alloc_list_retaining(heap, sorted).map(Out::fresh)
+}
+
+fn list_sort_by_keys(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let len = list_items(heap, arg(args, 0)?)?.len();
+    let keys = list_items(heap, arg(args, 1)?)?;
+    if keys.len() != len {
+        return Err(TrapKind::BadBytecode);
+    }
+    let total = sort_measure(heap, program, keys)?;
+    heap.meter.charge_fuel(sort_fuel(len_u64(len), total))?;
+    ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
+    let keys = list_items(heap, arg(args, 1)?)?;
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| match (keys.get(a), keys.get(b)) {
+        (Some(&x), Some(&y)) => sort_cmp(heap, program, x, y),
+        _ => Ordering::Equal,
+    });
+    let items = list_items(heap, arg(args, 0)?)?;
+    let sorted = order
+        .iter()
+        .map(|&i| items.get(i).copied().ok_or(TrapKind::BadBytecode))
+        .collect::<Result<Vec<Value>, TrapKind>>()?;
+    alloc_list_retaining(heap, sorted).map(Out::fresh)
+}
+
+fn strip_affix(
+    program: &Program,
+    heap: &mut Heap,
+    args: &[Value],
+    prefix: bool,
+) -> Result<Out, TrapKind> {
+    let affix_len = str_len(heap, program, arg(args, 1)?)?;
+    heap.meter.charge_fuel(work_fuel(len_u64(affix_len)))?;
+    let s = str_arg(heap, program, args, 0)?;
+    let affix = str_arg(heap, program, args, 1)?;
+    let range = if prefix {
+        s.as_bytes()
+            .starts_with(affix.as_bytes())
+            .then_some((affix.len(), s.len()))
+    } else {
+        s.as_bytes()
+            .ends_with(affix.as_bytes())
+            .then_some((0, s.len().saturating_sub(affix.len())))
+    };
+    let Some((lo, hi)) = range else {
+        return Ok(Out::fresh(none()));
+    };
+    ensure_alloc(heap, string_logical_bytes(len_u64(hi.saturating_sub(lo))))?;
+    let rest = str_arg(heap, program, args, 0)?
+        .get(lo..hi)
+        .map(String::from)
+        .ok_or(TrapKind::BadBytecode)?;
+    let v = heap.alloc_string(rest)?;
+    some_owned(heap, v).map(Out::fresh)
+}
+
+fn string_lines(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let len = str_len(heap, program, arg(args, 0)?)?;
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    let s = str_arg(heap, program, args, 0)?;
+    let mut ranges = split_ranges(s, "\n");
+    // Like `str::lines`: a trailing line ending does not start an extra empty line.
+    if ranges.last().is_some_and(|&(lo, hi)| lo == hi) {
+        ranges.pop();
+    }
+    let terminated = ranges.len().min(s.matches('\n').count());
+    let mut lines: Vec<Value> = Vec::with_capacity(ranges.len());
+    for (i, (lo, mut hi)) in ranges.into_iter().enumerate() {
+        let piece = str_arg(heap, program, args, 0).and_then(|s| {
+            // Lines ended by `\n` drop one `\r` before it (`\r\n` endings).
+            if i < terminated && s.as_bytes().get(hi.wrapping_sub(1)) == Some(&b'\r') && hi > lo {
+                hi = hi.saturating_sub(1);
+            }
+            s.get(lo..hi).map(String::from).ok_or(TrapKind::BadBytecode)
+        });
+        let piece = piece.and_then(|p| new_string(heap, &p));
+        match piece {
+            Ok(v) => lines.push(v),
+            Err(kind) => {
+                release_all(heap, &lines);
+                return Err(kind);
+            }
+        }
+    }
+    alloc_owning(heap, HeapObj::List(lines)).map(Out::fresh)
+}
+
+// ---------------------------------------------------------------------------------------
+// Glob matching
+// ---------------------------------------------------------------------------------------
+
+/// One element of a compiled glob pattern.
+enum GlobTok {
+    Lit(char),
+    /// `?`: any single scalar except `/`.
+    Any,
+    /// `*`: any run of scalars except `/`.
+    Star,
+    /// `**` not followed by `/`: any run of scalars, including `/`.
+    DoubleStar,
+    /// `**/`: zero or more complete path segments (each ending in `/`).
+    DoubleStarSlash,
+    /// `[...]`: one scalar (never `/`) in or, if negated, not in the ranges.
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+/// Parse a `[...]` class starting after `[`. Returns `None` if it is not terminated, in
+/// which case the `[` is matched literally.
+fn parse_class(chars: &[char], start: usize) -> Option<(GlobTok, usize)> {
+    let mut i = start;
+    let negated = matches!(chars.get(i), Some('!' | '^'));
+    if negated {
+        i = i.saturating_add(1);
+    }
+    let mut ranges = Vec::new();
+    let mut first = true;
+    loop {
+        let mut c = *chars.get(i)?;
+        if c == ']' && !first {
+            return Some((GlobTok::Class { negated, ranges }, i.saturating_add(1)));
+        }
+        first = false;
+        if c == '\\' {
+            i = i.saturating_add(1);
+            c = *chars.get(i)?;
+        }
+        i = i.saturating_add(1);
+        let is_range =
+            chars.get(i) == Some(&'-') && chars.get(i.saturating_add(1)).is_some_and(|&n| n != ']');
+        let hi = if is_range {
+            i = i.saturating_add(1);
+            let mut end = *chars.get(i)?;
+            if end == '\\' {
+                i = i.saturating_add(1);
+                end = *chars.get(i)?;
+            }
+            i = i.saturating_add(1);
+            end
+        } else {
+            c
+        };
+        ranges.push((c, hi));
+    }
+}
+
+fn compile_glob(pattern: &str) -> Vec<GlobTok> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while let Some(&c) = chars.get(i) {
+        i = i.saturating_add(1);
+        match c {
+            '*' => {
+                if chars.get(i) == Some(&'*') {
+                    i = i.saturating_add(1);
+                    // Collapse runs like `***` into one `**`.
+                    while chars.get(i) == Some(&'*') {
+                        i = i.saturating_add(1);
+                    }
+                    if chars.get(i) == Some(&'/') {
+                        i = i.saturating_add(1);
+                        toks.push(GlobTok::DoubleStarSlash);
+                    } else {
+                        toks.push(GlobTok::DoubleStar);
+                    }
+                } else {
+                    toks.push(GlobTok::Star);
+                }
+            }
+            '?' => toks.push(GlobTok::Any),
+            '[' => {
+                if let Some((tok, next)) = parse_class(&chars, i) {
+                    toks.push(tok);
+                    i = next;
+                } else {
+                    toks.push(GlobTok::Lit('['));
+                }
+            }
+            '\\' => {
+                if let Some(&escaped) = chars.get(i) {
+                    i = i.saturating_add(1);
+                    toks.push(GlobTok::Lit(escaped));
+                } else {
+                    toks.push(GlobTok::Lit('\\'));
+                }
+            }
+            _ => toks.push(GlobTok::Lit(c)),
+        }
+    }
+    toks
+}
+
+/// Add states reachable from active states without consuming input (`*`, `**`, `**/` may
+/// all match the empty string).
+fn glob_closure(toks: &[GlobTok], states: &mut [bool]) {
+    for (j, tok) in toks.iter().enumerate() {
+        let active = states.get(j).copied().unwrap_or(false);
+        if active
+            && matches!(
+                tok,
+                GlobTok::Star | GlobTok::DoubleStar | GlobTok::DoubleStarSlash
+            )
+            && let Some(next) = states.get_mut(j.saturating_add(1))
+        {
+            *next = true;
+        }
+    }
+}
+
+/// Deterministic glob match in `O(pattern_len * text_len)` time without recursion or
+/// backtracking.
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    let toks = compile_glob(pattern);
+    let n = toks.len().saturating_add(1);
+    let mut cur = alloc::vec![false; n];
+    let mut next = alloc::vec![false; n];
+    if let Some(first) = cur.first_mut() {
+        *first = true;
+    }
+    glob_closure(&toks, &mut cur);
+    for c in text.chars() {
+        next.fill(false);
+        let mut any = false;
+        for (j, tok) in toks.iter().enumerate() {
+            if !cur.get(j).copied().unwrap_or(false) {
+                continue;
+            }
+            let after = j.saturating_add(1);
+            let (stay, advance) = match tok {
+                GlobTok::Lit(l) => (false, *l == c),
+                GlobTok::Any => (false, c != '/'),
+                GlobTok::Star => (c != '/', false),
+                GlobTok::DoubleStar => (true, false),
+                GlobTok::DoubleStarSlash => (true, c == '/'),
+                GlobTok::Class { negated, ranges } => {
+                    let hit = ranges.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+                    (false, c != '/' && hit != *negated)
+                }
+            };
+            if stay && let Some(s) = next.get_mut(j) {
+                *s = true;
+                any = true;
+            }
+            if advance && let Some(s) = next.get_mut(after) {
+                *s = true;
+                any = true;
+            }
+        }
+        if !any {
+            return false;
+        }
+        glob_closure(&toks, &mut next);
+        core::mem::swap(&mut cur, &mut next);
+    }
+    cur.last().copied().unwrap_or(false)
 }

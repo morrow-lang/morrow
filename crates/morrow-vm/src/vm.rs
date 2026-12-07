@@ -9,8 +9,8 @@ use morrow_core::costs::{
 };
 use morrow_core::limits::{MAX_CALL_DEPTH, MAX_FRAME_SLOTS, MAX_RUN_MEMORY_BYTES, MAX_TRAP_FRAMES};
 use morrow_core::{
-    HostValue, Limits, OPTION_TYPE_ID, RESULT_TYPE_ID, RunStats, Trap, TrapFrame, TrapKind,
-    TypeDef, TypeId, canonicalize_float, format_float_canonical,
+    HostError, HostValue, Limits, OPTION_TYPE_ID, RESULT_TYPE_ID, RunStats, Trap, TrapFrame,
+    TrapKind, TypeDef, TypeId, canonicalize_float, format_float_canonical,
 };
 
 use crate::builtins::{
@@ -20,8 +20,12 @@ use crate::builtins::{
 };
 use crate::heap::{Heap, HeapObj, Value};
 use crate::host::{
-    Host, HostCtx, Outcome, export_host_value, export_uncharged, import_host_value, measure_export,
+    Host, HostCtx, HostReply, Outcome, PendingCall, Step, export_host_value, export_uncharged,
+    import_host_value, measure_export,
 };
+
+#[path = "json_codec.rs"]
+mod json_codec;
 
 /// One active call frame. Locals and operand stack live in shared vectors; the frame records
 /// where its segment starts.
@@ -41,23 +45,61 @@ struct Frame {
     bytes: u64,
 }
 
+/// Everything a suspended run needs to continue: frames, locals, operand stack, and the
+/// host call it may be waiting on. Heap values referenced here are owned by the run.
+#[derive(Debug, Default)]
+struct RunState {
+    frames: Vec<Frame>,
+    stack: Vec<Value>,
+    locals: Vec<Value>,
+    call_depth_limit: u32,
+    export_idx: u32,
+    /// Extern index of a deferred host call awaiting `Vm::provide`.
+    pending_extern: Option<u32>,
+}
+
+impl RunState {
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.stack.clear();
+        self.locals.clear();
+        self.call_depth_limit = 0;
+        self.export_idx = 0;
+        self.pending_extern = None;
+    }
+}
+
 /// Reusable, deterministic Morrow stack virtual machine.
+///
+/// A run is either driven to completion by [`Vm::call`] or stepped explicitly with
+/// [`Vm::start`], [`Vm::resume`], [`Vm::provide`], and [`Vm::cancel`]. Slicing a run at any
+/// fuel interval, or deferring host calls, yields exactly the same value or trap, fuel use,
+/// and peak memory as a blocking call.
 #[derive(Debug, Default)]
 pub struct Vm {
     heap: Heap,
+    /// `true` between a successful `start` and the end of that run.
     active: bool,
-    stack: Vec<Value>,
-    locals: Vec<Value>,
-    frames: Vec<Frame>,
+    run: RunState,
 }
 
-/// Resets the re-entrancy flag however `Vm::call` exits.
-struct ActiveGuard<'a>(&'a mut bool);
-
-impl Drop for ActiveGuard<'_> {
-    fn drop(&mut self) {
-        *self.0 = false;
+/// Trap for API misuse that never touches the current run (if any).
+fn misuse(message: &str) -> Trap {
+    Trap {
+        kind: TrapKind::HostError,
+        message: String::from(message),
+        frames: Vec::new(),
+        omitted_frames: 0,
+        stats: RunStats::default(),
     }
+}
+
+/// Result of driving the interpreter loop until it has to stop.
+enum Flow {
+    Continue,
+    Yielded,
+    Pending(PendingCall),
+    Done(HostValue),
 }
 
 impl Vm {
@@ -69,26 +111,171 @@ impl Vm {
                 call_depth: 64,
             }),
             active: false,
-            stack: Vec::new(),
-            locals: Vec::new(),
-            frames: Vec::new(),
+            run: RunState {
+                frames: Vec::new(),
+                stack: Vec::new(),
+                locals: Vec::new(),
+                call_depth_limit: 0,
+                export_idx: 0,
+                pending_extern: None,
+            },
         }
     }
 
-    /// Expose arena live object count (must always be 0 after `call` returns).
+    /// Expose arena live object count (`0` whenever no run is active).
     pub const fn live_objects(&self) -> u64 {
         self.heap.live_objects()
     }
 
-    /// Expose arena live logical bytes (must always be 0 after `call` returns).
+    /// Expose arena live logical bytes (`0` whenever no run is active).
     pub const fn live_bytes(&self) -> u64 {
         self.heap.live_bytes()
+    }
+
+    /// Whether a run is in progress (started and not yet finished, trapped, or cancelled).
+    pub const fn is_suspended(&self) -> bool {
+        self.active
+    }
+
+    const fn interp<'a>(&'a mut self, program: &'a Program) -> Interp<'a> {
+        let RunState {
+            frames,
+            stack,
+            locals,
+            call_depth_limit,
+            ..
+        } = &mut self.run;
+        Interp {
+            program,
+            heap: &mut self.heap,
+            stack,
+            locals,
+            frames,
+            max_depth: *call_depth_limit,
+        }
+    }
+
+    /// Build a trap from the current run, release everything it owns, and end the run.
+    fn abort(&mut self, program: &Program, fault: Fault) -> Trap {
+        let mut interp = self.interp(program);
+        let trap = interp.trap(fault);
+        interp.unwind();
+        self.run.clear();
+        self.active = false;
+        trap
+    }
+
+    /// Begin a run of an exported function without executing any instruction.
+    ///
+    /// Charges the root frame and imports `args`. On failure the arena is left empty and no
+    /// run is active. Rejected (without touching the current run) if a run is in progress.
+    pub fn start(
+        &mut self,
+        program: &Program,
+        export_idx: u32,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> Result<(), Trap> {
+        if self.active {
+            return Err(misuse("VM already has an active run"));
+        }
+        let limits = Limits {
+            fuel: limits.fuel,
+            memory_bytes: limits.memory_bytes.min(MAX_RUN_MEMORY_BYTES),
+            call_depth: limits.call_depth.min(MAX_CALL_DEPTH),
+        };
+        self.heap.reset(limits);
+        self.run.clear();
+        self.run.call_depth_limit = limits.call_depth;
+        self.run.export_idx = export_idx;
+        let started = self.interp(program).start(export_idx, args);
+        match started {
+            Ok(()) => {
+                self.active = true;
+                Ok(())
+            }
+            Err(fault) => Err(self.abort(program, fault)),
+        }
+    }
+
+    /// Execute the active run until it finishes, traps, needs a deferred host reply, or has
+    /// used at least `slice_fuel` fuel in this slice.
+    ///
+    /// At least one instruction runs per call. Yielding charges no fuel. On `Done` or a trap
+    /// the run ends and the arena is empty.
+    pub fn resume(
+        &mut self,
+        program: &Program,
+        host: &mut dyn Host,
+        slice_fuel: u64,
+    ) -> Result<Step, Trap> {
+        if !self.active {
+            return Err(misuse("VM has no active run"));
+        }
+        if self.run.pending_extern.is_some() {
+            return Err(misuse(
+                "VM is waiting for a host reply; call `provide` before `resume`",
+            ));
+        }
+        let deadline = self.heap.meter.stats().fuel_used.saturating_add(slice_fuel);
+        let flow = self.interp(program).run(host, deadline);
+        match flow {
+            Ok(Flow::Done(value)) => {
+                let stats = self.heap.meter.stats();
+                self.run.clear();
+                self.active = false;
+                Ok(Step::Done(Outcome { value, stats }))
+            }
+            Ok(Flow::Pending(call)) => {
+                self.run.pending_extern = Some(call.extern_idx);
+                Ok(Step::HostCall(call))
+            }
+            Ok(Flow::Yielded | Flow::Continue) => Ok(Step::Yielded),
+            Err(fault) => Err(self.abort(program, fault)),
+        }
+    }
+
+    /// Deliver the reply to the pending deferred host call.
+    ///
+    /// Charges `host_fuel` first (the fuel a synchronous host would have charged through
+    /// `HostCtx::charge_fuel`), then imports the reply against the extern's return type.
+    /// Any failure ends the run with an empty arena. Rejected (without touching the run) if
+    /// no host call is pending.
+    pub fn provide(
+        &mut self,
+        program: &Program,
+        reply: Result<HostValue, HostError>,
+        host_fuel: u64,
+    ) -> Result<(), Trap> {
+        if !self.active {
+            return Err(misuse("VM has no active run"));
+        }
+        let Some(extern_idx) = self.run.pending_extern else {
+            return Err(misuse("VM is not waiting for a host reply"));
+        };
+        self.run.pending_extern = None;
+        let provided = self.interp(program).provide(extern_idx, reply, host_fuel);
+        provided.map_err(|fault| self.abort(program, fault))
+    }
+
+    /// Abandon the active run, releasing every value it owns. A no-op when idle.
+    pub fn cancel(&mut self) {
+        let RunState {
+            frames,
+            stack,
+            locals,
+            ..
+        } = &mut self.run;
+        unwind(&mut self.heap, frames, stack, locals);
+        self.run.clear();
+        self.active = false;
     }
 
     /// Execute an exported function by index with explicit arguments and resource limits.
     ///
     /// Whether the call returns or traps, every value it created is released before this
-    /// method returns, so `live_objects()` and `live_bytes()` are both `0` afterwards.
+    /// method returns, so `live_objects()` and `live_bytes()` are both `0` afterwards. A host
+    /// that returns `HostReply::Pending` here makes the call trap with `HostError`.
     pub fn call(
         &mut self,
         program: &Program,
@@ -97,56 +284,41 @@ impl Vm {
         args: &[HostValue],
         limits: Limits,
     ) -> Result<Outcome, Trap> {
-        if self.active {
-            return Err(Trap {
-                kind: TrapKind::HostError,
-                message: String::from("re-entrant VM invocation is forbidden"),
-                frames: Vec::new(),
-                omitted_frames: 0,
-                stats: RunStats::default(),
-            });
-        }
-        let Self {
-            heap,
-            active,
-            stack,
-            locals,
-            frames,
-        } = self;
-        *active = true;
-        let _guard = ActiveGuard(active);
-
-        let limits = Limits {
-            fuel: limits.fuel,
-            memory_bytes: limits.memory_bytes.min(MAX_RUN_MEMORY_BYTES),
-            call_depth: limits.call_depth.min(MAX_CALL_DEPTH),
-        };
-        heap.reset(limits);
-        stack.clear();
-        locals.clear();
-        frames.clear();
-
-        let mut interp = Interp {
-            program,
-            host,
-            heap,
-            stack,
-            locals,
-            frames,
-            max_depth: limits.call_depth,
-        };
-        let result = interp.start(export_idx, args).and_then(|()| interp.run());
-        match result {
-            Ok(value) => Ok(Outcome {
-                value,
-                stats: interp.heap.meter.stats(),
-            }),
-            Err(fault) => {
-                let trap = interp.trap(fault);
-                interp.unwind();
-                Err(trap)
+        self.start(program, export_idx, args, limits)?;
+        loop {
+            match self.resume(program, host, u64::MAX)? {
+                Step::Done(outcome) => return Ok(outcome),
+                Step::Yielded => {}
+                Step::HostCall(pending) => {
+                    let fault = Fault {
+                        kind: TrapKind::HostError,
+                        message: Some(alloc::format!(
+                            "extern {} returned a pending reply during a blocking call",
+                            pending.extern_idx
+                        )),
+                    };
+                    return Err(self.abort(program, fault));
+                }
             }
         }
+    }
+}
+
+/// Release every frame and any stray value so the arena ends empty.
+fn unwind(
+    heap: &mut Heap,
+    frames: &mut Vec<Frame>,
+    stack: &mut Vec<Value>,
+    locals: &mut Vec<Value>,
+) {
+    while let Some(frame) = frames.pop() {
+        heap.meter.release_mem(frame.bytes);
+    }
+    while let Some(v) = stack.pop() {
+        heap.release(v);
+    }
+    while let Some(v) = locals.pop() {
+        heap.release(v);
     }
 }
 
@@ -201,7 +373,6 @@ struct Layout {
 
 struct Interp<'a> {
     program: &'a Program,
-    host: &'a mut dyn Host,
     heap: &'a mut Heap,
     stack: &'a mut Vec<Value>,
     locals: &'a mut Vec<Value>,
@@ -209,7 +380,7 @@ struct Interp<'a> {
     max_depth: u32,
 }
 
-impl Interp<'_> {
+impl<'a> Interp<'a> {
     // -----------------------------------------------------------------------------------
     // Frames
     // -----------------------------------------------------------------------------------
@@ -304,15 +475,7 @@ impl Interp<'_> {
 
     /// Release every frame and any stray value so the arena ends empty.
     fn unwind(&mut self) {
-        while !self.frames.is_empty() {
-            self.leave_frame();
-        }
-        while let Some(v) = self.stack.pop() {
-            self.heap.release(v);
-        }
-        while let Some(v) = self.locals.pop() {
-            self.heap.release(v);
-        }
+        unwind(self.heap, self.frames, self.stack, self.locals);
     }
 
     fn trap(&self, fault: Fault) -> Trap {
@@ -560,18 +723,48 @@ impl Interp<'_> {
         decode_inst(word).ok_or(TrapKind::BadBytecode)
     }
 
-    fn run(&mut self) -> Result<HostValue, Fault> {
+    /// Run until the root frame returns, a deferred host call is requested, or fuel used
+    /// reaches `deadline` (checked before each instruction after the first).
+    fn run(&mut self, host: &mut dyn Host, deadline: u64) -> Result<Flow, Fault> {
+        let mut ran_any = false;
         loop {
+            if ran_any && self.heap.meter.stats().fuel_used >= deadline {
+                return Ok(Flow::Yielded);
+            }
             let (op, operand) = self.fetch()?;
             self.heap.meter.charge_fuel(1)?;
-            if let Some(value) = self.step(op, operand)? {
-                return Ok(value);
+            ran_any = true;
+            match self.step(op, operand, host)? {
+                Flow::Continue => {}
+                flow => return Ok(flow),
             }
         }
     }
 
+    /// Complete a deferred host call: charge the host's fuel, then import its reply.
+    fn provide(
+        &mut self,
+        extern_idx: u32,
+        reply: Result<HostValue, HostError>,
+        host_fuel: u64,
+    ) -> Result<(), Fault> {
+        let program = self.program;
+        let ext = program
+            .externs
+            .get(to_usize(extern_idx)?)
+            .ok_or(TrapKind::BadBytecode)?;
+        self.heap.meter.charge_fuel(host_fuel)?;
+        let hv = reply.map_err(|e| Fault {
+            kind: TrapKind::HostError,
+            message: Some(e.message),
+        })?;
+        let v = import_host_value(&hv, &ext.sig.ret, program, self.heap)?;
+        self.push(v)?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)] // one flat arm per opcode keeps dispatch auditable
-    fn step(&mut self, op: Op, operand: u32) -> Result<Option<HostValue>, Fault> {
+    fn step(&mut self, op: Op, operand: u32, host: &mut dyn Host) -> Result<Flow, Fault> {
         match op {
             Op::Nop => {}
             Op::Unit => self.push(Value::Unit)?,
@@ -621,7 +814,7 @@ impl Interp<'_> {
                 }
             }
             Op::Call => self.op_call(operand)?,
-            Op::CallHost => self.op_call_host(operand)?,
+            Op::CallHost => return self.op_call_host(operand, host),
             Op::Builtin => self.op_builtin(operand)?,
             Op::Ret => return self.op_ret(),
             Op::Trap => {
@@ -716,11 +909,11 @@ impl Interp<'_> {
             Op::MapTake => self.op_map_take()?,
             Op::MapRemove => self.op_map_remove()?,
             Op::MapEntryAt => self.op_map_entry_at()?,
-            Op::AssertEq | Op::JsonDecode | Op::JsonEncode => {
-                return Err(TrapKind::BadBytecode.into());
-            }
+            Op::AssertEq => self.op_assert_eq()?,
+            Op::JsonDecode => self.op_json_decode(operand)?,
+            Op::JsonEncode => self.op_json_encode(operand)?,
         }
-        Ok(None)
+        Ok(Flow::Continue)
     }
 
     fn jump(&mut self, target: u32) -> Result<(), TrapKind> {
@@ -760,7 +953,7 @@ impl Interp<'_> {
         self.enter(func_idx, argc, true)
     }
 
-    fn op_call_host(&mut self, extern_idx: u32) -> Result<(), Fault> {
+    fn op_call_host(&mut self, extern_idx: u32, host: &mut dyn Host) -> Result<Flow, Fault> {
         let program = self.program;
         let ext = program
             .externs
@@ -788,19 +981,28 @@ impl Interp<'_> {
         }
         self.discard(arg_count)?;
         let mut ctx = HostCtx::new(&mut self.heap.meter);
-        let result = self.host.call(extern_idx, &host_args, &mut ctx);
+        let result = host.call_step(extern_idx, &host_args, &mut ctx);
         let exhausted = ctx.fuel_exhausted();
-        drop(host_args);
         if exhausted {
             return Err(TrapKind::OutOfFuel.into());
         }
-        let hv = result.map_err(|e| Fault {
+        let reply = result.map_err(|e| Fault {
             kind: TrapKind::HostError,
             message: Some(e.message),
         })?;
+        let hv = match reply {
+            HostReply::Value(hv) => hv,
+            HostReply::Pending => {
+                return Ok(Flow::Pending(PendingCall {
+                    extern_idx,
+                    args: host_args,
+                }));
+            }
+        };
+        drop(host_args);
         let v = import_host_value(&hv, &ext.sig.ret, program, self.heap)?;
         self.push(v)?;
-        Ok(())
+        Ok(Flow::Continue)
     }
 
     fn op_builtin(&mut self, id: u32) -> Result<(), TrapKind> {
@@ -815,13 +1017,13 @@ impl Interp<'_> {
         self.push(r)
     }
 
-    fn op_ret(&mut self) -> Result<Option<HostValue>, Fault> {
+    fn op_ret(&mut self) -> Result<Flow, Fault> {
         let func_idx = self.frame()?.func_idx;
         let r = self.pop()?;
         if self.frames.len() > 1 {
             self.leave_frame();
             self.push(r)?;
-            return Ok(None);
+            return Ok(Flow::Continue);
         }
         let program = self.program;
         let exported = match program.funcs.get(to_usize(func_idx)?) {
@@ -839,7 +1041,47 @@ impl Interp<'_> {
                 )),
             });
         }
-        Ok(Some(value))
+        Ok(Flow::Done(value))
+    }
+
+    fn op_assert_eq(&mut self) -> Result<(), Fault> {
+        let right = self.peek(0)?;
+        let left = self.peek(1)?;
+        let eq = values_equal(self.heap, self.program, left, right)?;
+        self.discard(2)?;
+        if eq {
+            Ok(())
+        } else {
+            Err(Fault {
+                kind: TrapKind::AssertionFailed,
+                message: Some(String::from("assertion failed: left != right")),
+            })
+        }
+    }
+
+    fn type_ref(&self, idx: u32) -> Result<&'a morrow_core::TypeRef, TrapKind> {
+        self.program
+            .type_refs
+            .get(to_usize(idx)?)
+            .ok_or(TrapKind::BadBytecode)
+    }
+
+    fn op_json_decode(&mut self, type_ref_idx: u32) -> Result<(), TrapKind> {
+        let ty = self.type_ref(type_ref_idx)?;
+        let input = self.peek(0)?;
+        let result = json_codec::decode(self.program, self.heap, input, ty)?;
+        self.forget(1)?;
+        self.heap.release(input);
+        self.push(result)
+    }
+
+    fn op_json_encode(&mut self, type_ref_idx: u32) -> Result<(), TrapKind> {
+        let ty = self.type_ref(type_ref_idx)?;
+        let value = self.peek(0)?;
+        let out = json_codec::encode(self.program, self.heap, value, ty)?;
+        self.forget(1)?;
+        self.heap.release(value);
+        self.push(out)
     }
 
     fn op_eq(&mut self) -> Result<(), TrapKind> {
