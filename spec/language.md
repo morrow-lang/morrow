@@ -4,6 +4,7 @@
 
 - Source files use UTF-8 encoding and the `.mr` extension.
 - **Comments:** `//` line comments and `///` doc comments run to end of line. Block comments are not part of v0.1.
+- **Shebang:** a file may start with a shebang line: `#!` at byte offset 0 up to (not including) the first `\n` or end of file, for example `#!/usr/bin/env morrow`. It is trivia: it produces no token, and every later token keeps its exact byte offset, so diagnostics point at the original file. `#!` anywhere else is lexical error `E0011` ("a shebang (`#!`) is only allowed on the first line"); `#!` inside a string literal is ordinary text.
 - **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`.
 - **Keywords:** `import`, `pub`, `const`, `record`, `enum`, `fn`, `extern`, `let`, `mut`, `if`, `else`, `match`, `for`, `in`, `while`, `break`, `continue`, `return`, `true`, `false`.
 - **Reserved words (deferred past v0.1):** `async`, `await`, `trait`, `impl`, `type`, `comptime`, `defer`, `loop`, `struct`, `self`, `Self`.
@@ -132,4 +133,14 @@ From highest to lowest precedence:
 - No semicolons in formatted multi-line output.
 - One blank line between top-level items.
 - Trailing commas on multi-line argument/field/literal lists.
+- A leading shebang line is kept verbatim on line 1 (a CRLF ending becomes LF), followed by one blank line when the source had one.
 - Formatting is strictly idempotent: `fmt(fmt(src)) == fmt(src)`.
+
+## 8. Standalone Scripts (`morrow` CLI)
+
+- A script may start with a shebang (section 1) and run directly: `#!/usr/bin/env morrow` makes `./tool.mr args...` equivalent to `morrow run ./tool.mr args...`. Arguments after the script reach `sys.args()` and a `pub fn main(args: List<String>)`.
+- `import sys` resolves to the built-in CLI host interface (`morrow_project::SYS_INTERFACE`) in every project-aware tool (`check`, `test`, `reach`, `run`, `lsp`). `sys` is reserved: a `--lib sys=...`, a `[libs] sys` entry, or a `sys.mr` under a module root is an error. Hosts that build their own `SourceSet` do not get `sys` unless they add the module themselves.
+- Only `morrow run` implements `sys`, behind explicit permissions: `--allow-stdin`, `--allow-read[=path]`, `--allow-write[=path]`, `--allow-env[=VAR]`, `--allow-exec[=cmd]`, `--allow-clock`, or `-A`. `sys.args`, `sys.eprint`, `sys.eprintln`, and `sys.exit` need none; `sys.print` and `sys.println` need none but are refused with `--json`.
+- Before executing any instruction, `morrow run` computes `export_reaches` for the export, checks every reachable `sys.*` signature against the interface, and refuses to start if a reachable function needs a permission that was not granted. `morrow run --plan [--json]` prints the same analysis without running.
+- Scoped grants are enforced again on every call. Paths resolve through symlinks and must lie inside a granted root, compared whole component by component. A denied call traps with `HostError`, so a script cannot catch the denial.
+- The core compiler, VM, and standard library stay sans-I/O: `sys` exists only as Morrow source plus the CLI's host implementation. `--record` transcripts (mode `0600` on Unix) capture every `sys` reply, so `morrow replay` reproduces a run offline without touching the filesystem, environment, or clock.

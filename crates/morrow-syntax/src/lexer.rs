@@ -32,8 +32,42 @@ const INT_MIN_MAGNITUDE: u64 = 9_223_372_036_854_775_808;
 /// Lex UTF-8 Morrow source text into tokens, appending any lexical errors to `diags`.
 ///
 /// The returned vector always ends with a single [`TokenKind::Eof`] token.
+///
+/// A shebang line (`#!...`) at byte offset 0 is skipped as trivia: it produces no token,
+/// and every later token keeps its exact byte offset in `text`.
 pub fn lex(source: SourceId, text: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
-    lex_with_base(source, text, 0, diags)
+    let mut lexer = Lexer {
+        source,
+        text,
+        pos: shebang_len(text),
+        base: 0,
+        tokens: Vec::new(),
+        diags,
+    };
+    lexer.run();
+    lexer.tokens
+}
+
+/// The shebang line at the very start of `text` (`#!` at byte 0), without its line ending.
+///
+/// Returns `None` when `text` does not start with `#!`. A trailing `\r` of a CRLF line
+/// ending is not part of the returned line.
+pub fn shebang_line(text: &str) -> Option<&str> {
+    let len = shebang_len(text);
+    if len == 0 {
+        return None;
+    }
+    text.get(..len)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+/// Byte length of the shebang line at the start of `text`, up to (not including) `\n`.
+fn shebang_len(text: &str) -> usize {
+    if text.starts_with("#!") {
+        text.find('\n').unwrap_or(text.len())
+    } else {
+        0
+    }
 }
 
 /// Lex `text` whose first byte sits at byte offset `base` of the source file.
@@ -691,6 +725,16 @@ impl Lexer<'_, '_> {
                     start,
                     self.pos,
                     "unexpected character `&`; did you mean `&&`?",
+                );
+                return;
+            }
+            ('#', Some('!')) => {
+                self.bump();
+                self.error(
+                    "E0011",
+                    start,
+                    self.pos,
+                    "unexpected `#!`: a shebang (`#!`) is only allowed on the first line",
                 );
                 return;
             }

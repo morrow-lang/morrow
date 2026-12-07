@@ -1,0 +1,70 @@
+================================================================================
+Shebang on the first line
+================================================================================
+
+#!/usr/bin/env morrow
+import sys
+
+pub fn main() {
+  sys.println("hi")
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (shebang)
+  (import_declaration
+    (module_path
+      (identifier)))
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (string
+              (string_content))))))))
+
+================================================================================
+Shebang with CRLF line ending
+================================================================================
+
+#!/usr/bin/env -S morrow run --allow-read
+pub fn main() -> Int { 1 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (shebang)
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (expression_statement
+        (integer)))))
+
+================================================================================
+Shebang characters inside a string are not a shebang
+================================================================================
+
+pub fn main() -> String { "#!/bin/sh" }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (expression_statement
+        (string
+          (string_content))))))

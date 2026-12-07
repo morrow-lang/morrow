@@ -1,0 +1,2 @@
+# Keeps the CRLF shebang case byte-exact.
+shebang.txt -text

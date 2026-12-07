@@ -1,0 +1,9 @@
+#!/usr/bin/env morrow
+//! call: main(2)
+//! expect: value 42
+// A `#!` line at byte 0 is trivia: the file still lexes, parses, and runs, and every
+// later span keeps its exact byte offset.
+pub fn main(n: Int) -> Int {
+    let marker = "#!/not/a/shebang"
+    marker.byte_len() * n + 10
+}

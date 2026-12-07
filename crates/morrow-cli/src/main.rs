@@ -9,6 +9,7 @@ mod config_cmd;
 mod explain;
 mod fix;
 mod report;
+mod sys;
 
 use std::process::ExitCode;
 
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Reported) => ExitCode::FAILURE,
+        Err(Failure::Exit(code)) => ExitCode::from(code),
         Err(Failure::Error(message)) => {
             if json {
                 // Best effort: stdout itself may be the thing that failed.

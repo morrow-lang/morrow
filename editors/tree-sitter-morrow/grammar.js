@@ -78,7 +78,13 @@ module.exports = grammar({
   conflicts: $ => [],
 
   rules: {
-    source_file: $ => repeat(choice($._item, ';')),
+    source_file: $ => seq(
+      optional($.shebang),
+      repeat(choice($._item, ';')),
+    ),
+
+    // `#!/usr/bin/env morrow`, only as the very first line of a file.
+    shebang: _ => token(seq('#!', /[^\r\n]*/)),
 
     _terminator: $ => choice($._newline, ';'),
 

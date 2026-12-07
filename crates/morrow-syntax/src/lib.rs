@@ -18,6 +18,6 @@ pub use ast::{
 };
 #[cfg(feature = "fmt")]
 pub use format::format_source;
-pub use lexer::lex;
+pub use lexer::{lex, shebang_line};
 pub use parser::parse;
 pub use token::{Token, TokenKind};

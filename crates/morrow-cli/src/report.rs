@@ -13,6 +13,8 @@ pub enum Failure {
     Error(String),
     /// Output describing the failure was already written.
     Reported,
+    /// The script asked to exit with this status (`sys.exit`); nothing more to report.
+    Exit(u8),
 }
 
 /// Write `text` to stdout. A closed pipe (e.g. `| head`) is not an error.

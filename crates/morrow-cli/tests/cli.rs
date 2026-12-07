@@ -1078,3 +1078,224 @@ fn lsp_serves_stdio_and_has_help() {
     let out = morrow(&["lsp", "file.mr"]);
     assert_exit(&out, 2);
 }
+
+const READ_SCRIPT: &str = "#!/usr/bin/env morrow
+import sys
+
+pub fn main(args: List<String>) -> Result<Int, String> {
+    let text = sys.read_text(args.get(0).unwrap_or(\"in.txt\"))?
+    sys.println(f\"read {text.byte_len()} bytes\")
+    Ok(text.byte_len())
+}
+";
+
+#[test]
+fn sys_scripts_are_refused_before_running_without_permissions() {
+    let dir = scratch("sys_refused");
+    let script = dir.join("tool.mr");
+    fs::write(&script, READ_SCRIPT).unwrap();
+    let script = script.display().to_string();
+
+    let out = morrow(&["run", &script, "in.txt"]);
+    assert_exit(&out, 1);
+    assert!(stdout(&out).is_empty(), "no code ran: {}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains("sys.read_text needs --allow-read"), "{err}");
+    assert!(err.contains("re-run with: --allow-read"), "{err}");
+
+    // `--json` owns stdout, so a reachable `sys.println` is refused too.
+    let out = morrow(&["run", "--json", "--allow-read", &script]);
+    assert_exit(&out, 1);
+    let json = stdout(&out);
+    assert!(json.starts_with("{\"ok\":false,\"error\":"), "{json}");
+    assert!(json.contains("sys.println writes to stdout"), "{json}");
+
+    let out = morrow(&["run", "--plan", "--json", "--allow-read=.", &script]);
+    assert_exit(&out, 0);
+    let json = stdout(&out);
+    assert!(
+        json.contains("\"name\":\"sys.read_text\",\"permission\":\"read\",\"status\":\"scoped\""),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"limits\":{\"fuel\":10000000,\"memory\":33554432,"),
+        "{json}"
+    );
+    assert!(json.contains("\"runnable\":true"), "{json}");
+
+    let out = morrow(&["run", "--plan", &script]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).contains("missing: --allow-read"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn sys_scripts_run_with_scoped_permissions_and_args() {
+    let dir = scratch("sys_scoped");
+    let data = dir.join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("in.txt"), "hello").unwrap();
+    fs::write(dir.join("secret.txt"), "secret").unwrap();
+    let script = dir.join("tool.mr");
+    fs::write(&script, READ_SCRIPT).unwrap();
+    let script = script.display().to_string();
+    let grant = format!("--allow-read={}", data.display());
+
+    let inside = data.join("in.txt").display().to_string();
+    let out = morrow(&["run", &grant, &script, "--", &inside]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "read 5 bytes\n5\n");
+
+    let outside = data.join("../secret.txt").display().to_string();
+    let out = morrow(&["run", &grant, &script, &outside]);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("is outside what --allow-read grants"),
+        "{}",
+        stderr(&out)
+    );
+
+    let missing = format!("--allow-read={}", dir.join("nope").display());
+    let out = morrow(&["run", &missing, &script]);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("cannot grant `--allow-read="),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shebang_scripts_execute_directly_and_replay_offline() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = scratch("sys_shebang");
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_morrow")).parent().unwrap();
+    let script = dir.join("tool");
+    fs::write(
+        &script,
+        "#!/usr/bin/env -S morrow run --allow-read\nimport sys\n\npub fn main(args: List<String>) -> Result<Unit, String> {\n    if args.is_empty() {\n        sys.exit(3)\n    }\n    let text = sys.read_text(args.get(0).unwrap_or(\"\"))?\n    sys.println(text.trim())\n    Ok(())\n}\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let input = dir.join("in.txt");
+    fs::write(&input, "recorded\n").unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |args: &[&str]| {
+        Command::new(&script)
+            .args(args)
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[&input.display().to_string()]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "recorded\n");
+    let out = run(&[]);
+    assert_exit(&out, 3);
+
+    // `morrow <file>` shorthand with --record; replay needs none of the original files.
+    let transcript = dir.join("t.json");
+    let out = morrow(&[
+        "run",
+        "--allow-read",
+        "--record",
+        &transcript.display().to_string(),
+        &script.display().to_string(),
+        &input.display().to_string(),
+    ]);
+    assert_exit(&out, 0);
+    let mode = fs::metadata(&transcript).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    fs::remove_file(&input).unwrap();
+    let out = morrow(&[
+        "replay",
+        &script.display().to_string(),
+        &transcript.display().to_string(),
+    ]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).contains("reproduced Ok(())"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn run_prints_results_and_evaluates_expressions() {
+    let dir = scratch("run_results");
+    let unit = dir.join("unit.mr");
+    fs::write(&unit, "pub fn main() {}\n").unwrap();
+    let out = morrow(&["run", &unit.display().to_string()]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "");
+
+    let failing = dir.join("failing.mr");
+    fs::write(
+        &failing,
+        "pub fn main() -> Result<Int, String> {\n    Err(\"no config\")\n}\n",
+    )
+    .unwrap();
+    let out = morrow(&[&failing.display().to_string()]);
+    assert_exit(&out, 1);
+    assert_eq!(stderr(&out), "error: no config\n");
+    let out = morrow(&["run", "--json", &failing.display().to_string()]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).contains("\"canonical\":\"Err(\\\"no config\\\")\""),
+        "{}",
+        stdout(&out)
+    );
+
+    let out = morrow(&["run", "-e", "1 + 2 * 3"]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "7\n");
+    let out = morrow(&["run", "-e", "import std.size; size.parse(\"2KiB\")"]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "{\"Ok\":2048}\n");
+    let out = morrow(&["run", "--json", "-e", "[1, 2]"]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).starts_with("{\"ok\":true,\"value\":[1,2],"),
+        "{}",
+        stdout(&out)
+    );
+    let out = morrow(&["run", "-e", "import sys; sys.args()", "a", "b"]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "[\"a\",\"b\"]\n");
+}
+
+#[test]
+fn sys_is_available_to_check_test_and_reach_but_not_as_a_lib() {
+    let tool = example("sys_tool.mr");
+    let out = morrow(&["check", &tool]);
+    assert_exit(&out, 0);
+    let out = morrow(&["test", &tool]);
+    assert_exit(&out, 0);
+    let out = morrow(&["reach", &tool, "main"]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "sys.eprintln\nsys.exit\nsys.println\nsys.read_text\n"
+    );
+    let out = morrow(&[
+        "check",
+        "--lib",
+        &format!("sys={}", example("hello.mr")),
+        &tool,
+    ]);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("`sys` is reserved"),
+        "{}",
+        stderr(&out)
+    );
+}

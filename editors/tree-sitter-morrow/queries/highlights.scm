@@ -176,6 +176,8 @@
 
 ; ----- comments ----------------------------------------------------------------
 
+(shebang) @keyword.directive
+
 (comment) @comment
 
 (doc_comment) @comment.documentation

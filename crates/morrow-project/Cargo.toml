@@ -9,6 +9,7 @@ description = "Zero-dependency morrow.toml manifest parser and workspace discove
 
 [dependencies]
 morrow-core.workspace = true
+morrow-syntax.workspace = true
 
 [lints]
 workspace = true

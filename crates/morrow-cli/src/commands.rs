@@ -7,17 +7,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use morrow::{
-    CompileLimits, CompileOptions, ExternSig, Host, HostCtx, HostError, HostValue, Limits, Outcome,
-    Program, PublicConstValue, SourceSet, Transcript, Trap, TypeDef, Vm,
+    CompileLimits, CompileOptions, Host, HostValue, Limits, Outcome, Program, PublicConstValue,
+    SourceSet, Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
 };
 use morrow_core::json::JsonWriter;
-use morrow_project::Manifest;
+use morrow_project::{LimitKeys, Manifest};
 
 use crate::args::{
-    CheckArgs, CompileArgs, DisasmArgs, FmtArgs, FmtMode, Lib, ReachArgs, ReplayArgs, RunArgs,
-    SchemaArgs, TestArgs,
+    CheckArgs, CompileArgs, DisasmArgs, FmtArgs, FmtMode, Lib, Permissions, ReachArgs, ReplayArgs,
+    RunArgs, RunSource, SchemaArgs, TestArgs,
 };
 use crate::report::{self, Failure, Stream, json_str};
+use crate::sys::{self, Capability, Plan, SysHost};
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Failure> {
     fs::read(path).map_err(|err| Failure::Error(format!("cannot read `{}`: {err}", path.display())))
@@ -44,12 +45,12 @@ pub fn discover(
 }
 
 /// The manifest `[limits]` for `input` (defaults when there is no `morrow.toml`).
-fn manifest_limits(input: &Path) -> Result<Limits, Failure> {
+fn manifest_limits(input: &Path) -> Result<(Limits, LimitKeys), Failure> {
     morrow_project::find_manifest(input).map_or_else(
-        || Ok(Limits::default()),
+        || Ok((Limits::default(), LimitKeys::default())),
         |path| {
             morrow_project::load_manifest(&path)
-                .map(|m| m.limits)
+                .map(|m| (m.limits, m.limits_set))
                 .map_err(|err| Failure::Error(err.message))
         },
     )
@@ -62,6 +63,8 @@ struct Loaded {
     sources: Option<SourceSet>,
     /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
     limits: Limits,
+    /// Which `[limits]` keys the project set explicitly.
+    limits_set: LimitKeys,
 }
 
 fn compile_sources(
@@ -80,10 +83,15 @@ fn compile_sources(
         report::diagnostics(&diags, &sources, json, "compile");
         Failure::Reported
     })?;
+    let (limits, limits_set) = manifest.map_or_else(
+        || (Limits::default(), LimitKeys::default()),
+        |m| (m.limits, m.limits_set),
+    );
     Ok(Loaded {
         program,
         sources: Some(sources),
-        limits: manifest.map_or_else(Limits::default, |m| m.limits),
+        limits,
+        limits_set,
     })
 }
 
@@ -113,10 +121,12 @@ fn load_program_with(
         let program = morrow::load_program(&bytes).map_err(|err| {
             Failure::Error(format!("invalid bytecode `{}`: {err}", input.display()))
         })?;
+        let (limits, limits_set) = manifest_limits(input)?;
         return Ok(Loaded {
             program,
             sources: None,
-            limits: manifest_limits(input)?,
+            limits,
+            limits_set,
         });
     }
     let text = String::from_utf8(bytes)
@@ -204,70 +214,154 @@ pub fn disasm(args: &DisasmArgs) -> Result<(), Failure> {
     report::stdout(&text)
 }
 
-/// Host for `morrow run`: binds no functions and names the missing one in the trap.
-struct UnboundHost<'a> {
-    externs: &'a [ExternSig],
+/// Source name of the synthetic module `morrow run -e` compiles.
+const EVAL_ORIGIN: &str = "<eval>";
+
+/// Split `code` into leading `import ...` items and the expression after them.
+fn split_eval(code: &str) -> (Vec<String>, &str) {
+    let mut imports = Vec::new();
+    let mut rest = code.trim_start();
+    while let Some(after) = rest.strip_prefix("import")
+        && after.starts_with(char::is_whitespace)
+    {
+        let (item, tail) = after.split_once([';', '\n']).unwrap_or((after, ""));
+        imports.push(format!("import {}", item.trim()));
+        rest = tail.trim_start_matches([';', '\n', ' ', '\t', '\r']);
+    }
+    (imports, rest.trim())
 }
 
-impl Host for UnboundHost<'_> {
-    fn call(
-        &mut self,
-        extern_idx: u32,
-        _args: &[HostValue],
-        _ctx: &mut HostCtx<'_>,
-    ) -> Result<HostValue, HostError> {
-        let name = usize::try_from(extern_idx)
-            .ok()
-            .and_then(|idx| self.externs.get(idx))
-            .map_or("<unknown>", |ext| ext.qualified_name.as_str());
-        Err(HostError::new(format!(
-            "extern fn `{name}` is not bound: `morrow run` provides no host functions"
-        )))
+/// The module `morrow run -e` compiles: the imports, then `main` returning the JSON text of
+/// the expression.
+fn eval_module(code: &str) -> Result<String, Failure> {
+    let (imports, expr) = split_eval(code);
+    if expr.is_empty() {
+        return Err(Failure::Error(String::from(
+            "`-e` needs an expression after its imports",
+        )));
     }
+    let mut text = String::new();
+    for import in imports {
+        text.push_str(&import);
+        text.push('\n');
+    }
+    let _ = write!(
+        text,
+        "\npub fn main() -> String {{\n    ({expr}).to_json()\n}}\n"
+    );
+    Ok(text)
+}
+
+fn load_run_program(args: &RunArgs) -> Result<Loaded, Failure> {
+    match &args.source {
+        RunSource::File(path) => load_program(path, &args.libs, args.json),
+        RunSource::Eval(code) => {
+            let text = eval_module(code)?;
+            compile_sources(Path::new(EVAL_ORIGIN), &text, &args.libs, args.json, false)
+        }
+    }
+}
+
+/// The arguments `main` is called with: none, or the script arguments as `List<String>`.
+fn call_args(
+    program: &Program,
+    export: &str,
+    script_args: &[String],
+) -> Result<Vec<HostValue>, Failure> {
+    let Some((_, func)) = program.find_export(export) else {
+        return Err(missing_export(program, export));
+    };
+    match func.sig.params.as_slice() {
+        [] => Ok(Vec::new()),
+        [TypeRef::List(item)] if **item == TypeRef::String => Ok(vec![HostValue::List(
+            script_args.iter().cloned().map(HostValue::String).collect(),
+        )]),
+        params => Err(Failure::Error(format!(
+            "export `{export}` takes {} parameter(s) ({}); `morrow run` calls exports that \
+             take no parameters or one `List<String>` of script arguments",
+            params.len(),
+            type_list(program, params)
+        ))),
+    }
+}
+
+/// Effective limits: flags, then `[limits]`, then defaults (larger for `sys` scripts).
+const fn run_limits(args: &RunArgs, loaded: &Loaded, uses_sys: bool) -> Limits {
+    let mut base = loaded.limits;
+    if uses_sys {
+        if !loaded.limits_set.fuel {
+            base.fuel = sys::SYS_DEFAULT_FUEL;
+        }
+        if !loaded.limits_set.memory {
+            base.memory_bytes = sys::SYS_DEFAULT_MEMORY;
+        }
+    }
+    args.limits.resolve(base)
 }
 
 pub fn run(args: &RunArgs) -> Result<(), Failure> {
-    let loaded = load_program(&args.input, &args.libs, args.json)?;
+    let loaded = load_run_program(args)?;
     let program = &loaded.program;
-    let limits = args.limits.resolve(loaded.limits);
-    let Some((export_idx, func)) = program.find_export(&args.export) else {
-        return Err(missing_export(program, &args.export));
-    };
-    if !func.sig.params.is_empty() {
-        return Err(Failure::Error(format!(
-            "export `{}` takes {} parameter(s); `morrow run` calls only zero-parameter exports",
-            args.export,
-            func.sig.params.len()
-        )));
+    let call_args = call_args(program, &args.export, &args.script_args)?;
+    let plan = sys::plan(
+        program,
+        &args.export,
+        &args.permissions,
+        args.json && !args.plan,
+    )?;
+    let limits = run_limits(args, &loaded, plan.uses_sys());
+    if args.plan {
+        return print_plan(program, args, &plan, limits);
     }
-    let mut host = UnboundHost {
-        externs: &program.externs,
-    };
+    if !plan.missing.is_empty() {
+        return Err(Failure::Error(plan.refusal(&args.export)));
+    }
+    let mut host = SysHost::new(
+        program,
+        &args.permissions,
+        args.json,
+        args.script_args.clone(),
+        limits.memory_bytes,
+    )?;
     let mut vm = Vm::new();
     let result = match &args.record {
-        None => vm.call(program, &mut host, export_idx, &[], limits),
-        Some(path) => record(&mut vm, program, &mut host, args, limits, path)?,
+        None => match program.find_export(&args.export) {
+            Some((export_idx, _)) => vm.call(program, &mut host, export_idx, &call_args, limits),
+            None => return Err(missing_export(program, &args.export)),
+        },
+        Some(path) => record(&mut vm, program, &mut host, args, &call_args, limits, path)?,
     };
     match result {
         Ok(outcome) => {
-            let canonical = outcome.value.format_canonical();
             if args.json {
-                let mut w = JsonWriter::new();
-                w.push_raw("{\"ok\":true,\"value\":");
-                outcome.value.write_json(&mut w);
-                w.push_raw(",\"canonical\":");
-                w.push_str(&canonical);
-                w.push_raw(",\"fuel_used\":");
-                w.push_u64(outcome.stats.fuel_used);
-                w.push_raw(",\"mem_peak\":");
-                w.push_u64(outcome.stats.mem_peak);
-                w.push_raw("}\n");
-                report::stdout(w.as_str())
+                report::stdout(&value_json(
+                    &outcome,
+                    matches!(args.source, RunSource::Eval(_)),
+                ))
+            } else if matches!(args.source, RunSource::Eval(_)) {
+                match &outcome.value {
+                    HostValue::String(json) => report::stdout(&format!("{json}\n")),
+                    other => report::stdout(&format!("{}\n", other.format_canonical())),
+                }
             } else {
-                report::stdout(&format!("{canonical}\n"))
+                print_main_value(&outcome.value)
             }
         }
         Err(trap) => {
+            if let Some(code) = host.exit_code.filter(|_| trap.kind == TrapKind::HostError) {
+                if args.json {
+                    let mut w = JsonWriter::new();
+                    w.push_raw("{\"ok\":true,\"exit\":");
+                    w.push_i64(code);
+                    w.push_raw(",\"fuel_used\":");
+                    w.push_u64(trap.stats.fuel_used);
+                    w.push_raw(",\"mem_peak\":");
+                    w.push_u64(trap.stats.mem_peak);
+                    w.push_raw("}\n");
+                    report::stdout(w.as_str())?;
+                }
+                return Err(Failure::Exit(sys::exit_status(code)));
+            }
             if args.json {
                 report::stdout(&report::trap_json(&trap))?;
             } else {
@@ -282,22 +376,279 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
     }
 }
 
-/// Run with a flight recorder and write the transcript to `path`.
+/// The `--json` result of a finished run; `-e` results embed the expression's JSON as is.
+fn value_json(outcome: &Outcome, eval: bool) -> String {
+    let canonical = outcome.value.format_canonical();
+    let mut w = JsonWriter::new();
+    w.push_raw("{\"ok\":true,\"value\":");
+    match &outcome.value {
+        HostValue::String(json) if eval => w.push_raw(json),
+        value => value.write_json(&mut w),
+    }
+    w.push_raw(",\"canonical\":");
+    match &outcome.value {
+        HostValue::String(json) if eval => w.push_str(json),
+        _ => w.push_str(&canonical),
+    }
+    w.push_raw(",\"fuel_used\":");
+    w.push_u64(outcome.stats.fuel_used);
+    w.push_raw(",\"mem_peak\":");
+    w.push_u64(outcome.stats.mem_peak);
+    w.push_raw("}\n");
+    w.into_string()
+}
+
+/// Print what `main` returned: nothing for `()` and `Ok(())`, the `Ok` payload or the value
+/// otherwise, and `Err(msg)` as `error: msg` on stderr with exit code 1.
+fn print_main_value(value: &HostValue) -> Result<(), Failure> {
+    match value {
+        HostValue::Unit => Ok(()),
+        HostValue::Variant {
+            type_name,
+            variant_name,
+            fields,
+        } if type_name == "Result" => match (variant_name.as_str(), fields.as_slice()) {
+            ("Ok", [HostValue::Unit]) => Ok(()),
+            ("Ok", [inner]) => report::stdout(&format!("{}\n", inner.format_canonical())),
+            ("Err", [HostValue::String(message)]) => {
+                report::stderr(&format!("error: {message}\n"));
+                Err(Failure::Reported)
+            }
+            ("Err", [inner]) => {
+                report::stderr(&format!("error: {}\n", inner.format_canonical()));
+                Err(Failure::Reported)
+            }
+            _ => report::stdout(&format!("{}\n", value.format_canonical())),
+        },
+        other => report::stdout(&format!("{}\n", other.format_canonical())),
+    }
+}
+
+/// `morrow run --plan`: everything the run would need, without running anything.
+fn print_plan(
+    program: &Program,
+    args: &RunArgs,
+    plan: &Plan,
+    limits: Limits,
+) -> Result<(), Failure> {
+    let perms = &args.permissions;
+    let mut granted = Vec::new();
+    if perms.stdin {
+        granted.push(String::from("--allow-stdin"));
+    }
+    granted.extend(sys::describe_grant(&perms.read, "--allow-read"));
+    granted.extend(sys::describe_grant(&perms.write, "--allow-write"));
+    granted.extend(sys::describe_grant(&perms.env, "--allow-env"));
+    granted.extend(sys::describe_grant(&perms.exec, "--allow-exec"));
+    if perms.clock {
+        granted.push(String::from("--allow-clock"));
+    }
+    let missing: Vec<&str> = plan.missing.iter().filter_map(|cap| cap.flag()).collect();
+    let runtime_checked: Vec<&str> = plan
+        .reaches
+        .iter()
+        .filter_map(|r| r.capability)
+        .filter(|cap| sys::is_scoped(*cap, perms))
+        .filter_map(Capability::flag)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let export = program
+        .find_export(&args.export)
+        .map(|(_, f)| {
+            format!(
+                "{}({}) -> {}",
+                f.name,
+                type_list(program, &f.sig.params),
+                f.sig.ret.display_with(&program.types)
+            )
+        })
+        .unwrap_or_default();
+    let sha = morrow::program_sha256(program);
+    if args.json {
+        let lists = PlanLists {
+            granted: &granted,
+            missing: &missing,
+            runtime_checked: &runtime_checked,
+        };
+        return report::stdout(&plan_json(args, plan, limits, &sha, &export, &lists));
+    }
+    let mut out = format!("program sha256: {sha}\nexport: {export}\n");
+    let _ = writeln!(
+        out,
+        "limits: fuel={} memory={} depth={}",
+        limits.fuel, limits.memory_bytes, limits.call_depth
+    );
+    out.push_str("\nhost functions it may call:\n");
+    if plan.reaches.is_empty() {
+        out.push_str("  (none: a pure function of its arguments)\n");
+    }
+    let need = |reach: &sys::Reach| {
+        reach.capability.map_or("not bound by `morrow run`", |cap| {
+            cap.flag().unwrap_or("no flag needed")
+        })
+    };
+    let width = plan.reaches.iter().map(|r| r.name.len()).max().unwrap_or(0);
+    let need_width = plan
+        .reaches
+        .iter()
+        .map(|r| need(r).len())
+        .max()
+        .unwrap_or(0);
+    for reach in &plan.reaches {
+        let _ = writeln!(
+            out,
+            "  {:width$}  {:need_width$}  [{}]",
+            reach.name,
+            need(reach),
+            reach_status(reach, plan, perms)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\ngranted: {}",
+        if granted.is_empty() {
+            String::from("(none)")
+        } else {
+            granted.join(" ")
+        }
+    );
+    if !runtime_checked.is_empty() {
+        let _ = writeln!(
+            out,
+            "scoped (checked again on every call): {}",
+            runtime_checked.join(" ")
+        );
+    }
+    if plan.missing.is_empty() {
+        out.push_str("verdict: ready to run\n");
+    } else {
+        let _ = writeln!(out, "missing: {}", missing.join(" "));
+        out.push_str("verdict: `morrow run` would refuse to start\n");
+    }
+    report::stdout(&out)
+}
+
+/// The display lists of a `--plan` report.
+struct PlanLists<'a> {
+    granted: &'a [String],
+    missing: &'a [&'a str],
+    runtime_checked: &'a [&'a str],
+}
+
+fn plan_json(
+    args: &RunArgs,
+    plan: &Plan,
+    limits: Limits,
+    sha: &str,
+    export: &str,
+    lists: &PlanLists<'_>,
+) -> String {
+    let mut w = JsonWriter::new();
+    w.push_raw("{\"ok\":true,\"program_sha256\":");
+    w.push_str(sha);
+    w.push_raw(",\"export\":");
+    w.push_str(&args.export);
+    w.push_raw(",\"signature\":");
+    w.push_str(export);
+    w.push_raw(",\"limits\":{\"fuel\":");
+    w.push_u64(limits.fuel);
+    w.push_raw(",\"memory\":");
+    w.push_u64(limits.memory_bytes);
+    w.push_raw(",\"depth\":");
+    w.push_u64(u64::from(limits.call_depth));
+    w.push_raw("},\"reaches\":[");
+    for (i, reach) in plan.reaches.iter().enumerate() {
+        if i > 0 {
+            w.push_char(',');
+        }
+        w.push_raw("{\"name\":");
+        w.push_str(&reach.name);
+        w.push_raw(",\"permission\":");
+        match reach.capability {
+            Some(cap) => w.push_str(cap.name()),
+            None => w.push_raw("null"),
+        }
+        w.push_raw(",\"status\":");
+        w.push_str(reach_status(reach, plan, &args.permissions));
+        w.push_char('}');
+    }
+    w.push_raw("],\"granted\":");
+    push_str_list(&mut w, lists.granted.iter().map(String::as_str));
+    w.push_raw(",\"missing\":");
+    push_str_list(&mut w, lists.missing.iter().copied());
+    w.push_raw(",\"runtime_checked\":");
+    push_str_list(&mut w, lists.runtime_checked.iter().copied());
+    w.push_raw(",\"runnable\":");
+    w.push_raw(if plan.missing.is_empty() {
+        "true"
+    } else {
+        "false"
+    });
+    w.push_raw("}\n");
+    w.into_string()
+}
+
+fn reach_status(reach: &sys::Reach, plan: &Plan, perms: &Permissions) -> &'static str {
+    match reach.capability {
+        None => "unbound",
+        Some(cap) if plan.missing.contains(&cap) => "missing",
+        Some(cap) if sys::is_scoped(cap, perms) => "scoped",
+        Some(Capability::Always | Capability::Stdout) => "allowed",
+        Some(_) => "granted",
+    }
+}
+
+fn push_str_list<'a>(w: &mut JsonWriter, items: impl Iterator<Item = &'a str>) {
+    w.push_char('[');
+    for (i, item) in items.enumerate() {
+        if i > 0 {
+            w.push_char(',');
+        }
+        w.push_str(item);
+    }
+    w.push_char(']');
+}
+
+/// Run with a flight recorder and write the transcript to `path` (mode 0600 on Unix: it
+/// holds everything the script read).
 fn record(
     vm: &mut Vm,
     program: &Program,
     host: &mut dyn Host,
     args: &RunArgs,
+    call_args: &[HostValue],
     limits: Limits,
     path: &Path,
 ) -> Result<Result<Outcome, Trap>, Failure> {
-    let (result, transcript) = morrow::record_run_on(vm, program, host, &args.export, &[], limits)
-        .map_err(|err| Failure::Error(err.to_string()))?;
+    let (result, transcript) =
+        morrow::record_run_on(vm, program, host, &args.export, call_args, limits)
+            .map_err(|err| Failure::Error(err.to_string()))?;
     let mut text = transcript.to_json();
     text.push('\n');
-    fs::write(path, text)
+    write_private(path, &text)
         .map_err(|err| Failure::Error(format!("cannot write `{}`: {err}", path.display())))?;
     Ok(result)
+}
+
+/// Write `text` to `path`, readable and writable only by the owner on Unix.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(0o600);
+        let mut file = options.open(path)?;
+        // `mode` applies only to new files; tighten an existing one too.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)?.write_all(text.as_bytes())
+    }
 }
 
 pub fn test(args: &TestArgs) -> Result<(), Failure> {

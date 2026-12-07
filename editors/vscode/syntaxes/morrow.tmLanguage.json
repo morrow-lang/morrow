@@ -7,6 +7,9 @@
   ],
   "patterns": [
     {
+      "include": "#shebang"
+    },
+    {
       "include": "#comments"
     },
     {
@@ -17,6 +20,15 @@
     }
   ],
   "repository": {
+    "shebang": {
+      "name": "comment.line.shebang.morrow",
+      "match": "\\A#!.*$",
+      "captures": {
+        "0": {
+          "name": "keyword.other.directive.shebang.morrow"
+        }
+      }
+    },
     "comments": {
       "patterns": [
         {

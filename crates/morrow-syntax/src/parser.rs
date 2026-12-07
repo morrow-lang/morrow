@@ -40,7 +40,7 @@ use crate::ast::{
     StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
     WhileLetStmt,
 };
-use crate::lexer::lex_with_base;
+use crate::lexer::{lex, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
 
 static EOF_KIND: T = T::Eof;
@@ -73,7 +73,7 @@ pub fn parse(
         };
     };
     let mut lex_diags = Vec::new();
-    let mut tokens = lex_with_base(source, text, 0, &mut lex_diags);
+    let mut tokens = lex(source, text, &mut lex_diags);
     tokens.retain(|t| !matches!(t.kind, T::Comment(_)));
     let mut parser = Parser::new(source, tokens, limits, diags);
     for diag in lex_diags {

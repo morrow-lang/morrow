@@ -33,7 +33,15 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use morrow_core::{Limits, SourceSet, is_reserved_std_module};
+use morrow_core::{Limits, SourceId, SourceSet, is_reserved_std_module};
+use morrow_syntax::TokenKind;
+
+mod sys_iface;
+
+pub use sys_iface::{SYS_INTERFACE, SYS_MODULE};
+
+/// Display origin of the built-in `sys` interface module.
+pub const SYS_ORIGIN: &str = "<morrow:sys>";
 
 /// File name of a project manifest.
 pub const MANIFEST_FILE: &str = "morrow.toml";
@@ -61,6 +69,16 @@ pub struct Manifest {
     pub entries: Vec<PathBuf>,
     pub libs: BTreeMap<String, PathBuf>,
     pub limits: Limits,
+    /// Which `[limits]` keys the manifest set explicitly (the rest are defaults).
+    pub limits_set: LimitKeys,
+}
+
+/// Which `[limits]` keys a manifest sets explicitly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LimitKeys {
+    pub fuel: bool,
+    pub memory: bool,
+    pub depth: bool,
 }
 
 impl Manifest {
@@ -73,6 +91,7 @@ impl Manifest {
             entries: Vec::new(),
             libs: BTreeMap::new(),
             limits: Limits::default(),
+            limits_set: LimitKeys::default(),
         }
     }
 }
@@ -622,12 +641,19 @@ fn apply(manifest: &mut Manifest, sec: Section, key: &str, value: Value) -> Resu
             }
             manifest.libs.insert(name.to_owned(), PathBuf::from(path));
         }
-        (Section::Limits, "fuel") => manifest.limits.fuel = expect_int(key, &value)?,
-        (Section::Limits, "memory") => manifest.limits.memory_bytes = expect_int(key, &value)?,
+        (Section::Limits, "fuel") => {
+            manifest.limits.fuel = expect_int(key, &value)?;
+            manifest.limits_set.fuel = true;
+        }
+        (Section::Limits, "memory") => {
+            manifest.limits.memory_bytes = expect_int(key, &value)?;
+            manifest.limits_set.memory = true;
+        }
         (Section::Limits, "depth") => {
             let depth = expect_int(key, &value)?;
             manifest.limits.call_depth =
                 u32::try_from(depth).map_err(|_| format!("`depth` {depth} is too large"))?;
+            manifest.limits_set.depth = true;
         }
         (sec, key) => {
             return Err(format!(
@@ -774,6 +800,7 @@ pub fn discover_sources(
     let root = entry_module_name(entry_file, manifest.as_ref());
     let entry_path = normalize(entry_file);
 
+    reject_sys_libs(manifest.as_ref(), cli_libs)?;
     let mut sources = SourceSet::new();
     sources
         .add_with_origin(root.clone(), entry_text, entry_file.display().to_string())
@@ -813,12 +840,72 @@ pub fn discover_sources(
             {
                 continue;
             }
+            if name == SYS_MODULE {
+                return Err(ProjectError::new(format!(
+                    "`{}` cannot be module `sys`: that name is reserved for the CLI host \
+                     interface (rename the file)",
+                    path.display()
+                )));
+            }
             let text = read_module(&path, overrides)?;
             add_module(&mut sources, &name, text, &path)?;
         }
     }
 
+    add_sys_if_imported(&mut sources)?;
     Ok((sources, root, manifest))
+}
+
+/// Refuse a user-supplied `sys` lib: the name belongs to the built-in CLI host interface.
+fn reject_sys_libs(
+    manifest: Option<&Manifest>,
+    cli_libs: &[(String, PathBuf)],
+) -> Result<(), ProjectError> {
+    let in_manifest = manifest.is_some_and(|m| m.libs.contains_key(SYS_MODULE));
+    let on_cli = cli_libs.iter().any(|(name, _)| name == SYS_MODULE);
+    if in_manifest || on_cli {
+        let place = if on_cli {
+            "`--lib sys=...`"
+        } else {
+            "`[libs] sys` in morrow.toml"
+        };
+        return Err(ProjectError::new(format!(
+            "{place} is not allowed: `sys` is reserved for the built-in CLI host interface \
+             (`import sys` works without a lib; rename your module)"
+        )));
+    }
+    Ok(())
+}
+
+/// Add the built-in `sys` interface when any loaded module imports `sys` and no module of
+/// that name exists yet.
+fn add_sys_if_imported(sources: &mut SourceSet) -> Result<(), ProjectError> {
+    if sources.get_by_name(SYS_MODULE).is_some()
+        || !sources.files().iter().any(|file| imports_sys(&file.text))
+    {
+        return Ok(());
+    }
+    sources
+        .add_with_origin(SYS_MODULE, SYS_INTERFACE, SYS_ORIGIN)
+        .map(|_| ())
+        .map_err(|err| ProjectError::new(format!("cannot load the `sys` interface: {err}")))
+}
+
+/// Whether `text` has an `import sys` (optionally `as alias`) item.
+///
+/// Lexing errors are ignored here; the compiler reports them with their real spans.
+pub fn imports_sys(text: &str) -> bool {
+    let mut diags = Vec::new();
+    let tokens = morrow_syntax::lex(SourceId(0), text, &mut diags);
+    tokens.windows(3).any(|window| {
+        matches!(
+            window,
+            [import, name, next]
+                if import.kind == TokenKind::Import
+                    && matches!(&name.kind, TokenKind::Ident(word) if word == SYS_MODULE)
+                    && next.kind != TokenKind::Dot
+        )
+    })
 }
 
 #[cfg(test)]
@@ -910,6 +997,7 @@ depth = 8
         assert_eq!(manifest, Manifest::empty(PathBuf::from("/p")));
         let manifest = parse_manifest("[limits]\nfuel = 7\r\n", Path::new("/p")).unwrap();
         assert_eq!(manifest.limits.fuel, 7);
+        assert!(manifest.limits_set.fuel && !manifest.limits_set.memory);
         assert_eq!(manifest.limits.memory_bytes, Limits::default().memory_bytes);
     }
 
@@ -1254,5 +1342,65 @@ depth = 8
             "a file that does not exist yet still finds its project"
         );
         assert_eq!(find_manifest(&dir.join("a")), Some(dir.join(MANIFEST_FILE)));
+    }
+
+    #[test]
+    fn detects_sys_imports() {
+        assert!(imports_sys("import sys\n"));
+        assert!(imports_sys("#!/usr/bin/env morrow\nimport sys as s;"));
+        assert!(imports_sys("import std.toml\nimport sys"));
+        assert!(!imports_sys("import sys.extra\n"));
+        assert!(!imports_sys("import system\n"));
+        assert!(!imports_sys("const S = \"import sys\"\n// import sys\n"));
+    }
+
+    #[test]
+    fn provides_sys_only_when_imported() {
+        let dir = scratch("provides_sys_only_when_imported");
+        let entry = dir.join("tool.mr");
+        let (sources, _, _) =
+            discover_sources(&entry, "import sys\n", &BTreeMap::new(), &[]).unwrap();
+        assert_eq!(names(&sources), vec!["tool", "sys"]);
+        let sys = sources.get_by_name("sys").unwrap();
+        assert_eq!(sys.text, SYS_INTERFACE);
+        assert_eq!(sys.origin.as_deref(), Some(SYS_ORIGIN));
+
+        let (sources, _, _) =
+            discover_sources(&entry, "pub fn main() {}\n", &BTreeMap::new(), &[]).unwrap();
+        assert_eq!(names(&sources), vec!["tool"]);
+
+        // A lib that imports `sys` pulls it in too.
+        write(&dir.join("helper.mr"), "import sys\npub fn x() {}\n");
+        let libs = [(String::from("helper"), dir.join("helper.mr"))];
+        let (sources, _, _) =
+            discover_sources(&entry, "import helper\n", &BTreeMap::new(), &libs).unwrap();
+        assert_eq!(names(&sources), vec!["tool", "helper", "sys"]);
+    }
+
+    #[test]
+    fn rejects_user_sys_modules() {
+        let dir = scratch("rejects_user_sys_modules");
+        let entry = dir.join("tool.mr");
+        write(&dir.join("mine.mr"), "");
+        let libs = [(String::from("sys"), dir.join("mine.mr"))];
+        let err = discover_sources(&entry, "import sys\n", &BTreeMap::new(), &libs).unwrap_err();
+        assert!(
+            err.message.contains("`--lib sys=...` is not allowed"),
+            "{}",
+            err.message
+        );
+
+        write(&dir.join(MANIFEST_FILE), "[libs]\nsys = \"mine.mr\"\n");
+        let err = discover_sources(&entry, "", &BTreeMap::new(), &[]).unwrap_err();
+        assert!(err.message.contains("`[libs] sys`"), "{}", err.message);
+
+        write(&dir.join(MANIFEST_FILE), "[modules]\nroots = [\"src\"]\n");
+        write(&dir.join("src/sys.mr"), "");
+        let err = discover_sources(&entry, "", &BTreeMap::new(), &[]).unwrap_err();
+        assert!(
+            err.message.contains("reserved for the CLI host"),
+            "{}",
+            err.message
+        );
     }
 }

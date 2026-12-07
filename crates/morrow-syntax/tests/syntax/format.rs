@@ -430,3 +430,16 @@ fn formats_const_string_lists() {
         "const PATTERNS: List<String> = [\n    r\"\\d+\", // digits\n    \"a\\tb\",\n]\n",
     );
 }
+
+#[test]
+fn preserves_a_leading_shebang_line() {
+    assert_formats(
+        "#!/usr/bin/env morrow\nimport  sys\npub fn main( ){ }\n",
+        "#!/usr/bin/env morrow\nimport sys\n\npub fn main() {}\n",
+    );
+    assert_formats(
+        "#!/usr/bin/env -S morrow run --allow-read\r\n\r\nimport sys\r\n",
+        "#!/usr/bin/env -S morrow run --allow-read\n\nimport sys\n",
+    );
+    assert_formats("#!/usr/bin/env morrow", "#!/usr/bin/env morrow\n");
+}

@@ -79,6 +79,7 @@ name = "morrow-project"
 version = "0.5.0"
 dependencies = [
  "morrow-core",
+ "morrow-syntax",
 ]
 
 [[package]]

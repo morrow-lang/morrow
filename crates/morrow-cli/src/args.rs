@@ -72,8 +72,9 @@ impl Sub {
                 "morrow compile [--json] [--lib <name>=<path>]... <file.mr> -o <out.mrb>"
             }
             Self::Run => {
-                "morrow run [--json] [--lib <name>=<path>]... [--fn <export>] [--fuel <N>] \
-                 [--memory <N>] [--depth <N>] [--record <transcript.json>] <file.mr|file.mrb>"
+                "morrow run [--json] [--plan] [--allow-*]... [--lib <name>=<path>]... \
+                 [--fn <export>] [--fuel <N>] [--memory <N>] [--depth <N>] \
+                 [--record <transcript.json>] (<file.mr|file.mrb> [--] [args...] | -e <expr>)"
             }
             Self::Disasm => "morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Test => {
@@ -200,26 +201,55 @@ Options:
 ";
 
 const RUN_HELP: &str = "\
-Run a zero-argument exported function of a .mr source or .mrb bytecode file.
+Run an exported function of a .mr source or .mrb bytecode file, or evaluate an expression.
 
 Usage:
-  morrow run [--json] [--lib <name>=<path>]... [--fn <export>] [--fuel <N>]
-             [--memory <N>] [--depth <N>] <file.mr|file.mrb>
+  morrow run [options] <file.mr|file.mrb> [--] [args...]
+  morrow run [options] -e <expr>
+  morrow <file.mr> [args...]            (shorthand; works as `#!/usr/bin/env morrow`)
 
 Options:
   --fn <export>         Exported function to call (default: main)
-  --fuel <N>            Instruction fuel budget (default: [limits] or 100000)
-  --memory <N>          Logical memory budget in bytes (default: [limits] or 1048576)
+  -e, --eval <expr>     Evaluate <expr> (after optional `import ...;` items) and print
+                        its JSON
+  --plan                Print what the run would need (reachable host functions,
+                        permissions, limits) and exit without running anything
+  --fuel <N>            Instruction fuel budget (default: [limits], else 100000, or
+                        10000000 for scripts that use `sys`)
+  --memory <N>          Logical memory budget in bytes (default: [limits], else 1048576,
+                        or 33554432 for scripts that use `sys`)
   --depth <N>           Maximum call depth (default: [limits] or 64)
-  --record <path>       Write a replayable transcript of the run to <path>
+  --record <path>       Write a replayable transcript of the run to <path> (mode 0600)
   --json                Print the value or trap as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
-Bytecode is detected by the `MRBC` magic or the .mrb extension. `morrow run`
-binds no host functions, so calling an `extern fn` traps with HostError.
-Replay a recorded run with `morrow replay <file> <transcript.json>`.
+Permissions for the `sys` host module (`import sys`):
+  --allow-stdin         sys.read_stdin, sys.read_line
+  --allow-read[=<path>] sys.cwd, sys.read_text, sys.list_dir, sys.path_kind
+  --allow-write[=<path>] sys.write_text, sys.append_text, sys.make_dir, sys.remove
+  --allow-env[=<VAR>]   sys.env
+  --allow-exec[=<cmd>]  sys.exec (no shell, empty environment)
+  --allow-clock         sys.now_ms
+  -A, --allow-all       Every permission above, unscoped
+  sys.args, sys.print, sys.println, sys.eprint, sys.eprintln, and sys.exit need no
+  flag (sys.print and sys.println are refused with --json, which owns stdout).
+  Scoped flags repeat; a path scope covers everything below that directory.
+
+Before running a single instruction, `morrow run` finds every host function the
+export may call and refuses to start if one needs a permission that was not given.
+Scoped paths, variables, and commands are checked again on every call; a denied call
+traps with HostError.
+
+Everything after the script is passed to it: `sys.args()` returns those arguments,
+and `pub fn main(args: List<String>)` receives them. A `main` returning `Unit` prints
+nothing; one returning `Result` prints `Ok` values (except `()`) and reports `Err` as
+`error: <message>` on stderr with exit code 1. `sys.exit(code)` exits with <code>.
+
+Bytecode is detected by the `MRBC` magic or the .mrb extension. Host functions other
+than `sys` are not bound, so calling one traps with HostError. Replay a recorded run
+offline with `morrow replay <file> <transcript.json>`.
 ";
 
 const DISASM_HELP: &str = "\
@@ -500,14 +530,83 @@ pub struct CompileArgs {
     pub output: PathBuf,
 }
 
+/// What `morrow run` runs: a file, or a `-e` one-liner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunSource {
+    File(PathBuf),
+    Eval(String),
+}
+
+/// One scoped capability class (`--allow-read[=path]` and friends).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Grant {
+    /// Not granted.
+    #[default]
+    Denied,
+    /// Granted without a scope (`--allow-read`).
+    All,
+    /// Granted only for the listed paths, variables, or commands.
+    Scoped(Vec<String>),
+}
+
+impl Grant {
+    /// Add one flag occurrence: a bare flag widens to `All`, a value adds a scope.
+    fn add(&mut self, value: Option<String>) {
+        match (std::mem::take(self), value) {
+            (Self::All, _) | (_, None) => *self = Self::All,
+            (Self::Denied, Some(value)) => *self = Self::Scoped(vec![value]),
+            (Self::Scoped(mut values), Some(value)) => {
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+                *self = Self::Scoped(values);
+            }
+        }
+    }
+
+    pub const fn is_granted(&self) -> bool {
+        !matches!(self, Self::Denied)
+    }
+}
+
+/// The `--allow-*` permissions of `morrow run` for the `sys` host interface.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Permissions {
+    pub stdin: bool,
+    pub read: Grant,
+    pub write: Grant,
+    pub env: Grant,
+    pub exec: Grant,
+    pub clock: bool,
+}
+
+impl Permissions {
+    /// Every permission without a scope (`-A`, `--allow-all`).
+    pub const fn all() -> Self {
+        Self {
+            stdin: true,
+            read: Grant::All,
+            write: Grant::All,
+            env: Grant::All,
+            exec: Grant::All,
+            clock: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunArgs {
     pub json: bool,
     pub libs: Vec<Lib>,
-    pub input: PathBuf,
+    pub source: RunSource,
     pub export: String,
     pub limits: LimitArgs,
     pub record: Option<PathBuf>,
+    pub permissions: Permissions,
+    /// Print the static run plan instead of running (`--plan`).
+    pub plan: bool,
+    /// Arguments after the script, for `sys.args()` and `main(args: List<String>)`.
+    pub script_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -789,6 +888,25 @@ impl Tokens {
         }
     }
 
+    /// The value of `-e`: unlike other values it may start with `-` (`-e '-1 + 2'`).
+    fn eval_value(&mut self, flag: &str, inline: Option<String>) -> Result<String, UsageError> {
+        if let Some(value) = inline {
+            return Ok(value);
+        }
+        self.items
+            .next()
+            .ok_or_else(|| UsageError::new(self.sub, format!("`{flag}` requires a value")))
+    }
+
+    /// Every remaining argument, verbatim; one leading `--` separator is dropped.
+    fn rest(&mut self) -> Vec<String> {
+        let mut rest: Vec<String> = self.items.by_ref().collect();
+        if !self.positional_only && rest.first().is_some_and(|first| first == "--") {
+            rest.remove(0);
+        }
+        rest
+    }
+
     fn switch(&self, flag: &str, inline: Option<&String>) -> Result<(), UsageError> {
         match inline {
             None => Ok(()),
@@ -837,6 +955,17 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         "-V" | "--version" | "version" => return Ok(Command::Version),
         _ => {}
     }
+    if Sub::from_name(&first).is_none() && implies_run(&first) {
+        // `morrow <file> [args...]` (and `#!/usr/bin/env morrow`) is `morrow run`.
+        let mut all = vec![first];
+        all.extend(items);
+        let mut tokens = Tokens {
+            sub: Some(Sub::Run),
+            items: all.into_iter(),
+            positional_only: false,
+        };
+        return parse_run(&mut tokens);
+    }
     let Some(sub) = Sub::from_name(&first) else {
         let message = if first.starts_with('-') {
             format!("unknown option `{first}`")
@@ -866,6 +995,22 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Config => parse_config(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
     }
+}
+
+/// Whether a first argument that is not a subcommand starts a `morrow run` shorthand: a
+/// script path (`.mr`/`.mrb`, a path with a separator, or an existing file) or a
+/// permission flag such as `--allow-read` or `-A`.
+fn implies_run(first: &str) -> bool {
+    if first.starts_with('-') {
+        return first.starts_with("--allow-") || first == "-A";
+    }
+    let path = std::path::Path::new(first);
+    first.contains('/')
+        || first.contains(std::path::MAIN_SEPARATOR)
+        || path
+            .extension()
+            .is_some_and(|ext| ext == "mr" || ext == "mrb")
+        || path.is_file()
 }
 
 fn parse_check(t: &mut Tokens) -> Result<Command, UsageError> {
@@ -960,10 +1105,15 @@ fn parse_compile(t: &mut Tokens) -> Result<Command, UsageError> {
 fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut libs = Vec::new();
-    let mut input = None;
+    let mut input: Option<PathBuf> = None;
+    let mut eval = None;
     let mut export = String::from("main");
     let mut limits = LimitArgs::default();
     let mut record = None;
+    let mut permissions = Permissions::default();
+    let mut allow_all = false;
+    let mut plan = false;
+    let mut script_args = Vec::new();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -971,28 +1121,98 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     json = true;
                 }
+                "--plan" => {
+                    t.switch(&name, inline.as_ref())?;
+                    plan = true;
+                }
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fn" => export = t.value(&name, inline)?,
+                "-e" | "--eval" => {
+                    if eval.is_some() {
+                        return Err(UsageError::new(t.sub, "`-e` may be given only once"));
+                    }
+                    eval = Some(t.eval_value(&name, inline)?);
+                }
                 "--fuel" | "--memory" | "--depth" => {
                     let value = t.value(&name, inline)?;
                     set_limit(t.sub, &mut limits, &name, &value)?;
                 }
                 "--record" => record = Some(PathBuf::from(t.value(&name, inline)?)),
+                "-A" | "--allow-all" => {
+                    t.switch(&name, inline.as_ref())?;
+                    allow_all = true;
+                }
+                "--allow-stdin" => {
+                    t.switch(&name, inline.as_ref())?;
+                    permissions.stdin = true;
+                }
+                "--allow-clock" => {
+                    t.switch(&name, inline.as_ref())?;
+                    permissions.clock = true;
+                }
+                "--allow-read" | "--allow-write" | "--allow-env" | "--allow-exec" => {
+                    let value = scope_value(t.sub, &name, inline)?;
+                    let grant = match name.as_str() {
+                        "--allow-read" => &mut permissions.read,
+                        "--allow-write" => &mut permissions.write,
+                        "--allow-env" => &mut permissions.env,
+                        _ => &mut permissions.exec,
+                    };
+                    grant.add(value);
+                }
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Run))),
                 _ => return Err(t.unknown(&name)),
             },
-            Arg::Positional(value) => t.set_input(&mut input, value)?,
+            Arg::Positional(value) if eval.is_some() => script_args.push(value),
+            Arg::Positional(value) => {
+                input = Some(PathBuf::from(value));
+                // Like Deno: everything after the script belongs to the script.
+                script_args = t.rest();
+                break;
+            }
         }
     }
-    let input = t.require_input(input)?;
+    if allow_all {
+        permissions = Permissions::all();
+    }
+    // A positional after `-e` is a script argument, so `input` and `eval` never both exist.
+    let source = match (input, eval) {
+        (_, Some(code)) => RunSource::Eval(code),
+        (Some(path), None) => RunSource::File(path),
+        (None, None) => {
+            return Err(UsageError::new(
+                t.sub,
+                "missing input file (or `-e <expr>` to evaluate an expression)",
+            ));
+        }
+    };
     Ok(Command::Run(RunArgs {
         json,
         libs,
-        input,
+        source,
         export,
         limits,
         record,
+        permissions,
+        plan,
+        script_args,
     }))
+}
+
+/// The scope of `--allow-read=<path>` and friends; `None` for the bare flag.
+fn scope_value(
+    sub: Option<Sub>,
+    flag: &str,
+    inline: Option<String>,
+) -> Result<Option<String>, UsageError> {
+    match inline {
+        Some(value) if value.is_empty() => Err(UsageError::new(
+            sub,
+            format!("`{flag}=` needs a value; use `{flag}` alone to allow everything"),
+        )),
+        Some(value) => Ok(Some(value)),
+        None => Ok(None),
+    }
 }
 
 fn set_limit(
@@ -1680,7 +1900,79 @@ mod tests {
         assert_eq!(run.limits.memory, Some(64));
         assert_eq!(run.limits.depth, Some(8));
         assert_eq!(run.libs.len(), 1);
-        assert_eq!(run.input, PathBuf::from("a.mr"));
+        assert_eq!(run.source, RunSource::File(PathBuf::from("a.mr")));
+    }
+
+    fn run_args(items: &[&str]) -> RunArgs {
+        match parse(argv(items)).unwrap() {
+            Command::Run(run) => run,
+            other => panic!("expected run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_permissions_plan_and_script_args() {
+        let run = run_args(&[
+            "run",
+            "--allow-read=./data",
+            "--allow-read=/tmp",
+            "--allow-write",
+            "--allow-env=HOME",
+            "--allow-exec=git",
+            "--allow-stdin",
+            "--plan",
+            "tool.mr",
+            "--json",
+            "x",
+        ]);
+        assert!(run.plan && !run.json);
+        assert_eq!(
+            run.permissions.read,
+            Grant::Scoped(vec![String::from("./data"), String::from("/tmp")])
+        );
+        assert_eq!(run.permissions.write, Grant::All);
+        assert_eq!(
+            run.permissions.env,
+            Grant::Scoped(vec![String::from("HOME")])
+        );
+        assert_eq!(
+            run.permissions.exec,
+            Grant::Scoped(vec![String::from("git")])
+        );
+        assert!(run.permissions.stdin && !run.permissions.clock);
+        assert_eq!(run.script_args, vec!["--json", "x"]);
+
+        let run = run_args(&["run", "--allow-read=a", "--allow-read", "t.mr", "--", "-v"]);
+        assert_eq!(run.permissions.read, Grant::All);
+        assert_eq!(run.script_args, vec!["-v"]);
+
+        let run = run_args(&["run", "-A", "t.mr"]);
+        assert_eq!(run.permissions, Permissions::all());
+
+        assert!(parse(argv(&["run", "--allow-read=", "t.mr"])).is_err());
+        assert!(parse(argv(&["run", "--allow-clock=yes", "t.mr"])).is_err());
+    }
+
+    #[test]
+    fn parses_eval_and_shorthand() {
+        let run = run_args(&["run", "-e", "-1 + 2", "--fuel", "9", "a", "b"]);
+        assert_eq!(run.source, RunSource::Eval(String::from("-1 + 2")));
+        assert_eq!(run.limits.fuel, Some(9));
+        assert_eq!(run.script_args, vec!["a", "b"]);
+        let run = run_args(&["run", "--eval=1"]);
+        assert_eq!(run.source, RunSource::Eval(String::from("1")));
+        assert!(parse(argv(&["run", "-e"])).is_err());
+        assert!(parse(argv(&["run", "-e", "1", "-e", "2"])).is_err());
+        assert!(parse(argv(&["run"])).is_err());
+
+        let run = run_args(&["tool.mr", "--fuel", "1"]);
+        assert_eq!(run.source, RunSource::File(PathBuf::from("tool.mr")));
+        assert_eq!(run.script_args, vec!["--fuel", "1"]);
+        let run = run_args(&["./bin/tool", "x"]);
+        assert_eq!(run.source, RunSource::File(PathBuf::from("./bin/tool")));
+        let run = run_args(&["--allow-env", "tool.mr"]);
+        assert_eq!(run.permissions.env, Grant::All);
+        assert!(parse(argv(&["frobnicate"])).is_err());
     }
 
     #[test]

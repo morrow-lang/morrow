@@ -31,7 +31,7 @@ use crate::ast::{
     LValueStep, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
     StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind, UnaryOp,
 };
-use crate::lexer::lex;
+use crate::lexer::{lex, shebang_line};
 use crate::parser::parse;
 use crate::token::TokenKind;
 
@@ -80,7 +80,31 @@ pub fn format_source(
         out: String::new(),
     };
     formatter.module(&module);
-    Ok(formatter.out)
+    Ok(with_shebang(text, formatter.out))
+}
+
+/// Put `text`'s leading shebang line, if any, back in front of the formatted `body`.
+///
+/// The line is kept verbatim (a CRLF ending becomes `\n`); one blank line after it is
+/// kept when the source has one, so the result is a fixed point.
+fn with_shebang(text: &str, body: String) -> String {
+    let Some(line) = shebang_line(text) else {
+        return body;
+    };
+    let mut out = String::from(line);
+    out.push('\n');
+    if body.is_empty() {
+        return out;
+    }
+    let blank_after = text
+        .split_once('\n')
+        .and_then(|(_, rest)| rest.split('\n').next())
+        .is_some_and(|next| next.trim().is_empty());
+    if blank_after {
+        out.push('\n');
+    }
+    out.push_str(&body);
+    out
 }
 
 /// Whether the string token at `span` is spelled as a raw string (`r"..."`).

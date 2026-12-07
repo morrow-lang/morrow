@@ -354,3 +354,48 @@ fn spans_are_utf8_byte_offsets() {
     assert_eq!(tokens[0].span, Span::new(SRC, 0, 4));
     assert_eq!(tokens[1].span, Span::new(SRC, 5, 6));
 }
+
+#[test]
+fn shebang_at_byte_zero_is_trivia_with_exact_offsets() {
+    let src = "#!/usr/bin/env morrow\nlet x";
+    let (tokens, diags) = lex_all(src);
+    assert!(diags.is_empty(), "{diags:?}");
+    let kinds: Vec<T> = tokens.iter().map(|t| t.kind.clone()).collect();
+    assert_eq!(kinds, vec![T::Newline, T::Let, ident("x"), T::Eof]);
+    let let_span = tokens.get(1).map(|t| t.span).unwrap();
+    assert_eq!(let_span, Span::new(SRC, 22, 25));
+    assert_eq!(
+        morrow_syntax::shebang_line(src),
+        Some("#!/usr/bin/env morrow")
+    );
+    assert_eq!(
+        morrow_syntax::shebang_line("#!/bin/morrow\r\nx"),
+        Some("#!/bin/morrow")
+    );
+    assert_eq!(kinds_of("#!only"), vec![T::Eof]);
+    assert_eq!(morrow_syntax::shebang_line(" #!x"), None);
+}
+
+fn kinds_of(src: &str) -> Vec<T> {
+    let (tokens, diags) = lex_all(src);
+    assert!(diags.is_empty(), "{diags:?}");
+    tokens.into_iter().map(|t| t.kind).collect()
+}
+
+#[test]
+fn shebang_after_byte_zero_is_an_error() {
+    for src in ["\n#!/usr/bin/env morrow", " #!x", "let x = 1 #!"] {
+        let (_, diags) = lex_all(src);
+        assert_eq!(codes(&diags), vec!["E0011"], "{src:?}");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message.contains("only allowed on the first line")),
+            "{diags:?}"
+        );
+    }
+    assert_eq!(
+        kinds("\"#!/bin/sh\""),
+        vec![T::String("#!/bin/sh".to_string())]
+    );
+}

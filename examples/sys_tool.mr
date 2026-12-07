@@ -1,0 +1,55 @@
+#!/usr/bin/env -S morrow run --allow-read
+/// A standalone script: summarize a project's `[package]` table from a TOML file.
+///
+///     chmod +x examples/sys_tool.mr
+///     examples/sys_tool.mr Cargo.toml
+///     morrow run --plan examples/sys_tool.mr
+///     morrow run --allow-read=. examples/sys_tool.mr Cargo.toml
+///     morrow test examples/sys_tool.mr
+///
+/// It may only read files: `morrow run` refuses to start it without `--allow-read`, and
+/// with `--allow-read=<dir>` every path it opens must lie inside <dir>.
+
+import std.toml
+
+import sys
+
+/// One line about the package described by the TOML `text`.
+fn summary(text: String) -> Result<String, String> {
+    let doc = toml.parse(text).map_err(|e| f"line {e.line}: {e.message}")?
+    let name = toml.get_string(doc, "package.name").unwrap_or("(unnamed)")
+    let version = toml.get_string(doc, "package.version").unwrap_or("0.0.0")
+    Ok(f"{name} {version}")
+}
+
+pub fn main(args: List<String>) -> Result<Unit, String> {
+    if args.is_empty() {
+        sys.eprintln("usage: sys_tool.mr <file.toml>...")
+        sys.exit(2)
+    }
+    for path in args {
+        let text = sys.read_text(path)?
+        sys.println(f"{path}: {summary(text)?}")
+    }
+    Ok(())
+}
+
+test "summarizes a package table" {
+    mock sys.read_text = |path| Ok("[package]\nname = \"demo\"\nversion = \"1.2.3\"\n")
+    mock sys.println = |text| assert_eq(text, "demo.toml: demo 1.2.3")
+    assert_eq(main(["demo.toml"]), Ok(()))
+}
+
+test "a read error stops the script" {
+    mock sys.read_text = |path| Err(f"`{path}`: No such file or directory")
+    assert_eq(main(["gone.toml"]), Err("`gone.toml`: No such file or directory"))
+}
+
+test "invalid TOML reports its line" {
+    mock sys.read_text = |path| Ok("[package\n")
+    let Err(message) = main(["bad.toml"]) else {
+        assert(false)
+        return
+    }
+    assert(message.starts_with("line 1"))
+}
