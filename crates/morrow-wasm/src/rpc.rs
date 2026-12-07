@@ -4,9 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use morrow::{
-    Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost, Outcome, PendingCall,
-    Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap, Vm, compile_single,
-    encode, install_std, program_schema_json, replay_transcript,
+    ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
+    Outcome, PendingCall, Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap, Vm,
+    compile_single, diff_json, encode, eval_pure_value, export_output_type, format_value,
+    install_std, json_schema_for_type, program_schema_json, replay_transcript, value_sha256,
+    value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -110,6 +112,8 @@ impl Store {
                 Ok(Response::new(true).finish())
             }
             "replay" => replay(self.program(request.id("handle")?)?, request),
+            "config_eval" => config_eval(request),
+            "config_diff" => config_diff(request),
             "bench_sandboxes" => bench_sandboxes(request),
             op => Err(format!("unknown operation `{op}`")),
         }
@@ -458,6 +462,97 @@ fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> 
     };
     response.raw("verified", "true");
     response.number("calls_replayed", count(report.calls_replayed));
+    Ok(response.finish())
+}
+
+fn config_eval(request: &Request<'_>) -> Result<String, String> {
+    let export = request.0.get("export").and_then(Json::as_str).unwrap_or("main");
+    let limits = request.limits()?;
+    let (program, sources) = match request.sources()?.compile(false) {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let (_, function) = program
+        .find_export(export)
+        .ok_or_else(|| format!("unknown export `{export}`"))?;
+    let args = request.optional_json("args_json")?;
+    let args = match args.as_ref() {
+        Some(args) => args.as_array().ok_or("args_json must be an array")?,
+        None => &[],
+    };
+    let args = value::decode_arguments(args, &function.sig.params, &program.types)?;
+    let out_ty = export_output_type(&program, export)
+        .ok_or_else(|| format!("unknown export `{export}`"))?;
+    let outcome = match eval_pure_value(&program, export, &args, limits) {
+        Ok(outcome) => outcome,
+        Err(err) => return Ok(config_error_response(&err, &sources)),
+    };
+    let json = value_to_typed_json(&program, &out_ty, &outcome.value).map_err(|e| e.to_string())?;
+    let json_pretty = format_value(&program, &out_ty, &outcome.value, ConfigFormat::JsonPretty)
+        .map_err(|e| e.to_string())?;
+    let yaml = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Yaml)
+        .map_err(|e| e.to_string())?;
+    let toml = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Toml);
+    let kdl = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Kdl);
+    let sha = value_sha256(&program, &out_ty, &outcome.value).map_err(|e| e.to_string())?;
+    let schema = json_schema_for_type(&program, &out_ty, Some(export));
+
+    let mut response = Response::new(true);
+    response.text("sha256", &sha);
+    response.number("fuel_used", outcome.stats.fuel_used);
+    response.number("mem_peak", outcome.stats.mem_peak);
+    response.text("json", &json);
+    response.text("json_pretty", &json_pretty);
+    response.text("yaml", &yaml);
+    match toml {
+        Ok(text) => {
+            response.text("toml", &text);
+            response.raw("toml_error", "null");
+        }
+        Err(err) => {
+            response.raw("toml", "null");
+            response.text("toml_error", &err.to_string());
+        }
+    }
+    match kdl {
+        Ok(text) => {
+            response.text("kdl", &text);
+            response.raw("kdl_error", "null");
+        }
+        Err(err) => {
+            response.raw("kdl", "null");
+            response.text("kdl_error", &err.to_string());
+        }
+    }
+    response.raw("json_schema", &schema);
+    Ok(response.finish())
+}
+
+fn config_error_response(err: &ConfigError, sources: &SourceSet) -> String {
+    let mut response = Response::new(false);
+    response.text("error", &err.to_string());
+    response.text("rendered", &err.render(Some(sources), RenderOptions::plain()));
+    if let ConfigError::ImpureExport { reaches, .. } = err {
+        let w = response.field("reaches");
+        w.push_char('[');
+        for (i, name) in reaches.iter().enumerate() {
+            if i != 0 {
+                w.push_char(',');
+            }
+            w.push_str(name);
+        }
+        w.push_char(']');
+    }
+    response.finish()
+}
+
+fn config_diff(request: &Request<'_>) -> Result<String, String> {
+    let old_json = request.text("old_json")?;
+    let new_json = request.text("new_json")?;
+    let diff = diff_json(old_json, new_json).map_err(|e| e.to_string())?;
+    let mut response = Response::new(true);
+    response.raw("diff", &diff.to_json());
+    response.text("rendered", &diff.render_text());
     Ok(response.finish())
 }
 

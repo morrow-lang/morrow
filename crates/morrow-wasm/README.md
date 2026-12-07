@@ -27,6 +27,8 @@ Every request has an `op`. Source-based operations take the entry module name in
 | `cancel` | `session` | Releases the session. |
 | `drop` | `handle` | Releases the program handle. Active sessions retain the program. |
 | `replay` | `handle`, `transcript_json` | Verifies the digest, host calls, final outcome, and resource counters against a Morrow transcript. |
+| `config_eval` | `root`, `sources`, optional `export` (`main`), `args_json`, `fuel`, `memory`, `depth` | Statically enforces purity, evaluates a config export, and returns canonical `json`, `json_pretty`, `yaml`, `toml`, `kdl`, `sha256`, and Draft 2020-12 `json_schema` in one call. |
+| `config_diff` | `old_json`, `new_json` | Semantic RFC 6901 JSON Pointer diff and canonical SHA-256 digests between two config snapshots. |
 | `bench_sandboxes` | Optional `count` | Creates fresh VMs and runs a small function in each. Returns the count, capped at 10,000, and total fuel. |
 
 `args_json` accepts a JSON array or a string containing one. Omit it for an export without arguments. `value_json` accepts a string containing the reply's JSON or a non-string JSON value. Use JSON text for integers beyond JavaScript's safe integer range. The bridge decodes values using the export or extern signature. It accepts plain typed JSON and Morrow's tagged host values, including `$record`, `$variant`, and `$map`. A `host_call` returns the qualified `extern_name` and an `args_json` array. The `done` state returns `value_canonical` for display and the host value in `value_json`.
