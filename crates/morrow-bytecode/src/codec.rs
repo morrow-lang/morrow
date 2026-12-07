@@ -14,13 +14,13 @@ use morrow_core::{
 };
 
 use crate::opcode::{BUILTIN_TABLE_VERSION, FORMAT_VERSION, MAGIC};
-use crate::program::{ConstValue, DebugEntry, DecodeError, FuncDesc, Program};
+use crate::program::{ConstValue, DebugEntry, DecodeError, FuncDesc, Program, TestDesc};
 use crate::validate::validate;
 
 /// Size of the fixed `MRBC` header in bytes.
 pub const HEADER_LEN: usize = 20;
-/// Number of sections in a v1 image.
-pub const SECTION_COUNT: u32 = 7;
+/// Number of sections in a v2 image.
+pub const SECTION_COUNT: u32 = 9;
 /// Byte offset of the `total_len` header field.
 pub const TOTAL_LEN_OFFSET: usize = 12;
 
@@ -61,6 +61,8 @@ const MIN_EXTERN: usize = MIN_STRING + MIN_SIG;
 const MIN_FUNC: usize = MIN_STRING + 1 + MIN_SIG + 16;
 const MIN_WORD: usize = 4;
 const MIN_DEBUG_ENTRY: usize = 28;
+const MIN_TEST_DESC: usize = MIN_STRING + 8;
+const MIN_TEST_MOCK: usize = 8;
 
 // ---------------------------------------------------------------------------
 // Encoding
@@ -70,6 +72,7 @@ const MIN_DEBUG_ENTRY: usize = 28;
 ///
 /// Counts and lengths that do not fit in `u32` saturate, which produces an image
 /// that [`decode`] rejects; well-formed programs never reach that limit.
+#[allow(clippy::too_many_lines)]
 pub fn encode(program: &Program) -> Vec<u8> {
     let mut w = Writer::default();
 
@@ -174,6 +177,24 @@ pub fn encode(program: &Program) -> Vec<u8> {
         w.u32(e.byte_end);
         w.u32(e.line);
         w.u32(e.col);
+    }
+
+    // 8. TYPEREFS
+    w.len(program.type_refs.len());
+    for ty in &program.type_refs {
+        w.type_ref(ty);
+    }
+
+    // 9. TESTS
+    w.len(program.tests.len());
+    for t in &program.tests {
+        w.string(&t.name);
+        w.u32(t.func_idx);
+        w.len(t.mocks.len());
+        for &(ext_idx, mock_fn) in &t.mocks {
+            w.u32(ext_idx);
+            w.u32(mock_fn);
+        }
     }
 
     let total = saturating_u32(w.out.len()).to_le_bytes();
@@ -341,6 +362,7 @@ fn read_header(r: &mut Reader<'_>) -> Result<(), DecodeError> {
 }
 
 /// Read the seven sections in their fixed order.
+#[allow(clippy::too_many_lines)]
 fn read_sections(r: &mut Reader<'_>) -> Result<Program, DecodeError> {
     // 1. STRINGS
     let n = r.count(MIN_STRING, "string")?;
@@ -431,6 +453,33 @@ fn read_sections(r: &mut Reader<'_>) -> Result<Program, DecodeError> {
         });
     }
 
+    // 8. TYPEREFS
+    let n = r.count(MIN_TYPE_REF, "type_ref")?;
+    let mut type_refs = Vec::with_capacity(n);
+    for _ in 0..n {
+        type_refs.push(r.type_ref(1)?);
+    }
+
+    // 9. TESTS
+    let n = r.count(MIN_TEST_DESC, "test")?;
+    let mut tests = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.string()?;
+        let func_idx = r.u32()?;
+        let mock_count = r.count(MIN_TEST_MOCK, "test mock")?;
+        let mut mocks = Vec::with_capacity(mock_count);
+        for _ in 0..mock_count {
+            let ext_idx = r.u32()?;
+            let mock_fn = r.u32()?;
+            mocks.push((ext_idx, mock_fn));
+        }
+        tests.push(TestDesc {
+            name,
+            func_idx,
+            mocks,
+        });
+    }
+
     Ok(Program {
         strings,
         consts,
@@ -440,6 +489,8 @@ fn read_sections(r: &mut Reader<'_>) -> Result<Program, DecodeError> {
         code,
         debug_sources,
         debug_entries,
+        type_refs,
+        tests,
     })
 }
 

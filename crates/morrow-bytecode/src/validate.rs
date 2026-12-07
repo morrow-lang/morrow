@@ -26,8 +26,47 @@ pub fn validate(program: &Program) -> Result<(), DecodeError> {
     validate_consts(program)?;
     validate_types(&program.types)?;
     validate_externs(program)?;
+    validate_type_refs(program)?;
     validate_funcs(program)?;
+    validate_tests(program)?;
     validate_debug(program)?;
+    Ok(())
+}
+
+fn validate_type_refs(program: &Program) -> Result<(), DecodeError> {
+    for (i, ty) in program.type_refs.iter().enumerate() {
+        check_type_ref(&program.types, ty, None, &alloc::format!("type_ref #{i}"))?;
+    }
+    Ok(())
+}
+
+fn validate_tests(program: &Program) -> Result<(), DecodeError> {
+    for (i, test) in program.tests.iter().enumerate() {
+        if test.name.is_empty() {
+            return Err(err(alloc::format!("test #{i} has an empty name")));
+        }
+        if !index_ok(test.func_idx, program.funcs.len()) {
+            return Err(err(alloc::format!(
+                "test `{}` references missing func f{}",
+                test.name,
+                test.func_idx
+            )));
+        }
+        for &(ext_idx, mock_fn) in &test.mocks {
+            if !index_ok(ext_idx, program.externs.len()) {
+                return Err(err(alloc::format!(
+                    "test `{}` mocks missing extern e{ext_idx}",
+                    test.name
+                )));
+            }
+            if !index_ok(mock_fn, program.funcs.len()) {
+                return Err(err(alloc::format!(
+                    "test `{}` mock references missing func f{mock_fn}",
+                    test.name
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -409,6 +448,7 @@ const fn fixed_effect(op: Op) -> Option<Effect> {
         Op::Nop => (0, 0),
         Op::Unit | Op::True | Op::False => (0, 1),
         Op::Pop => (1, 0),
+        Op::AssertEq => (2, 0),
         Op::Ret => {
             return Some(Effect {
                 pops: 1,
@@ -539,6 +579,9 @@ fn instruction_effect(program: &Program, func: &FuncDesc, word: u32) -> Result<E
         Op::FieldGet => Ok(effect(1, 1)),
         Op::FieldSet => Ok(effect(2, 1)),
         Op::FieldTake | Op::IsVariant | Op::VariantGet => Ok(effect(1, 2)),
+        Op::JsonDecode | Op::JsonEncode => table_entry(program.type_refs.len())
+            .map(|_| effect(1, 1))
+            .ok_or_else(|| alloc::format!("{name} type_ref {operand} is out of range")),
         // Every operand-free opcode was handled by `fixed_effect` above.
         _ => Err(alloc::format!("{name} has no stack effect rule")),
     }

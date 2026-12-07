@@ -76,3 +76,25 @@ pub fn map_mutate_fuel(len: u64, str_key_bytes: Option<u64>) -> u64 {
     let shift = len.saturating_add(3) / 4;
     map_lookup_fuel(len, str_key_bytes).saturating_add(shift)
 }
+
+/// Fuel cost for deterministic stable sort of `len` elements with `total_key_bytes` string bytes.
+pub fn sort_fuel(len: u64, total_key_bytes: u64) -> u64 {
+    let lg = log2_ceil(len);
+    len.saturating_mul(lg)
+        .saturating_add(lg.saturating_mul(work_fuel(total_key_bytes)))
+}
+
+/// Fuel cost for deterministic glob matching (`pattern_bytes * text_bytes`).
+pub const fn glob_fuel(pattern_bytes: u64, text_bytes: u64) -> u64 {
+    work_fuel(pattern_bytes.saturating_mul(text_bytes))
+}
+
+/// Fuel cost for SHA-256 hashing of `bytes` input bytes (output is 64-byte hex string).
+pub const fn sha256_fuel(bytes: u64) -> u64 {
+    work_fuel(bytes).saturating_mul(8)
+}
+
+/// Base fuel surcharge for scanning a JSON string of `bytes` length.
+pub const fn json_decode_base_fuel(bytes: u64) -> u64 {
+    1u64.saturating_add(work_fuel(bytes))
+}

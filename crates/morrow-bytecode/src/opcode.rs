@@ -1,9 +1,9 @@
 /// `MRBC` binary image magic header.
 pub const MAGIC: [u8; 4] = *b"MRBC";
 /// Bytecode image format version.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
 /// Versioned builtin dispatch table identifier.
-pub const BUILTIN_TABLE_VERSION: u16 = 1;
+pub const BUILTIN_TABLE_VERSION: u16 = 2;
 
 /// Maximum 24-bit operand value encodable in one 32-bit instruction word.
 pub const MAX_OPERAND: u32 = 0x00FF_FFFF;
@@ -79,6 +79,10 @@ pub enum Op {
     MapTake = 0x64,
     MapRemove = 0x65,
     MapEntryAt = 0x66,
+
+    AssertEq = 0x70,
+    JsonDecode = 0x71,
+    JsonEncode = 0x72,
 }
 
 impl Op {
@@ -144,6 +148,9 @@ impl Op {
             Self::MapTake => 0x64,
             Self::MapRemove => 0x65,
             Self::MapEntryAt => 0x66,
+            Self::AssertEq => 0x70,
+            Self::JsonDecode => 0x71,
+            Self::JsonEncode => 0x72,
         }
     }
 
@@ -209,6 +216,9 @@ impl Op {
             0x64 => Some(Self::MapTake),
             0x65 => Some(Self::MapRemove),
             0x66 => Some(Self::MapEntryAt),
+            0x70 => Some(Self::AssertEq),
+            0x71 => Some(Self::JsonDecode),
+            0x72 => Some(Self::JsonEncode),
             _ => None,
         }
     }
@@ -275,6 +285,9 @@ impl Op {
             Self::MapTake => "MAP_TAKE",
             Self::MapRemove => "MAP_REMOVE",
             Self::MapEntryAt => "MAP_ENTRY_AT",
+            Self::AssertEq => "ASSERT_EQ",
+            Self::JsonDecode => "JSON_DECODE",
+            Self::JsonEncode => "JSON_ENCODE",
         }
     }
 }
@@ -365,6 +378,18 @@ pub enum BuiltinId {
     ResultIsOk = 43,
     ResultIsErr = 44,
     ResultUnwrapOr = 45,
+
+    ListSort = 46,
+    ListSortByKeys = 47,
+    ListFirst = 48,
+    ListLast = 49,
+
+    StringStripPrefix = 50,
+    StringStripSuffix = 51,
+    StringFind = 52,
+    StringLines = 53,
+    StringMatchesGlob = 54,
+    StringSha256 = 55,
 }
 
 impl BuiltinId {
@@ -416,6 +441,16 @@ impl BuiltinId {
             Self::ResultIsOk => 43,
             Self::ResultIsErr => 44,
             Self::ResultUnwrapOr => 45,
+            Self::ListSort => 46,
+            Self::ListSortByKeys => 47,
+            Self::ListFirst => 48,
+            Self::ListLast => 49,
+            Self::StringStripPrefix => 50,
+            Self::StringStripSuffix => 51,
+            Self::StringFind => 52,
+            Self::StringLines => 53,
+            Self::StringMatchesGlob => 54,
+            Self::StringSha256 => 55,
         }
     }
 
@@ -467,6 +502,16 @@ impl BuiltinId {
             43 => Some(Self::ResultIsOk),
             44 => Some(Self::ResultIsErr),
             45 => Some(Self::ResultUnwrapOr),
+            46 => Some(Self::ListSort),
+            47 => Some(Self::ListSortByKeys),
+            48 => Some(Self::ListFirst),
+            49 => Some(Self::ListLast),
+            50 => Some(Self::StringStripPrefix),
+            51 => Some(Self::StringStripSuffix),
+            52 => Some(Self::StringFind),
+            53 => Some(Self::StringLines),
+            54 => Some(Self::StringMatchesGlob),
+            55 => Some(Self::StringSha256),
             _ => None,
         }
     }
@@ -502,7 +547,12 @@ impl BuiltinId {
             | Self::OptionIsSome
             | Self::OptionIsNone
             | Self::ResultIsOk
-            | Self::ResultIsErr => 1,
+            | Self::ResultIsErr
+            | Self::ListSort
+            | Self::ListFirst
+            | Self::ListLast
+            | Self::StringLines
+            | Self::StringSha256 => 1,
             Self::IntMin
             | Self::IntMax
             | Self::StringStartsWith
@@ -516,7 +566,12 @@ impl BuiltinId {
             | Self::MapGetOpt
             | Self::MapContainsKey
             | Self::OptionUnwrapOr
-            | Self::ResultUnwrapOr => 2,
+            | Self::ResultUnwrapOr
+            | Self::ListSortByKeys
+            | Self::StringStripPrefix
+            | Self::StringStripSuffix
+            | Self::StringFind
+            | Self::StringMatchesGlob => 2,
             Self::StringSlice | Self::StringReplace | Self::ListSlice => 3,
         }
     }
@@ -569,6 +624,16 @@ impl BuiltinId {
             Self::ResultIsOk => "Result.is_ok",
             Self::ResultIsErr => "Result.is_err",
             Self::ResultUnwrapOr => "Result.unwrap_or",
+            Self::ListSort => "List.sort",
+            Self::ListSortByKeys => "List.sort_by_key",
+            Self::ListFirst => "List.first",
+            Self::ListLast => "List.last",
+            Self::StringStripPrefix => "String.strip_prefix",
+            Self::StringStripSuffix => "String.strip_suffix",
+            Self::StringFind => "String.find",
+            Self::StringLines => "String.lines",
+            Self::StringMatchesGlob => "String.matches_glob",
+            Self::StringSha256 => "String.sha256",
         }
     }
 }

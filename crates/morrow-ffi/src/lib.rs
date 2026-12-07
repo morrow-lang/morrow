@@ -51,8 +51,8 @@ pub use trap::{
     morrow_trap_stats,
 };
 pub use types::{
-    morrow_bytes, morrow_limits, morrow_stats, morrow_status, morrow_str, morrow_trap_kind,
-    morrow_value_kind,
+    morrow_bytes, morrow_limits, morrow_stats, morrow_status, morrow_step_kind, morrow_str,
+    morrow_trap_kind, morrow_value_kind,
 };
 pub use value::{
     morrow_value, morrow_value_as_bool, morrow_value_as_float, morrow_value_as_int,
@@ -74,3 +74,92 @@ pub const MORROW_ABI_VERSION: u32 = 1;
 pub const extern "C" fn morrow_abi_version() -> u32 {
     MORROW_ABI_VERSION
 }
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_program_schema_json(
+    _program: *const morrow_program,
+    _out_buf: *mut *mut morrow_buffer,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_program_reaches_json(
+    _program: *const morrow_program,
+    _export_name: morrow_str,
+    _out_buf: *mut *mut morrow_buffer,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_linker_defer(
+    _linker: *mut morrow_linker,
+    _qualified_name: morrow_str,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_start(
+    _vm: *mut morrow_vm,
+    _instance: *const morrow_instance,
+    _export_name: morrow_str,
+    _args: *const *const morrow_value,
+    _argc: usize,
+    _limits: *const morrow_limits,
+    _out_trap: *mut *mut morrow_trap,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_resume(
+    _vm: *mut morrow_vm,
+    _slice_fuel: u64,
+    _out_kind: *mut morrow_step_kind,
+    _out_result: *mut *mut morrow_value,
+    _out_trap: *mut *mut morrow_trap,
+    _out_stats: *mut morrow_stats,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_pending_call(
+    _vm: *const morrow_vm,
+    _out_name: *mut morrow_str,
+    _out_args: *mut *const *const morrow_value,
+    _out_argc: *mut usize,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_provide(
+    _vm: *mut morrow_vm,
+    _reply: *mut morrow_value,
+    _host_fuel: u64,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_provide_error(
+    _vm: *mut morrow_vm,
+    _message: morrow_str,
+) -> morrow_status {
+    morrow_status::MORROW_ERR_INTERNAL
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_vm_cancel(_vm: *mut morrow_vm) {}

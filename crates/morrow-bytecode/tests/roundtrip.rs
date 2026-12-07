@@ -52,9 +52,9 @@ fn minimal_program_has_exact_byte_layout() {
 
     let mut expected: Vec<u8> = Vec::new();
     expected.extend_from_slice(b"MRBC");
-    expected.extend_from_slice(&[1, 0, 1, 0, 1, 0, 0, 0]);
+    expected.extend_from_slice(&[2, 0, 1, 0, 2, 0, 0, 0]);
     expected.extend_from_slice(&0u32.to_le_bytes()); // total_len placeholder
-    expected.extend_from_slice(&7u32.to_le_bytes());
+    expected.extend_from_slice(&9u32.to_le_bytes());
     expected.extend_from_slice(&0u32.to_le_bytes()); // strings
     expected.extend_from_slice(&1u32.to_le_bytes()); // consts
     expected.push(0);
@@ -76,6 +76,8 @@ fn minimal_program_has_exact_byte_layout() {
     expected.extend_from_slice(&0x0000_0016u32.to_le_bytes()); // RET
     expected.extend_from_slice(&0u32.to_le_bytes()); // debug sources
     expected.extend_from_slice(&0u32.to_le_bytes()); // debug entries
+    expected.extend_from_slice(&0u32.to_le_bytes()); // type_refs
+    expected.extend_from_slice(&0u32.to_le_bytes()); // tests
     let total = u32::try_from(expected.len()).unwrap();
     expected[12..16].copy_from_slice(&total.to_le_bytes());
 
@@ -179,7 +181,7 @@ fn disassembly_is_deterministic_and_annotated() {
     assert_eq!(text, disassemble(&decode(&encode(&program)).unwrap()));
 
     for needle in [
-        "; MRBC v1 fuel_schedule=v1 builtin_table=v1",
+        "; MRBC v2 fuel_schedule=v1 builtin_table=v2",
         "  t2 record Point { x: Int, y: Float }",
         "  t3 enum Shape { Circle(Float), Rect(Point, Point), Empty }",
         "shapes: List<Shape>",
@@ -213,7 +215,7 @@ fn disassembly_golden_for_small_program() {
         &[(Op::Load, 0), (Op::Const, 0), (Op::AddI, 0), (Op::Ret, 0)],
     );
     let expected = "\
-; MRBC v1 fuel_schedule=v1 builtin_table=v1
+; MRBC v2 fuel_schedule=v1 builtin_table=v2
 ; strings=0 consts=1 types=0 externs=0 funcs=1 code_words=4
 
 .consts

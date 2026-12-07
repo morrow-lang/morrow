@@ -204,6 +204,8 @@ const fn takes_operand(op: Op) -> bool {
             | Op::VariantGet
             | Op::MakeList
             | Op::MakeMap
+            | Op::JsonDecode
+            | Op::JsonEncode
     )
 }
 
@@ -234,6 +236,9 @@ fn annotation(p: &Program, op: Op, operand: u32) -> Option<String> {
             .and_then(|id| p.types.get(TypeId(id)))
             .map_or_else(missing, |def| String::from(def.name())),
         Op::MakeVariant => variant_text(&p.types, operand),
+        Op::JsonDecode | Op::JsonEncode => idx
+            .and_then(|i| p.type_refs.get(i))
+            .map_or_else(missing, |ty| type_text(&p.types, ty)),
         _ => return None,
     };
     Some(note)

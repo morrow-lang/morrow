@@ -178,6 +178,7 @@ const fn default_message(kind: TrapKind) -> &'static str {
         TrapKind::HostError => "host function failed",
         TrapKind::HostTypeMismatch => "host value does not match the declared type",
         TrapKind::BadBytecode => "malformed bytecode",
+        TrapKind::AssertionFailed => "assertion failed",
     }
 }
 
@@ -715,6 +716,9 @@ impl Interp<'_> {
             Op::MapTake => self.op_map_take()?,
             Op::MapRemove => self.op_map_remove()?,
             Op::MapEntryAt => self.op_map_entry_at()?,
+            Op::AssertEq | Op::JsonDecode | Op::JsonEncode => {
+                return Err(TrapKind::BadBytecode.into());
+            }
         }
         Ok(None)
     }

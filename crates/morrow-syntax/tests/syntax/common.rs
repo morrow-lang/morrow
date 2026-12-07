@@ -128,6 +128,7 @@ const fn binop(op: BinOp) -> &'static str {
         BinOp::And => "&&",
         BinOp::Or => "||",
         BinOp::Range => "..",
+        BinOp::RangeInclusive => "..=",
     }
 }
 
@@ -147,7 +148,7 @@ pub fn type_sexpr(ty: &TypeExpr) -> String {
 
 pub fn pattern_sexpr(p: &Pattern) -> String {
     match &p.kind {
-        PatternKind::Wildcard => "_".to_string(),
+        PatternKind::Wildcard | PatternKind::Record { .. } | PatternKind::Or(_) => "_".to_string(),
         PatternKind::Binding(name) => format!("${name}"),
         PatternKind::Bool(b) => b.to_string(),
         PatternKind::Int(v) => v.to_string(),
@@ -229,6 +230,7 @@ pub fn stmt_sexpr(s: &Stmt) -> String {
         StmtKind::Return(None) => "return".to_string(),
         StmtKind::Return(Some(e)) => format!("return {}", sexpr(e)),
         StmtKind::Expr(e) => sexpr(e),
+        StmtKind::LetElse { .. } => "let-else".to_string(),
     }
 }
 
@@ -327,6 +329,10 @@ pub fn sexpr(e: &Expr) -> String {
             ))
         ),
         ExprKind::Block(b) => block_sexpr(b),
+        ExprKind::RecordUpdate(_)
+        | ExprKind::Lambda { .. }
+        | ExprKind::Pipe { .. }
+        | ExprKind::IfLet { .. } => "v0.2-expr".to_string(),
     }
 }
 
@@ -395,6 +401,7 @@ pub fn module_sexpr(module: &Module) -> String {
                 params_sexpr(&d.params),
                 ret_sexpr(d.ret_ty.as_ref())
             ),
+            Item::Test(d) => format!("test {:?}", d.name),
         })
         .collect();
     items.join("\n").replace("; => ", "; ").replace("{=> ", "{")

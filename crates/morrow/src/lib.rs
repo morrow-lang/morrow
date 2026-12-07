@@ -6,14 +6,16 @@ pub mod typed;
 use std::sync::Arc;
 
 pub use linker::{CallError, Instance, LinkError, Linker};
-pub use morrow_bytecode::{DecodeError, Program, decode, disassemble, encode, validate};
+pub use morrow_bytecode::{DecodeError, Program, TestDesc, decode, disassemble, encode, validate};
+#[cfg(feature = "compiler")]
+pub use morrow_compiler::CompileOptions;
 pub use morrow_core::{
     CompileLimits, Diagnostic, ExternSig, FieldDef, FnSig, HostError, HostValue, Limits, LineCol,
     MapKey, MapKeyType, RunStats, Severity, SourceError, SourceFile, SourceId, SourceSet, Span,
     Trap, TrapFrame, TrapKind, TypeDef, TypeId, TypeRef, TypeTable, VariantDef, canonicalize_float,
-    diagnostics_to_json, format_float_canonical,
+    diagnostics_to_json, format_float_canonical, sha256,
 };
-pub use morrow_vm::{Host, HostCtx, NoopHost, Outcome, Vm};
+pub use morrow_vm::{Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use typed::{FromValue, IntoValue, ValueConversionError};
 
 /// Compile a `SourceSet` starting at `root_module` into an immutable, verified `Program`.
@@ -23,7 +25,24 @@ pub fn compile(
     root_module: &str,
     limits: &CompileLimits,
 ) -> Result<Arc<Program>, Vec<Diagnostic>> {
-    let program = morrow_compiler::compile_sources(sources, root_module, limits)?;
+    compile_with_options(
+        sources,
+        root_module,
+        &CompileOptions {
+            limits: *limits,
+            include_tests: false,
+        },
+    )
+}
+
+/// Compile a `SourceSet` with explicit `CompileOptions` (e.g. `include_tests: true`).
+#[cfg(feature = "compiler")]
+pub fn compile_with_options(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<Arc<Program>, Vec<Diagnostic>> {
+    let program = morrow_compiler::compile_sources_with_options(sources, root_module, options)?;
     validate(&program).map_err(|err| {
         vec![Diagnostic::error(
             "E0900",

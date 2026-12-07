@@ -390,7 +390,7 @@ fn disasm_source_and_bytecode() {
     let from_source = morrow(&["disasm", "--lib", &lib, &pkg]);
     assert_exit(&from_source, 0);
     let text = stdout(&from_source);
-    assert!(text.starts_with("; MRBC v1"), "{text}");
+    assert!(text.starts_with("; MRBC v2"), "{text}");
     assert!(text.contains("lithra.resolve_dep"), "{text}");
 
     let out = morrow(&[

@@ -6,6 +6,7 @@ pub mod costs;
 pub mod diag;
 pub mod json;
 pub mod limits;
+pub mod sha256;
 pub mod source;
 pub mod span;
 pub mod trap;

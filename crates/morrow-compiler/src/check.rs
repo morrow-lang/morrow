@@ -51,6 +51,16 @@ use crate::resolve::{
     Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph, collect_globals,
 };
 
+/// Resolve modules and bidirectionally typecheck `root_module` with explicit options.
+pub fn check_with_options(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &crate::CompileOptions,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<HirProgram> {
+    check(sources, root_module, &options.limits, diags)
+}
+
 /// Resolve modules and bidirectionally typecheck `root_module` into `HirProgram`.
 ///
 /// Parses the root module and every module reachable through `import`, then delegates to
@@ -131,6 +141,7 @@ pub fn check_parsed_modules(
         types: globals.table.clone(),
         externs: globals.externs.clone(),
         funcs,
+        tests: Vec::new(),
     })
 }
 
@@ -432,6 +443,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     },
                     checked.div,
                 )
+            }
+            StmtKind::LetElse { .. } => {
+                self.d
+                    .error("E0001", span, "`let ... else` not yet implemented");
+                None
             }
             StmtKind::Assign { target, op, value } => {
                 let steps: Vec<PathStep<'_>> = target
@@ -903,6 +919,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 let (hir, div) = self.block(block, exp)?;
                 let ty = hir.ty.clone();
                 Some(Ck::new(HirExprKind::Block(hir), ty, span, div))
+            }
+            ExprKind::RecordUpdate(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Pipe { .. }
+            | ExprKind::IfLet { .. } => {
+                self.d
+                    .error("E0001", span, "v0.2 expression form not yet implemented");
+                None
             }
         }
     }
@@ -1836,7 +1860,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         matches!(operand_ty, TypeRef::Int | TypeRef::Float)
                     }
                     BinOp::Rem => operand_ty == TypeRef::Int,
-                    BinOp::And | BinOp::Or | BinOp::Range => false,
+                    BinOp::And | BinOp::Or | BinOp::Range | BinOp::RangeInclusive => false,
                 };
                 if !allowed && !div {
                     let msg = format!(
@@ -2125,6 +2149,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     }
                     hir_arms.push(HirMatchArm {
                         pattern,
+                        guard: None,
                         body: body.e,
                         span: arm.span,
                     });
@@ -2190,6 +2215,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         };
         match &pattern.kind {
             PatternKind::Wildcard => mk(HirPatternKind::Wildcard),
+            PatternKind::Record { .. } | PatternKind::Or(_) => {
+                self.d
+                    .error("E0001", span, "v0.2 pattern form not yet implemented");
+                None
+            }
             PatternKind::Binding(name) => {
                 if name == "None" {
                     if matches!(ty, TypeRef::Option(_)) {
@@ -2389,6 +2419,7 @@ const fn binop_str(op: BinOp) -> &'static str {
         BinOp::And => "&&",
         BinOp::Or => "||",
         BinOp::Range => "..",
+        BinOp::RangeInclusive => "..=",
     }
 }
 
@@ -2527,7 +2558,10 @@ enum LitKey {
 impl Pat {
     fn from_hir(pattern: &HirPattern) -> Self {
         match &pattern.kind {
-            HirPatternKind::Wildcard | HirPatternKind::Binding(_) => Self::Wild,
+            HirPatternKind::Wildcard
+            | HirPatternKind::Binding(_)
+            | HirPatternKind::Record { .. }
+            | HirPatternKind::Or(_) => Self::Wild,
             HirPatternKind::Bool(b) => Self::Ctor(u16::from(*b), Vec::new()),
             HirPatternKind::Int(n) => Self::Lit(LitKey::Int(*n)),
             HirPatternKind::String(s) => Self::Lit(LitKey::Str(s.clone())),

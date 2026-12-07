@@ -189,6 +189,7 @@ pub fn match_(scrutinee: Expr, arms: Vec<(Pattern, Expr)>) -> Expr {
             .into_iter()
             .map(|(pattern, body)| MatchArm {
                 pattern,
+                guard: None,
                 body,
                 span: sp(),
             })
@@ -439,6 +440,7 @@ pub fn record(is_pub: bool, name: &str, fields: Vec<(&str, TypeExpr)>) -> Item {
             .map(|(n, ty)| FieldDecl {
                 name: n.to_owned(),
                 ty,
+                default: None,
                 span: sp(),
             })
             .collect(),
@@ -579,6 +581,7 @@ fn stack_effect(program: &Program, op: Op, operand: u32) -> (u32, u32) {
         Op::Nop | Op::Jump | Op::Trap => (0, 0),
         Op::Unit | Op::True | Op::False | Op::Const | Op::Load | Op::Take => (0, 1),
         Op::Pop | Op::Store | Op::Ret | Op::JumpIfFalse | Op::JumpIfTrue => (1, 0),
+        Op::AssertEq => (2, 0),
         Op::Dup | Op::FieldTake | Op::IsVariant | Op::VariantGet | Op::ListPop => (1, 2),
         Op::AddI
         | Op::SubI
@@ -600,9 +603,15 @@ fn stack_effect(program: &Program, op: Op, operand: u32) -> (u32, u32) {
         | Op::ListGet
         | Op::ListPush
         | Op::MapGet => (2, 1),
-        Op::NegI | Op::NegF | Op::Not | Op::ToDisplay | Op::FieldGet | Op::ListLen | Op::MapLen => {
-            (1, 1)
-        }
+        Op::NegI
+        | Op::NegF
+        | Op::Not
+        | Op::ToDisplay
+        | Op::FieldGet
+        | Op::ListLen
+        | Op::MapLen
+        | Op::JsonDecode
+        | Op::JsonEncode => (1, 1),
         Op::ListSet | Op::MapInsert => (3, 1),
         Op::ListTake | Op::MapTake | Op::MapRemove | Op::MapEntryAt => (2, 2),
         Op::Concat | Op::MakeList => (operand, 1),
@@ -952,6 +961,9 @@ pub fn run_with(
         };
         match op {
             Op::Nop => {}
+            Op::AssertEq | Op::JsonDecode | Op::JsonEncode => {
+                return Err("BadBytecode".to_owned());
+            }
             Op::Unit => stack.push(V::Unit),
             Op::True => stack.push(V::Bool(true)),
             Op::False => stack.push(V::Bool(false)),

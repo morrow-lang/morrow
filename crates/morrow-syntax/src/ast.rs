@@ -19,6 +19,24 @@ pub enum Item {
     Enum(EnumDecl),
     Fn(FnDecl),
     ExternFn(ExternFnDecl),
+    Test(TestDecl),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MockDecl {
+    pub module: Option<String>,
+    pub name: String,
+    pub params: Vec<(String, Option<TypeExpr>, Span)>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestDecl {
+    pub name: String,
+    pub mocks: Vec<MockDecl>,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,14 +63,15 @@ pub struct ConstDecl {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FieldDecl {
     pub name: String,
     pub ty: TypeExpr,
+    pub default: Option<ConstLit>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecordDecl {
     pub is_pub: bool,
     pub name: String,
@@ -167,6 +186,11 @@ pub enum StmtKind {
         ty: Option<TypeExpr>,
         value: Expr,
     },
+    LetElse {
+        pattern: Box<Pattern>,
+        value: Box<Expr>,
+        else_block: Box<Block>,
+    },
     Assign {
         target: LValue,
         op: AssignOp,
@@ -210,6 +234,7 @@ pub enum BinOp {
     And,
     Or,
     Range,
+    RangeInclusive,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,6 +246,7 @@ pub enum StringPart {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    pub guard: Option<Expr>,
     pub body: Expr,
     pub span: Span,
 }
@@ -245,6 +271,13 @@ pub enum PatternKind {
         variant_name: String,
         args: Vec<Pattern>,
     },
+    Record {
+        module: Option<String>,
+        name: String,
+        fields: Vec<(String, Pattern, Span)>,
+        has_rest: bool,
+    },
+    Or(Vec<Pattern>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -275,6 +308,15 @@ pub enum ExprKind {
         module: Option<String>,
         name: String,
         fields: Vec<(String, Expr, Span)>,
+    },
+    RecordUpdate(Box<RecordUpdateExpr>),
+    Lambda {
+        params: Vec<(String, Option<TypeExpr>, Span)>,
+        body: Box<Expr>,
+    },
+    Pipe {
+        left: Box<Expr>,
+        right: Box<Expr>,
     },
     Unary {
         op: UnaryOp,
@@ -313,9 +355,23 @@ pub enum ExprKind {
         then_block: Block,
         else_expr: Option<Box<Expr>>,
     },
+    IfLet {
+        pattern: Box<Pattern>,
+        value: Box<Expr>,
+        then_block: Box<Block>,
+        else_expr: Option<Box<Expr>>,
+    },
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
     Block(Block),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordUpdateExpr {
+    pub module: Option<String>,
+    pub name: String,
+    pub base: Box<Expr>,
+    pub fields: Vec<(String, Expr, Span)>,
 }

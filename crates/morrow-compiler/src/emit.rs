@@ -86,6 +86,8 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
         code,
         debug_sources: sources.files().iter().map(|f| f.name.clone()).collect(),
         debug_entries,
+        type_refs: Vec::new(),
+        tests: Vec::new(),
     }
 }
 
@@ -173,6 +175,7 @@ const fn effect(op: Op) -> (u32, u32) {
         | Op::CallHost
         | Op::Builtin => (0, 1),
         Op::Pop | Op::Store | Op::Ret | Op::JumpIfFalse | Op::JumpIfTrue => (1, 0),
+        Op::AssertEq => (2, 0),
         Op::Dup | Op::FieldTake | Op::IsVariant | Op::VariantGet | Op::ListPop => (1, 2),
         Op::AddI
         | Op::SubI
@@ -194,9 +197,15 @@ const fn effect(op: Op) -> (u32, u32) {
         | Op::ListGet
         | Op::ListPush
         | Op::MapGet => (2, 1),
-        Op::NegI | Op::NegF | Op::Not | Op::ToDisplay | Op::FieldGet | Op::ListLen | Op::MapLen => {
-            (1, 1)
-        }
+        Op::NegI
+        | Op::NegF
+        | Op::Not
+        | Op::ToDisplay
+        | Op::FieldGet
+        | Op::ListLen
+        | Op::MapLen
+        | Op::JsonDecode
+        | Op::JsonEncode => (1, 1),
         Op::ListSet | Op::MapInsert => (3, 1),
         Op::ListTake | Op::MapTake | Op::MapRemove | Op::MapEntryAt => (2, 2),
     }
@@ -454,6 +463,12 @@ impl<'p> FnEmitter<'p> {
                 end,
                 body,
             } => self.emit_for_range(*var_slot, start, end, body, stmt.span),
+            HirStmtKind::ForListIndexed { .. }
+            | HirStmtKind::ForRangeInclusive { .. }
+            | HirStmtKind::Assert { .. }
+            | HirStmtKind::AssertEq { .. } => {
+                self.op1(Op::Trap, TrapKind::BadBytecode.code());
+            }
             HirStmtKind::While { cond, body } => {
                 let base = self.height;
                 let head = self.new_label();
@@ -742,6 +757,16 @@ impl<'p> FnEmitter<'p> {
             HirExprKind::MutMethod { target, op } => {
                 self.emit_place(target, FinalOp::Mut(op), true);
             }
+            HirExprKind::RecordUpdate { .. }
+            | HirExprKind::ListHof { .. }
+            | HirExprKind::OptionHof { .. }
+            | HirExprKind::ResultHof { .. }
+            | HirExprKind::JsonDecode { .. }
+            | HirExprKind::JsonEncode { .. }
+            | HirExprKind::Digest { .. } => {
+                self.op1(Op::Trap, TrapKind::BadBytecode.code());
+                self.op(Op::Unit);
+            }
             HirExprKind::TryOption(inner) => self.emit_try(inner, 0, span),
             HirExprKind::TryResult(inner) => self.emit_try(inner, 1, span),
             HirExprKind::If {
@@ -798,9 +823,12 @@ impl<'p> FnEmitter<'p> {
             BinOp::Rem => (Op::RemI, Op::Nop, Op::Nop),
             BinOp::Lt | BinOp::GtEq => (Op::LtI, Op::LtF, Op::LtS),
             BinOp::LtEq | BinOp::Gt => (Op::LeI, Op::LeF, Op::LeS),
-            BinOp::Eq | BinOp::NotEq | BinOp::And | BinOp::Or | BinOp::Range => {
-                (Op::Eq, Op::Eq, Op::Eq)
-            }
+            BinOp::Eq
+            | BinOp::NotEq
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Range
+            | BinOp::RangeInclusive => (Op::Eq, Op::Eq, Op::Eq),
         };
         let opcode = match ty {
             TypeRef::Int => int_op,
@@ -892,7 +920,7 @@ impl<'p> FnEmitter<'p> {
     fn emit_pattern(&mut self, pattern: &HirPattern, src: Src, fail: usize, fail_pop: usize) {
         self.at(pattern.span);
         match &pattern.kind {
-            HirPatternKind::Wildcard => {}
+            HirPatternKind::Wildcard | HirPatternKind::Record { .. } | HirPatternKind::Or(_) => {}
             HirPatternKind::Binding(slot) => {
                 self.load_src(src);
                 self.op1(Op::Store, *slot);
@@ -925,7 +953,9 @@ impl<'p> FnEmitter<'p> {
                 let mut nested: Vec<(&HirPattern, u32)> = Vec::new();
                 for (idx, arg) in args.iter().enumerate() {
                     match &arg.kind {
-                        HirPatternKind::Wildcard => {}
+                        HirPatternKind::Wildcard
+                        | HirPatternKind::Record { .. }
+                        | HirPatternKind::Or(_) => {}
                         HirPatternKind::Binding(slot) => {
                             self.op1(Op::VariantGet, len_u32(idx));
                             self.op1(Op::Store, *slot);
@@ -1264,6 +1294,13 @@ fn hazard_expr(expr: &HirExpr, slot: u32) -> bool {
             hazard_expr(scrutinee, slot) || arms.iter().any(|arm| hazard_expr(&arm.body, slot))
         }
         HirExprKind::Block(block) => hazard_block(block, slot),
+        HirExprKind::RecordUpdate { .. }
+        | HirExprKind::ListHof { .. }
+        | HirExprKind::OptionHof { .. }
+        | HirExprKind::ResultHof { .. }
+        | HirExprKind::JsonDecode { .. }
+        | HirExprKind::JsonEncode { .. }
+        | HirExprKind::Digest { .. } => true,
     }
 }
 
@@ -1299,7 +1336,12 @@ fn hazard_stmt(stmt: &HirStmt, slot: u32) -> bool {
         HirStmtKind::ForRange {
             start, end, body, ..
         } => hazard_expr(start, slot) || hazard_expr(end, slot) || hazard_block(body, slot),
-        HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::Break
+        | HirStmtKind::Continue
+        | HirStmtKind::ForListIndexed { .. }
+        | HirStmtKind::ForRangeInclusive { .. }
+        | HirStmtKind::Assert { .. }
+        | HirStmtKind::AssertEq { .. } => true,
         HirStmtKind::Return(value) => value.as_ref().is_some_and(|v| hazard_expr(v, slot)),
     }
 }

@@ -226,6 +226,9 @@ fn describe(kind: &T) -> String {
         T::Semi => "`;`",
         T::Dot => "`.`",
         T::DotDot => "`..`",
+        T::DotDotEq => "`..=`",
+        T::Pipe => "`|`",
+        T::PipeGt => "`|>`",
         T::Arrow => "`->`",
         T::FatArrow => "`=>`",
         T::Question => "`?`",
@@ -708,6 +711,7 @@ impl<'d> Parser<'d> {
             Some(FieldDecl {
                 name,
                 ty,
+                default: None,
                 span: p.span_from(name_span),
             })
         })?;
@@ -1562,6 +1566,7 @@ impl<'d> Parser<'d> {
             arms.push(MatchArm {
                 span: pattern.span.merge(body.span),
                 pattern,
+                guard: None,
                 body,
             });
             if !self.eat(&T::Comma)

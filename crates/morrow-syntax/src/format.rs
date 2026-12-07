@@ -108,7 +108,7 @@ const fn binop_prec(op: BinOp) -> u8 {
         BinOp::And => 2,
         BinOp::Eq | BinOp::NotEq => 3,
         BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => 4,
-        BinOp::Range => 5,
+        BinOp::Range | BinOp::RangeInclusive => 5,
         BinOp::Add | BinOp::Sub => 6,
         BinOp::Mul | BinOp::Div | BinOp::Rem => 7,
     }
@@ -125,6 +125,7 @@ const fn binop_str(op: BinOp) -> &'static str {
         BinOp::Gt => " > ",
         BinOp::GtEq => " >= ",
         BinOp::Range => "..",
+        BinOp::RangeInclusive => "..=",
         BinOp::Add => " + ",
         BinOp::Sub => " - ",
         BinOp::Mul => " * ",
@@ -160,6 +161,7 @@ const fn item_span(item: &Item) -> Span {
         Item::Enum(d) => d.span,
         Item::Fn(d) => d.span,
         Item::ExternFn(d) => d.span,
+        Item::Test(d) => d.span,
     }
 }
 
@@ -382,6 +384,12 @@ impl Formatter<'_> {
                 let header_end = d.ret_ty.as_ref().map_or(d.span.end, |t| t.span.start);
                 self.params(&d.params, d.span.start, header_end);
                 self.ret_ty(d.ret_ty.as_ref());
+            }
+            Item::Test(d) => {
+                self.push("test ");
+                self.push(&quoted(&d.name));
+                self.push(" ");
+                self.block(&d.body, 0, false);
             }
         }
     }
@@ -611,6 +619,18 @@ impl Formatter<'_> {
                 self.push(" = ");
                 self.expr(value, indent);
             }
+            StmtKind::LetElse {
+                pattern,
+                value,
+                else_block,
+            } => {
+                self.push("let ");
+                self.pattern(pattern);
+                self.push(" = ");
+                self.expr(value, indent);
+                self.push(" else ");
+                self.block(else_block, indent, false);
+            }
             StmtKind::Assign { target, op, value } => {
                 self.lvalue(target, indent);
                 self.push(assign_str(*op));
@@ -723,6 +743,10 @@ impl Formatter<'_> {
                 !arms.is_empty() || self.has_comment_in(expr.span.start, expr.span.end)
             }
             ExprKind::Block(block) => !self.block_is_empty(block) && !self.block_inline(block),
+            ExprKind::RecordUpdate(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Pipe { .. }
+            | ExprKind::IfLet { .. } => true,
         }
     }
 
@@ -1063,7 +1087,9 @@ impl Formatter<'_> {
 
     fn pattern(&mut self, pattern: &Pattern) {
         match &pattern.kind {
-            PatternKind::Wildcard => self.push("_"),
+            PatternKind::Wildcard | PatternKind::Record { .. } | PatternKind::Or(_) => {
+                self.push("_");
+            }
             PatternKind::Binding(name) => self.push(name),
             PatternKind::Bool(b) => self.push(if *b { "true" } else { "false" }),
             PatternKind::Int(v) => {

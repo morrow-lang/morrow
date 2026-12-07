@@ -39,6 +39,16 @@ pub enum morrow_trap_kind {
     MORROW_TRAP_HOST_ERROR = 9,
     MORROW_TRAP_HOST_TYPE_MISMATCH = 10,
     MORROW_TRAP_BAD_BYTECODE = 11,
+    MORROW_TRAP_ASSERTION_FAILED = 12,
+}
+
+/// Outcome of a stepped `morrow_vm_resume` call (`morrow_step_kind`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum morrow_step_kind {
+    MORROW_STEP_DONE = 0,
+    MORROW_STEP_YIELDED = 1,
+    MORROW_STEP_HOST_CALL = 2,
 }
 
 impl From<TrapKind> for morrow_trap_kind {
@@ -55,6 +65,7 @@ impl From<TrapKind> for morrow_trap_kind {
             TrapKind::HostError => Self::MORROW_TRAP_HOST_ERROR,
             TrapKind::HostTypeMismatch => Self::MORROW_TRAP_HOST_TYPE_MISMATCH,
             TrapKind::BadBytecode => Self::MORROW_TRAP_BAD_BYTECODE,
+            TrapKind::AssertionFailed => Self::MORROW_TRAP_ASSERTION_FAILED,
         }
     }
 }

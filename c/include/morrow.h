@@ -47,8 +47,15 @@ typedef enum morrow_trap_kind {
     MORROW_TRAP_KEY_NOT_FOUND = 8,
     MORROW_TRAP_HOST_ERROR = 9,
     MORROW_TRAP_HOST_TYPE_MISMATCH = 10,
-    MORROW_TRAP_BAD_BYTECODE = 11
+    MORROW_TRAP_BAD_BYTECODE = 11,
+    MORROW_TRAP_ASSERTION_FAILED = 12
 } morrow_trap_kind;
+
+typedef enum morrow_step_kind {
+    MORROW_STEP_DONE = 0,
+    MORROW_STEP_YIELDED = 1,
+    MORROW_STEP_HOST_CALL = 2
+} morrow_step_kind;
 
 typedef enum morrow_value_kind {
     MORROW_VAL_UNIT = 0,
@@ -123,6 +130,15 @@ morrow_status morrow_program_encode(
     morrow_buffer **out_buf
 );
 uint64_t morrow_program_logical_size(const morrow_program *program);
+morrow_status morrow_program_schema_json(
+    const morrow_program *program,
+    morrow_buffer **out_buf
+);
+morrow_status morrow_program_reaches_json(
+    const morrow_program *program,
+    morrow_str export_name,
+    morrow_buffer **out_buf
+);
 void morrow_program_free(morrow_program *program);
 
 /* Diagnostics */
@@ -152,6 +168,10 @@ morrow_status morrow_linker_bind(
     void *userdata,
     morrow_drop_fn drop_userdata
 );
+morrow_status morrow_linker_defer(
+    morrow_linker *linker,
+    morrow_str qualified_name
+);
 morrow_status morrow_linker_instantiate(
     const morrow_linker *linker,
     const morrow_program *program,
@@ -173,6 +193,39 @@ morrow_status morrow_vm_call(
     morrow_trap **out_trap,
     morrow_stats *out_stats
 );
+morrow_status morrow_vm_start(
+    morrow_vm *vm,
+    const morrow_instance *instance,
+    morrow_str export_name,
+    const morrow_value *const *args,
+    size_t argc,
+    const morrow_limits *limits,
+    morrow_trap **out_trap
+);
+morrow_status morrow_vm_resume(
+    morrow_vm *vm,
+    uint64_t slice_fuel,
+    morrow_step_kind *out_kind,
+    morrow_value **out_result,
+    morrow_trap **out_trap,
+    morrow_stats *out_stats
+);
+morrow_status morrow_vm_pending_call(
+    const morrow_vm *vm,
+    morrow_str *out_name,
+    const morrow_value *const **out_args,
+    size_t *out_argc
+);
+morrow_status morrow_vm_provide(
+    morrow_vm *vm,
+    morrow_value *reply,
+    uint64_t host_fuel
+);
+morrow_status morrow_vm_provide_error(
+    morrow_vm *vm,
+    morrow_str message
+);
+void morrow_vm_cancel(morrow_vm *vm);
 void morrow_vm_free(morrow_vm *vm);
 
 /* Trap inspection */

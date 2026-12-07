@@ -99,8 +99,9 @@ fn rejects_truncated_images() {
     let mut bytes = full[..18].to_vec();
     fix_total_len(&mut bytes);
     assert_decode_err(&bytes, "truncated");
-    // Cut inside the last debug entry: the count bound rejects it up front.
-    let mut bytes = full[..full.len() - 1].to_vec();
+    // Cut inside the last debug entry (before the two 4-byte trailing v2 section counts):
+    // the count bound rejects it up front.
+    let mut bytes = full[..full.len() - 9].to_vec();
     fix_total_len(&mut bytes);
     assert_decode_err(&bytes, "debug entry count 3 exceeds the remaining");
 }
@@ -127,9 +128,10 @@ fn rejects_huge_counts_without_allocating() {
     // STRINGS count starts right after the header.
     bytes[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_decode_err(&bytes, "string count");
-    // CODE count is the third-to-last u32 in an otherwise empty image.
+    // CODE count is the fifth-to-last u32 in an otherwise empty v2 image
+    // (followed by debug_sources, debug_entries, type_refs, tests).
     let mut bytes = encode(&program);
-    let code_at = bytes.len() - 12;
+    let code_at = bytes.len() - 20;
     bytes[code_at..code_at + 4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
     assert_decode_err(&bytes, "code word count");
 }
@@ -405,11 +407,11 @@ fn rejects_out_of_range_operands() {
             "CALL_HOST 0 is out of range",
         ),
         (
-            &[(Op::Load, 0), (Op::Builtin, 46), (Op::Ret, 0)],
-            "unknown builtin 46",
+            &[(Op::Load, 0), (Op::Builtin, 56), (Op::Ret, 0)],
+            "unknown builtin 56",
         ),
         (&[(Op::Trap, 0)], "unknown trap code 0"),
-        (&[(Op::Trap, 12)], "unknown trap code 12"),
+        (&[(Op::Trap, 13)], "unknown trap code 13"),
         (&[(Op::MakeRecord, 2), (Op::Ret, 0)], "not a record type"),
         (&[(Op::MakeRecord, 0), (Op::Ret, 0)], "not a record type"),
         (

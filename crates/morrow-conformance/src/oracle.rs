@@ -286,7 +286,7 @@ pub fn eval_module(
             Item::Fn(f) => {
                 defs.fns.insert(f.name.as_str(), f);
             }
-            Item::ExternFn(_) => {}
+            Item::ExternFn(_) | Item::Test(_) => {}
         }
     }
     let mut interp = Interp {
@@ -450,6 +450,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            StmtKind::LetElse { .. } => unsupported("let-else"),
             StmtKind::Assign { target, op, value } => {
                 let steps: Vec<PStep<'_>> = target
                     .steps
@@ -557,6 +558,10 @@ impl Interp<'_> {
         self.tick()?;
         match &expr.kind {
             ExprKind::Unit => Ok(Val::Unit),
+            ExprKind::RecordUpdate(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Pipe { .. }
+            | ExprKind::IfLet { .. } => unsupported("v0.2 expr"),
             ExprKind::Bool(b) => Ok(Val::Bool(*b)),
             ExprKind::Int(n) => Ok(Val::Int(*n)),
             ExprKind::Float(f) => canon(*f),
@@ -1140,6 +1145,10 @@ fn expr_mentions(expr: &Expr, root: &str) -> bool {
             StringPart::Expr(e) => expr_mentions(e, root),
         }),
         ExprKind::List(items) => any(items),
+        ExprKind::RecordUpdate(_)
+        | ExprKind::Lambda { .. }
+        | ExprKind::Pipe { .. }
+        | ExprKind::IfLet { .. } => true,
         ExprKind::Map(entries) => entries
             .iter()
             .any(|(k, v)| expr_mentions(k, root) || expr_mentions(v, root)),
@@ -1190,7 +1199,7 @@ fn stmt_mentions(stmt: &Stmt, root: &str) -> bool {
         }
         StmtKind::For { iter, body, .. } => expr_mentions(iter, root) || block_mentions(body, root),
         StmtKind::While { cond, body } => expr_mentions(cond, root) || block_mentions(body, root),
-        StmtKind::Break | StmtKind::Continue => true,
+        StmtKind::Break | StmtKind::Continue | StmtKind::LetElse { .. } => true,
         StmtKind::Return(value) => value.as_ref().is_some_and(|e| expr_mentions(e, root)),
     }
 }

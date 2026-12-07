@@ -589,7 +589,7 @@ pub fn collect_globals<'a>(
         let mut ns: BTreeMap<&'a str, ItemEntry> = BTreeMap::new();
         for item in &module.ast.items {
             let (name, is_pub, span, kind) = match item {
-                Item::Import(_) => continue,
+                Item::Import(_) | Item::Test(_) => continue,
                 Item::Record(decl) => {
                     let id = next_type_id(pending_types.len());
                     (
@@ -673,7 +673,7 @@ pub fn collect_globals<'a>(
                 Item::Fn(decl) => fn_decls.push((module_idx, decl)),
                 Item::ExternFn(decl) => extern_decls.push((module_idx, decl)),
                 Item::Const(decl) => const_decls.push((module_idx, decl)),
-                Item::Import(_) => {}
+                Item::Import(_) | Item::Test(_) => {}
             }
         }
         items.push(ns);

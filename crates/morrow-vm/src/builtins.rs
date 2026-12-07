@@ -749,6 +749,16 @@ fn dispatch(
         | BuiltinId::ResultIsOk
         | BuiltinId::ResultIsErr
         | BuiltinId::ResultUnwrapOr => sum_builtin(id, heap, args),
+        BuiltinId::ListSort
+        | BuiltinId::ListSortByKeys
+        | BuiltinId::ListFirst
+        | BuiltinId::ListLast
+        | BuiltinId::StringStripPrefix
+        | BuiltinId::StringStripSuffix
+        | BuiltinId::StringFind
+        | BuiltinId::StringLines
+        | BuiltinId::StringMatchesGlob
+        | BuiltinId::StringSha256 => Err(TrapKind::BadBytecode),
     }
 }
 

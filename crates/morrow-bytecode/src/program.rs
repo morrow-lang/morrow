@@ -1,10 +1,11 @@
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use morrow_core::{ExternSig, FnSig, TypeDef, TypeId, TypeTable};
+use morrow_core::{ExternSig, FnSig, TypeDef, TypeId, TypeRef, TypeTable};
 
-use crate::opcode::{Op, encode_inst};
+use crate::opcode::{Op, decode_inst, encode_inst};
 
 /// Constant pool entry inside a compiled `Program`.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +60,15 @@ impl fmt::Display for DecodeError {
     }
 }
 
+/// Compiled sandboxed test case metadata (present only when compiled with tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestDesc {
+    pub name: String,
+    pub func_idx: u32,
+    /// `(extern_idx, mock_func_idx)` pairs bound during this test.
+    pub mocks: Vec<(u32, u32)>,
+}
+
 /// Immutable compiled and verified Morrow bytecode program.
 #[derive(Debug, Clone)]
 pub struct Program {
@@ -70,6 +80,8 @@ pub struct Program {
     pub code: Vec<u32>,
     pub debug_sources: Vec<String>,
     pub debug_entries: Vec<DebugEntry>,
+    pub type_refs: Vec<TypeRef>,
+    pub tests: Vec<TestDesc>,
 }
 
 impl Program {
@@ -122,6 +134,54 @@ impl Program {
             (src, e.line, e.col)
         })
     }
+
+    /// Compute the sorted list of `extern` indices transitively reachable from `func_idx`.
+    /// Works statically on any validated `Program` without executing a single instruction.
+    pub fn reachable_externs(&self, func_idx: u32) -> Vec<u32> {
+        let mut visited_funcs = BTreeSet::new();
+        let mut reachable = BTreeSet::new();
+        let mut work = Vec::new();
+        work.push(func_idx);
+        while let Some(fidx) = work.pop() {
+            if !visited_funcs.insert(fidx) {
+                continue;
+            }
+            let Ok(fi) = usize::try_from(fidx) else {
+                continue;
+            };
+            let Some(func) = self.funcs.get(fi) else {
+                continue;
+            };
+            let Ok(start) = usize::try_from(func.code_start) else {
+                continue;
+            };
+            let Ok(len) = usize::try_from(func.code_len) else {
+                continue;
+            };
+            let Some(end) = start.checked_add(len) else {
+                continue;
+            };
+            let Some(slice) = self.code.get(start..end) else {
+                continue;
+            };
+            for &word in slice {
+                if let Some((op, operand)) = decode_inst(word) {
+                    match op {
+                        Op::Call => {
+                            if !visited_funcs.contains(&operand) {
+                                work.push(operand);
+                            }
+                        }
+                        Op::CallHost => {
+                            reachable.insert(operand);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        reachable.into_iter().collect()
+    }
 }
 
 /// Checked builder for constructing `Program` instances in the compiler and unit tests.
@@ -135,6 +195,8 @@ pub struct ProgramBuilder {
     code: Vec<u32>,
     debug_sources: Vec<String>,
     debug_entries: Vec<DebugEntry>,
+    type_refs: Vec<TypeRef>,
+    tests: Vec<TestDesc>,
 }
 
 impl ProgramBuilder {
@@ -148,6 +210,8 @@ impl ProgramBuilder {
             code: Vec::new(),
             debug_sources: Vec::new(),
             debug_entries: Vec::new(),
+            type_refs: Vec::new(),
+            tests: Vec::new(),
         }
     }
 
@@ -202,6 +266,21 @@ impl ProgramBuilder {
         self.debug_entries.push(entry);
     }
 
+    pub fn add_type_ref(&mut self, ty: TypeRef) -> Option<u32> {
+        for (i, existing) in self.type_refs.iter().enumerate() {
+            if existing == &ty {
+                return u32::try_from(i).ok();
+            }
+        }
+        let idx = u32::try_from(self.type_refs.len()).ok()?;
+        self.type_refs.push(ty);
+        Some(idx)
+    }
+
+    pub fn add_test(&mut self, desc: TestDesc) {
+        self.tests.push(desc);
+    }
+
     pub fn add_func(
         &mut self,
         name: impl Into<String>,
@@ -240,6 +319,8 @@ impl ProgramBuilder {
             code: self.code,
             debug_sources: self.debug_sources,
             debug_entries: self.debug_entries,
+            type_refs: self.type_refs,
+            tests: self.tests,
         }
     }
 }

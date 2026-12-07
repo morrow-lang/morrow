@@ -5,12 +5,21 @@ use morrow_bytecode::BuiltinId;
 use morrow_core::{ExternSig, FnSig, Span, TypeId, TypeRef, TypeTable};
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
+/// Resolved test case with its generated test function and mock functions.
+#[derive(Debug, Clone)]
+pub struct HirTest {
+    pub name: String,
+    pub func_idx: u32,
+    pub mocks: Vec<(u32, u32)>,
+}
+
 /// Fully resolved and typechecked program ready for canonical bytecode emission.
 #[derive(Debug, Clone)]
 pub struct HirProgram {
     pub types: TypeTable,
     pub externs: Vec<ExternSig>,
     pub funcs: Vec<HirFn>,
+    pub tests: Vec<HirTest>,
 }
 
 /// One resolved and typechecked function.
@@ -92,6 +101,12 @@ pub enum HirStmtKind {
         list: HirExpr,
         body: HirBlock,
     },
+    ForListIndexed {
+        index_slot: u32,
+        item_slot: u32,
+        list: HirExpr,
+        body: HirBlock,
+    },
     ForMap {
         key_slot: u32,
         val_slot: u32,
@@ -103,6 +118,19 @@ pub enum HirStmtKind {
         start: HirExpr,
         end: HirExpr,
         body: HirBlock,
+    },
+    ForRangeInclusive {
+        var_slot: u32,
+        start: HirExpr,
+        end: HirExpr,
+        body: HirBlock,
+    },
+    Assert {
+        cond: HirExpr,
+    },
+    AssertEq {
+        left: HirExpr,
+        right: HirExpr,
     },
     While {
         cond: HirExpr,
@@ -117,6 +145,7 @@ pub enum HirStmtKind {
 #[derive(Debug, Clone)]
 pub struct HirMatchArm {
     pub pattern: HirPattern,
+    pub guard: Option<HirExpr>,
     pub body: HirExpr,
     pub span: Span,
 }
@@ -140,6 +169,11 @@ pub enum HirPatternKind {
         variant_idx: u8,
         args: Vec<HirPattern>,
     },
+    Record {
+        type_id: TypeId,
+        fields: Vec<(u32, HirPattern)>,
+    },
+    Or(Vec<HirPattern>),
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +181,65 @@ pub struct HirExpr {
     pub kind: HirExprKind,
     pub ty: TypeRef,
     pub span: Span,
+}
+
+/// Inline higher-order list operation lowered directly to a snapshot loop.
+#[derive(Debug, Clone)]
+pub enum HirListHofKind {
+    Map {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    Filter {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    Fold {
+        init: Box<HirExpr>,
+        acc_slot: u32,
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    Any {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    All {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    Find {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    FlatMap {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    SortByKey {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+    GroupBy {
+        item_slot: u32,
+        body: Box<HirExpr>,
+    },
+}
+
+/// Inline higher-order `Option` combinator lowered directly to branch instructions.
+#[derive(Debug, Clone)]
+pub enum HirOptionHofKind {
+    Map { val_slot: u32, body: Box<HirExpr> },
+    AndThen { val_slot: u32, body: Box<HirExpr> },
+    OkOr { err: Box<HirExpr> },
+}
+
+/// Inline higher-order `Result` combinator lowered directly to branch instructions.
+#[derive(Debug, Clone)]
+pub enum HirResultHofKind {
+    Map { val_slot: u32, body: Box<HirExpr> },
+    MapErr { err_slot: u32, body: Box<HirExpr> },
+    AndThen { val_slot: u32, body: Box<HirExpr> },
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +257,36 @@ pub enum HirExprKind {
         type_id: TypeId,
         /// Fields already reordered into declaration order; evaluate in `eval_order` if needed or directly.
         fields: Vec<HirExpr>,
+    },
+    RecordUpdate {
+        type_id: TypeId,
+        base: Box<HirExpr>,
+        /// `(field_idx, value)` pairs applied in source order.
+        overrides: Vec<(u32, HirExpr)>,
+    },
+    ListHof {
+        list: Box<HirExpr>,
+        kind: HirListHofKind,
+    },
+    OptionHof {
+        opt: Box<HirExpr>,
+        kind: HirOptionHofKind,
+    },
+    ResultHof {
+        res: Box<HirExpr>,
+        kind: HirResultHofKind,
+    },
+    JsonDecode {
+        target_ty: TypeRef,
+        input: Box<HirExpr>,
+    },
+    JsonEncode {
+        value_ty: TypeRef,
+        value: Box<HirExpr>,
+    },
+    Digest {
+        value_ty: TypeRef,
+        value: Box<HirExpr>,
     },
     VariantInit {
         type_id: TypeId,

@@ -50,6 +50,28 @@ impl<'a> HostCtx<'a> {
     }
 }
 
+/// Reply returned by `Host::call_step`: either an immediate value or a deferred request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostReply {
+    Value(HostValue),
+    Pending,
+}
+
+/// Deferred host call yielded by `Vm::resume` when a host extern returns `HostReply::Pending`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCall {
+    pub extern_idx: u32,
+    pub args: Vec<HostValue>,
+}
+
+/// Outcome of a single `Vm::resume(slice_fuel)` step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Done(Outcome),
+    Yielded,
+    HostCall(PendingCall),
+}
+
 /// Non-generic host dispatch interface used by `Vm` so the interpreter loop compiles once.
 pub trait Host {
     fn call(
@@ -58,6 +80,17 @@ pub trait Host {
         args: &[HostValue],
         ctx: &mut HostCtx<'_>,
     ) -> Result<HostValue, HostError>;
+
+    /// Stepped host dispatch: defaults to immediate synchronous `call`.
+    /// Override to return `Ok(HostReply::Pending)` for asynchronous / deferred host calls.
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        self.call(extern_idx, args, ctx).map(HostReply::Value)
+    }
 }
 
 /// Default empty host for programs with zero `extern fn` declarations.

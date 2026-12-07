@@ -10,8 +10,9 @@ pub mod token;
 
 pub use ast::{
     AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, ExternFnDecl, FieldDecl,
-    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, Module, Param, Pattern, PatternKind,
-    RecordDecl, Stmt, StmtKind, StringPart, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
+    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param, Pattern,
+    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr,
+    TypeExprKind, UnaryOp, VariantDecl,
 };
 pub use format::format_source;
 pub use lexer::lex;

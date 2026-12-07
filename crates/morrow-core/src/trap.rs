@@ -20,6 +20,7 @@ pub enum TrapKind {
     HostError = 9,
     HostTypeMismatch = 10,
     BadBytecode = 11,
+    AssertionFailed = 12,
 }
 
 impl TrapKind {
@@ -36,6 +37,7 @@ impl TrapKind {
             Self::HostError => 9,
             Self::HostTypeMismatch => 10,
             Self::BadBytecode => 11,
+            Self::AssertionFailed => 12,
         }
     }
 
@@ -52,6 +54,7 @@ impl TrapKind {
             9 => Some(Self::HostError),
             10 => Some(Self::HostTypeMismatch),
             11 => Some(Self::BadBytecode),
+            12 => Some(Self::AssertionFailed),
             _ => None,
         }
     }
@@ -69,6 +72,7 @@ impl TrapKind {
             Self::HostError => "HostError",
             Self::HostTypeMismatch => "HostTypeMismatch",
             Self::BadBytecode => "BadBytecode",
+            Self::AssertionFailed => "AssertionFailed",
         }
     }
 
@@ -85,6 +89,7 @@ impl TrapKind {
             "HostError" => Some(Self::HostError),
             "HostTypeMismatch" => Some(Self::HostTypeMismatch),
             "BadBytecode" => Some(Self::BadBytecode),
+            "AssertionFailed" => Some(Self::AssertionFailed),
             _ => None,
         }
     }

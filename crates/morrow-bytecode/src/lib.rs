@@ -14,5 +14,7 @@ pub use opcode::{
     BUILTIN_TABLE_VERSION, BuiltinId, FORMAT_VERSION, MAGIC, Op, decode_inst, encode_inst,
     pack_variant, unpack_variant,
 };
-pub use program::{ConstValue, DebugEntry, DecodeError, FuncDesc, Program, ProgramBuilder};
+pub use program::{
+    ConstValue, DebugEntry, DecodeError, FuncDesc, Program, ProgramBuilder, TestDesc,
+};
 pub use validate::validate;
