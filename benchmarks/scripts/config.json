@@ -1,0 +1,1 @@
+{"name":"ripgrep","version":"14.1.1","features":["pcre2","simd"],"jobs":8,"musl":true}

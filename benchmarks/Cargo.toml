@@ -1,0 +1,22 @@
+# Standalone benchmark crate: kept out of the root workspace so `crates/` stays free of
+# external dependencies and benchmark-only build settings. Uses no crates.io dependencies.
+[package]
+name = "morrow-benchmarks"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+morrow = { path = "../crates/morrow" }
+morrow-core = { path = "../crates/morrow-core" }
+
+# Both Rust engines (Morrow and native) use the same optimized profile.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

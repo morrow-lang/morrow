@@ -1,0 +1,340 @@
+{
+  "suite": "morrow-benchmarks",
+  "generated_at": "2026-12-07T02:58:58+00:00",
+  "machine": {
+    "cpu": "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics",
+    "logical_cpus": 16,
+    "memory_kib": 31450172,
+    "kernel": "7.3.6-11-omarchy",
+    "os": "Omarchy",
+    "cpu_governor": "performance",
+    "energy_performance_preference": "performance",
+    "pinned_with": "taskset -c 2",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cc": "cc (GCC) 16.2.1 20260810"
+  },
+  "engines": {
+    "morrow": "Morrow 0.2.0 (path dependency, this commit)",
+    "lua55": "Lua 5.5.1",
+    "luajit": "LuaJIT 2.1.1795877850",
+    "rust": "native Rust (same rustc and profile as Morrow)"
+  },
+  "protocol": {
+    "warmup_iterations": 100,
+    "timed_iterations": {
+      "fast": 2000,
+      "heavy": 500
+    },
+    "clock": "per-iteration CLOCK_MONOTONIC (C) / std::time::Instant (Rust)",
+    "percentiles": "nearest-rank p50 and p95 of per-iteration wall time, microseconds",
+    "verification": "every iteration must match the first; every engine must match an independent Python oracle"
+  },
+  "verified": true,
+  "workloads": {
+    "cold_vm_new": {
+      "expected_output": "ok",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 0.03,
+          "p95_us": 0.03,
+          "min_us": 0.02,
+          "mean_us": 0.028,
+          "output": "ok",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 7.183,
+          "p95_us": 7.364,
+          "min_us": 6.923,
+          "mean_us": 7.245,
+          "output": "ok",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 25.187,
+          "p95_us": 28.504,
+          "min_us": 24.055,
+          "mean_us": 25.993,
+          "output": "ok",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "applicable": false
+        }
+      }
+    },
+    "cold_plugin_call": {
+      "expected_output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 41.509,
+          "p95_us": 49.444,
+          "min_us": 39.895,
+          "mean_us": 45.299,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 23.865,
+          "p95_us": 25.117,
+          "min_us": 22.953,
+          "mean_us": 24.071,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 35.828,
+          "p95_us": 39.154,
+          "min_us": 34.645,
+          "mean_us": 36.659,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 0.331,
+          "p95_us": 0.341,
+          "min_us": 0.32,
+          "mean_us": 0.332,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        }
+      }
+    },
+    "warm_completer_50": {
+      "expected_output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 35.778,
+          "p95_us": 37.952,
+          "min_us": 35.067,
+          "mean_us": 36.103,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "morrow_stepped": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 41.028,
+          "p95_us": 42.37,
+          "min_us": 36.469,
+          "mean_us": 40.352,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 8.787,
+          "p95_us": 12.945,
+          "min_us": 8.486,
+          "mean_us": 9.662,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 4.779,
+          "p95_us": 9.478,
+          "min_us": 4.479,
+          "mean_us": 5.385,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 0.331,
+          "p95_us": 0.471,
+          "min_us": 0.32,
+          "mean_us": 0.362,
+          "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
+          "applicable": true,
+          "verified": true
+        }
+      }
+    },
+    "warm_json_digest": {
+      "expected_output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 2.024,
+          "p95_us": 2.093,
+          "min_us": 1.953,
+          "mean_us": 2.044,
+          "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 50.686,
+          "p95_us": 55.495,
+          "min_us": 47.76,
+          "mean_us": 51.494,
+          "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 5.48,
+          "p95_us": 11.532,
+          "min_us": 5.089,
+          "mean_us": 6.131,
+          "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 0.901,
+          "p95_us": 0.942,
+          "min_us": 0.841,
+          "mean_us": 0.9,
+          "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
+          "applicable": true,
+          "verified": true
+        }
+      }
+    },
+    "warm_sieve_2000": {
+      "expected_output": "303",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 950.425,
+          "p95_us": 977.957,
+          "min_us": 906.111,
+          "mean_us": 955.599,
+          "output": "303",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 38.332,
+          "p95_us": 39.495,
+          "min_us": 37.701,
+          "mean_us": 38.99,
+          "output": "303",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 5.841,
+          "p95_us": 8.256,
+          "min_us": 5.25,
+          "mean_us": 6.07,
+          "output": "303",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "warmup": 100,
+          "iterations": 2000,
+          "p50_us": 1.854,
+          "p95_us": 1.864,
+          "min_us": 1.833,
+          "mean_us": 1.871,
+          "output": "303",
+          "applicable": true,
+          "verified": true
+        }
+      }
+    },
+    "warm_fib_22": {
+      "expected_output": "17711",
+      "results": {
+        "morrow": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 4738.588,
+          "p95_us": 4976.28,
+          "min_us": 4550.631,
+          "mean_us": 4789.723,
+          "output": "17711",
+          "applicable": true,
+          "verified": true
+        },
+        "lua55": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 753.2,
+          "p95_us": 776.665,
+          "min_us": 727.512,
+          "mean_us": 756.29,
+          "output": "17711",
+          "applicable": true,
+          "verified": true
+        },
+        "luajit": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 87.687,
+          "p95_us": 110.96,
+          "min_us": 86.554,
+          "mean_us": 90.394,
+          "output": "17711",
+          "applicable": true,
+          "verified": true
+        },
+        "rust": {
+          "warmup": 100,
+          "iterations": 500,
+          "p50_us": 30.438,
+          "p95_us": 34.125,
+          "min_us": 30.417,
+          "mean_us": 33.351,
+          "output": "17711",
+          "applicable": true,
+          "verified": true
+        }
+      }
+    }
+  },
+  "footprint_bytes": {
+    "rust_baseline_binary": 286192,
+    "morrow_vm_only_delta": 215304,
+    "morrow_full_delta": 649032,
+    "liblua_5_5_so": 301000,
+    "libluajit_5_1_so": 620792,
+    "notes": "Morrow deltas: stripped `size` profile (opt-level z, fat LTO, panic=abort) binary minus an identical host binary without Morrow. Lua sizes: `stat` of the distribution's stripped shared libraries (whole runtime incl. parser and all stdlibs)."
+  }
+}

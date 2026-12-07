@@ -1,0 +1,20 @@
+# Footprint probe (baseline): a standalone crate so its Morrow features never unify with others.
+[package]
+name = "footprint-baseline"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+
+# Same settings as the root workspace `size` profile.
+[profile.size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

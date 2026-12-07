@@ -1,0 +1,8 @@
+/// Naive recursive Fibonacci: fib(22) = 17711 in 57,313 calls, max call depth 22.
+pub fn fib(n: Int) -> Int {
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}

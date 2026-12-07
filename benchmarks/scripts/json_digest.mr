@@ -1,0 +1,20 @@
+/// Decode a build config, double `jobs`, add the `static` feature for musl builds, and
+/// return the SHA-256 of the canonical JSON (record fields in declaration order).
+record Config {
+    name: String,
+    version: String,
+    features: List<String>,
+    jobs: Int,
+    musl: Bool,
+}
+
+pub fn digest(text: String) -> String {
+    let parsed: Result<Config, String> = text.parse_json()
+    match parsed {
+        Ok(cfg) => {
+            let features = if cfg.musl { cfg.features.concat(["static"]) } else { cfg.features }
+            Config(..cfg, jobs: cfg.jobs * 2, features: features).digest()
+        },
+        Err(message) => "error: " + message,
+    }
+}

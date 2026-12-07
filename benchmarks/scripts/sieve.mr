@@ -1,0 +1,19 @@
+/// Sieve of Eratosthenes: number of primes `<= n` (303 for n = 2000).
+pub fn sieve(n: Int) -> Int {
+    let mut composite: List<Bool> = []
+    for i in 0..=n {
+        composite.push(false)
+    }
+    let mut count = 0
+    for i in 2..=n {
+        if !composite[i] {
+            count += 1
+            let mut j = i * i
+            while j <= n {
+                composite[j] = true
+                j += i
+            }
+        }
+    }
+    count
+}

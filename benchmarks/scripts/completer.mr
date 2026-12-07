@@ -1,0 +1,29 @@
+/// Shell completion plugin used by `warm_completer_50` and `cold_plugin_call`.
+///
+/// The host supplies the branch list. Branches matching the typed prefix glob (`f**`),
+/// plus the pinned default branch, are ranked: default branch 1000, others `100 - len`,
+/// highest weight first, ties by name, at most 12 rows.
+
+extern fn git_branches() -> List<String>
+
+const MAX_ROWS = 12
+
+record Row {
+    name: String,
+    weight: Int,
+}
+
+fn row(name: String, default_branch: String) -> Row {
+    if name == default_branch {
+        Row(name: name, weight: 1000)
+    } else {
+        Row(name: name, weight: 100 - name.byte_len())
+    }
+}
+
+pub fn complete(current: String, default_branch: String) -> List<String> {
+    let pattern = current + "**"
+    let matching = git_branches().filter(|b| b == default_branch || b.matches_glob(pattern))
+    let rows = matching.sort().map(|b| row(b, default_branch))
+    rows.sort_by_key(|r| -r.weight).slice(0, MAX_ROWS).map(|r| r.name)
+}
