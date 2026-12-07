@@ -19,7 +19,6 @@ fn run_main(src: &str) -> Result<morrow::HostValue, TrapKind> {
 /// `checked_neg().unwrap_or(i64::MIN)`; the parser already folded `-9223372036854775808` to
 /// `Int(i64::MIN)`, so negating it again yields `i64::MIN` instead of `IntegerOverflow`.
 #[test]
-#[ignore = "morrow-compiler bug: -(-9223372036854775808) constant-folds to i64::MIN"]
 fn negating_folded_int_min_literal_traps() {
     assert_eq!(
         run_main("pub fn main() -> Int {\n    -(-9223372036854775808)\n}\n"),

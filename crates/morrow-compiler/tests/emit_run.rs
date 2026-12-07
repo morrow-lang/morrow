@@ -237,8 +237,12 @@ fn integer_overflow_traps_and_min_literal_is_valid() {
         Err("IntegerOverflow".to_owned())
     );
     assert_eq!(
-        run_main(vec![int_main(tail(neg(int(i64::MIN))))]),
+        run_main(vec![int_main(tail(int(i64::MIN)))]),
         Ok(V::Int(i64::MIN))
+    );
+    assert_eq!(
+        run_main(vec![int_main(tail(neg(int(i64::MIN))))]),
+        Err("IntegerOverflow".to_owned())
     );
 }
 

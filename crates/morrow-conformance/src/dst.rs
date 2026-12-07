@@ -661,14 +661,7 @@ impl Gen {
             }
             4 => {
                 let inner = self.expr(Ty::Int, d, false);
-                // KNOWN BUG (morrow-compiler check.rs `unary`): negating the folded literal
-                // `-9223372036854775808` is constant-folded to `i64::MIN` instead of trapping.
-                // Avoid that exact form until fixed; see `tests/regressions.rs`.
-                if inner == "(-9223372036854775808)" {
-                    String::from("(-9223372036854775807)")
-                } else {
-                    format!("(-{inner})")
-                }
+                format!("(-{inner})")
             }
             5 => {
                 let m = self.rng.pick(&["abs()", "min", "max"], "abs()");

@@ -1725,9 +1725,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             UnaryOp::Neg => {
                 match inner.kind {
                     ExprKind::Int(n) => {
-                        // `-9223372036854775808` is the literal magnitude 2^63 negated.
-                        let value = n.checked_neg().unwrap_or(i64::MIN);
-                        return Some(Ck::new(HirExprKind::Int(value), TypeRef::Int, span, false));
+                        if let Some(value) = n.checked_neg() {
+                            return Some(Ck::new(
+                                HirExprKind::Int(value),
+                                TypeRef::Int,
+                                span,
+                                false,
+                            ));
+                        }
                     }
                     ExprKind::Float(f) if f.is_finite() => {
                         return Some(Ck::new(HirExprKind::Float(-f), TypeRef::Float, span, false));
