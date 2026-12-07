@@ -1,10 +1,9 @@
 //! Human and JSON rendering of diagnostics, traps, and CLI errors.
 
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 
-use morrow::{Diagnostic, Severity, SourceSet, Trap};
-use morrow_core::compute_line_col;
+use morrow::{Diagnostic, RenderOptions, Severity, SourceSet, Trap};
 use morrow_core::json::JsonWriter;
 
 /// Why a command did not succeed.
@@ -52,7 +51,25 @@ pub fn trap_json(trap: &Trap) -> String {
     format!("{{\"ok\":false,{rest}\n")
 }
 
-/// Print `diags` as JSON (stdout) or human text (stderr).
+/// Which standard stream a rendering is written to (for color detection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// ANSI colors only for a terminal, and never when `NO_COLOR` is set.
+pub fn render_options(stream: Stream) -> RenderOptions {
+    let terminal = match stream {
+        Stream::Stdout => io::stdout().is_terminal(),
+        Stream::Stderr => io::stderr().is_terminal(),
+    };
+    RenderOptions {
+        color: terminal && std::env::var_os("NO_COLOR").is_none(),
+    }
+}
+
+/// Print `diags` as JSON (stdout) or rustc-style human text (stderr).
 pub fn diagnostics(diags: &[Diagnostic], sources: &SourceSet, json: bool, action: &str) {
     if json {
         let mut text = morrow::diagnostics_to_json(diags, Some(sources));
@@ -61,9 +78,24 @@ pub fn diagnostics(diags: &[Diagnostic], sources: &SourceSet, json: bool, action
         let _ = stdout(&text);
         return;
     }
-    let mut text = String::new();
-    for diag in diags {
-        render_diagnostic(&mut text, diag, sources);
+    stderr(&render_diagnostics_text(
+        diags,
+        sources,
+        action,
+        render_options(Stream::Stderr),
+    ));
+}
+
+/// Every diagnostic in rustc style, followed by a one-line summary.
+pub fn render_diagnostics_text(
+    diags: &[Diagnostic],
+    sources: &SourceSet,
+    action: &str,
+    opts: RenderOptions,
+) -> String {
+    let mut text = morrow::render_diagnostics(diags, Some(sources), opts);
+    if !diags.is_empty() {
+        text.push('\n');
     }
     let errors = diags
         .iter()
@@ -80,7 +112,7 @@ pub fn diagnostics(diags: &[Diagnostic], sources: &SourceSet, json: bool, action
         let _ = write!(text, "; {} emitted", plural(warnings, "warning"));
     }
     text.push('\n');
-    stderr(&text);
+    text
 }
 
 /// `1 error`, `2 errors`.
@@ -92,79 +124,9 @@ pub fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Render one diagnostic as `error[CODE] module:line:col: message` plus a source excerpt.
-pub fn render_diagnostic(out: &mut String, diag: &Diagnostic, sources: &SourceSet) {
-    let severity = diag.severity.as_str();
-    let Some(src) = sources.get_by_id(diag.span.source) else {
-        let _ = writeln!(out, "{severity}[{}]: {}", diag.code, diag.message);
-        render_hint(out, diag);
-        return;
-    };
-    let pos = compute_line_col(&src.text, diag.span.start);
-    let _ = writeln!(
-        out,
-        "{severity}[{}] {}:{}:{}: {}",
-        diag.code, src.name, pos.line, pos.col, diag.message
-    );
-    let line_idx = usize::try_from(pos.line.saturating_sub(1)).unwrap_or(usize::MAX);
-    if let Some(line) = src.text.lines().nth(line_idx) {
-        let number = pos.line.to_string();
-        let gutter = " ".repeat(number.len());
-        let col_idx = usize::try_from(pos.col.saturating_sub(1)).unwrap_or(usize::MAX);
-        // Keep tabs so the caret lines up with the excerpt.
-        let pad: String = line
-            .chars()
-            .take(col_idx)
-            .map(|c| if c == '\t' { '\t' } else { ' ' })
-            .collect();
-        let span_len = span_chars(&src.text, diag.span.start, diag.span.end);
-        let remaining = line.chars().count().saturating_sub(col_idx);
-        let carets = "^".repeat(span_len.min(remaining).max(1));
-        let _ = writeln!(out, "  {number} | {line}");
-        let _ = writeln!(out, "  {gutter} | {pad}{carets}");
-    }
-    render_hint(out, diag);
-}
-
-fn render_hint(out: &mut String, diag: &Diagnostic) {
-    if let Some(hint) = &diag.hint {
-        let _ = writeln!(out, "  hint: {hint}");
-    }
-}
-
-fn span_chars(text: &str, start: u32, end: u32) -> usize {
-    let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-        return 1;
-    };
-    text.get(start..end).map_or(1, |s| s.chars().count())
-}
-
-/// Render a trap with its stack trace for stderr.
-pub fn render_trap(trap: &Trap) -> String {
-    let mut out = format!("{trap}\n");
-    for frame in &trap.frames {
-        match &frame.module {
-            Some(module) => {
-                let _ = writeln!(
-                    out,
-                    "  at {} ({module}:{}:{})",
-                    frame.func_name, frame.line, frame.col
-                );
-            }
-            None => {
-                let _ = writeln!(out, "  at {} (pc {})", frame.func_name, frame.pc);
-            }
-        }
-    }
-    if trap.omitted_frames > 0 {
-        let _ = writeln!(out, "  ... {} more frames", trap.omitted_frames);
-    }
-    let _ = writeln!(
-        out,
-        "  fuel_used={} mem_peak={}",
-        trap.stats.fuel_used, trap.stats.mem_peak
-    );
-    out
+/// Render a trap with its source line, stack trace, resource stats, and help hint.
+pub fn render_trap(trap: &Trap, sources: Option<&SourceSet>, stream: Stream) -> String {
+    morrow::render_trap(trap, sources, render_options(stream))
 }
 
 #[cfg(test)]
@@ -176,22 +138,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_excerpt_with_carets_and_hint() {
+    fn renders_rustc_style_with_labels_hint_and_summary() {
         let mut sources = SourceSet::new();
         sources
-            .add("demo", "pub fn main() -> Int {\n\tfoo + 1\n}\n")
+            .add_with_origin(
+                "demo",
+                "pub fn main() -> Int {\n    let x = 1\n    x = 2\n}\n",
+                "src/demo.mr",
+            )
             .unwrap();
         let diag = Diagnostic::error(
-            "E0301",
-            Span::new(SourceId(0), 24, 27),
-            "unknown name `foo`",
+            "E0210",
+            Span::new(SourceId(0), 41, 42),
+            "cannot assign to immutable binding `x`",
         )
-        .with_hint("declare it with `let`");
-        let mut out = String::new();
-        render_diagnostic(&mut out, &diag, &sources);
+        .with_label("cannot mutate an immutable binding")
+        .with_secondary_label(
+            Span::new(SourceId(0), 27, 30),
+            "`x` is declared immutable here",
+        )
+        .with_hint("declare it with `let mut x`");
+        let out = render_diagnostics_text(&[diag], &sources, "check", RenderOptions::plain());
         assert_eq!(
             out,
-            "error[E0301] demo:2:2: unknown name `foo`\n  2 | \tfoo + 1\n    | \t^^^\n  hint: declare it with `let`\n"
+            "error[E0210]: cannot assign to immutable binding `x`\n \
+             --> src/demo.mr:3:5\n  \
+             |\n\
+             3 |     x = 2\n  \
+             |     ^ cannot mutate an immutable binding\n\
+             2 |     let x = 1\n  \
+             |     --- `x` is declared immutable here\n  \
+             = help: declare it with `let mut x`\n\
+             \n\
+             error: could not check `demo` due to 1 error\n"
         );
     }
 

@@ -1,88 +1,89 @@
 //! Subcommand implementations. All I/O happens here; the compiler and VM stay sans-I/O.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use morrow::{
-    CompileLimits, CompileOptions, ExternSig, Host, HostCtx, HostError, HostValue, Outcome,
+    CompileLimits, CompileOptions, ExternSig, Host, HostCtx, HostError, HostValue, Limits, Outcome,
     Program, SourceSet, Transcript, Trap, TypeDef, Vm,
 };
 use morrow_core::json::JsonWriter;
+use morrow_project::Manifest;
 
 use crate::args::{
     CheckArgs, CompileArgs, DisasmArgs, FmtArgs, FmtMode, Lib, ReachArgs, ReplayArgs, RunArgs,
-    SchemaArgs, TestArgs, is_identifier,
+    SchemaArgs, TestArgs,
 };
-use crate::report::{self, Failure, json_str};
-
-const KEYWORDS: [&str; 31] = [
-    "import", "pub", "const", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
-    "match", "for", "in", "while", "break", "continue", "return", "true", "false", "async",
-    "await", "trait", "impl", "type", "comptime", "defer", "loop", "struct", "self", "Self",
-];
-
-/// Module name for a root file: its stem when that is a usable identifier, else `main`.
-pub fn module_name_for(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| is_identifier(stem) && !KEYWORDS.contains(stem))
-        .map_or_else(|| String::from("main"), str::to_owned)
-}
+use crate::report::{self, Failure, Stream, json_str};
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, Failure> {
     fs::read(path).map_err(|err| Failure::Error(format!("cannot read `{}`: {err}", path.display())))
 }
 
-fn read_text(path: &Path) -> Result<String, Failure> {
+pub fn read_text(path: &Path) -> Result<String, Failure> {
     String::from_utf8(read_bytes(path)?)
         .map_err(|_| Failure::Error(format!("`{}` is not valid UTF-8", path.display())))
 }
 
-fn add_source(
-    sources: &mut SourceSet,
-    name: &str,
-    text: String,
-    path: &Path,
-) -> Result<(), Failure> {
-    sources
-        .add(name, text)
-        .map(|_| ())
-        .map_err(|err| Failure::Error(format!("cannot load `{}`: {err}", path.display())))
+/// Build the `SourceSet` for `input`: the entry module first, then the nearest
+/// `morrow.toml`'s `[libs]` and `[modules].roots`, with `--lib` modules taking precedence.
+pub fn discover(
+    input: &Path,
+    root_text: &str,
+    libs: &[Lib],
+) -> Result<(SourceSet, String, Option<Manifest>), Failure> {
+    let cli_libs: Vec<(String, std::path::PathBuf)> = libs
+        .iter()
+        .map(|lib| (lib.name.clone(), lib.path.clone()))
+        .collect();
+    morrow_project::discover_sources(input, root_text, &BTreeMap::new(), &cli_libs)
+        .map_err(|err| Failure::Error(err.message))
 }
 
-/// Build a `SourceSet` with the root module first, followed by `--lib` modules.
-fn load_sources(
-    input: &Path,
-    root_text: String,
-    libs: &[Lib],
-) -> Result<(SourceSet, String), Failure> {
-    let root = module_name_for(input);
-    let mut sources = SourceSet::new();
-    add_source(&mut sources, &root, root_text, input)?;
-    for lib in libs {
-        let text = read_text(&lib.path)?;
-        add_source(&mut sources, &lib.name, text, &lib.path)?;
-    }
-    Ok((sources, root))
+/// The manifest `[limits]` for `input` (defaults when there is no `morrow.toml`).
+fn manifest_limits(input: &Path) -> Result<Limits, Failure> {
+    morrow_project::find_manifest(input).map_or_else(
+        || Ok(Limits::default()),
+        |path| {
+            morrow_project::load_manifest(&path)
+                .map(|m| m.limits)
+                .map_err(|err| Failure::Error(err.message))
+        },
+    )
+}
+
+/// A program ready to run, with what is needed to report on it.
+struct Loaded {
+    program: Arc<Program>,
+    /// The compiled sources, for trap excerpts (`None` for bytecode input).
+    sources: Option<SourceSet>,
+    /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
+    limits: Limits,
 }
 
 fn compile_sources(
     input: &Path,
-    root_text: String,
+    root_text: &str,
     libs: &[Lib],
     json: bool,
     include_tests: bool,
-) -> Result<Arc<Program>, Failure> {
-    let (sources, root) = load_sources(input, root_text, libs)?;
+) -> Result<Loaded, Failure> {
+    let (sources, root, manifest) = discover(input, root_text, libs)?;
     let options = CompileOptions {
         limits: CompileLimits::default(),
         include_tests,
     };
-    morrow::compile_with_options(&sources, &root, &options).map_err(|diags| {
+    let program = morrow::compile_with_options(&sources, &root, &options).map_err(|diags| {
         report::diagnostics(&diags, &sources, json, "compile");
         Failure::Reported
+    })?;
+    Ok(Loaded {
+        program,
+        sources: Some(sources),
+        limits: manifest.map_or_else(Limits::default, |m| m.limits),
     })
 }
 
@@ -91,7 +92,7 @@ fn is_bytecode(path: &Path, bytes: &[u8]) -> bool {
 }
 
 /// Compile a `.mr` source (production build) or decode a `.mrb` image.
-fn load_program(input: &Path, libs: &[Lib], json: bool) -> Result<Arc<Program>, Failure> {
+fn load_program(input: &Path, libs: &[Lib], json: bool) -> Result<Loaded, Failure> {
     load_program_with(input, libs, json, false)
 }
 
@@ -101,7 +102,7 @@ fn load_program_with(
     libs: &[Lib],
     json: bool,
     include_tests: bool,
-) -> Result<Arc<Program>, Failure> {
+) -> Result<Loaded, Failure> {
     let bytes = read_bytes(input)?;
     if is_bytecode(input, &bytes) {
         if !libs.is_empty() {
@@ -109,18 +110,23 @@ fn load_program_with(
                 "`--lib` applies only to .mr sources; bytecode already contains every module",
             )));
         }
-        return morrow::load_program(&bytes).map_err(|err| {
+        let program = morrow::load_program(&bytes).map_err(|err| {
             Failure::Error(format!("invalid bytecode `{}`: {err}", input.display()))
+        })?;
+        return Ok(Loaded {
+            program,
+            sources: None,
+            limits: manifest_limits(input)?,
         });
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| Failure::Error(format!("`{}` is not valid UTF-8", input.display())))?;
-    compile_sources(input, text, libs, json, include_tests)
+    compile_sources(input, &text, libs, json, include_tests)
 }
 
 pub fn check(args: &CheckArgs) -> Result<(), Failure> {
     let text = read_text(&args.input)?;
-    let (sources, root) = load_sources(&args.input, text, &args.libs)?;
+    let (sources, root, _) = discover(&args.input, &text, &args.libs)?;
     match morrow::check(&sources, &root, &CompileLimits::default()) {
         Ok(()) if args.json => {
             let mut text = morrow::diagnostics_to_json(&[], Some(&sources));
@@ -142,8 +148,9 @@ pub fn fmt(args: &FmtArgs) -> Result<(), Failure> {
     let text = read_text(&args.input)?;
     let formatted = morrow::format_source(&text).map_err(|diags| {
         let mut sources = SourceSet::new();
+        let name = morrow_project::file_module_name(&args.input);
         if sources
-            .add(module_name_for(&args.input), text.clone())
+            .add_with_origin(name, text.clone(), args.input.display().to_string())
             .is_ok()
         {
             report::diagnostics(&diags, &sources, false, "format");
@@ -171,8 +178,8 @@ pub fn fmt(args: &FmtArgs) -> Result<(), Failure> {
 
 pub fn compile(args: &CompileArgs) -> Result<(), Failure> {
     let text = read_text(&args.input)?;
-    let program = compile_sources(&args.input, text, &args.libs, args.json, false)?;
-    let bytes = morrow::encode(&program);
+    let loaded = compile_sources(&args.input, &text, &args.libs, args.json, false)?;
+    let bytes = morrow::encode(&loaded.program);
     fs::write(&args.output, &bytes).map_err(|err| {
         Failure::Error(format!("cannot write `{}`: {err}", args.output.display()))
     })?;
@@ -189,8 +196,8 @@ pub fn compile(args: &CompileArgs) -> Result<(), Failure> {
 }
 
 pub fn disasm(args: &DisasmArgs) -> Result<(), Failure> {
-    let program = load_program(&args.input, &args.libs, false)?;
-    let mut text = morrow::disassemble(&program);
+    let loaded = load_program(&args.input, &args.libs, false)?;
+    let mut text = morrow::disassemble(&loaded.program);
     if !text.ends_with('\n') {
         text.push('\n');
     }
@@ -220,9 +227,11 @@ impl Host for UnboundHost<'_> {
 }
 
 pub fn run(args: &RunArgs) -> Result<(), Failure> {
-    let program = load_program(&args.input, &args.libs, args.json)?;
+    let loaded = load_program(&args.input, &args.libs, args.json)?;
+    let program = &loaded.program;
+    let limits = args.limits.resolve(loaded.limits);
     let Some((export_idx, func)) = program.find_export(&args.export) else {
-        return Err(missing_export(&program, &args.export));
+        return Err(missing_export(program, &args.export));
     };
     if !func.sig.params.is_empty() {
         return Err(Failure::Error(format!(
@@ -236,8 +245,8 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
     };
     let mut vm = Vm::new();
     let result = match &args.record {
-        None => vm.call(&program, &mut host, export_idx, &[], args.limits),
-        Some(path) => record(&mut vm, &program, &mut host, args, path)?,
+        None => vm.call(program, &mut host, export_idx, &[], limits),
+        Some(path) => record(&mut vm, program, &mut host, args, limits, path)?,
     };
     match result {
         Ok(outcome) => {
@@ -262,7 +271,11 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
             if args.json {
                 report::stdout(&report::trap_json(&trap))?;
             } else {
-                report::stderr(&report::render_trap(&trap));
+                report::stderr(&report::render_trap(
+                    &trap,
+                    loaded.sources.as_ref(),
+                    Stream::Stderr,
+                ));
             }
             Err(Failure::Reported)
         }
@@ -275,11 +288,11 @@ fn record(
     program: &Program,
     host: &mut dyn Host,
     args: &RunArgs,
+    limits: Limits,
     path: &Path,
 ) -> Result<Result<Outcome, Trap>, Failure> {
-    let (result, transcript) =
-        morrow::record_run_on(vm, program, host, &args.export, &[], args.limits)
-            .map_err(|err| Failure::Error(err.to_string()))?;
+    let (result, transcript) = morrow::record_run_on(vm, program, host, &args.export, &[], limits)
+        .map_err(|err| Failure::Error(err.to_string()))?;
     let mut text = transcript.to_json();
     text.push('\n');
     fs::write(path, text)
@@ -288,8 +301,8 @@ fn record(
 }
 
 pub fn test(args: &TestArgs) -> Result<(), Failure> {
-    let program = load_program_with(&args.input, &args.libs, args.json, true)?;
-    let report = morrow::run_tests(&program, args.limits);
+    let loaded = load_program_with(&args.input, &args.libs, args.json, true)?;
+    let report = morrow::run_tests(&loaded.program, args.limits.resolve(loaded.limits));
     if args.json {
         let mut text = report.to_json();
         text.push('\n');
@@ -303,7 +316,11 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
         for case in &report.results {
             if let Some(trap) = &case.trap {
                 let _ = writeln!(text, "\n---- {} ----", case.name);
-                text.push_str(&report::render_trap(trap));
+                text.push_str(&report::render_trap(
+                    trap,
+                    loaded.sources.as_ref(),
+                    Stream::Stdout,
+                ));
             }
         }
         let verdict = if report.all_passed() { "ok" } else { "FAILED" };
@@ -338,23 +355,24 @@ fn may_call_text(names: &[String]) -> String {
 }
 
 pub fn schema(args: &SchemaArgs) -> Result<(), Failure> {
-    let program = load_program(&args.input, &args.libs, args.json)?;
+    let loaded = load_program(&args.input, &args.libs, args.json)?;
+    let program = &*loaded.program;
     if args.json {
-        let mut text = morrow::program_schema_json(&program);
+        let mut text = morrow::program_schema_json(program);
         text.push('\n');
         return report::stdout(&text);
     }
     let mut out = format!(
         "program sha256: {}\n\nexports:\n",
-        morrow::program_sha256(&program)
+        morrow::program_sha256(program)
     );
     for func in program.funcs.iter().filter(|f| f.is_export) {
-        let reaches = morrow::export_reaches(&program, &func.name).unwrap_or_default();
+        let reaches = morrow::export_reaches(program, &func.name).unwrap_or_default();
         let _ = writeln!(
             out,
             "  {}({}) -> {}\n    may call: {}",
             func.name,
-            type_list(&program, &func.sig.params),
+            type_list(program, &func.sig.params),
             func.sig.ret.display_with(&program.types),
             may_call_text(&reaches)
         );
@@ -371,7 +389,7 @@ pub fn schema(args: &SchemaArgs) -> Result<(), Failure> {
             out,
             "  {}({}) -> {}",
             ext.qualified_name,
-            type_list(&program, &ext.sig.params),
+            type_list(program, &ext.sig.params),
             ext.sig.ret.display_with(&program.types)
         );
     }
@@ -395,7 +413,7 @@ pub fn schema(args: &SchemaArgs) -> Result<(), Failure> {
                         if v.payload.is_empty() {
                             v.name.clone()
                         } else {
-                            format!("{}({})", v.name, type_list(&program, &v.payload))
+                            format!("{}({})", v.name, type_list(program, &v.payload))
                         }
                     })
                     .collect();
@@ -426,12 +444,13 @@ fn missing_export(program: &Program, export: &str) -> Failure {
 }
 
 pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
-    let program = load_program(&args.input, &args.libs, args.json)?;
+    let loaded = load_program(&args.input, &args.libs, args.json)?;
+    let program = &*loaded.program;
     if let Some(export) = &args.export {
-        let names = morrow::export_reaches(&program, export)
-            .ok_or_else(|| missing_export(&program, export))?;
+        let names = morrow::export_reaches(program, export)
+            .ok_or_else(|| missing_export(program, export))?;
         if args.json {
-            let mut text = morrow::export_reaches_json(&program, export).unwrap_or_default();
+            let mut text = morrow::export_reaches_json(program, export).unwrap_or_default();
             text.push('\n');
             return report::stdout(&text);
         }
@@ -442,7 +461,7 @@ pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
         }
         return report::stdout(&out);
     }
-    let exports = export_names(&program);
+    let exports = export_names(program);
     if args.json {
         let mut w = JsonWriter::new();
         w.push_raw("{\"exports\":[");
@@ -450,21 +469,22 @@ pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
             if i > 0 {
                 w.push_char(',');
             }
-            w.push_raw(&morrow::export_reaches_json(&program, export).unwrap_or_default());
+            w.push_raw(&morrow::export_reaches_json(program, export).unwrap_or_default());
         }
         w.push_raw("]}\n");
         return report::stdout(w.as_str());
     }
     let mut out = String::new();
     for export in &exports {
-        let names = morrow::export_reaches(&program, export).unwrap_or_default();
+        let names = morrow::export_reaches(program, export).unwrap_or_default();
         let _ = writeln!(out, "{export}: {}", may_call_text(&names));
     }
     report::stdout(&out)
 }
 
 pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
-    let program = load_program(&args.input, &args.libs, args.json)?;
+    let loaded = load_program(&args.input, &args.libs, args.json)?;
+    let program = &*loaded.program;
     let text = read_text(&args.transcript)?;
     let transcript = Transcript::from_json(&text).map_err(|err| {
         Failure::Error(format!(
@@ -472,7 +492,7 @@ pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
             args.transcript.display()
         ))
     })?;
-    match morrow::replay_transcript(&program, &transcript) {
+    match morrow::replay_transcript(program, &transcript) {
         Ok(replayed) => {
             if args.json {
                 let mut w = JsonWriter::new();
@@ -525,18 +545,7 @@ pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn module_names_follow_file_stems() {
-        assert_eq!(
-            module_name_for(Path::new("examples/zdeck_completer.mr")),
-            "zdeck_completer"
-        );
-        assert_eq!(module_name_for(Path::new("my-script.mr")), "main");
-        assert_eq!(module_name_for(Path::new("dir/match.mr")), "main");
-        assert_eq!(module_name_for(Path::new("-")), "main");
-    }
+/// `morrow lsp`: serve the language server protocol over stdio until the client exits.
+pub fn lsp() -> Result<(), Failure> {
+    morrow_lsp::run_stdio().map_err(|err| Failure::Error(format!("language server: {err}")))
 }

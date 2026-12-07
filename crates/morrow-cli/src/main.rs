@@ -1,7 +1,10 @@
-//! `morrow`: check, format, compile, run, test, inspect, replay, and disassemble Morrow scripts.
+//! `morrow`: check, format, compile, run, test, inspect, replay, fix, explain, and disassemble
+//! Morrow scripts, and serve the language server.
 
 mod args;
 mod commands;
+mod explain;
+mod fix;
 mod report;
 
 use std::process::ExitCode;
@@ -44,6 +47,9 @@ fn main() -> ExitCode {
         Command::Schema(a) => commands::schema(a),
         Command::Reach(a) => commands::reach(a),
         Command::Replay(a) => commands::replay(a),
+        Command::Fix(a) => fix::fix(a),
+        Command::Explain(a) => explain::explain(a),
+        Command::Lsp => commands::lsp(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

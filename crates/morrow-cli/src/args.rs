@@ -17,6 +17,9 @@ pub enum Sub {
     Schema,
     Reach,
     Replay,
+    Fix,
+    Explain,
+    Lsp,
 }
 
 impl Sub {
@@ -31,6 +34,9 @@ impl Sub {
             "schema" => Some(Self::Schema),
             "reach" => Some(Self::Reach),
             "replay" => Some(Self::Replay),
+            "fix" => Some(Self::Fix),
+            "explain" => Some(Self::Explain),
+            "lsp" => Some(Self::Lsp),
             _ => None,
         }
     }
@@ -46,6 +52,9 @@ impl Sub {
             Self::Schema => "schema",
             Self::Reach => "reach",
             Self::Replay => "replay",
+            Self::Fix => "fix",
+            Self::Explain => "explain",
+            Self::Lsp => "lsp",
         }
     }
 
@@ -73,6 +82,9 @@ impl Sub {
                 "morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> \
                  <transcript.json>"
             }
+            Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
+            Self::Explain => "morrow explain [--list] <CODE>",
+            Self::Lsp => "morrow lsp [--stdio]",
         }
     }
 
@@ -87,6 +99,9 @@ impl Sub {
             Self::Schema => SCHEMA_HELP,
             Self::Reach => REACH_HELP,
             Self::Replay => REPLAY_HELP,
+            Self::Fix => FIX_HELP,
+            Self::Explain => EXPLAIN_HELP,
+            Self::Lsp => LSP_HELP,
         }
     }
 }
@@ -107,10 +122,16 @@ Commands:
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
   disasm    Print a deterministic disassembly of a .mr or .mrb file
+  fix       Apply machine-applicable compiler fixes to a script
+  explain   Explain an error code with a broken and a fixed example
+  lsp       Run the Morrow language server over stdio
 
 Options:
   -h, --help      Print help (also `morrow <command> --help`)
   -V, --version   Print version
+
+Projects: a `morrow.toml` next to or above <file> supplies its [libs], the
+modules under [modules].roots, and default [limits], so no `--lib` is needed.
 
 Exit codes: 0 success, 1 diagnostics/trap/error, 2 usage error.
 ";
@@ -123,10 +144,13 @@ Usage:
 
 Options:
   --json                Print diagnostics as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 The root module name is the file stem (or `main` if the stem is not an identifier).
+Inside a `morrow.toml` project, a file under [modules].roots is named by its
+path: src/foo/bar.mr is `foo.bar`.
 ";
 
 const FMT_HELP: &str = "\
@@ -152,7 +176,8 @@ Usage:
 Options:
   -o, --output <path>   Write bytecode to <path> (required)
   --json                Print the result or diagnostics as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 ";
 
@@ -165,12 +190,13 @@ Usage:
 
 Options:
   --fn <export>         Exported function to call (default: main)
-  --fuel <N>            Instruction fuel budget (default: 100000)
-  --memory <N>          Logical memory budget in bytes (default: 1048576)
-  --depth <N>           Maximum call depth (default: 64)
+  --fuel <N>            Instruction fuel budget (default: [limits] or 100000)
+  --memory <N>          Logical memory budget in bytes (default: [limits] or 1048576)
+  --depth <N>           Maximum call depth (default: [limits] or 64)
   --record <path>       Write a replayable transcript of the run to <path>
   --json                Print the value or trap as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 Bytecode is detected by the `MRBC` magic or the .mrb extension. `morrow run`
@@ -185,7 +211,8 @@ Usage:
   morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>
 
 Options:
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 ";
 
@@ -197,11 +224,12 @@ Usage:
               [--depth <N>] <file.mr>
 
 Options:
-  --fuel <N>            Fuel budget per test (default: 100000)
-  --memory <N>          Logical memory budget per test in bytes (default: 1048576)
-  --depth <N>           Maximum call depth (default: 64)
+  --fuel <N>            Fuel budget per test (default: [limits] or 100000)
+  --memory <N>          Memory budget per test in bytes (default: [limits] or 1048576)
+  --depth <N>           Maximum call depth (default: [limits] or 64)
   --json                Print the test report as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 Each test runs on a fresh VM. A test's `mock` lambdas answer the host calls it
@@ -217,7 +245,8 @@ Usage:
 
 Options:
   --json                Print the canonical JSON manifest on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 The manifest lists every export with the host functions it may call, every
@@ -233,7 +262,8 @@ Usage:
 
 Options:
   --json                Print the result as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 Without [export], every export is listed.
@@ -247,7 +277,8 @@ Usage:
 
 Options:
   --json                Print the result as JSON on stdout
-  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 The program must match the transcript's SHA-256. Every host call must match the
@@ -255,11 +286,85 @@ recording in order, and the value or trap, fuel_used, and mem_peak must be
 identical. Exit code 1 on any divergence.
 ";
 
+const FIX_HELP: &str = "\
+Apply every machine-applicable compiler fix to a script, in place.
+
+Usage:
+  morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>
+
+Options:
+  --dry-run             Report the fixes without writing the file
+  --json                Print {\"ok\", \"applied\", \"fixes\", ...} as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
+  -h, --help            Print help
+
+Only fixes marked machine-applicable that edit <file.mr> itself are applied.
+Conflicting edits are skipped; fixes run in up to four passes, so a fix
+uncovered by an earlier one is applied too. Run `morrow check` afterwards for
+anything that still needs a human.
+";
+
+const EXPLAIN_HELP: &str = "\
+Explain a Morrow error code with a minimal broken example and its fix.
+
+Usage:
+  morrow explain <CODE>
+  morrow explain --list
+
+Options:
+  --list       List every documented code with a one-line summary
+  -h, --help   Print help
+
+Codes are case-insensitive: `morrow explain e0210` works too.
+";
+
+const LSP_HELP: &str = "\
+Run the Morrow language server (LSP) over stdin and stdout.
+
+Usage:
+  morrow lsp [--stdio]
+
+Options:
+  --stdio      Accepted for editor compatibility; stdio is the only transport
+  -h, --help   Print help
+
+Editors start this command themselves; it is not meant to be run by hand.
+";
+
 /// A library module supplied with `--lib <name>=<path>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lib {
     pub name: String,
     pub path: PathBuf,
+}
+
+/// `--fuel`, `--memory`, and `--depth` as given on the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LimitArgs {
+    pub fuel: Option<u64>,
+    pub memory: Option<u64>,
+    pub depth: Option<u32>,
+}
+
+impl LimitArgs {
+    /// Flags given on the command line win over `base` (a manifest's `[limits]`).
+    pub const fn resolve(self, base: Limits) -> Limits {
+        Limits {
+            fuel: match self.fuel {
+                Some(fuel) => fuel,
+                None => base.fuel,
+            },
+            memory_bytes: match self.memory {
+                Some(memory) => memory,
+                None => base.memory_bytes,
+            },
+            call_depth: match self.depth {
+                Some(depth) => depth,
+                None => base.call_depth,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,7 +401,7 @@ pub struct RunArgs {
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     pub export: String,
-    pub limits: Limits,
+    pub limits: LimitArgs,
     pub record: Option<PathBuf>,
 }
 
@@ -305,7 +410,7 @@ pub struct TestArgs {
     pub json: bool,
     pub libs: Vec<Lib>,
     pub input: PathBuf,
-    pub limits: Limits,
+    pub limits: LimitArgs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +437,20 @@ pub struct ReplayArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixArgs {
+    pub dry_run: bool,
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExplainArgs {
+    Code(String),
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisasmArgs {
     pub libs: Vec<Lib>,
     pub input: PathBuf,
@@ -351,6 +470,9 @@ pub enum Command {
     Schema(SchemaArgs),
     Reach(ReachArgs),
     Replay(ReplayArgs),
+    Fix(FixArgs),
+    Explain(ExplainArgs),
+    Lsp,
 }
 
 impl Command {
@@ -364,7 +486,13 @@ impl Command {
             Self::Schema(a) => a.json,
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
-            Self::Help(_) | Self::Version | Self::Fmt(_) | Self::Disasm(_) => false,
+            Self::Fix(a) => a.json,
+            Self::Help(_)
+            | Self::Version
+            | Self::Fmt(_)
+            | Self::Disasm(_)
+            | Self::Explain(_)
+            | Self::Lsp => false,
         }
     }
 }
@@ -525,6 +653,9 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Schema => parse_schema(&mut tokens),
         Sub::Reach => parse_reach(&mut tokens),
         Sub::Replay => parse_replay(&mut tokens),
+        Sub::Fix => parse_fix(&mut tokens),
+        Sub::Explain => parse_explain(&mut tokens),
+        Sub::Lsp => parse_lsp(&mut tokens),
     }
 }
 
@@ -622,7 +753,7 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut libs = Vec::new();
     let mut input = None;
     let mut export = String::from("main");
-    let mut limits = Limits::default();
+    let mut limits = LimitArgs::default();
     let mut record = None;
     while let Some(arg) = t.next_arg() {
         match arg {
@@ -657,23 +788,109 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
 
 fn set_limit(
     sub: Option<Sub>,
-    limits: &mut Limits,
+    limits: &mut LimitArgs,
     flag: &str,
     value: &str,
 ) -> Result<(), UsageError> {
     match flag {
-        "--fuel" => limits.fuel = parse_number(sub, flag, value)?,
-        "--memory" => limits.memory_bytes = parse_number(sub, flag, value)?,
-        _ => limits.call_depth = parse_number(sub, flag, value)?,
+        "--fuel" => limits.fuel = Some(parse_number(sub, flag, value)?),
+        "--memory" => limits.memory = Some(parse_number(sub, flag, value)?),
+        _ => limits.depth = Some(parse_number(sub, flag, value)?),
     }
     Ok(())
+}
+
+fn parse_fix(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut dry_run = false;
+    let mut json = false;
+    let mut libs = Vec::new();
+    let mut input = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--dry-run" => {
+                    t.switch(&name, inline.as_ref())?;
+                    dry_run = true;
+                }
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Fix))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => t.set_input(&mut input, value)?,
+        }
+    }
+    let input = t.require_input(input)?;
+    Ok(Command::Fix(FixArgs {
+        dry_run,
+        json,
+        libs,
+        input,
+    }))
+}
+
+fn parse_explain(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut list = false;
+    let mut code: Option<String> = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--list" => {
+                    t.switch(&name, inline.as_ref())?;
+                    list = true;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Explain))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                if let Some(prev) = &code {
+                    return Err(UsageError::new(
+                        t.sub,
+                        format!("expected exactly one error code, got `{prev}` and `{value}`"),
+                    ));
+                }
+                code = Some(value);
+            }
+        }
+    }
+    match (list, code) {
+        (true, None) => Ok(Command::Explain(ExplainArgs::List)),
+        (true, Some(_)) => Err(UsageError::new(
+            t.sub,
+            "`--list` does not take an error code",
+        )),
+        (false, Some(code)) => Ok(Command::Explain(ExplainArgs::Code(code))),
+        (false, None) => Err(UsageError::new(t.sub, "missing error code (e.g. `E0210`)")),
+    }
+}
+
+fn parse_lsp(t: &mut Tokens) -> Result<Command, UsageError> {
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--stdio" => t.switch(&name, inline.as_ref())?,
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Lsp))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                return Err(UsageError::new(
+                    t.sub,
+                    format!("unexpected argument `{value}`"),
+                ));
+            }
+        }
+    }
+    Ok(Command::Lsp)
 }
 
 fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut libs = Vec::new();
     let mut input = None;
-    let mut limits = Limits::default();
+    let mut limits = LimitArgs::default();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -811,10 +1028,10 @@ fn parse_lib(sub: Option<Sub>, spec: &str) -> Result<Lib, UsageError> {
             format!("`--lib {spec}` must have the form <name>=<path>"),
         ));
     };
-    if !is_identifier(name) {
+    if !morrow_project::is_module_name(name) {
         return Err(UsageError::new(
             sub,
-            format!("`--lib` module name `{name}` is not a valid identifier"),
+            format!("`--lib` module name `{name}` is not a valid module name"),
         ));
     }
     if path.is_empty() {
@@ -840,15 +1057,6 @@ fn parse_number<T: std::str::FromStr>(
             format!("`{flag}` expects a non-negative integer, got `{value}`"),
         )
     })
-}
-
-/// Whether `name` matches `[A-Za-z_][A-Za-z0-9_]*`.
-pub fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -883,9 +1091,9 @@ mod tests {
         };
         assert!(run.json);
         assert_eq!(run.export, "go");
-        assert_eq!(run.limits.fuel, 1000);
-        assert_eq!(run.limits.memory_bytes, 64);
-        assert_eq!(run.limits.call_depth, 8);
+        assert_eq!(run.limits.fuel, Some(1000));
+        assert_eq!(run.limits.memory, Some(64));
+        assert_eq!(run.limits.depth, Some(8));
         assert_eq!(run.libs.len(), 1);
         assert_eq!(run.input, PathBuf::from("a.mr"));
     }
@@ -924,7 +1132,8 @@ mod tests {
             panic!("expected test, got {cmd:?}");
         };
         assert!(test.json);
-        assert_eq!(test.limits.fuel, 500);
+        assert_eq!(test.limits.fuel, Some(500));
+        assert_eq!(test.limits.memory, None);
 
         let cmd = parse(argv(&["reach", "a.mr", "complete"])).unwrap();
         let Command::Reach(reach) = cmd else {
@@ -954,11 +1163,60 @@ mod tests {
     }
 
     #[test]
-    fn identifiers() {
-        assert!(is_identifier("zdeck_completer"));
-        assert!(is_identifier("_x1"));
-        assert!(!is_identifier(""));
-        assert!(!is_identifier("my-file"));
-        assert!(!is_identifier("1abc"));
+    fn limit_flags_override_manifest_limits() {
+        let base = Limits {
+            fuel: 10,
+            memory_bytes: 20,
+            call_depth: 30,
+        };
+        assert_eq!(LimitArgs::default().resolve(base), base);
+        let flags = LimitArgs {
+            fuel: Some(1),
+            memory: None,
+            depth: Some(3),
+        };
+        assert_eq!(
+            flags.resolve(base),
+            Limits {
+                fuel: 1,
+                memory_bytes: 20,
+                call_depth: 3
+            }
+        );
+    }
+
+    #[test]
+    fn parses_fix_explain_and_lsp() {
+        let cmd = parse(argv(&[
+            "fix",
+            "--dry-run",
+            "--lib",
+            "util.text=t.mr",
+            "a.mr",
+        ]))
+        .unwrap();
+        let Command::Fix(fix) = cmd else {
+            panic!("expected fix, got {cmd:?}");
+        };
+        assert!(fix.dry_run);
+        assert!(!fix.json);
+        assert_eq!(fix.libs.first().unwrap().name, "util.text");
+        assert!(parse(argv(&["fix"])).is_err());
+
+        assert_eq!(
+            parse(argv(&["explain", "e0210"])).unwrap(),
+            Command::Explain(ExplainArgs::Code(String::from("e0210")))
+        );
+        assert_eq!(
+            parse(argv(&["explain", "--list"])).unwrap(),
+            Command::Explain(ExplainArgs::List)
+        );
+        assert!(parse(argv(&["explain"])).is_err());
+        assert!(parse(argv(&["explain", "E1", "E2"])).is_err());
+
+        assert_eq!(parse(argv(&["lsp"])).unwrap(), Command::Lsp);
+        assert_eq!(parse(argv(&["lsp", "--stdio"])).unwrap(), Command::Lsp);
+        assert!(parse(argv(&["lsp", "file.mr"])).is_err());
+        assert!(parse(argv(&["check", "--lib", "a..b=x.mr", "a.mr"])).is_err());
     }
 }

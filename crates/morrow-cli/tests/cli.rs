@@ -67,7 +67,8 @@ fn help_and_version() {
     let out = morrow(&["--help"]);
     assert_exit(&out, 0);
     for sub in [
-        "check", "fmt", "compile", "run", "test", "schema", "reach", "replay", "disasm",
+        "check", "fmt", "compile", "run", "test", "schema", "reach", "replay", "disasm", "fix",
+        "explain", "lsp",
     ] {
         assert!(stdout(&out).contains(sub), "help lists `{sub}`");
     }
@@ -82,6 +83,10 @@ fn help_and_version() {
         stdout(&out),
         format!("morrow {}\n", env!("CARGO_PKG_VERSION"))
     );
+
+    let out = morrow(&["--version"]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "morrow 0.2.0\n");
 }
 
 #[test]
@@ -125,18 +130,32 @@ fn check_reports_diagnostics() {
     let out = morrow(&["check", &bad]);
     assert_exit(&out, 1);
     let err = stderr(&out);
+    // rustc style: header, `-->` location with the file path, excerpt, and carets.
     assert!(
-        err.contains("error[E0103] bad:3:9: unknown name `missing`"),
+        err.starts_with("error[E0103]: unknown name `missing`\n --> "),
         "{err}"
     );
-    assert!(err.contains("  3 |     x + missing\n    |         ^^^^^^^\n"));
-    assert!(err.contains("could not check `bad` due to 1 error"));
+    assert!(err.contains(&format!(" --> {bad}:3:9\n  |\n")), "{err}");
+    assert!(
+        err.contains("3 |     x + missing\n  |         ^^^^^^^"),
+        "{err}"
+    );
+    assert!(
+        !err.contains('\x1b'),
+        "no colors when stderr is not a terminal"
+    );
+    assert!(err.ends_with("\nerror: could not check `bad` due to 1 error\n"));
 
     let out = morrow(&["check", "--json", &bad]);
     assert_exit(&out, 1);
     let json = stdout(&out);
     assert!(json.starts_with("{\"ok\":false,\"diagnostics\":[{\"code\":\"E0103\""));
-    assert!(json.contains("\"module\":\"bad\",\"line\":3,\"col\":9"));
+    assert!(
+        json.contains(&format!(
+            "\"module\":\"bad\",\"path\":\"{bad}\",\"line\":3,\"col\":9"
+        )),
+        "{json}"
+    );
 }
 
 #[test]
@@ -234,7 +253,7 @@ fn fmt_reports_syntax_errors() {
     fs::write(&file, "pub fn main( -> Int {\n").unwrap();
     let out = morrow(&["fmt", &file.display().to_string()]);
     assert_exit(&out, 1);
-    assert!(stderr(&out).contains("broken:1:14"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("broken.mr:1:14"), "{}", stderr(&out));
 }
 
 #[test]
@@ -321,9 +340,19 @@ fn run_fuel_trap() {
     assert_exit(&out, 1);
     assert_eq!(stdout(&out), "");
     let err = stderr(&out);
-    assert!(err.starts_with("trap OutOfFuel: "), "{err}");
-    assert!(err.contains("  at main (spin:"), "{err}");
-    assert!(err.contains("fuel_used=50"), "{err}");
+    assert!(
+        err.starts_with("trap [OutOfFuel]: fuel limit exhausted\n"),
+        "{err}"
+    );
+    // The offending source line, the stack trace, resource stats, and a help hint.
+    assert!(err.contains(&format!(" --> {path}:3:5\n")), "{err}");
+    assert!(err.contains("3 |     while true {\n  |     ^\n"), "{err}");
+    assert!(err.contains("  at main (spin:3:5)\n"), "{err}");
+    assert!(err.contains("= stats: fuel_used=50, mem_peak="), "{err}");
+    assert!(
+        err.contains("= help: script exceeded its instruction budget"),
+        "{err}"
+    );
 
     let out = morrow(&["run", "--json", "--fuel=50", &path]);
     assert_exit(&out, 1);
@@ -514,7 +543,11 @@ fn test_reports_failures_and_limits() {
         "{text}"
     );
     assert!(
-        text.contains("---- wrong expectation ----\ntrap AssertionFailed: "),
+        text.contains("---- wrong expectation ----\ntrap [AssertionFailed]: "),
+        "{text}"
+    );
+    assert!(
+        text.contains("14 |     assert_eq(twice(\"abc\"), 7)\n"),
         "{text}"
     );
     assert!(
@@ -806,4 +839,239 @@ fn replay_host_transcript_offline() {
     let out = morrow(&["replay", "--json", "--lib", &lib, &pkg, &path]);
     assert_exit(&out, 1);
     assert!(stdout(&out).starts_with("{\"ok\":false,\"divergence\":\"counters diverged"));
+}
+
+// ----- explain, fix, lsp, and morrow.toml projects -------------------------------------------
+
+/// A script whose only error has a machine-applicable fix.
+const IMMUTABLE_SCRIPT: &str = "pub fn main() -> Int {\n    let x = 1; x = 2\n    x\n}\n";
+
+#[test]
+fn explain_prints_examples_and_suggests_codes() {
+    let out = morrow(&["explain", "E0210"]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    assert!(
+        text.starts_with("E0210: mutation of an immutable binding\n\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nBroken:\n\n    fn count() -> Int {\n        let x = 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nFixed:\n\n"), "{text}");
+    assert!(text.contains("        let mut x = 1\n"), "{text}");
+
+    // Codes are case-insensitive.
+    assert_eq!(stdout(&morrow(&["explain", "e0210"])), text);
+
+    let out = morrow(&["explain", "E021O"]);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("unknown error code `E021O`; did you mean `E0210`?"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = morrow(&["explain", "--list"]);
+    assert_exit(&out, 0);
+    let list = stdout(&out);
+    for code in ["E0010", "E0103", "E0210", "E0240", "E0320", "W0001"] {
+        assert!(list.contains(&format!("{code}  ")), "{list}");
+    }
+
+    let out = morrow(&["explain"]);
+    assert_exit(&out, 2);
+    assert!(stderr(&out).contains("missing error code"));
+}
+
+#[test]
+fn fix_applies_machine_applicable_fixes() {
+    let dir = scratch("fix_applies_machine_applicable_fixes");
+    let file = dir.join("counter.mr");
+    fs::write(&file, IMMUTABLE_SCRIPT).unwrap();
+    let path = file.display().to_string();
+
+    assert_exit(&morrow(&["check", &path]), 1);
+
+    let out = morrow(&["fix", "--dry-run", &path]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "would fix {path}:2:5: [E0210] make `x` mutable\nwould apply 1 fix to `{path}` (dry run: file unchanged)\n"
+        )
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), IMMUTABLE_SCRIPT);
+
+    let out = morrow(&["fix", "--dry-run", "--json", &path]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "{\"ok\":true,\"applied\":1,\"dry_run\":true,\"written\":false,\"fixes\":[{\"code\":\"E0210\",\"title\":\"make `x` mutable\",\"line\":2,\"col\":5}],\"skipped\":0,\"remaining_errors\":0}\n"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), IMMUTABLE_SCRIPT);
+
+    let out = morrow(&["fix", &path]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).ends_with(&format!("applied 1 fix to `{path}`\n")),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "pub fn main() -> Int {\n    let mut x = 1; x = 2\n    x\n}\n"
+    );
+    let out = morrow(&["check", &path]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "ok: counter (1 module)\n");
+    assert_eq!(stdout(&morrow(&["run", &path])), "2\n");
+
+    let out = morrow(&["fix", &path]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        format!("no machine-applicable fixes for `{path}`\n")
+    );
+}
+
+#[test]
+fn fix_reports_errors_it_cannot_fix() {
+    let dir = scratch("fix_reports_errors_it_cannot_fix");
+    let file = dir.join("bad.mr");
+    fs::write(&file, BAD_SCRIPT).unwrap();
+    let path = file.display().to_string();
+    let out = morrow(&["fix", "--json", &path]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "{\"ok\":true,\"applied\":0,\"dry_run\":false,\"written\":false,\"fixes\":[],\"skipped\":0,\"remaining_errors\":1}\n"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), BAD_SCRIPT);
+
+    let out = morrow(&["fix", "--json", "/definitely/not/here.mr"]);
+    assert_exit(&out, 1);
+    assert!(stdout(&out).starts_with("{\"ok\":false,\"error\":\"cannot read"));
+}
+
+/// A project using `[libs]`, `[modules].roots`, and `[limits]`, with no `--lib` flags.
+fn write_project(dir: &Path) {
+    fs::create_dir_all(dir.join("src/util")).unwrap();
+    fs::create_dir_all(dir.join("vendor")).unwrap();
+    fs::write(
+        dir.join("morrow.toml"),
+        "# demo project\n[package]\nname = \"demo\"\nmorrow = \"0.2\"\n\n[modules]\nroots = [\"src\"]\n\n[libs]\nzdeck = \"vendor/zdeck.mr\"\n\n[limits]\nfuel = 50\n",
+    )
+    .unwrap();
+    fs::copy(example("zdeck.mr"), dir.join("vendor/zdeck.mr")).unwrap();
+    fs::copy(example("zdeck_completer.mr"), dir.join("src/completer.mr")).unwrap();
+    fs::write(
+        dir.join("src/util/math.mr"),
+        "pub fn add(a: Int, b: Int) -> Int {\n    a + b\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.mr"),
+        "import util.math\n\npub fn main() -> Int {\n    math.add(1, 2)\n}\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/spin.mr"), LOOP_SCRIPT).unwrap();
+}
+
+#[test]
+fn morrow_toml_project_needs_no_lib_flags() {
+    let dir = scratch("morrow_toml_project_needs_no_lib_flags");
+    write_project(&dir);
+    let main = dir.join("src/main.mr").display().to_string();
+    let completer = dir.join("src/completer.mr").display().to_string();
+    let spin = dir.join("src/spin.mr").display().to_string();
+
+    // `[modules].roots`: `import util.math` resolves to src/util/math.mr.
+    let out = morrow(&["check", &main]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "ok: main (5 modules)\n");
+    assert_eq!(stdout(&morrow(&["run", &main])), "3\n");
+
+    // `[libs]`: `import zdeck` resolves without `--lib`.
+    let out = morrow(&["check", "--json", &completer]);
+    assert_exit(&out, 0);
+    let out = morrow(&["reach", &completer, "complete"]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "zdeck.env\nzdeck.git_branches\nzdeck.git_remotes\n"
+    );
+
+    // `--lib` still overrides a manifest lib of the same name.
+    let out = morrow(&[
+        "check",
+        "--lib",
+        &format!("zdeck={}", example("hello.mr")),
+        &completer,
+    ]);
+    assert_exit(&out, 1);
+
+    // `[limits]` are the defaults; flags win over them.
+    let out = morrow(&["run", "--json", &spin]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("\"fuel_used\":50,"),
+        "{}",
+        stdout(&out)
+    );
+    let out = morrow(&["run", "--json", "--fuel", "70", &spin]);
+    assert_exit(&out, 1);
+    assert!(
+        stdout(&out).contains("\"fuel_used\":70,"),
+        "{}",
+        stdout(&out)
+    );
+
+    // Diagnostics in an imported module point at that module's file.
+    fs::write(
+        dir.join("src/util/math.mr"),
+        "pub fn add(a: Int, b: Int) -> Int {\n    a + c\n}\n",
+    )
+    .unwrap();
+    let out = morrow(&["check", &main]);
+    assert_exit(&out, 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("{}:2:9", dir.join("src/util/math.mr").display())),
+        "{err}"
+    );
+
+    // A broken manifest is reported with its path and line number.
+    fs::write(
+        dir.join("morrow.toml"),
+        "[modules]\nroots = [\"src\"]\n\n[dependencies]\n",
+    )
+    .unwrap();
+    let out = morrow(&["check", &main]);
+    assert_exit(&out, 1);
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "error: {}:4: unknown section `[dependencies]`; expected [package], [modules], [libs], or [limits]\n",
+            dir.join("morrow.toml").display()
+        )
+    );
+}
+
+#[test]
+fn lsp_serves_stdio_and_has_help() {
+    let out = Command::new(env!("CARGO_BIN_EXE_morrow"))
+        .arg("lsp")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn morrow lsp");
+    assert_exit(&out, 0);
+
+    let out = morrow(&["lsp", "--help"]);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).contains("morrow lsp [--stdio]"));
+
+    let out = morrow(&["lsp", "file.mr"]);
+    assert_exit(&out, 2);
 }
