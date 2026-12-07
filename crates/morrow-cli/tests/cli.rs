@@ -86,7 +86,10 @@ fn help_and_version() {
 
     let out = morrow(&["--version"]);
     assert_exit(&out, 0);
-    assert_eq!(stdout(&out), "morrow 0.3.0\n");
+    assert_eq!(
+        stdout(&out),
+        format!("morrow {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

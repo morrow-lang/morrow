@@ -44,7 +44,7 @@ run = [
 [tasks."test-editors"]
 description = "Verify Tree-sitter grammar and parse all std, example, and conformance files"
 run = [
-  "cd editors/tree-sitter-morrow && tree-sitter test && tree-sitter parse --quiet ../../std/*.mr ../../examples/*.mr ../../conformance/run/*.mr ../../conformance/host/*.mr ../../conformance/limits/*.mr",
+  "cd editors/tree-sitter-morrow && tree-sitter test && tree-sitter parse --quiet ../../crates/morrow-std/std/*.mr ../../examples/*.mr ../../conformance/run/*.mr ../../conformance/host/*.mr ../../conformance/limits/*.mr",
 ]
 
 [tasks.soak]

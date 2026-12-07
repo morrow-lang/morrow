@@ -129,7 +129,7 @@ Projects can also place a `morrow.toml` manifest at the repo root to declare `[m
 
 ## Standard library
 
-Morrow bundles eight pure, deterministic standard library modules under [`std/`](std/) (`crates/morrow-std`). They are compiled only on demand, dead-function pruning strips unused helpers from bytecode, and VM-only hosts carry zero `std` bytes.
+Morrow bundles eight pure, deterministic standard library modules under [`crates/morrow-std/std/`](crates/morrow-std/std/). They are compiled only on demand, dead-function pruning strips unused helpers from bytecode, and VM-only hosts carry zero `std` bytes.
 
 - **`std.math`**: `PI`, `E`, `TAU`, `sign`, `clamp_int`, `clamp_float`, `pow`, `gcd`, `lcm`, `isqrt`, `div_floor`, `mod_floor`, and overflow-safe `checked_add`/`sub`/`mul`/`div`.
 - **`std.text`**: `split_once`, `rsplit_once`, `repeat`, `pad_left`, `pad_right`, `is_ascii`, `is_ascii_digit`, `is_ascii_alpha`, `is_ascii_alnum`, `indent`, `dedent`, `truncate`, `levenshtein`.
@@ -154,7 +154,7 @@ Editor integrations live in [`editors/`](editors/README.md):
 
 - **VS Code:** [`editors/vscode/`](editors/vscode/README.md) (TextMate grammar + `morrow lsp` client).
 - **Zed:** [`editors/zed/`](editors/zed/README.md) (Tree-sitter grammar + `morrow lsp` extension).
-- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (29 corpus tests, zero parse errors across all `std/`, `examples/`, and `conformance/` files).
+- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (29 corpus tests, zero parse errors across all `crates/morrow-std/std/`, `examples/`, and `conformance/` files).
 - **Neovim and Helix:** ready-to-paste snippets in [`editors/README.md`](editors/README.md).
 
 ## Measured numbers
@@ -281,7 +281,7 @@ Morrow stays small and predictable by leaving several features out on purpose:
 
 - [`spec/`](spec/README.md): language grammar, type system, `MRBC` v2/v3 bytecode format, VM/limits contract, and C99 ABI spec.
 - [`decisions/`](decisions/): 16 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
-- [`std/`](std/): pure deterministic standard library (`std.math`, `std.text`, `std.path`, `std.encoding`, `std.semver`, `std.regex`, `std.ini`, `std.toml`).
+- [`crates/morrow-std/std/`](crates/morrow-std/std/): pure deterministic standard library (`std.math`, `std.text`, `std.path`, `std.encoding`, `std.semver`, `std.regex`, `std.ini`, `std.toml`).
 - [`site/`](site/): static website, documentation portal, and config guide published at [morrow-lang.org](https://morrow-lang.org).
 - [`crates/`](crates/): 12-crate zero-dependency Rust workspace (core, bytecode, syntax, compiler, VM, std, project, embedding facade, LSP, C99 FFI, CLI, conformance).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md): host language bindings.
