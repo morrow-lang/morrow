@@ -19,6 +19,7 @@ pub enum Sub {
     Replay,
     Fix,
     Explain,
+    Bindgen,
     Lsp,
 }
 
@@ -36,6 +37,7 @@ impl Sub {
             "replay" => Some(Self::Replay),
             "fix" => Some(Self::Fix),
             "explain" => Some(Self::Explain),
+            "bindgen" => Some(Self::Bindgen),
             "lsp" => Some(Self::Lsp),
             _ => None,
         }
@@ -54,6 +56,7 @@ impl Sub {
             Self::Replay => "replay",
             Self::Fix => "fix",
             Self::Explain => "explain",
+            Self::Bindgen => "bindgen",
             Self::Lsp => "lsp",
         }
     }
@@ -84,6 +87,10 @@ impl Sub {
             }
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
             Self::Explain => "morrow explain [--list] <CODE>",
+            Self::Bindgen => {
+                "morrow bindgen [--lang rust] --interface [<name>=]<iface.mr> \
+                 [--exports <contract.mr>] [--lib <name>=<path>]... [--out <path.rs>]"
+            }
             Self::Lsp => "morrow lsp [--stdio]",
         }
     }
@@ -101,6 +108,7 @@ impl Sub {
             Self::Replay => REPLAY_HELP,
             Self::Fix => FIX_HELP,
             Self::Explain => EXPLAIN_HELP,
+            Self::Bindgen => BINDGEN_HELP,
             Self::Lsp => LSP_HELP,
         }
     }
@@ -124,6 +132,7 @@ Commands:
   disasm    Print a deterministic disassembly of a .mr or .mrb file
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
+  bindgen   Generate typed Rust host bindings and a contract verifier
   lsp       Run the Morrow language server over stdio
 
 Options:
@@ -319,6 +328,37 @@ Options:
 Codes are case-insensitive: `morrow explain e0210` works too.
 ";
 
+const BINDGEN_HELP: &str = "\
+Generate typed host bindings for a Morrow host interface module.
+
+Usage:
+  morrow bindgen [--lang rust] --interface [<name>=]<iface.mr>
+                 [--exports <contract.mr>] [--lib <name>=<path>]... [--out <path.rs>]
+
+Options:
+  --lang <lang>             Target language (default and only choice: rust)
+  --interface [<name>=]<path>
+                            Host interface module with the `pub record`, `pub enum`,
+                            and `pub extern fn` items plugins import (required). Its
+                            module name is <name>, or the file stem by default
+  --exports <path>          Contract module whose root `pub fn` items are the exports
+                            every plugin must provide (optional)
+  --lib <name>=<path>       Add a module imported by the interface or the contract
+                            (repeatable)
+  -o, --out <path>          Write the bindings to <path>, creating parent directories
+                            (default: print to stdout)
+  -h, --help                Print help
+
+The Rust output depends only on `std` and the `morrow` crate. It contains a Rust
+type with `IntoValue` and `FromValue` for every record and enum, a `trait Externs`
+with one method per extern, `linker`, `deferred_linker`, and `decode_pending_call`
+for blocking and stepped hosts, a structural `verify(&Program)` contract check
+with `instantiate`, and, with --exports, typed `<export>`, `start_<export>`, and
+`decode_<export>_return` functions.
+
+No `morrow.toml` is read: pass every imported module with --lib.
+";
+
 const LSP_HELP: &str = "\
 Run the Morrow language server (LSP) over stdin and stdout.
 
@@ -450,6 +490,22 @@ pub enum ExplainArgs {
     List,
 }
 
+/// Target language of `morrow bindgen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindgenLang {
+    Rust,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindgenArgs {
+    pub lang: BindgenLang,
+    /// The interface module: its import name and path.
+    pub interface: Lib,
+    pub exports: Option<PathBuf>,
+    pub libs: Vec<Lib>,
+    pub out: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisasmArgs {
     pub libs: Vec<Lib>,
@@ -472,6 +528,7 @@ pub enum Command {
     Replay(ReplayArgs),
     Fix(FixArgs),
     Explain(ExplainArgs),
+    Bindgen(BindgenArgs),
     Lsp,
 }
 
@@ -492,6 +549,7 @@ impl Command {
             | Self::Fmt(_)
             | Self::Disasm(_)
             | Self::Explain(_)
+            | Self::Bindgen(_)
             | Self::Lsp => false,
         }
     }
@@ -655,6 +713,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Replay => parse_replay(&mut tokens),
         Sub::Fix => parse_fix(&mut tokens),
         Sub::Explain => parse_explain(&mut tokens),
+        Sub::Bindgen => parse_bindgen(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
     }
 }
@@ -865,6 +924,90 @@ fn parse_explain(t: &mut Tokens) -> Result<Command, UsageError> {
         (false, Some(code)) => Ok(Command::Explain(ExplainArgs::Code(code))),
         (false, None) => Err(UsageError::new(t.sub, "missing error code (e.g. `E0210`)")),
     }
+}
+
+fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut lang = BindgenLang::Rust;
+    let mut interface = None;
+    let mut exports = None;
+    let mut libs = Vec::new();
+    let mut out = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--lang" => {
+                    let value = t.value(&name, inline)?;
+                    lang = match value.as_str() {
+                        "rust" => BindgenLang::Rust,
+                        _ => {
+                            return Err(UsageError::new(
+                                t.sub,
+                                format!("unsupported `--lang {value}` (supported: rust)"),
+                            ));
+                        }
+                    };
+                }
+                "--interface" => {
+                    if interface.is_some() {
+                        return Err(UsageError::new(t.sub, "`--interface` given twice"));
+                    }
+                    interface = Some(parse_interface(t.sub, &t.value(&name, inline)?)?);
+                }
+                "--exports" => {
+                    if exports.is_some() {
+                        return Err(UsageError::new(t.sub, "`--exports` given twice"));
+                    }
+                    exports = Some(PathBuf::from(t.value(&name, inline)?));
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "-o" | "--out" => out = Some(PathBuf::from(t.value(&name, inline)?)),
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Bindgen))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                return Err(UsageError::new(
+                    t.sub,
+                    format!("unexpected argument `{value}` (use `--interface <path>`)"),
+                ));
+            }
+        }
+    }
+    let interface =
+        interface.ok_or_else(|| UsageError::new(t.sub, "missing `--interface <iface.mr>`"))?;
+    Ok(Command::Bindgen(BindgenArgs {
+        lang,
+        interface,
+        exports,
+        libs,
+        out,
+    }))
+}
+
+/// `--interface [<name>=]<path>`: the module name defaults to the file stem.
+fn parse_interface(sub: Option<Sub>, spec: &str) -> Result<Lib, UsageError> {
+    if let Some((name, path)) = spec.split_once('=')
+        && morrow_project::is_module_name(name)
+    {
+        return parse_lib(sub, &format!("{name}={path}"));
+    }
+    let path = PathBuf::from(spec);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
+    if !morrow_project::is_module_name(stem) {
+        return Err(UsageError::new(
+            sub,
+            format!(
+                "interface file stem `{stem}` is not a valid module name; \
+                 pass `--interface <name>={spec}`"
+            ),
+        ));
+    }
+    Ok(Lib {
+        name: stem.to_owned(),
+        path,
+    })
 }
 
 fn parse_lsp(t: &mut Tokens) -> Result<Command, UsageError> {
@@ -1218,5 +1361,50 @@ mod tests {
         assert_eq!(parse(argv(&["lsp", "--stdio"])).unwrap(), Command::Lsp);
         assert!(parse(argv(&["lsp", "file.mr"])).is_err());
         assert!(parse(argv(&["check", "--lib", "a..b=x.mr", "a.mr"])).is_err());
+    }
+
+    #[test]
+    fn parses_bindgen() {
+        let cmd = parse(argv(&[
+            "bindgen",
+            "--lang",
+            "rust",
+            "--interface",
+            "examples/zdeck.mr",
+            "--exports=examples/zdeck_completer.mr",
+            "--lib",
+            "util=u.mr",
+            "-o",
+            "out/zdeck.rs",
+        ]))
+        .unwrap();
+        let Command::Bindgen(args) = cmd else {
+            panic!("expected bindgen, got {cmd:?}");
+        };
+        assert_eq!(args.lang, BindgenLang::Rust);
+        assert_eq!(args.interface.name, "zdeck");
+        assert_eq!(args.interface.path, PathBuf::from("examples/zdeck.mr"));
+        assert_eq!(
+            args.exports,
+            Some(PathBuf::from("examples/zdeck_completer.mr"))
+        );
+        assert_eq!(args.libs.len(), 1);
+        assert_eq!(args.out, Some(PathBuf::from("out/zdeck.rs")));
+
+        let cmd = parse(argv(&["bindgen", "--interface", "deck=api/zdeck-v2.mr"])).unwrap();
+        let Command::Bindgen(args) = cmd else {
+            panic!("expected bindgen, got {cmd:?}");
+        };
+        assert_eq!(args.interface.name, "deck");
+        assert_eq!(args.out, None);
+
+        assert!(parse(argv(&["bindgen"])).is_err());
+        assert!(parse(argv(&["bindgen", "--lang", "go", "--interface", "a.mr"])).is_err());
+        assert!(parse(argv(&["bindgen", "--interface", "zdeck-v2.mr"])).is_err());
+        assert!(parse(argv(&["bindgen", "--interface", "a.mr", "b.mr"])).is_err());
+        assert_eq!(
+            parse(argv(&["bindgen", "--help"])).unwrap(),
+            Command::Help(Some(Sub::Bindgen))
+        );
     }
 }

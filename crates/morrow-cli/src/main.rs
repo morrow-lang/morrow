@@ -1,7 +1,8 @@
 //! `morrow`: check, format, compile, run, test, inspect, replay, fix, explain, and disassemble
-//! Morrow scripts, and serve the language server.
+//! Morrow scripts, generate typed host bindings, and serve the language server.
 
 mod args;
+mod bindgen;
 mod commands;
 mod explain;
 mod fix;
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         Command::Replay(a) => commands::replay(a),
         Command::Fix(a) => fix::fix(a),
         Command::Explain(a) => explain::explain(a),
+        Command::Bindgen(a) => bindgen::bindgen(a),
         Command::Lsp => commands::lsp(),
     };
     match result {
