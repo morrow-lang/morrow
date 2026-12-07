@@ -1,0 +1,1337 @@
+/// A one-based line and column in a KDL document.
+pub record ParseError {
+    line: Int,
+    col: Int,
+    message: String,
+}
+
+pub enum Scalar {
+    Null,
+    Bool(Bool),
+    Int(Int),
+    Float(Float),
+    Str(String),
+}
+
+/// A node in a flat pre-order document. Root nodes have depth zero.
+pub record Node {
+    depth: Int,
+    name: String,
+    ty: Option<String>,
+    args: List<Scalar>,
+    props: Map<String, Scalar>,
+}
+
+const MIN_INT: Int = -9223372036854775808
+
+const MAX_INT: Int = 9223372036854775807
+
+record SyntaxError {
+    at: Int,
+    message: String,
+}
+
+fn err(at: Int, message: String) -> SyntaxError {
+    SyntaxError(at: at, message: message)
+}
+
+fn cut(text: String, start: Int, end: Int) -> String {
+    text.slice(start, end).unwrap_or("")
+}
+
+fn digit(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn hex_digit(b: Int) -> Int {
+    if digit(b) {
+        b - 48
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else {
+        -1
+    }
+}
+
+fn utf8_width(b: Int) -> Int {
+    if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+}
+
+fn codepoint(bytes: List<Int>, at: Int) -> Int {
+    let b = bytes.get(at).unwrap_or(-1)
+    if b < 128 {
+        return b
+    }
+    let n = utf8_width(b)
+    let mut cp = b % if n == 2 { 32 } else if n == 3 { 16 } else { 8 }
+    let mut i = at + 1
+    while i < at + n {
+        cp = cp * 64 + bytes[i] % 64
+        i += 1
+    }
+    cp
+}
+
+fn space(cp: Int) -> Bool {
+    cp == 32 || cp == 9 || cp == 160 || cp == 5760 || cp >= 8192 && cp <= 8202 || cp == 8239 || cp == 8287 || cp == 12288
+}
+
+fn forbidden(cp: Int) -> Bool {
+    cp >= 0 && cp <= 8 || cp >= 14 && cp <= 31 || cp == 127 || cp >= 8206 && cp <= 8207 || cp >= 8234 && cp <= 8238 || cp >= 8294 && cp <= 8297 || cp == 65279
+}
+
+fn normalize_lines(text: String) -> String {
+    text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{85}", "\n").replace("\u{b}", "\n").replace("\u{c}", "\n").replace(" ", "\n").replace(" ", "\n")
+}
+
+fn location(text: String, e: SyntaxError) -> ParseError {
+    let before = cut(text, 0, e.at)
+    let lines = before.split("\n")
+    ParseError(line: lines.len(), col: lines.last().unwrap_or("").char_len() + 1, message: e.message)
+}
+
+// Read a signed KDL integer without taking the absolute value of Int::MIN.
+fn integer(bytes: List<Int>, start: Int, base: Int, negative: Bool) -> Option<Int> {
+    let mut value = 0
+    let min = if negative { MIN_INT } else { -MAX_INT }
+    let mut i = start
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b != 95 {
+            let d = hex_digit(b)
+            if d < 0 || d >= base || value < (min + d) / base {
+                return None
+            }
+            value = value * base - d
+        }
+        i += 1
+    }
+    Some(if negative { value } else { -value })
+}
+
+fn decimal_run(bytes: List<Int>, start: Int) -> Int {
+    if !digit(bytes.get(start).unwrap_or(0)) {
+        return start
+    }
+    let mut i = start + 1
+    while i < bytes.len() && (digit(bytes[i]) || bytes[i] == 95) {
+        i += 1
+    }
+    i
+}
+
+fn kdl_number(text: String) -> Result<Scalar, String> {
+    let bytes = text.bytes()
+    let negative = text.starts_with("-")
+    let start = if negative || text.starts_with("+") { 1 } else { 0 }
+    let radix = if bytes.get(start) == Some(48) {
+        match bytes.get(start + 1).unwrap_or(0) {
+            120 => 16,
+            111 => 8,
+            98 => 2,
+            _ => 10,
+        }
+    } else {
+        10
+    }
+    if radix != 10 {
+        let first = hex_digit(bytes.get(start + 2).unwrap_or(0))
+        if first < 0 || first >= radix {
+            return Err("expected digits after the integer base prefix")
+        }
+        return integer(bytes, start + 2, radix, negative).map(|n| Scalar::Int(n)).ok_or("invalid or out-of-range integer")
+    }
+    let mut end = decimal_run(bytes, start)
+    if end == start {
+        return Err("expected a digit before the decimal point")
+    }
+    let mut float = false
+    if bytes.get(end) == Some(46) {
+        let fraction = decimal_run(bytes, end + 1)
+        if fraction == end + 1 {
+            return Err("expected digits after the decimal point")
+        }
+        end = fraction
+        float = true
+    }
+    if bytes.get(end) == Some(101) || bytes.get(end) == Some(69) {
+        let sign = bytes.get(end + 1).unwrap_or(0)
+        let exponent = end + if sign == 43 || sign == 45 { 2 } else { 1 }
+        end = decimal_run(bytes, exponent)
+        if end == exponent {
+            return Err("expected digits in the exponent")
+        }
+        float = true
+    }
+    if end != bytes.len() {
+        return Err("invalid character in number")
+    }
+    if float {
+        return text.replace("_", "").parse_float().map(|n| Scalar::Float(n)).ok_or("KDL float must be finite")
+    }
+    integer(bytes, start, 10, negative).map(|n| Scalar::Int(n)).ok_or("KDL integer exceeds Int range")
+}
+
+fn reserved(text: String) -> Bool {
+    text == "true" || text == "false" || text == "null" || text == "inf" || text == "-inf" || text == "nan"
+}
+
+fn number_like(bytes: List<Int>) -> Bool {
+    let first = bytes.first().unwrap_or(0)
+    let sign = if first == 43 || first == 45 { 1 } else { 0 }
+    let start = if bytes.get(sign) == Some(46) { sign + 1 } else { sign }
+    digit(bytes.get(start).unwrap_or(0))
+}
+
+fn punctuation(b: Int) -> Bool {
+    b == 34 || b == 40 || b == 41 || b == 47 || b == 59 || b == 61 || b == 91 || b == 92 || b == 93 || b == 123 || b == 125
+}
+
+// Most identifiers and numbers only use these one-byte characters.
+fn ascii_word(b: Int) -> Bool {
+    b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 45 || b == 46 || b == 95
+}
+
+fn bare_scalar(word: String) -> Result<Scalar, String> {
+    if reserved(word) {
+        return Err(f"KDL v2 uses `#{word}`. Quote `{word}` to use it as a string")
+    }
+    match word {
+        "#null" => Ok(Scalar::Null),
+        "#true" => Ok(Scalar::Bool(true)),
+        "#false" => Ok(Scalar::Bool(false)),
+        "#inf" | "#-inf" | "#nan" => Err("Morrow cannot represent non-finite KDL numbers"),
+        _ => {
+            if word.starts_with("#") {
+                return Err(f"unknown KDL keyword `{word}`")
+            }
+            if number_like(word.bytes()) {
+                return kdl_number(word)
+            }
+            Ok(Scalar::Str(word))
+        },
+    }
+}
+
+record TextCut {
+    value: String,
+    end: Int,
+}
+
+fn scalar_text(cp: Int) -> Option<String> {
+    if cp > 1114111 || cp >= 55296 && cp <= 57343 {
+        return None
+    }
+    let bytes: List<Int> = if cp < 128 {
+        [cp]
+    } else if cp < 2048 {
+        [192 + cp / 64, 128 + cp % 64]
+    } else if cp < 65536 {
+        [224 + cp / 4096, 128 + cp / 64 % 64, 128 + cp % 64]
+    } else {
+        [240 + cp / 262144, 128 + cp / 4096 % 64, 128 + cp / 64 % 64, 128 + cp % 64]
+    }
+    bytes.to_utf8()
+}
+
+fn unicode_escape(bytes: List<Int>, start: Int) -> Result<TextCut, String> {
+    if bytes.get(start) != Some(123) {
+        return Err("expected `{` in KDL Unicode escape")
+    }
+    let mut i = start + 1
+    let mut cp = 0
+    while i < bytes.len() && i <= start + 6 && bytes[i] != 125 {
+        let d = hex_digit(bytes[i])
+        if d < 0 {
+            return Err("expected hexadecimal digits in KDL Unicode escape")
+        }
+        cp = cp * 16 + d
+        i += 1
+    }
+    if i == start + 1 || bytes.get(i) != Some(125) {
+        return Err("expected one to six hexadecimal digits and `}` in KDL Unicode escape")
+    }
+    let text = scalar_text(cp).ok_or("KDL Unicode escape is not a Unicode scalar")?
+    Ok(TextCut(value: text, end: i + 1))
+}
+
+fn escape_space_end(bytes: List<Int>, start: Int) -> Int {
+    let mut i = start
+    let mut cp = codepoint(bytes, i)
+    while cp == 10 || space(cp) {
+        i += utf8_width(bytes[i])
+        cp = codepoint(bytes, i)
+    }
+    i
+}
+
+// Multiline strings strip whitespace escapes before dedenting, then decode the other escapes.
+fn unescape(text: String, whitespace_only: Bool) -> Result<String, String> {
+    if !text.contains("\\") {
+        return Ok(text)
+    }
+    let bytes = text.bytes()
+    let mut parts: List<String> = []
+    let mut start = 0
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] != 92 {
+            i += 1
+            continue
+        }
+        let end = escape_space_end(bytes, i + 1)
+        if end > i + 1 {
+            parts.push(cut(text, start, i))
+            i = end
+            start = end
+            continue
+        }
+        if whitespace_only {
+            i += 2
+            continue
+        }
+        parts.push(cut(text, start, i))
+        let escape = bytes.get(i + 1).unwrap_or(0)
+        if escape == 117 {
+            let escaped = unicode_escape(bytes, i + 2)?
+            parts.push(escaped.value)
+            i = escaped.end
+        } else {
+            let value = match escape {
+                34 => "\"",
+                92 => "\\",
+                98 => "\u{8}",
+                102 => "\u{c}",
+                110 => "\n",
+                114 => "\r",
+                115 => " ",
+                116 => "\t",
+                _ => {
+                    return Err("invalid KDL string escape")
+                },
+            }
+            parts.push(value)
+            i += 2
+        }
+        start = i
+    }
+    parts.push(cut(text, start, bytes.len()))
+    Ok(parts.join(""))
+}
+
+fn only_spaces(text: String) -> Bool {
+    let bytes = text.bytes()
+    let mut i = 0
+    while i < bytes.len() {
+        let cp = codepoint(bytes, i)
+        if !space(cp) {
+            return false
+        }
+        i += utf8_width(bytes[i])
+    }
+    true
+}
+
+fn dedent(text: String) -> Result<String, String> {
+    let lines = text.split("\n")
+    let indent = lines.last().unwrap_or("")
+    if !only_spaces(indent) {
+        return Err("multiline KDL string must end on a line of its own")
+    }
+    let mut out: List<String> = []
+    let mut i = 0
+    while i + 1 < lines.len() {
+        let line = lines[i]
+        if only_spaces(line) {
+            out.push("")
+        } else {
+            out.push(line.strip_prefix(indent).ok_or("multiline KDL line does not match the closing indentation")?)
+        }
+        i += 1
+    }
+    Ok(out.join("\n"))
+}
+
+fn run_end(bytes: List<Int>, start: Int, byte: Int) -> Int {
+    let mut i = start
+    while bytes.get(i) == Some(byte) {
+        i += 1
+    }
+    i
+}
+
+fn read_string(text: String, bytes: List<Int>, at: Int, quote: Int) -> Result<TextCut, SyntaxError> {
+    let hashes = quote - at
+    let multiline = bytes.get(quote + 1) == Some(34) && bytes.get(quote + 2) == Some(34)
+    let quotes = if multiline { 3 } else { 1 }
+    let mut start = quote + quotes
+    if multiline {
+        if bytes.get(start) != Some(10) {
+            return Err(err(start, "multiline KDL string must start with a newline"))
+        }
+        start += 1
+    }
+    let mut i = start
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 34 && (!multiline || bytes.get(i + 1) == Some(34) && bytes.get(i + 2) == Some(34)) {
+            let after = i + quotes
+            if hashes == 0 || run_end(bytes, after, 35) - after >= hashes {
+                let body = cut(text, start, i)
+                let value = if multiline && hashes == 0 {
+                    unescape(body, true).and_then(|s| dedent(s)).and_then(|s| unescape(s, false))
+                } else if multiline {
+                    dedent(body)
+                } else if hashes == 0 {
+                    unescape(body, false)
+                } else {
+                    Ok(body)
+                }
+                return Ok(TextCut(value: value.map_err(|message| err(at, message))?, end: after + hashes))
+            }
+        }
+        if b == 92 && hashes == 0 {
+            let end = escape_space_end(bytes, i + 1)
+            if end != i + 1 {
+                i = end
+            } else {
+                // A valid escape is ASCII. Leave the input position on a UTF-8 boundary.
+                let next = bytes.get(i + 1).unwrap_or(0)
+                if next >= 128 || forbidden(next) {
+                    return Err(err(i, "invalid KDL string escape"))
+                }
+                i += 2
+            }
+        } else {
+            let cp = codepoint(bytes, i)
+            if cp == 10 && !multiline {
+                return Err(err(i, "newline in single-line KDL string"))
+            }
+            if forbidden(cp) {
+                return Err(err(i, "disallowed literal code point in KDL string"))
+            }
+            i += utf8_width(b)
+        }
+    }
+    Err(err(at, "unterminated KDL string"))
+}
+
+enum Kind {
+    Atom(Scalar),
+    Line,
+    Semicolon,
+    Open,
+    Close,
+    TypeOpen,
+    TypeClose,
+    Equals,
+    Dash,
+    End,
+}
+
+record Token {
+    kind: Kind,
+    at: Int,
+    gap: Bool,
+}
+
+fn block_comment(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
+    let mut depth = 1
+    let mut i = at + 2
+    while i < bytes.len() {
+        let b = bytes[i]
+        let next = bytes.get(i + 1).unwrap_or(0)
+        if b == 47 && next == 42 {
+            depth += 1
+            i += 2
+        } else if b == 42 && next == 47 {
+            depth -= 1
+            i += 2
+            if depth == 0 {
+                return Ok(i)
+            }
+        } else {
+            if forbidden(codepoint(bytes, i)) {
+                return Err(err(i, "disallowed literal code point in KDL comment"))
+            }
+            i += utf8_width(b)
+        }
+    }
+    Err(err(at, "unterminated KDL block comment"))
+}
+
+fn line_comment(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
+    let mut i = at + 2
+    while i < bytes.len() && bytes[i] != 10 {
+        if forbidden(codepoint(bytes, i)) {
+            return Err(err(i, "disallowed literal code point in KDL comment"))
+        }
+        i += utf8_width(bytes[i])
+    }
+    Ok(i)
+}
+
+fn continuation(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
+    let mut i = at + 1
+    while i < bytes.len() {
+        let cp = codepoint(bytes, i)
+        if cp == 10 {
+            return Ok(i + 1)
+        }
+        if cp == 47 && bytes.get(i + 1) == Some(47) {
+            return Ok((line_comment(bytes, i)? + 1).min(bytes.len()))
+        }
+        if cp == 47 && bytes.get(i + 1) == Some(42) {
+            i = block_comment(bytes, i)?
+        } else if space(cp) {
+            i += utf8_width(bytes[i])
+        } else {
+            return Err(err(at, "expected a newline after KDL line continuation"))
+        }
+    }
+    Ok(i)
+}
+
+fn word_end(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
+    let mut i = at
+    while i < bytes.len() {
+        let b = bytes[i]
+        if ascii_word(b) {
+            i += 1
+            continue
+        }
+        if b == 10 || punctuation(b) || b == 35 && i != at {
+            break
+        }
+        let cp = codepoint(bytes, i)
+        if space(cp) {
+            break
+        }
+        if forbidden(cp) {
+            return Err(err(i, "disallowed literal code point in KDL token"))
+        }
+        i += utf8_width(b)
+    }
+    Ok(i)
+}
+
+fn lex(text: String) -> Result<List<Token>, SyntaxError> {
+    let bytes = text.bytes()
+    let mut i = 0
+    let mut gap = false
+    let mut tokens: List<Token> = []
+    while i < bytes.len() {
+        let cp = codepoint(bytes, i)
+        let next = bytes.get(i + 1).unwrap_or(0)
+        let at = i
+        if space(cp) {
+            i += utf8_width(bytes[i])
+            gap = true
+            continue
+        }
+        if cp == 92 {
+            i = continuation(bytes, i)?
+            gap = true
+            continue
+        }
+        if cp == 47 && next == 42 {
+            i = block_comment(bytes, i)?
+            gap = true
+            continue
+        }
+        if cp == 47 && next == 47 {
+            // The newline, if present, will emit the terminator.
+            i = line_comment(bytes, i)?
+            continue
+        }
+        i += 1
+        let kind = match cp {
+            10 => Kind::Line,
+            59 => Kind::Semicolon,
+            123 => Kind::Open,
+            125 => Kind::Close,
+            40 => Kind::TypeOpen,
+            41 => Kind::TypeClose,
+            61 => Kind::Equals,
+            47 => {
+                if next != 45 {
+                    return Err(err(at, "unexpected `/` in KDL document"))
+                }
+                i += 1
+                Kind::Dash
+            },
+            _ => {
+                let quote = if cp == 35 { run_end(bytes, at, 35) } else { at }
+                if bytes.get(quote) == Some(34) {
+                    let s = read_string(text, bytes, at, quote)?
+                    i = s.end
+                    Kind::Atom(Scalar::Str(s.value))
+                } else {
+                    if cp == 114 && (next == 35 || next == 34) {
+                        return Err(err(at, "KDL v2 raw strings start with `#`, without the v1 `r` prefix"))
+                    }
+                    i = word_end(bytes, at)?
+                    if i == at {
+                        return Err(err(at, "unexpected punctuation in KDL document"))
+                    }
+                    let word = cut(text, at, i)
+                    Kind::Atom(bare_scalar(word).map_err(|message| err(at, message))?)
+                }
+            },
+        }
+        tokens.push(Token(kind: kind, at: at, gap: gap))
+        gap = false
+    }
+    tokens.push(Token(kind: Kind::End, at: i, gap: gap))
+    Ok(tokens)
+}
+
+record Annotation {
+    ty: Option<String>,
+    end: Int,
+}
+
+fn string_token(token: Token) -> Option<String> {
+    match token.kind {
+        Kind::Atom(Scalar::Str(s)) => Some(s),
+        _ => None,
+    }
+}
+
+fn annotation(tokens: List<Token>, at: Int) -> Result<Annotation, SyntaxError> {
+    if tokens[at].kind != Kind::TypeOpen {
+        return Ok(Annotation(ty: None, end: at))
+    }
+    let ty = string_token(tokens[at + 1]).ok_or(err(tokens[at + 1].at, "expected a KDL annotation name"))?
+    if tokens[at + 2].kind != Kind::TypeClose {
+        return Err(err(tokens[at + 2].at, "expected `)` after KDL annotation"))
+    }
+    Ok(Annotation(ty: Some(ty), end: at + 3))
+}
+
+record ScalarCut {
+    value: Scalar,
+    end: Int,
+}
+
+fn value_token(tokens: List<Token>, at: Int) -> Result<ScalarCut, SyntaxError> {
+    let value = annotation(tokens, at)?.end
+    match tokens[value].kind {
+        Kind::Atom(s) => Ok(ScalarCut(value: s, end: value + 1)),
+        _ => Err(err(tokens[value].at, "expected a KDL value")),
+    }
+}
+
+fn skip_lines(tokens: List<Token>, at: Int) -> Int {
+    let mut i = at
+    while tokens[i].kind == Kind::Line {
+        i += 1
+    }
+    i
+}
+
+record Header {
+    node: Node,
+    end: Int,
+}
+
+fn read_node(tokens: List<Token>, at: Int, depth: Int) -> Result<Header, SyntaxError> {
+    let tag = annotation(tokens, at)?
+    let name = string_token(tokens[tag.end]).ok_or(err(tokens[tag.end].at, "expected a KDL node name"))?
+    let mut args: List<Scalar> = []
+    let mut props: Map<String, Scalar> = [:]
+    let mut i = tag.end + 1
+    while true {
+        let token = tokens[i]
+        match token.kind {
+            Kind::Line | Kind::Semicolon | Kind::Open | Kind::Close | Kind::End => {
+                break
+            },
+            _ => (),
+        }
+        let omitted = token.kind == Kind::Dash
+        let entry = if omitted { skip_lines(tokens, i + 1) } else { i }
+        if omitted && tokens[entry].kind == Kind::Open {
+            break
+        }
+        if !omitted && !token.gap {
+            return Err(err(token.at, "expected whitespace before KDL node entry"))
+        }
+        let key = string_token(tokens[entry])
+        if let Some(key) = key {
+            if tokens[entry + 1].kind == Kind::Equals {
+                let value = value_token(tokens, entry + 2)?
+                if !omitted {
+                    props.insert(key, value.value)
+                }
+                i = value.end
+                continue
+            }
+        }
+        let value = value_token(tokens, entry)?
+        if !omitted {
+            args.push(value.value)
+        }
+        i = value.end
+    }
+    Ok(Header(node: Node(depth: depth, name: name, ty: tag.ty, args: args, props: props), end: i))
+}
+
+record Block {
+    // Restore the enclosing node when this children block closes.
+    container_hidden: Bool,
+    node_hidden: Bool,
+    has_children: Bool,
+}
+
+fn parse_tokens(tokens: List<Token>) -> Result<List<Node>, SyntaxError> {
+    let mut out: List<Node> = []
+    let mut blocks: List<Block> = []
+    let mut container_hidden = false
+    let mut node_hidden = false
+    let mut node_tail = false
+    let mut has_children = false
+    let mut i = 0
+    if tokens[0].kind == Kind::Dash && tokens[0].at == 0 && tokens.len() > 3 && string_token(tokens[1]) == Some("kdl-version") && tokens[2].kind == Kind::Atom(Scalar::Int(1)) && tokens[3].kind == Kind::Line {
+        return Err(err(0, "KDL v1 version marker found. Convert the document to KDL v2"))
+    }
+    while true {
+        let kind = tokens[i].kind
+        if node_tail {
+            let dashed = kind == Kind::Dash
+            let open = if dashed { skip_lines(tokens, i + 1) } else { i }
+            if tokens[open].kind == Kind::Open && (dashed || !has_children) {
+                blocks.push(Block(container_hidden: container_hidden, node_hidden: node_hidden, has_children: has_children || !dashed))
+                container_hidden = node_hidden || dashed
+                i = open + 1
+            } else {
+                match kind {
+                    Kind::Line | Kind::Semicolon => {
+                        i += 1
+                    },
+                    Kind::Close | Kind::End => (),
+                    _ => {
+                        return Err(err(tokens[i].at, "expected a KDL children block or node terminator"))
+                    },
+                }
+            }
+            node_tail = false
+            continue
+        }
+        match kind {
+            Kind::Line => {
+                i += 1
+            },
+            Kind::Close => {
+                let block = blocks.pop().ok_or(err(tokens[i].at, "unmatched KDL closing brace"))?
+                container_hidden = block.container_hidden
+                node_hidden = block.node_hidden
+                has_children = block.has_children
+                node_tail = true
+                i += 1
+            },
+            Kind::End => {
+                if !blocks.is_empty() {
+                    return Err(err(tokens[i].at, "missing closing brace for KDL children"))
+                }
+                return Ok(out)
+            },
+            _ => {
+                let dashed = kind == Kind::Dash
+                let at = if dashed { skip_lines(tokens, i + 1) } else { i }
+                let header = read_node(tokens, at, blocks.len())?
+                node_hidden = container_hidden || dashed
+                if !node_hidden {
+                    out.push(header.node)
+                }
+                i = header.end
+                node_tail = true
+                has_children = false
+            },
+        }
+    }
+    Ok(out)
+}
+
+/// Parse KDL v2. Node annotations are retained. The scalar model stores the
+/// values of arguments and properties without their optional annotations.
+pub fn parse(text: String) -> Result<List<Node>, ParseError> {
+    let source = normalize_lines(text.strip_prefix("﻿").unwrap_or(text))
+    let tokens = lex(source).map_err(|e| location(source, e))?
+    parse_tokens(tokens).map_err(|e| location(source, e))
+}
+
+fn codepoint_hex(cp: Int) -> String {
+    let digits = "0123456789abcdef"
+    let mut value = cp
+    let mut out: List<String> = []
+    while value > 0 {
+        let d = value % 16
+        out.push(cut(digits, d, d + 1))
+        value /= 16
+    }
+    if out.is_empty() {
+        return "0"
+    }
+    out.reverse().join("")
+}
+
+fn ordinary_identifier(text: String, bytes: List<Int>) -> Bool {
+    if text.is_empty() || reserved(text) || number_like(bytes) {
+        return false
+    }
+    let mut i = 0
+    while i < bytes.len() {
+        if ascii_word(bytes[i]) {
+            i += 1
+            continue
+        }
+        let cp = codepoint(bytes, i)
+        if punctuation(cp) || cp == 35 || space(cp) || forbidden(cp) || cp >= 10 && cp <= 13 || cp == 133 || cp == 8232 || cp == 8233 {
+            return false
+        }
+        i += utf8_width(bytes[i])
+    }
+    true
+}
+
+fn emit_string(text: String) -> String {
+    let bytes = text.bytes()
+    if ordinary_identifier(text, bytes) {
+        return text
+    }
+    let mut parts = ["\""]
+    let mut start = 0
+    let mut i = 0
+    while i < bytes.len() {
+        let cp = codepoint(bytes, i)
+        let escape = match cp {
+            34 => "\\\"",
+            92 => "\\\\",
+            8 => "\\b",
+            9 => "\\t",
+            10 => "\\n",
+            12 => "\\f",
+            13 => "\\r",
+            _ => {
+                if forbidden(cp) || cp == 11 || cp == 133 || cp == 8232 || cp == 8233 {
+                    "\\u{" + codepoint_hex(cp) + "}"
+                } else {
+                    ""
+                }
+            },
+        }
+        let next = i + utf8_width(bytes[i])
+        if !escape.is_empty() {
+            parts.push(cut(text, start, i))
+            parts.push(escape)
+            start = next
+        }
+        i = next
+    }
+    parts.push(cut(text, start, bytes.len()))
+    parts.push("\"")
+    parts.join("")
+}
+
+fn emit_scalar(value: Scalar) -> String {
+    match value {
+        Scalar::Null => "#null",
+        Scalar::Bool(n) => "#" + n.to_string(),
+        Scalar::Int(n) => n.to_string(),
+        Scalar::Float(n) => n.to_json(),
+        Scalar::Str(s) => emit_string(s),
+    }
+}
+
+fn indent(depth: Int) -> String {
+    let mut parts: List<String> = []
+    let mut i = 0
+    while i < depth {
+        parts.push("    ")
+        i += 1
+    }
+    parts.join("")
+}
+
+/// Emit KDL v2 with four-space indentation and properties in key order.
+/// The bridge annotations `(list)` and `(object)` preserve empty containers.
+pub fn emit(nodes: List<Node>) -> String {
+    let mut out: List<String> = []
+    let mut open = 0
+    for i, node in nodes {
+        let depth = node.depth.max(0).min(open)
+        while open > depth {
+            open -= 1
+            out.push(indent(open))
+            out.push("}\n")
+        }
+        out.push(indent(depth))
+        if let Some(ty) = node.ty {
+            out.push("(" + emit_string(ty) + ")")
+        }
+        out.push(emit_string(node.name))
+        for arg in node.args {
+            out.push(" " + emit_scalar(arg))
+        }
+        for key in node.props.keys() {
+            out.push(" " + emit_string(key) + "=" + emit_scalar(node.props[key]))
+        }
+        if nodes.get(i + 1).map(|child| child.depth > node.depth).unwrap_or(false) {
+            out.push(" {\n")
+            open += 1
+        } else if node.args.is_empty() && node.props.is_empty() && (node.ty == Some("list") || node.ty == Some("object")) {
+            out.push(" {}\n")
+        } else {
+            out.push("\n")
+        }
+    }
+    while open > 0 {
+        open -= 1
+        out.push(indent(open))
+        out.push("}\n")
+    }
+    out.join("")
+}
+
+fn json_scalar(value: Scalar) -> String {
+    match value {
+        Scalar::Null => "null",
+        Scalar::Bool(n) => n.to_json(),
+        Scalar::Int(n) => n.to_json(),
+        Scalar::Float(n) => n.to_json(),
+        Scalar::Str(s) => s.to_json(),
+    }
+}
+
+fn json_args(args: List<Scalar>) -> String {
+    "[" + args.map(|s| json_scalar(s)).join(",") + "]"
+}
+
+// For each node, store the index of the first node beyond its subtree.
+fn subtree_ends(nodes: List<Node>) -> List<Int> {
+    let mut ends: List<Int> = []
+    let mut parents: List<Int> = []
+    for i, node in nodes {
+        while let Some(parent) = parents.last() {
+            if nodes[parent].depth < node.depth {
+                break
+            }
+            ends.set(parent, i)
+            let _ = parents.pop()
+        }
+        parents.push(i)
+        ends.push(nodes.len())
+    }
+    ends
+}
+
+enum Piece {
+    Text(String),
+    Node(Int),
+}
+
+fn child_members(nodes: List<Node>, ends: List<Int>, begin: Int, end: Int, props: Map<String, Scalar>, args: List<Scalar>) -> Result<List<Piece>, String> {
+    let mut order = props.keys()
+    let mut members: Map<String, Piece> = [:]
+    for key in order {
+        members.insert(key, Piece::Text(json_scalar(props[key])))
+    }
+    let mut i = begin
+    while i < end {
+        let key = nodes[i].name
+        if !members.contains_key(key) {
+            order.push(key)
+        }
+        members.insert(key, Piece::Node(i))
+        i = ends[i]
+    }
+    if !args.is_empty() {
+        if members.contains_key("-") {
+            return Err("cannot merge positional KDL arguments with an object member named `-`")
+        }
+        order.push("-")
+        let value = if args.len() == 1 { json_scalar(args[0]) } else { json_args(args) }
+        members.insert("-", Piece::Text(value))
+    }
+    let mut out = [Piece::Text("}")]
+    let mut index = order.len()
+    while index > 0 {
+        index -= 1
+        let key = order[index]
+        out.push(members[key])
+        out.push(Piece::Text(key.to_json() + ":"))
+        if index > 0 {
+            out.push(Piece::Text(","))
+        }
+    }
+    out.push(Piece::Text("{"))
+    Ok(out)
+}
+
+fn dash_children(nodes: List<Node>, ends: List<Int>, begin: Int, end: Int) -> Bool {
+    let mut i = begin
+    while i < end {
+        if nodes[i].name != "-" {
+            return false
+        }
+        i = ends[i]
+    }
+    true
+}
+
+fn list_pieces(nodes: List<Node>, ends: List<Int>, begin: Int, end: Int, args: List<Scalar>) -> List<Piece> {
+    let mut out = [Piece::Text("[")]
+    for i, arg in args {
+        if i > 0 {
+            out.push(Piece::Text(","))
+        }
+        out.push(Piece::Text(json_scalar(arg)))
+    }
+    let mut i = begin
+    while i < end {
+        if i > begin || !args.is_empty() {
+            out.push(Piece::Text(","))
+        }
+        out.push(Piece::Node(i))
+        i = ends[i]
+    }
+    out.push(Piece::Text("]"))
+    out.reverse()
+}
+
+fn node_pieces(nodes: List<Node>, ends: List<Int>, i: Int) -> Result<List<Piece>, String> {
+    let node = nodes[i]
+    let begin = i + 1
+    let end = ends[i]
+    if node.ty == Some("list") {
+        if !node.props.is_empty() || !dash_children(nodes, ends, begin, end) {
+            return Err(f"KDL list `{node.name}` requires `-` children and cannot have properties")
+        }
+        return Ok(list_pieces(nodes, ends, begin, end, node.args))
+    }
+    if node.ty != Some("object") && end > begin && node.props.is_empty() && dash_children(nodes, ends, begin, end) {
+        return Ok(list_pieces(nodes, ends, begin, end, node.args))
+    }
+    if end > begin || !node.props.is_empty() || node.args.is_empty() || node.ty == Some("object") {
+        return child_members(nodes, ends, begin, end, node.props, node.args)
+    }
+    if node.args.len() == 1 {
+        return Ok([Piece::Text(json_scalar(node.args[0]))])
+    }
+    Ok([Piece::Text(json_args(node.args))])
+}
+
+fn nodes_json(nodes: List<Node>) -> Result<String, String> {
+    let ends = subtree_ends(nodes)
+    let mut work = child_members(nodes, ends, 0, nodes.len(), [:], [])?
+    let mut out: List<String> = []
+    while let Some(piece) = work.pop() {
+        match piece {
+            Piece::Text(text) => out.push(text),
+            Piece::Node(i) => {
+                for part in node_pieces(nodes, ends, i)? {
+                    work.push(part)
+                }
+            },
+        }
+    }
+    Ok(out.join(""))
+}
+
+/// Convert KDL to compact JSON. Node names become keys in document order.
+/// Properties merge into objects, and a child overrides a same-named property.
+/// Positional values on an object are stored under the key `-`.
+pub fn to_json(text: String) -> Result<String, String> {
+    let nodes = parse(text).map_err(|e| f"line {e.line}, column {e.col}: {e.message}")?
+    nodes_json(nodes)
+}
+
+enum JsonKind {
+    Object,
+    Array,
+    Value(Scalar),
+}
+
+record JsonEntry {
+    name: String,
+    kind: JsonKind,
+    end: Int,
+}
+
+record JsonFrame {
+    entry: Int,
+    items: Int,
+}
+
+fn json_space(bytes: List<Int>, at: Int) -> Int {
+    let mut i = at
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b != 9 && b != 10 && b != 13 && b != 32 {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+fn json_string(text: String, bytes: List<Int>, at: Int) -> Result<TextCut, String> {
+    if bytes.get(at) != Some(34) {
+        return Err(f"expected a JSON string at byte {at}")
+    }
+    let mut i = at + 1
+    while i < bytes.len() {
+        if bytes[i] == 34 {
+            let value: String = cut(text, at, i + 1).parse_json()?
+            return Ok(TextCut(value: value, end: i + 1))
+        }
+        if bytes[i] == 92 {
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    Err(f"unterminated JSON string at byte {at}")
+}
+
+fn parse_json_scalar(source: String) -> Result<Scalar, String> {
+    match source {
+        "null" => Ok(Scalar::Null),
+        "true" => Ok(Scalar::Bool(true)),
+        "false" => Ok(Scalar::Bool(false)),
+        _ => {
+            if source.contains(".") || source.contains("e") || source.contains("E") {
+                let value: Float = source.parse_json()?
+                Ok(Scalar::Float(value))
+            } else {
+                let value: Int = source.parse_json()?
+                Ok(Scalar::Int(value))
+            }
+        },
+    }
+}
+
+fn json_scalar_at(text: String, bytes: List<Int>, at: Int) -> Result<ScalarCut, String> {
+    if bytes.get(at) == Some(34) {
+        let s = json_string(text, bytes, at)?
+        return Ok(ScalarCut(value: Scalar::Str(s.value), end: s.end))
+    }
+    let mut i = at
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 44 || b == 93 || b == 125 || b == 9 || b == 10 || b == 13 || b == 32 {
+            break
+        }
+        i += 1
+    }
+    let scalar = parse_json_scalar(cut(text, at, i)).map_err(|e| f"invalid JSON scalar at byte {at}: {e}")?
+    Ok(ScalarCut(value: scalar, end: i))
+}
+
+fn read_json(text: String) -> Result<List<JsonEntry>, String> {
+    let bytes = text.bytes()
+    let start = json_space(bytes, 0)
+    if bytes.get(start) != Some(123) {
+        return Err("KDL conversion requires a JSON object at the root")
+    }
+    let mut entries = [JsonEntry(name: "", kind: JsonKind::Object, end: 0)]
+    let mut stack = [JsonFrame(entry: 0, items: 0)]
+    let mut i = start + 1
+    while let Some(frame) = stack.last() {
+        let object = entries[frame.entry].kind == JsonKind::Object
+        let close = if object { 125 } else { 93 }
+        i = json_space(bytes, i)
+        if bytes.get(i) == Some(close) {
+            entries[frame.entry].end = entries.len()
+            let _ = stack.pop()
+            i += 1
+            continue
+        }
+        if frame.items > 0 {
+            if bytes.get(i) != Some(44) {
+                return Err(f"expected a comma or closing delimiter at JSON byte {i}")
+            }
+            i = json_space(bytes, i + 1)
+        }
+        let mut name = "-"
+        if object {
+            let key = json_string(text, bytes, i)?
+            name = key.value
+            i = json_space(bytes, key.end)
+            if bytes.get(i) != Some(58) {
+                return Err(f"expected `:` at JSON byte {i}")
+            }
+            i = json_space(bytes, i + 1)
+        }
+        let mut parent = frame
+        parent.items += 1
+        stack.set(stack.len() - 1, parent)
+        let idx = entries.len()
+        let next = bytes.get(i).unwrap_or(0)
+        if next == 123 || next == 91 {
+            let kind = if next == 123 { JsonKind::Object } else { JsonKind::Array }
+            entries.push(JsonEntry(name: name, kind: kind, end: 0))
+            stack.push(JsonFrame(entry: idx, items: 0))
+            i += 1
+        } else {
+            let scalar = json_scalar_at(text, bytes, i)?
+            entries.push(JsonEntry(name: name, kind: JsonKind::Value(scalar.value), end: idx + 1))
+            i = scalar.end
+        }
+    }
+    if json_space(bytes, i) != bytes.len() {
+        return Err(f"unexpected text after JSON object at byte {i}")
+    }
+    Ok(entries)
+}
+
+fn array_scalars(entries: List<JsonEntry>, start: Int, end: Int) -> Option<List<Scalar>> {
+    let mut out: List<Scalar> = []
+    let mut i = start
+    while i < end {
+        match entries[i].kind {
+            JsonKind::Value(value) => out.push(value),
+            _ => {
+                return None
+            },
+        }
+        i += 1
+    }
+    Some(out)
+}
+
+fn json_nodes(entries: List<JsonEntry>) -> List<Node> {
+    let mut out: List<Node> = []
+    let mut ends: List<Int> = []
+    let mut i = 1
+    while i < entries.len() {
+        while ends.last() == Some(i) {
+            let _ = ends.pop()
+        }
+        let entry = entries[i]
+        let depth = ends.len()
+        let mut ty: Option<String> = None
+        let mut args: List<Scalar> = []
+        let mut next = i + 1
+        match entry.kind {
+            JsonKind::Object => {
+                // Use a marker when this object would look like an empty or dash-child list.
+                if next == entry.end || entries[next].name == "-" && entries[next].end == entry.end {
+                    ty = Some("object")
+                }
+                if next < entry.end {
+                    ends.push(entry.end)
+                }
+            },
+            JsonKind::Array => {
+                if let Some(scalars) = array_scalars(entries, next, entry.end) {
+                    if scalars.len() <= 1 {
+                        ty = Some("list")
+                    }
+                    args = scalars
+                    next = entry.end
+                } else {
+                    ends.push(entry.end)
+                }
+            },
+            JsonKind::Value(value) => args.push(value),
+        }
+        out.push(Node(depth: depth, name: entry.name, ty: ty, args: args, props: [:]))
+        i = next
+    }
+    out
+}
+
+/// Convert an object-rooted JSON document to KDL, keeping member order.
+/// JSON numbers use Morrow's signed Int or finite Float range.
+pub fn from_json(json: String) -> Result<String, String> {
+    let entries = read_json(json)?
+    Ok(emit(json_nodes(entries)))
+}
+
+test "KDL v2 strings, numbers, annotations and sorted properties" {
+    let source = r##"(root)service bare "quoted space" #"raw\n"# (i)0x7f 0o10 0b10 -9_223_372_036_854_775_808 1_2.5e+1 z=#null a=#true a=#false
+"##
+    let ns = parse(source).unwrap_or([])
+    assert_eq(ns.len(), 1)
+    assert_eq(ns[0].ty, Some("root"))
+    assert_eq(ns[0].args, [Scalar::Str("bare"), Scalar::Str("quoted space"), Scalar::Str("raw\\n"), Scalar::Int(127), Scalar::Int(8), Scalar::Int(2), Scalar::Int(MIN_INT), Scalar::Float(125.0)])
+    assert_eq(ns[0].props.keys(), ["a", "z"])
+    assert_eq(ns[0].props["a"], Scalar::Bool(false))
+    assert_eq(emit(ns), "(root)service bare \"quoted space\" \"raw\\\\n\" 127 8 2 -9223372036854775808 125.0 a=#false z=#null\n")
+    assert_eq(parse(emit(ns)), Ok(ns))
+}
+
+test "KDL v2 slashdash comments, nested blocks and line continuations" {
+    let source = "/* outer /* nested */ */\n/- dropped { child }\n(root)keep \\ // note\r\n /- x=12 /- #true a=(type)#false /- { lost } { live\n nested { leaf }; /- ignored } /- { hidden }; sibling\n"
+    let ns = parse(source).unwrap_or([])
+    assert_eq(ns.map(|n| n.name), ["keep", "live", "nested", "leaf", "sibling"])
+    assert_eq(ns.map(|n| n.depth), [0, 1, 1, 2, 0])
+    assert_eq(emit(ns), "(root)keep a=#false {\n    live\n    nested {\n        leaf\n    }\n}\nsibling\n")
+    assert_eq(parse(emit(ns)), Ok(ns))
+}
+
+test "KDL v2 multiline, Unicode and escaped whitespace" {
+    let source = "a \"\"\"\r\n  hello \\  \r\n  world\r\n  \"quoted\"\r\n  \"\"\"\nb #\"\"\"     raw \\n     \"\"\"#\nc \"\\u{1f642}\\s\\u{0}\\u{2028}\"\n"
+    let ns = parse(source).unwrap_or([])
+    assert_eq(ns.map(|n| n.args), [[Scalar::Str("hello world\n\"quoted\"")], [Scalar::Str("raw \\n")], [Scalar::Str("🙂 \0 ")]])
+    assert_eq(parse(emit(ns)), Ok(ns))
+}
+
+test "KDL v2 rejects malformed forms at one-based UTF-8 locations" {
+    let expected = ParseError(line: 2, col: 3, message: "KDL v2 uses `#true`. Quote `true` to use it as a string")
+    assert_eq(parse("ok\r\né true"), Err(expected))
+    for bad in ["n #inf", "n #-inf", "n #nan", "n false", "n null", "n r#\"raw\"#", "n .1", "n 1.", "n 0x_1", "n 0b2", "n 1.0e+", "n 1e9999", "n 9223372036854775808", "n -0x8000000000000001", "n 123thing", "n (", "(x", "n k=", "n \"bad\\z\"", "n #\"bad\nraw\"#", "n{", "}", "n \"one\"two", "/-\n", "n /*", "n { x } y", "n { x } { y }"] {
+        assert(parse(bad).is_err())
+    }
+    assert_eq(parse("/- kdl-version 2\nnode\n").map(|ns| ns.map(|n| n.name)), Ok(["node"]))
+    assert(parse("/- kdl-version 1\n").is_err())
+}
+
+test "KDL scans Unicode whitespace and identifiers on UTF-8 boundaries" {
+    let node = parse("ノード　お名前=ฅ^•ﻌ•^ฅ\n").unwrap_or([])
+    assert_eq(node[0].props["お名前"], Scalar::Str("ฅ^•ﻌ•^ฅ"))
+    assert_eq(emit(node), "ノード お名前=ฅ^•ﻌ•^ฅ\n")
+    let source = "n \"\"\"\n    \n x\\\n y\n \"\"\" \"\\u{2066}a\"\n"
+    let values = parse(source).unwrap_or([])
+    assert_eq(values[0].args, [Scalar::Str("\nxy"), Scalar::Str("⁦a")])
+    assert_eq(parse(emit(values)), Ok(values))
+}
+
+test "JSON roundtrip keeps empty containers, singletons, and scalar types" {
+    let json = r#"{"empty":[],"one":[1],"object":{},"str":"true","flag":false,"null":null,"strange key":"quote \" / 🙂","nested":{"float":4.0,"integer":4}}"#
+    assert_eq(from_json(json).and_then(|kdl| to_json(kdl)), Ok(json))
+    assert_eq(from_json(r#"{"empty":[],"one":[1]}"#), Ok("(list)empty {}\n(list)one 1\n"))
+    assert_eq(from_json("{}").and_then(|kdl| to_json(kdl)), Ok("{}"))
+}
+
+test "JSON roundtrip keeps arrays of objects, mixed lists, and member order" {
+    let json = r##"{"z":[{"id":1},{"id":2}],"a":[[1,2],null,{"-":true},[]],"n":{"-":{"-":{}}},"m":[true,1,1.5,null,"#false"]}"##
+    assert_eq(from_json(json).and_then(|kdl| to_json(kdl)), Ok(json))
+    assert_eq(from_json(r#"{"items":[{"x":1}]}"#), Ok("items {\n    - {\n        x 1\n    }\n}\n"))
+}
+
+record TypedConfig {
+    worker: String,
+    ticks: List<Int>,
+    debug: Bool,
+}
+
+test "JSON bridge decodes into typed Morrow configuration" {
+    let json = to_json("worker task; (list)ticks 42; debug #true").unwrap_or("")
+    let config: Result<TypedConfig, String> = json.parse_json()
+    let expected = TypedConfig(worker: "task", ticks: [42], debug: true)
+    assert_eq(config, Ok(expected))
+    assert_eq(from_json(expected.to_json()).and_then(|kdl| to_json(kdl)), Ok(expected.to_json()))
+}
+
+test "JSON bridge merges children and properties and rejects malformed JSON" {
+    let source = "worker first=1 shared=old { shared new; setting 2 3 }; mixed one two active=#true"
+    assert_eq(to_json(source), Ok(r#"{"worker":{"first":1,"shared":"new","setting":[2,3]},"mixed":{"active":true,"-":["one","two"]}}"#))
+    for bad in ["", "[]", "true", "{", "{\"x\":01}", "{\"x\":1,}", "{\"x\":[1,]}", "{\"x\": 1 \"y\": 2}", "{\"x\":1e999}", "{\"x\":-}", "{} {}", "{\"x\":\"\\x\"}"] {
+        assert(from_json(bad).is_err())
+    }
+}

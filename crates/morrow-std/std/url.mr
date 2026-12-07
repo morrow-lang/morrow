@@ -1,0 +1,381 @@
+/// One query parameter. A key without an equals sign has an empty value.
+pub record QueryParam {
+    key: String,
+    value: String,
+}
+
+/// An absolute URL with an authority. IPv6 hosts are stored without brackets.
+/// Path, query and fragment keep their percent escapes.
+pub record Url {
+    scheme: String,
+    host: String,
+    port: Option<Int>,
+    path: String,
+    query: String,
+    fragment: Option<String>,
+}
+
+record Parts {
+    path: String,
+    query: Option<String>,
+    fragment: Option<String>,
+}
+
+fn digit(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn alpha(b: Int) -> Bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+fn unreserved(b: Int) -> Bool {
+    alpha(b) || digit(b) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+fn sub_delim(b: Int) -> Bool {
+    b == 33 || b == 36 || b == 38 || b == 39 || b >= 40 && b <= 44 || b == 59 || b == 61
+}
+
+fn hex_digit(b: Int) -> Int {
+    if digit(b) {
+        b - 48
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else {
+        -1
+    }
+}
+
+fn cut(text: String, start: Int, end: Int) -> String {
+    text.slice(start, end).unwrap_or("")
+}
+
+fn tail(text: String, start: Int) -> String {
+    cut(text, start, text.byte_len())
+}
+
+fn escaped(bytes: List<Int>, i: Int) -> Option<Int> {
+    let a = hex_digit(bytes.get(i + 1).unwrap_or(0))
+    let b = hex_digit(bytes.get(i + 2).unwrap_or(0))
+    if a < 0 || b < 0 {
+        return None
+    }
+    Some(a * 16 + b)
+}
+
+/// Percent-encode UTF-8 bytes other than RFC 3986 unreserved characters.
+pub fn percent_encode(text: String) -> String {
+    let bytes = text.bytes()
+    let hex = "0123456789ABCDEF"
+    let mut parts: List<String> = []
+    let mut start = 0
+    for i, b in bytes {
+        if !unreserved(b) {
+            if i > start {
+                parts.push(cut(text, start, i))
+            }
+            parts.push("%" + cut(hex, b / 16, b / 16 + 1) + cut(hex, b % 16, b % 16 + 1))
+            start = i + 1
+        }
+    }
+    if start == 0 {
+        return text
+    }
+    parts.push(tail(text, start))
+    parts.join("")
+}
+
+/// Decode percent escapes and require the decoded bytes to be valid UTF-8.
+pub fn percent_decode(text: String) -> Result<String, String> {
+    if !text.contains("%") {
+        return Ok(text)
+    }
+    let bytes = text.bytes()
+    let mut out: List<Int> = []
+    let mut i = 0
+    while i < bytes.len() {
+        if bytes[i] == 37 {
+            let b = escaped(bytes, i).ok_or(f"invalid percent escape at byte {i}")?
+            out.push(b)
+            i += 3
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    out.to_utf8().ok_or("percent-decoded text is not valid UTF-8")
+}
+
+fn valid_scheme(text: String) -> Bool {
+    let bytes = text.bytes()
+    alpha(bytes.first().unwrap_or(0)) && bytes.all(|b| alpha(b) || digit(b) || b == 43 || b == 45 || b == 46)
+}
+
+fn valid_component(text: String, path: Bool, question: Bool) -> Bool {
+    let bytes = text.bytes()
+    let mut i = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 37 {
+            if escaped(bytes, i).is_none() {
+                return false
+            }
+            i += 3
+        } else {
+            if !(unreserved(b) || sub_delim(b) || path && (b == 47 || b == 58 || b == 64) || question && b == 63) {
+                return false
+            }
+            i += 1
+        }
+    }
+    true
+}
+
+fn valid_ipv4(text: String) -> Bool {
+    let parts = text.split(".")
+    parts.len() == 4 && parts.all(|part| !part.is_empty() && part.byte_len() <= 3 && (part.byte_len() == 1 || !part.starts_with("0")) && part.bytes().all(|b| digit(b)) && part.parse_int().unwrap_or(256) <= 255)
+}
+
+// Return the number of 16-bit groups, or -1 on invalid syntax.
+fn ipv6_count(text: String, final_side: Bool) -> Int {
+    if text.is_empty() {
+        return 0
+    }
+    let parts = text.split(":")
+    let mut count = 0
+    for i, part in parts {
+        if final_side && i + 1 == parts.len() && part.contains(".") {
+            if !valid_ipv4(part) {
+                return -1
+            }
+            count += 2
+        } else {
+            if part.is_empty() || part.byte_len() > 4 || !part.bytes().all(|b| hex_digit(b) >= 0) {
+                return -1
+            }
+            count += 1
+        }
+    }
+    count
+}
+
+fn valid_ipv6(text: String) -> Bool {
+    let sides = text.split("::")
+    if sides.len() == 1 {
+        return ipv6_count(text, true) == 8
+    }
+    if sides.len() == 2 {
+        let left = ipv6_count(sides[0], false)
+        let right = ipv6_count(sides[1], true)
+        return left >= 0 && right >= 0 && left + right < 8
+    }
+    false
+}
+
+fn port_number(suffix: String) -> Result<Option<Int>, String> {
+    if suffix.is_empty() {
+        return Ok(None)
+    }
+    let digits = suffix.strip_prefix(":").ok_or("unexpected text after URL host")?
+    if digits.is_empty() || !digits.bytes().all(|b| digit(b)) {
+        return Err("URL port must be a decimal integer")
+    }
+    let value = digits.parse_int().unwrap_or(0)
+    if value < 1 || value > 65535 {
+        return Err("URL port must be in 1..=65535")
+    }
+    Ok(Some(value))
+}
+
+fn components(text: String) -> Result<Parts, String> {
+    let hash = text.find("#").unwrap_or(text.byte_len())
+    let fragment: Option<String> = if hash < text.byte_len() { Some(tail(text, hash + 1)) } else { None }
+    let before = cut(text, 0, hash)
+    let q = before.find("?").unwrap_or(hash)
+    let query: Option<String> = if q < hash { Some(cut(text, q + 1, hash)) } else { None }
+    let path = cut(text, 0, q)
+    if !valid_component(path, true, false) || !valid_component(query.unwrap_or(""), true, true) || !valid_component(fragment.unwrap_or(""), true, true) {
+        return Err("invalid character or percent escape in URL path, query or fragment")
+    }
+    Ok(Parts(path: path, query: query, fragment: fragment))
+}
+
+/// Parse a URL with `scheme://host` and an optional port, path, query and fragment.
+pub fn parse(text: String) -> Result<Url, String> {
+    let colon = text.find(":").ok_or("expected a URL scheme")?
+    let scheme = cut(text, 0, colon).to_ascii_lower()
+    if !valid_scheme(scheme) {
+        return Err("invalid URL scheme")
+    }
+    let rest = tail(text, colon + 1).strip_prefix("//").ok_or("expected `//` before the URL authority")?
+    let len = rest.byte_len()
+    let end = rest.find("/").unwrap_or(len).min(rest.find("?").unwrap_or(len)).min(rest.find("#").unwrap_or(len))
+    let authority = cut(rest, 0, end)
+    let mut host = ""
+    let mut port: Option<Int> = None
+    if authority.starts_with("[") {
+        let close = authority.find("]").ok_or("missing closing bracket in IPv6 host")?
+        host = cut(authority, 1, close)
+        if !valid_ipv6(host) {
+            return Err("invalid IPv6 host")
+        }
+        port = port_number(tail(authority, close + 1))?
+    } else {
+        let end_host = authority.find(":").unwrap_or(end)
+        host = cut(authority, 0, end_host)
+        if host.is_empty() && (scheme != "file" || !authority.is_empty()) || !valid_component(host, false, false) {
+            return Err("invalid URL host")
+        }
+        port = port_number(tail(authority, end_host))?
+    }
+    let parts = components(tail(rest, end))?
+    Ok(Url(scheme: scheme, host: host.to_ascii_lower(), port: port, path: parts.path, query: parts.query.unwrap_or(""), fragment: parts.fragment))
+}
+
+/// Format a URL. An empty query is omitted.
+pub fn format(url: Url) -> String {
+    let host = if url.host.contains(":") { "[" + url.host + "]" } else { url.host }
+    let port = url.port.map(|p| ":" + p.to_string()).unwrap_or("")
+    let query = if url.query.is_empty() { "" } else { "?" + url.query }
+    let fragment = url.fragment.map(|s| "#" + s).unwrap_or("")
+    url.scheme + "://" + host + port + url.path + query + fragment
+}
+
+// Authority paths are either empty or begin with "/". Keep empty segments
+// so normalizing dots does not collapse repeated slashes.
+fn normalize_path(path: String) -> String {
+    if path.is_empty() {
+        return ""
+    }
+    let parts = path.split("/")
+    let mut out: List<String> = [""]
+    let mut i = 1
+    while i < parts.len() {
+        let part = parts[i]
+        if part == ".." {
+            if out.len() > 1 {
+                let _ = out.pop()
+            }
+        }
+        if part == "." || part == ".." {
+            if i + 1 == parts.len() {
+                out.push("")
+            }
+        } else {
+            out.push(part)
+        }
+        i += 1
+    }
+    out.join("/")
+}
+
+fn normalize_url_path(url: Url) -> Url {
+    let mut result = url
+    result.path = normalize_path(result.path)
+    result
+}
+
+/// Resolve a URL reference against an absolute base.
+pub fn join(base: Url, relative: String) -> Result<Url, String> {
+    let len = relative.byte_len()
+    let first_delim = relative.find("/").unwrap_or(len).min(relative.find("?").unwrap_or(len)).min(relative.find("#").unwrap_or(len))
+    if relative.find(":").unwrap_or(len) < first_delim {
+        return Ok(normalize_url_path(parse(relative)?))
+    }
+    if relative.starts_with("//") {
+        return Ok(normalize_url_path(parse(base.scheme + ":" + relative)?))
+    }
+    let parts = components(relative)?
+    let mut out = base
+    out.fragment = parts.fragment
+    if parts.path.is_empty() {
+        out.query = parts.query.unwrap_or(out.query)
+        return Ok(out)
+    }
+    let path = if parts.path.starts_with("/") {
+        parts.path
+    } else {
+        let bytes = out.path.bytes()
+        let mut i = bytes.len()
+        while i > 0 && bytes[i - 1] != 47 {
+            i -= 1
+        }
+        let directory = if i == 0 { "/" } else { cut(out.path, 0, i) }
+        directory + parts.path
+    }
+    out.path = normalize_path(path)
+    out.query = parts.query.unwrap_or("")
+    Ok(out)
+}
+
+fn query_pair(field: String) -> QueryParam {
+    let eq = field.find("=").unwrap_or(field.byte_len())
+    let key = cut(field, 0, eq)
+    let value = tail(field, eq + 1)
+    QueryParam(key: percent_decode(key).unwrap_or(key), value: percent_decode(value).unwrap_or(value))
+}
+
+/// Split on ampersands and the first equals sign. Decode valid percent escapes.
+/// Malformed components are kept verbatim. Plus signs are literal.
+pub fn query_pairs(query: String) -> List<QueryParam> {
+    let mut out: List<QueryParam> = []
+    for field in query.split("&") {
+        if !field.is_empty() {
+            out.push(query_pair(field))
+        }
+    }
+    out
+}
+
+/// Return the first value for a decoded query key.
+pub fn query_get(query: String, key: String) -> Option<String> {
+    for field in query.split("&") {
+        if !field.is_empty() {
+            let pair = query_pair(field)
+            if pair.key == key {
+                return Some(pair.value)
+            }
+        }
+    }
+    None
+}
+
+test "parse and format URL components" {
+    let expected = Url(scheme: "https", host: "::ffff:192.0.2.1", port: Some(8443), path: "/a/b", query: "x=%E2%9C%93", fragment: Some("here"))
+    assert_eq(parse("HTTPS://[::FFFF:192.0.2.1]:8443/a/b?x=%E2%9C%93#here"), Ok(expected))
+    assert_eq(format(expected), "https://[::ffff:192.0.2.1]:8443/a/b?x=%E2%9C%93#here")
+    assert_eq(parse("file:///tmp/x").map(|u| format(u)), Ok("file:///tmp/x"))
+    assert_eq(parse("x+v.1://EXAMPLE.org#").map(|u| format(u)), Ok("x+v.1://example.org#"))
+    for bad in ["1x://example.com", "https:/host", "https://", "https://[:::", "https://[::1]:0", "https://host:65536", "https://host:", "https://[:::1]", "https://[1.2.3.4::]", "https://host/a b", "https://host/%GG"] {
+        assert(parse(bad).is_err())
+    }
+}
+
+test "resolve relative URL references" {
+    let fallback = Url(scheme: "", host: "", port: None, path: "", query: "", fragment: None)
+    let base = parse("http://a/b/c/d;p?q#old").unwrap_or(fallback)
+    assert_eq(join(base, "g").map(|u| format(u)), Ok("http://a/b/c/g"))
+    assert_eq(join(base, "../g").map(|u| format(u)), Ok("http://a/b/g"))
+    assert_eq(join(base, "../../../g").map(|u| format(u)), Ok("http://a/g"))
+    assert_eq(join(base, "/x//y/../.").map(|u| format(u)), Ok("http://a/x//"))
+    assert_eq(join(base, "?n").map(|u| format(u)), Ok("http://a/b/c/d;p?n"))
+    assert_eq(join(base, "?").map(|u| format(u)), Ok("http://a/b/c/d;p"))
+    assert_eq(join(base, "#new").map(|u| format(u)), Ok("http://a/b/c/d;p?q#new"))
+    assert_eq(join(base, "").map(|u| format(u)), Ok("http://a/b/c/d;p?q"))
+    assert_eq(join(base, "//other/x").map(|u| format(u)), Ok("http://other/x"))
+    assert_eq(join(base, "HTTPS://OTHER/a/../x").map(|u| format(u)), Ok("https://other/x"))
+}
+
+test "percent escapes and query parameters" {
+    assert_eq(percent_encode("a-._~ /✓+"), "a-._~%20%2F%E2%9C%93%2B")
+    assert_eq(percent_decode("a-._~%20%2f%E2%9C%93+"), Ok("a-._~ /✓+"))
+    for bad in ["%", "%0", "%xz", "%FF", "%C0%AF", "%ED%A0%80"] {
+        assert(percent_decode(bad).is_err())
+    }
+    assert_eq(query_pairs("a=1&a=2&flag&b=x=y"), [QueryParam(key: "a", value: "1"), QueryParam(key: "a", value: "2"), QueryParam(key: "flag", value: ""), QueryParam(key: "b", value: "x=y")])
+    assert_eq(query_get("a%20b=%E2%9C%93&a%20b=two", "a b"), Some("✓"))
+    assert_eq(query_get("a=1", "x"), None)
+}

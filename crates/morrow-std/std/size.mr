@@ -1,0 +1,135 @@
+/// Decimal SI and binary IEC sizes in integer bytes.
+
+const MAX_INT: Int = 9223372036854775807
+
+fn scale_of(unit: String) -> Int {
+    match unit {
+        "b" => 1,
+        "kb" => 1000,
+        "mb" => 1000000,
+        "gb" => 1000000000,
+        "tb" => 1000000000000,
+        "pb" => 1000000000000000,
+        "kib" => 1024,
+        "mib" => 1048576,
+        "gib" => 1073741824,
+        "tib" => 1099511627776,
+        "pib" => 1125899906842624,
+        _ => 0,
+    }
+}
+
+fn digit(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+/// Parse a nonnegative byte size. Fractions of a byte are rounded down.
+pub fn parse(text: String) -> Result<Int, String> {
+    let source = text.trim()
+    let bytes = source.bytes()
+    let mut i = 0
+    let mut whole = 0
+    while i < bytes.len() && digit(bytes[i]) {
+        let d = bytes[i] - 48
+        if whole > (MAX_INT - d) / 10 {
+            return Err("size exceeds Int range")
+        }
+        whole = whole * 10 + d
+        i += 1
+    }
+    if i == 0 {
+        return Err("expected a nonnegative size")
+    }
+    let mut fraction = i
+    if i < bytes.len() && bytes[i] == 46 {
+        i += 1
+        fraction = i
+        while i < bytes.len() && digit(bytes[i]) {
+            i += 1
+        }
+        if fraction == i {
+            return Err("expected digits after the decimal point")
+        }
+    }
+    let unit = source.slice(i, bytes.len()).unwrap_or("").trim().to_ascii_lower()
+    let scale = scale_of(unit)
+    if scale == 0 {
+        return Err(f"unknown size unit `{unit}`")
+    }
+    // Work right to left to get floor(fraction * scale) without a large denominator
+    // or rounding a decimal input through a binary float.
+    let mut extra = 0
+    while i > fraction {
+        i -= 1
+        extra = ((bytes[i] - 48) * scale + extra) / 10
+    }
+    if whole > (MAX_INT - extra) / scale {
+        return Err("size exceeds Int range")
+    }
+    Ok(whole * scale + extra)
+}
+
+fn format_scaled(bytes: Int, base: Int, units: List<String>) -> String {
+    // Keep the magnitude negative so the minimum Int remains representable.
+    let value = if bytes < 0 { bytes } else { -bytes }
+    let sign = if bytes < 0 { "-" } else { "" }
+    let mut scale = 1
+    let mut unit = 0
+    while unit + 1 < units.len() && value / scale <= -base {
+        scale *= base
+        unit += 1
+    }
+    if scale == 1 {
+        return bytes.to_string() + "B"
+    }
+    let whole = (-(value / scale)).to_string()
+    let mut remainder = -(value % scale)
+    if remainder == 0 {
+        return sign + whole + units[unit]
+    }
+    let mut parts = [sign, whole, "."]
+    while remainder > 0 {
+        remainder *= 10
+        parts.push((remainder / scale).to_string())
+        remainder %= scale
+    }
+    parts.push(units[unit])
+    parts.join("")
+}
+
+/// Format bytes using the largest IEC unit and an exact decimal fraction.
+pub fn format_iec(bytes: Int) -> String {
+    format_scaled(bytes, 1024, ["B", "KiB", "MiB", "GiB", "TiB", "PiB"])
+}
+
+/// Format bytes using the largest SI unit and an exact decimal fraction.
+pub fn format_si(bytes: Int) -> String {
+    format_scaled(bytes, 1000, ["B", "KB", "MB", "GB", "TB", "PB"])
+}
+
+test "decimal and binary sizes" {
+    assert_eq(parse("512 MiB"), Ok(536870912))
+    assert_eq(parse("1.5gIb"), Ok(1610612736))
+    assert_eq(parse("2.5MB"), Ok(2500000))
+    assert_eq(parse("0.99B"), Ok(0))
+    assert_eq(format_iec(1024), "1KiB")
+    assert_eq(format_iec(536870912), "512MiB")
+    assert_eq(format_iec(1536), "1.5KiB")
+    assert_eq(format_si(1000), "1KB")
+    assert_eq(format_si(1500000), "1.5MB")
+    assert_eq(format_si(-1500), "-1.5KB")
+    assert_eq(format_iec(-MAX_INT - 1), "-8192PiB")
+    assert_eq(parse(format_iec(MAX_INT)), Ok(MAX_INT))
+    assert_eq(parse(format_si(MAX_INT)), Ok(MAX_INT))
+}
+
+test "sizes reject invalid input and overflow" {
+    assert(parse("").is_err())
+    assert(parse("-1B").is_err())
+    assert(parse("1.B").is_err())
+    assert(parse("1.2.3B").is_err())
+    assert(parse("1bit").is_err())
+    assert(parse("9223372036854775808B").is_err())
+    assert(parse("8192PiB").is_err())
+    assert(parse("9223372036854775.808KB").is_err())
+}

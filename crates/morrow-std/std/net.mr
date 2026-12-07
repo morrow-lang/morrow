@@ -1,0 +1,278 @@
+/// IP addresses and CIDR networks. Each address word is in 0..=4294967295.
+pub enum Ip {
+    V4(Int),
+    V6(Int, Int, Int, Int),
+}
+
+/// A network address and prefix length, normalized by `parse_cidr`.
+pub record Cidr {
+    ip: Ip,
+    prefix: Int,
+}
+
+fn ipv4(text: String) -> Result<Int, String> {
+    let parts = text.split(".")
+    if parts.len() != 4 {
+        return Err("IPv4 requires four decimal octets")
+    }
+    let mut address = 0
+    for part in parts {
+        if part.is_empty() || part.byte_len() > 3 || part.byte_len() > 1 && part.starts_with("0") {
+            return Err(f"invalid IPv4 octet `{part}`")
+        }
+        let mut octet = 0
+        for b in part.bytes() {
+            if b < 48 || b > 57 {
+                return Err(f"invalid IPv4 octet `{part}`")
+            }
+            octet = octet * 10 + b - 48
+        }
+        if octet > 255 {
+            return Err(f"IPv4 octet `{part}` exceeds 255")
+        }
+        address = address * 256 + octet
+    }
+    Ok(address)
+}
+
+fn hex_digit(b: Int) -> Int {
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 65 && b <= 70 {
+        b - 55
+    } else if b >= 97 && b <= 102 {
+        b - 87
+    } else {
+        -1
+    }
+}
+
+fn ipv6_side(text: String, allow_ipv4: Bool) -> Result<List<Int>, String> {
+    if text.is_empty() {
+        return Ok([])
+    }
+    let parts = text.split(":")
+    let mut words: List<Int> = []
+    for i, part in parts {
+        if allow_ipv4 && i + 1 == parts.len() && part.contains(".") {
+            let v4 = ipv4(part)?
+            words.push(v4 / 65536)
+            words.push(v4 % 65536)
+        } else {
+            if part.is_empty() || part.byte_len() > 4 {
+                return Err(f"invalid IPv6 group `{part}`")
+            }
+            let mut word = 0
+            for b in part.bytes() {
+                let digit = hex_digit(b)
+                if digit < 0 {
+                    return Err(f"invalid IPv6 group `{part}`")
+                }
+                word = word * 16 + digit
+            }
+            words.push(word)
+        }
+    }
+    Ok(words)
+}
+
+fn ipv6_words(text: String) -> Result<List<Int>, String> {
+    let sides = text.split("::")
+    if sides.len() == 1 {
+        let words = ipv6_side(text, true)?
+        if words.len() != 8 {
+            return Err("IPv6 requires eight groups or a `::` abbreviation")
+        }
+        return Ok(words)
+    }
+    if sides.len() != 2 {
+        return Err("IPv6 allows only one `::` abbreviation")
+    }
+    let mut left = ipv6_side(sides[0], false)?
+    let right = ipv6_side(sides[1], true)?
+    if left.len() + right.len() >= 8 {
+        return Err("IPv6 `::` must replace at least one group")
+    }
+    while left.len() + right.len() < 8 {
+        left.push(0)
+    }
+    Ok(left.concat(right))
+}
+
+/// Parse dotted IPv4 or IPv6, including a final embedded IPv4 address.
+pub fn parse_ip(text: String) -> Result<Ip, String> {
+    if !text.contains(":") {
+        return Ok(Ip::V4(ipv4(text)?))
+    }
+    let w = ipv6_words(text)?
+    Ok(Ip::V6(w[0] * 65536 + w[1], w[2] * 65536 + w[3], w[4] * 65536 + w[5], w[6] * 65536 + w[7]))
+}
+
+fn format_v4(n: Int) -> String {
+    [n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256].map(|b| b.to_string()).join(".")
+}
+
+fn format_word(n: Int) -> String {
+    let digits = "0123456789abcdef"
+    let mut word = n
+    let mut out: List<String> = []
+    while word > 0 {
+        let d = word % 16
+        out.push(digits.slice(d, d + 1).unwrap_or(""))
+        word /= 16
+    }
+    if out.is_empty() {
+        return "0"
+    }
+    out.reverse().join("")
+}
+
+fn format_v6(a: Int, b: Int, c: Int, d: Int) -> String {
+    if a == 0 && b == 0 && c == 65535 {
+        return "::ffff:" + format_v4(d)
+    }
+    let words = [a / 65536, a % 65536, b / 65536, b % 65536, c / 65536, c % 65536, d / 65536, d % 65536]
+    let mut best_start = 0
+    let mut best_len = 1
+    let mut run = 0
+    for i, word in words {
+        if word == 0 {
+            run += 1
+            if run > best_len {
+                best_start = i + 1 - run
+                best_len = run
+            }
+        } else {
+            run = 0
+        }
+    }
+    let text = words.map(|w| format_word(w))
+    if best_len == 1 {
+        return text.join(":")
+    }
+    text.slice(0, best_start).join(":") + "::" + text.slice(best_start + best_len, 8).join(":")
+}
+
+/// Format IPv6 with the longest leftmost zero run compressed, per RFC 5952.
+pub fn format_ip(ip: Ip) -> String {
+    match ip {
+        Ip::V4(n) => format_v4(n),
+        Ip::V6(a, b, c, d) => format_v6(a, b, c, d),
+    }
+}
+
+fn mask_word(word: Int, bits: Int) -> Int {
+    if bits <= 0 {
+        return 0
+    }
+    let mut factor = 1
+    let mut remaining = bits
+    while remaining < 32 {
+        factor *= 2
+        remaining += 1
+    }
+    word / factor * factor
+}
+
+fn network(ip: Ip, prefix: Int) -> Ip {
+    match ip {
+        Ip::V4(n) => Ip::V4(mask_word(n, prefix)),
+        Ip::V6(a, b, c, d) => Ip::V6(mask_word(a, prefix), mask_word(b, prefix - 32), mask_word(c, prefix - 64), mask_word(d, prefix - 96)),
+    }
+}
+
+fn width(ip: Ip) -> Int {
+    match ip {
+        Ip::V4(_) => 32,
+        Ip::V6(_, _, _, _) => 128,
+    }
+}
+
+/// Parse an address and prefix, clearing bits beyond the prefix.
+pub fn parse_cidr(text: String) -> Result<Cidr, String> {
+    let parts = text.split("/")
+    if parts.len() != 2 {
+        return Err("expected an IP address followed by `/prefix`")
+    }
+    let ip = parse_ip(parts[0])?
+    let suffix = parts[1]
+    if suffix.is_empty() || !suffix.bytes().all(|b| b >= 48 && b <= 57) {
+        return Err("CIDR prefix must be an unsigned decimal integer")
+    }
+    let prefix = suffix.parse_int().unwrap_or(-1)
+    if prefix < 0 || prefix > width(ip) {
+        return Err(f"CIDR prefix must be in 0..={width(ip)}")
+    }
+    Ok(Cidr(ip: network(ip, prefix), prefix: prefix))
+}
+
+pub fn format_cidr(cidr: Cidr) -> String {
+    // Use the canonical network even for a record constructed by the caller.
+    let prefix = cidr.prefix.max(0).min(width(cidr.ip))
+    f"{format_ip(network(cidr.ip, prefix))}/{prefix}"
+}
+
+/// Whether the address is in the CIDR network and uses the same address family.
+pub fn contains(cidr: Cidr, ip: Ip) -> Bool {
+    let bits = width(cidr.ip)
+    cidr.prefix >= 0 && cidr.prefix <= bits && bits == width(ip) && network(cidr.ip, cidr.prefix) == network(ip, cidr.prefix)
+}
+
+pub fn overlaps(a: Cidr, b: Cidr) -> Bool {
+    a.prefix >= 0 && a.prefix <= width(a.ip) && b.prefix >= 0 && b.prefix <= width(b.ip) && (contains(a, b.ip) || contains(b, a.ip))
+}
+
+pub fn is_loopback(ip: Ip) -> Bool {
+    match ip {
+        Ip::V4(n) => n / 16777216 == 127,
+        Ip::V6(a, b, c, d) => a == 0 && b == 0 && (c == 0 && d == 1 || c == 65535 && d / 16777216 == 127),
+    }
+}
+
+fn private_v4(n: Int) -> Bool {
+    let first = n / 16777216
+    let second = n / 65536 % 256
+    first == 10 || first == 172 && second >= 16 && second <= 31 || first == 192 && second == 168 || first == 169 && second == 254
+}
+
+/// Includes RFC 1918 IPv4, IPv6 unique-local, and either family's link-local addresses.
+pub fn is_private(ip: Ip) -> Bool {
+    match ip {
+        Ip::V4(n) => private_v4(n),
+        Ip::V6(a, b, c, d) => a / 33554432 == 126 || a / 4194304 == 1018 || a == 0 && b == 0 && c == 65535 && private_v4(d),
+    }
+}
+
+test "strict IPv4 and RFC 5952 IPv6" {
+    assert_eq(parse_ip("192.0.2.1").map(|ip| format_ip(ip)), Ok("192.0.2.1"))
+    assert_eq(parse_ip("2001:0DB8:0000:0000:1:0:0:1").map(|ip| format_ip(ip)), Ok("2001:db8::1:0:0:1"))
+    assert_eq(parse_ip("2001:db8:0:1:2:3:4:5").map(|ip| format_ip(ip)), Ok("2001:db8:0:1:2:3:4:5"))
+    assert_eq(parse_ip("0:0:0:0:0:0:0:0").map(|ip| format_ip(ip)), Ok("::"))
+    assert_eq(parse_ip("::FFFF:192.0.2.1").map(|ip| format_ip(ip)), Ok("::ffff:192.0.2.1"))
+    assert_eq(parse_ip("FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF"), Ok(Ip::V6(4294967295, 4294967295, 4294967295, 4294967295)))
+    for bad in ["127.00.0.1", "1.2.3.256", "1.2.3.+4", "1.2.3", ":::", "::a::b", "1:2:3:4:5:6:7:8::", "1:2:3:4:5:6:7", "192.0.2.1::"] {
+        assert(parse_ip(bad).is_err())
+    }
+}
+
+test "CIDR normalization, overlap and address classes" {
+    let local = parse_cidr("192.168.10.45/24").unwrap_or(Cidr(ip: Ip::V4(0), prefix: 32))
+    let small = parse_cidr("192.168.10.128/25").unwrap_or(Cidr(ip: Ip::V4(0), prefix: 32))
+    let v6 = parse_cidr("2001:db8:abcd:0:1234::/65").unwrap_or(Cidr(ip: Ip::V4(0), prefix: 32))
+    assert_eq(format_cidr(local), "192.168.10.0/24")
+    assert_eq(format_cidr(v6), "2001:db8:abcd::/65")
+    assert(overlaps(local, small))
+    assert(!overlaps(local, v6))
+    assert_eq(parse_ip("192.168.10.255").map(|ip| contains(local, ip)), Ok(true))
+    assert_eq(parse_ip("192.168.11.0").map(|ip| contains(local, ip)), Ok(false))
+    assert_eq(parse_ip("2001:db8:abcd:0:8000::").map(|ip| contains(v6, ip)), Ok(false))
+    assert_eq(parse_cidr("ffff::1/0").map(|cidr| format_cidr(cidr)), Ok("::/0"))
+    assert(parse_cidr("1.2.3.4/33").is_err())
+    assert(parse_cidr("::/129").is_err())
+    assert_eq(parse_ip("::1").map(|ip| is_loopback(ip)), Ok(true))
+    assert_eq(parse_ip("127.255.0.1").map(|ip| is_loopback(ip)), Ok(true))
+    assert_eq(parse_ip("fe80::1").map(|ip| is_private(ip)), Ok(true))
+    assert_eq(parse_ip("fd00::1").map(|ip| is_private(ip)), Ok(true))
+    assert_eq(parse_ip("::ffff:169.254.0.1").map(|ip| is_private(ip)), Ok(true))
+    assert_eq(parse_ip("172.32.0.1").map(|ip| is_private(ip)), Ok(false))
+}

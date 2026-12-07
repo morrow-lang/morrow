@@ -1,0 +1,132 @@
+/// Integer durations in milliseconds.
+
+const MAX_INT: Int = 9223372036854775807
+
+const MIN_INT: Int = -9223372036854775808
+
+fn unit_ms(unit: String) -> Int {
+    match unit {
+        "ms" => 1,
+        "s" => 1000,
+        "m" => 60000,
+        "h" => 3600000,
+        "d" => 86400000,
+        "w" => 604800000,
+        _ => 0,
+    }
+}
+
+fn digit(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+/// Parse one or more adjacent nonnegative integer durations, such as `1h30m`.
+pub fn parse(text: String) -> Result<Int, String> {
+    let source = text.trim()
+    let bytes = source.bytes()
+    if bytes.is_empty() {
+        return Err("expected a duration")
+    }
+    let mut total = 0
+    let mut i = 0
+    while i < bytes.len() {
+        if !digit(bytes[i]) {
+            return Err(f"expected a nonnegative duration at byte {i}")
+        }
+        let mut amount = 0
+        while i < bytes.len() && digit(bytes[i]) {
+            let d = bytes[i] - 48
+            if amount > (MAX_INT - d) / 10 {
+                return Err("duration exceeds Int range")
+            }
+            amount = amount * 10 + d
+            i += 1
+        }
+        let start = i
+        while i < bytes.len() && !digit(bytes[i]) {
+            i += 1
+        }
+        let unit = source.slice(start, i).unwrap_or("")
+        let scale = unit_ms(unit)
+        if scale == 0 {
+            return Err(f"expected a duration unit (ms, s, m, h, d, w), found `{unit}`")
+        }
+        if amount > (MAX_INT - total) / scale {
+            return Err("duration exceeds Int range")
+        }
+        total += amount * scale
+    }
+    Ok(total)
+}
+
+/// Format a signed duration, using the largest available units first.
+pub fn format(ms: Int) -> String {
+    if ms == 0 {
+        return "0ms"
+    }
+    // Keep the magnitude negative so the minimum Int remains representable.
+    let mut left = if ms > 0 { -ms } else { ms }
+    let mut parts: List<String> = []
+    if ms < 0 {
+        parts.push("-")
+    }
+    for unit in ["w", "d", "h", "m", "s", "ms"] {
+        let scale = unit_ms(unit)
+        let count = -(left / scale)
+        left %= scale
+        if count != 0 {
+            parts.push(count.to_string() + unit)
+        }
+    }
+    parts.join("")
+}
+
+fn scaled(n: Int, scale: Int) -> Result<Int, String> {
+    if n > MAX_INT / scale || n < MIN_INT / scale {
+        return Err("duration exceeds Int range")
+    }
+    Ok(n * scale)
+}
+
+/// Convert signed seconds to milliseconds.
+pub fn seconds(n: Int) -> Result<Int, String> {
+    scaled(n, 1000)
+}
+
+/// Convert signed minutes to milliseconds.
+pub fn minutes(n: Int) -> Result<Int, String> {
+    scaled(n, 60000)
+}
+
+/// Convert signed hours to milliseconds.
+pub fn hours(n: Int) -> Result<Int, String> {
+    scaled(n, 3600000)
+}
+
+test "compound durations and signed formatting" {
+    assert_eq(parse(" 1h30m"), Ok(5400000))
+    assert_eq(parse("2m500ms"), Ok(120500))
+    assert_eq(parse("0s"), Ok(0))
+    assert_eq(format(0), "0ms")
+    assert_eq(format(500), "500ms")
+    assert_eq(format(90000), "1m30s")
+    assert_eq(format(-5400000), "-1h30m")
+    assert_eq(parse(format(MAX_INT)), Ok(MAX_INT))
+    assert_eq(format(MIN_INT), "-15250284452w3d7h12m55s808ms")
+}
+
+test "durations reject invalid input and overflow" {
+    assert(parse("").is_err())
+    assert(parse("-1s").is_err())
+    assert(parse("1x").is_err())
+    assert(parse("1").is_err())
+    assert(parse("9223372036854775808ms").is_err())
+    assert(parse("9223372036854775807ms1ms").is_err())
+    assert(parse("9223372036854775807w").is_err())
+    assert_eq(seconds(-2), Ok(-2000))
+    assert_eq(minutes(2), Ok(120000))
+    assert_eq(hours(1), Ok(3600000))
+    assert(seconds(MIN_INT).is_err())
+    assert(minutes(MAX_INT).is_err())
+    assert(hours(MAX_INT).is_err())
+}
