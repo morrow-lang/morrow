@@ -16,5 +16,5 @@ languages = ["Morrow"]
 # ("Use a local grammar").
 [grammars.morrow]
 repository = "https://github.com/morrow-lang/morrow"
-rev = "e878f65eed47dd102cfc13216db765f463c639ab"
+rev = "545b6aba11e63f8e9fa9c21a7188b0facfccb2bb"
 path = "editors/tree-sitter-morrow"

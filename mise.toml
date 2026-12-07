@@ -30,12 +30,21 @@ run = [
 ]
 
 [tasks."test-ffi"]
-description = "Verify C99, Zig 0.16, and Go bindings against libmorrow_ffi.a"
+description = "Verify C99, C++20, Zig 0.16, Go, and Python bindings against morrow-ffi"
 run = [
   "cargo build -p morrow-ffi",
   "cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Ic/include c/tests/smoke.c target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_c_smoke && /tmp/morrow_c_smoke && rm -f /tmp/morrow_c_smoke",
+  "g++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -Ic/include -Icpp/include cpp/tests/smoke.cpp target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_cpp_gcc && /tmp/morrow_cpp_gcc && rm -f /tmp/morrow_cpp_gcc",
+  "clang++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -fno-exceptions -fno-rtti -Ic/include -Icpp/include cpp/tests/smoke.cpp target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_cpp_clang && /tmp/morrow_cpp_clang && rm -f /tmp/morrow_cpp_clang",
   "cd zig && zig build test && zig fmt --check . && rm -rf .zig-cache zig-out",
   "cd go && go test -v -race ./... && go vet ./...",
+  "MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" PYTHONPATH=python/src python3 -m unittest discover -s python/tests -v",
+]
+
+[tasks."test-editors"]
+description = "Verify Tree-sitter grammar and parse all std, example, and conformance files"
+run = [
+  "cd editors/tree-sitter-morrow && tree-sitter test && tree-sitter parse --quiet ../../std/*.mr ../../examples/*.mr ../../conformance/run/*.mr ../../conformance/host/*.mr ../../conformance/limits/*.mr",
 ]
 
 [tasks.soak]
