@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.5.0 documentation: quickstart, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, host embedding, and editor setup.">
+  <meta name="description" content="Morrow v0.6.0 documentation: quickstart, standalone capability-gated scripts, morrow.toml, CLI reference, language reference, errors and traps, standard library, stepped execution and replay, embedding in 10 host ecosystems, and editor setup.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, and embed Morrow v0.5.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.6.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.5.0</span>
+        <span class="version-pill">v0.6.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
@@ -57,6 +57,7 @@
               <li><a href="#manifest">morrow.toml</a></li>
               <li><a href="#cli">CLI reference</a></li>
               <li><a href="#cli-config">morrow config eval, diff, and schema</a></li>
+              <li><a href="#standalone">Standalone capability-gated scripts</a></li>
             </ol>
           </li>
           <li><a class="group" href="#language">2. Language</a>
@@ -126,6 +127,9 @@
               <li><a href="#go">Go</a></li>
               <li><a href="#python">Python</a></li>
               <li><a href="#swift">Swift</a></li>
+              <li><a href="#csharp">C# (.NET / Godot / Unity)</a></li>
+              <li><a href="#java">Java 22+ &amp; Kotlin (FFM)</a></li>
+              <li><a href="#javascript">JavaScript &amp; TypeScript (WASM)</a></li>
               <li><a href="#wasm">Browser WebAssembly ABI</a></li>
             </ol>
           </li>
@@ -145,9 +149,9 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.5.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.6.0</div>
         <h1>Morrow documentation</h1>
-        <p>Morrow is a small, statically typed language that runs inside your application. Scripts cannot touch files, the network, or the clock; they only call functions the host gives them, under exact fuel and memory limits. This guide covers the language, the <code>morrow</code> command-line tool, the standard library, and embedding in seven host languages.</p>
+        <p>Morrow is a small, statically typed language that runs inside your application or as capability-gated standalone CLI scripts. The core VM has no ambient I/O: embedded scripts only call host functions you bind, and standalone scripts declare opt-in <code>sys</code> capabilities checked before execution. This guide covers the language, the <code>morrow</code> CLI, the standard library, and embedding in ten host ecosystems.</p>
       </header>
 
       <!-- ============================================================ -->
@@ -156,19 +160,19 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries where available, and the C and C++ headers.</p>
+        <p>Download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0">GitHub Releases</a>. Each archive holds the CLI, the static and shared FFI libraries where available, and the C and C++ headers.</p>
         <pre data-lang="sh">
 # Linux x86_64
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.5.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.6.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # macOS Apple Silicon
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.5.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.6.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.5.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.6.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -245,7 +249,7 @@ depth = 64                   # call frames
               <tr><td><code>fmt</code></td><td><code>morrow fmt [--check | --write] &lt;file.mr&gt;</code></td><td>Print, check, or rewrite canonical formatting.</td></tr>
               <tr><td><code>fix</code></td><td><code>morrow fix [--dry-run] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Apply every machine-applicable compiler fix in place.</td></tr>
               <tr><td><code>explain</code></td><td><code>morrow explain [--list] &lt;CODE&gt;</code></td><td>Explain an error code with a broken and a fixed example.</td></tr>
-              <tr><td><code>run</code></td><td><code>morrow run [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] &lt;file&gt;</code></td><td>Call a zero-argument export (default <code>main</code>) of a <code>.mr</code> or <code>.mrb</code> file. Binds no host functions.</td></tr>
+              <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
               <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
               <tr><td><code>test</code></td><td><code>morrow test [--json] [--lib ...] [--fuel N] [--memory N] [--depth N] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM.</td></tr>
@@ -276,6 +280,35 @@ depth = 64                   # call frames
           </table>
         </div>
         <p>TOML and KDL output require a record or map at the root. TOML omits <code>None</code> fields and returns an error for <code>None</code> inside a list. Follow the <a href="/config.html#pipeline">deployment walkthrough</a> to try these commands on a complete config.</p>
+
+        <h3 id="standalone">Standalone capability-gated scripts</h3>
+        <p>The core VM and <code>std.*</code> stay pure and sans-I/O. When you run a script with the <code>morrow</code> CLI, an optional built-in <code>sys</code> host module provides argv, cwd, environment reads, confined filesystem read/write, and direct subprocess execution (no shell invocation). Every capability is denied by default and checked statically with <code>export_reaches</code> before a single bytecode instruction executes.</p>
+        <pre data-lang="morrow" data-title="tool.mr">
+#!/usr/bin/env morrow
+import sys
+import std.json
+
+pub fn main() -&gt; Result&lt;String, String&gt; {
+    let raw = sys.read_text("config.json")?
+    let pretty = json.pretty(raw, 2)?
+    Ok(pretty)
+}
+</pre>
+        <pre data-lang="sh" data-title="terminal">
+# Inspect every sys capability the script can reach without executing it
+morrow run --plan tool.mr
+
+# Run directly (shorthand for `morrow run`) with explicit directory confinement
+morrow --allow-read=. tool.mr
+
+# Quick pure one-liner evaluation
+morrow run -e '1 + 2 * 3'
+
+# Record a CLI sys run (transcript created 0600) and replay offline with zero permissions
+morrow run --allow-read=. --record trace.json tool.mr
+morrow replay tool.mr trace.json
+</pre>
+        <p>Available flags: <code>--allow-args</code>, <code>--allow-cwd</code>, <code>--allow-env[=VAR,...]</code>, <code>--allow-read[=PATH,...]</code>, <code>--allow-write[=PATH,...]</code>, <code>--allow-run[=CMD,...]</code>, and <code>--allow-all</code>. Path grants canonicalize symlinks and reject traversal outside the granted root. Use <code>--</code> to forward arguments to <code>sys.args()</code>.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -285,7 +318,7 @@ depth = 64                   # call frames
 
         <h3 id="lexical">Lexical rules</h3>
         <ul>
-          <li>Source files are UTF-8 with the <code>.mr</code> extension. <code>//</code> starts a comment; <code>///</code> starts a doc comment that hover and <code>schema</code> show. There are no block comments.</li>
+          <li>Source files are UTF-8 with the <code>.mr</code> extension. An optional Unix shebang (<code>#!/usr/bin/env morrow</code>) is allowed at byte offset 0. <code>//</code> starts a comment; <code>///</code> starts a doc comment that hover and <code>schema</code> show. There are no block comments.</li>
           <li>A newline ends a statement, as does <code>;</code>. The newline does not end it inside <code>( )</code> or <code>[ ]</code>, after a binary operator, <code>|&gt;</code>, <code>,</code>, <code>=</code>, <code>-&gt;</code>, <code>=&gt;</code>, or <code>:</code>, and before <code>.</code>, <code>|&gt;</code>, or <code>else</code>.</li>
           <li>Keywords: <code>import</code>, <code>pub</code>, <code>const</code>, <code>record</code>, <code>enum</code>, <code>type</code>, <code>fn</code>, <code>extern</code>, <code>let</code>, <code>mut</code>, <code>if</code>, <code>else</code>, <code>match</code>, <code>for</code>, <code>in</code>, <code>while</code>, <code>break</code>, <code>continue</code>, <code>return</code>, <code>true</code>, <code>false</code>, <code>test</code>, <code>mock</code>. Reserved for later: <code>async</code>, <code>await</code>, <code>trait</code>, <code>impl</code>, <code>comptime</code>, <code>defer</code>, <code>loop</code>, <code>struct</code>, <code>self</code>, <code>Self</code>.</li>
         </ul>
@@ -1170,7 +1203,7 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="json" data-title="run.json">
 {"version":1,"program_sha256":"53947066c09510fd86056b6b661078e502eec35c4f7de003a1e391513d6352bd","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":504,"mem_peak":1194}}
 </pre>
-        <p>Hosts record production calls with <code>morrow::record_run</code> (or <code>record_run_on</code> to reuse a VM) and check them with <code>replay_transcript</code>. Attach the transcript to a bug report and the bug reproduces on any machine.</p>
+        <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. C99 and C# hosts use the additive C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -1207,13 +1240,13 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.5.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -1451,8 +1484,72 @@ let outcome = try await vm.callAsync(instance, "f", limits: Limits(fuel: 10_000)
 print(outcome.value, outcome.stats.fuelUsed)
 </pre>
 
+        <h3 id="csharp">C# (.NET 8+, Godot C#, Unity)</h3>
+        <p>The C# binding in <code>csharp/Morrow</code> multi-targets <code>net8.0</code> and <code>netstandard2.1</code> with zero NuGet dependencies, blittable <code>[DllImport]</code> calls, <code>SafeHandle</code> ownership, and NativeAOT compatibility. Host handlers run in managed code when the VM yields, supporting both <code>CallAsync</code> and fixed-fuel frame loops in Unity <code>Update()</code> or Godot <code>_Process()</code>.</p>
+        <pre data-lang="csharp">
+using Morrow;
+
+using var sources = new SourceSet();
+sources.Add("host", "pub extern fn double_value(n: Int) -&gt; Int\n");
+sources.Add("main", "import host\npub fn run(n: Int) -&gt; Int { host.double_value(n) }\n");
+using var program = sources.Compile("main");
+
+using var linker = new Linker();
+linker.Bind("host.double_value", args =&gt; args[0].AsInt() * 2);
+using var instance = linker.Instantiate(program);
+using var vm = new Vm();
+
+vm.SetRecording(true);
+var result = instance.Call(vm, "run", new MorrowValue[] { 21 });
+string transcript = vm.TakeTranscriptJson()!;
+program.ReplayJson(transcript); // bit-for-bit replay check
+</pre>
+        <p>See <a href="https://github.com/morrow-lang/morrow/tree/main/csharp">csharp/README.md</a> for Godot C# and Unity plugin setup.</p>
+
+        <h3 id="java">Java 22+ &amp; Kotlin (FFM)</h3>
+        <p><code>java/src/org/morrowlang</code> embeds Morrow on any 64-bit Java 22+ JVM using the standard Foreign Function and Memory API (<code>java.lang.foreign</code>). There is no JNI, no native glue to compile, and zero Maven or Gradle dependencies. Pass <code>--enable-native-access=ALL-UNNAMED</code> (or your module name) when running. <code>MorrowValue</code> is a sealed interface of records, so Java and Kotlin <code>when</code> expressions are exhaustive.</p>
+        <pre data-lang="java">
+import java.util.List;
+import org.morrowlang.*;
+
+try (SourceSet sources = new SourceSet().add("host", host).add("main", main);
+     Program program = sources.compile("main");
+     Linker linker = new Linker()) {
+    linker.bind("host.lookup", args -&gt; MorrowValue.of(41L));
+    try (Instance instance = linker.instantiate(program); Vm vm = new Vm()) {
+        Outcome out = instance.call(vm, "f", List.of(), Limits.DEFAULT.withFuel(10_000));
+        System.out.println(out.value() + " " + out.stats().fuelUsed());
+    }
+}
+</pre>
+        <p>Handles implement <code>AutoCloseable</code> with a <code>Cleaner</code> safety net, and async host calls compose with <code>CompletableFuture</code> and virtual threads. See <a href="https://github.com/morrow-lang/morrow/tree/main/java">java/README.md</a>.</p>
+
+        <h3 id="javascript">JavaScript &amp; TypeScript (WASM)</h3>
+        <p><code>js/</code> (<code>@morrow-lang/morrow</code>) is a zero-dependency ES module with strict TypeScript definitions running over Morrow's zero-import WebAssembly binary across Node.js, Bun, Deno, and browsers. 64-bit integers outside JS's safe integer range round-trip as <code>bigint</code>, or pass <code>{ bigInt: true }</code> to receive every <code>Int</code> as <code>bigint</code>.</p>
+        <pre data-lang="js">
+import { Morrow } from "@morrow-lang/morrow";
+
+const runtime = await Morrow.load();
+const program = runtime.compile({
+  host: "pub extern fn lookup(key: String) -&gt; Int",
+  main: 'import host\npub fn f() -&gt; Int { host.lookup("a") + 1 }',
+});
+
+try {
+  const { value, fuelUsed } = await program.call("f", [], {
+    hosts: { "host.lookup": async () =&gt; 41 },
+    limits: { fuel: 10_000 },
+    signal: AbortSignal.timeout(500),
+  });
+  console.log(value, fuelUsed);
+} finally {
+  program.dispose();
+}
+</pre>
+        <p>See <a href="https://github.com/morrow-lang/morrow/tree/main/js">js/README.md</a> for manual stepping, config evaluation, and runtime loading notes.</p>
+
         <h3 id="wasm">Browser WebAssembly ABI</h3>
-        <p><code>crates/morrow-wasm</code> builds a zero-import WebAssembly module for <code>wasm32-unknown-unknown</code>. It exports <code>memory</code>, <code>morrow_abi()</code> (currently <code>1</code>), <code>morrow_alloc(len)</code>, <code>morrow_free(ptr, len)</code>, and <code>morrow_call(ptr, len)</code>.</p>
+        <p><code>crates/morrow-wasm</code> builds a zero-import WebAssembly module for <code>wasm32-unknown-unknown</code>. It exports <code>memory</code>, <code>morrow_abi()</code> (currently <code>1</code>), <code>morrow_alloc(len)</code>, <code>morrow_free(ptr, len)</code>, and <code>morrow_call(ptr, len)</code>. Requests can also set <code>"tagged": true</code> to exchange exact typed values (including full 64-bit integers as strings) without JSON lossiness.</p>
         <p>Allocate input in linear memory and write a UTF-8 JSON request. <code>morrow_call</code> returns a <code>BigInt</code> with the response pointer in the high 32 bits and its byte length in the low 32 bits. Refresh the memory view after calling and free both buffers with their original lengths.</p>
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
@@ -1482,7 +1579,7 @@ print(outcome.value, outcome.stats.fuelUsed)
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -1551,7 +1648,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.5.0 &middot; MIT License</div>
+      <div>Morrow v0.6.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/playground.html">Playground</a>

@@ -13,6 +13,7 @@ public enum Status {
     BAD_BYTECODE(8),
     UTF8(9),
     NON_FINITE(10),
+    BAD_STATE(11),
     INTERNAL(255);
 
     private final int code;

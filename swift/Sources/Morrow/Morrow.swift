@@ -40,6 +40,7 @@ public enum Status: UInt32, Sendable, Equatable {
     case badBytecode = 8
     case utf8 = 9
     case nonFinite = 10
+    case badState = 11
     case internalError = 255
 
     init(_ status: morrow_status) {

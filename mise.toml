@@ -30,7 +30,7 @@ run = [
 ]
 
 [tasks."test-ffi"]
-description = "Verify C99, C++20, Zig 0.16, Go, and Python bindings against morrow-ffi"
+description = "Verify C99, C++20, Zig 0.16, Go, Python, C#, Java 22+ FFM, and JS/WASM bindings"
 run = [
   "cargo build -p morrow-ffi",
   "cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Ic/include c/tests/smoke.c target/debug/libmorrow_ffi.a -lpthread -ldl -lm -o /tmp/morrow_c_smoke && /tmp/morrow_c_smoke && rm -f /tmp/morrow_c_smoke",
@@ -39,6 +39,9 @@ run = [
   "cd zig && zig build test && zig fmt --check . && rm -rf .zig-cache zig-out",
   "cd go && go test -v -race ./... && go vet ./...",
   "MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" PYTHONPATH=python/src python3 -m unittest discover -s python/tests -v",
+  "mise x dotnet@9 -- dotnet build csharp/Morrow/Morrow.csproj -c Release && MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" mise x dotnet@9 -- dotnet run --project csharp/Morrow.Tests/Morrow.Tests.csproj && rm -rf csharp/Morrow/bin csharp/Morrow/obj csharp/Morrow.Tests/bin csharp/Morrow.Tests/obj",
+  "rm -rf /tmp/morrow-java-build && mise x java@temurin-25 -- javac --release 22 -Xlint:all -Werror -d /tmp/morrow-java-build java/src/org/morrowlang/*.java java/tests/SmokeTest.java && MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" mise x java@temurin-25 -- java --enable-native-access=ALL-UNNAMED -cp /tmp/morrow-java-build SmokeTest && rm -rf /tmp/morrow-java-build",
+  "cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm && MORROW_WASM=\"$PWD/target/wasm32-unknown-unknown/size/morrow_wasm.wasm\" node --test js/test/smoke.test.mjs",
 ]
 
 [tasks."test-editors"]

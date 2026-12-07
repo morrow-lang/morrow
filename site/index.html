@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow: Prove, Pause, Replay | Embeddable Sandboxed Language</title>
-  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, and Swift. 221 KiB VM, 20 ns sandbox start, 16 pure stdlib modules, and a live browser playground.">
+  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, and JavaScript/TypeScript, or run as capability-gated standalone scripts.">
   <meta property="og:title" content="Morrow: Prove, Pause, Replay">
-  <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for Rust, C, C++, Zig, Go, Python, and Swift hosts.">
+  <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for 10 host ecosystems and capability-gated standalone scripts.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.5.0</span>
+        <span class="version-pill">v0.6.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/" class="active" aria-current="page">Home</a>
@@ -50,16 +50,16 @@
           </div>
           <h1>A tiny sandboxed language <span class="hero-accent">you can prove before you run.</span></h1>
           <p class="hero-lead">
-            Morrow compiles statically typed scripts to 32-bit bytecode and runs them on a zero-dependency <code>#![no_std]</code> virtual machine. Embed it in Rust, C, C++, Zig, Go, Python, and Swift with exact fuel limits, preemptible slices, and bit-for-bit replay.
+            Morrow compiles statically typed scripts to 32-bit bytecode and runs them on a zero-dependency <code>#![no_std]</code> virtual machine. Embed it in 10 host ecosystems (Rust, C, C++, Zig, Go, Python, Swift, C#, Java, and JS/TS) or run standalone capability-gated scripts with exact fuel limits, preemptible slices, and bit-for-bit replay.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
             <a class="btn btn-secondary" href="/docs.html">Read the Docs</a>
-            <a class="btn btn-secondary" href="#install">Download v0.5.0</a>
+            <a class="btn btn-secondary" href="#install">Download v0.6.0</a>
           </div>
           <a class="release-strip" href="#new">
-            <span class="release-tag">v0.5.0</span>
-            <span>Record defaults for collections and nested records &middot; Single-file plugin contracts &middot; Typed metadata for Rust hosts</span>
+            <span class="release-tag">v0.6.0</span>
+            <span>Capability-gated standalone scripts &middot; Zero-dep C#, Java 22+ FFM, and JS/TS bindings &middot; C ABI flight recorder</span>
           </a>
           <div class="hero-metrics">
             <div class="metric-box">
@@ -113,7 +113,7 @@ complete: zdeck.env, zdeck.git_branches</div>
           <article class="card">
             <span class="card-tag tag-cyan">02 / Pause</span>
             <h3>Preemptible slices &amp; deferred calls</h3>
-            <p>Run scripts in fixed fuel slices (<code>start</code> / <code>resume</code> / <code>cancel</code>) so keystrokes or timeouts cancel mid-flight. Deferred host calls let Go, Python, Swift, C++, and Zig hosts respond without re-entrant C trampolines.</p>
+            <p>Run scripts in fixed fuel slices (<code>start</code> / <code>resume</code> / <code>cancel</code>) so keystrokes or timeouts cancel mid-flight. Deferred host calls let Go, Python, Swift, C#, Java, JS/TS, C++, and Zig hosts respond without re-entrant C trampolines.</p>
             <div class="mini-cmd">Step::HostCall(call) =&gt; {
   inst.provide(&amp;mut vm, reply, 0)?;
 }</div>
@@ -133,7 +133,7 @@ $ morrow replay app.mr trace.json</div>
       <div class="container">
         <div class="section-header">
           <h2>Why Morrow over Lua and Rhai?</h2>
-          <p>Six failure modes that show up once scripts run inside a real product. Pick one to compare the same task in Lua 5.5, Rhai 1.27, and Morrow 0.4, with an honest note on when the others are the better fit.</p>
+          <p>Six failure modes that show up once scripts run inside a real product. Pick one to compare the same task in Lua 5.5, Rhai 1.27, and Morrow 0.6, with an honest note on when the others are the better fit.</p>
         </div>
         <div class="vs-pills" id="vs-pills" role="tablist" aria-label="Comparison scenarios"></div>
         <div class="vs-grid" id="vs-grid"></div>
@@ -147,27 +147,27 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="new">
       <div class="container">
         <div class="section-header">
-          <h2>New in v0.5.0</h2>
-          <p>Give config fields richer defaults and generate Rust bindings for a host and its plugins from one Morrow file.</p>
+          <h2>New in v0.6.0</h2>
+          <p>Run standalone capability-gated scripts from the shell, embed Morrow in C#, Java/Kotlin, and JS/TS, and record deterministic transcripts over the C ABI.</p>
         </div>
         <div class="new-grid">
           <article class="card">
-            <span class="card-tag tag-amber">Configuration</span>
-            <h3>Defaults for records</h3>
-            <p>Use <code>None</code>, empty lists and maps, or a nested record such as <code>Plugins()</code> to fill in omitted configuration fields.</p>
-            <a class="card-link" href="/docs.html#records">Read about records &rarr;</a>
+            <span class="card-tag tag-amber">Standalone scripts</span>
+            <h3>Auditable CLI scripting</h3>
+            <p>Write executable scripts with <code>#!/usr/bin/env morrow</code>, inspect capabilities before execution with <code>--plan</code>, evaluate quick expressions with <code>-e</code>, and grant opt-in <code>sys</code> permissions with <code>--allow-*</code> flags.</p>
+            <a class="card-link" href="/docs.html#standalone">Read the scripting guide &rarr;</a>
           </article>
           <article class="card">
-            <span class="card-tag tag-cyan">Rust bindings</span>
-            <h3>One interface file</h3>
-            <p>Declare guest exports and public constants with <code>expect</code> alongside host externs. Bindgen generates typed Rust calls, metadata readers, and a verifier for the plugin contract.</p>
-            <a class="card-link" href="/docs.html#bindgen">Read the bindgen guide &rarr;</a>
+            <span class="card-tag tag-cyan">10 host ecosystems</span>
+            <h3>C#, Java 22+ FFM, and JS/TS</h3>
+            <p>Ship zero-dependency bindings for .NET 8 / Godot / Unity (<code>Morrow</code>), Java 22+ / Kotlin via FFM with no JNI (<code>org.morrowlang</code>), and Node, Bun, Deno, and browsers (<code>@morrow-lang/morrow</code> over zero-import WASM).</p>
+            <a class="card-link" href="/docs.html#csharp">Read the embedding docs &rarr;</a>
           </article>
           <article class="card">
-            <span class="card-tag tag-green">Rust host API</span>
-            <h3>Capability names</h3>
-            <p>Look up a capability by a short extern name such as <code>git_branches</code> and display the qualified name <code>zdeck.git_branches</code>.</p>
-            <a class="card-link" href="/docs.html#bindgen">Read about capabilities &rarr;</a>
+            <span class="card-tag tag-green">Record &amp; replay</span>
+            <h3>C ABI flight recorder</h3>
+            <p>Record and replay deterministic JSON transcripts across the C99 ABI (<code>morrow_vm_set_recording</code>, <code>morrow_replay_json</code>), C# hosts, and <code>0600</code> CLI script runs.</p>
+            <a class="card-link" href="/docs.html#replay">Read about replay &rarr;</a>
           </article>
         </div>
         <div class="callout">
@@ -231,8 +231,8 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="embedding">
       <div class="container">
         <div class="section-header">
-          <h2>Embed in seven languages over one C99 ABI</h2>
-          <p>Native <code>#![no_std]</code> Rust core plus tested bindings for C99, C++20, Zig 0.16, Go 1.27, Python 3, and Swift. All host bindings support deferred host calls with zero C callback lifetime bugs.</p>
+          <h2>Embed in ten ecosystems over one C99 ABI and WASM</h2>
+          <p>Native <code>#![no_std]</code> Rust core plus tested zero-dependency bindings for C99, C++20, Zig 0.16, Go 1.27, Python 3, Swift, C# (.NET/Godot/Unity), Java 22+ / Kotlin (FFM), and JavaScript/TypeScript (WASM). Every binding uses deferred host calls with zero C callback lifetime bugs.</p>
         </div>
         <div class="code-window">
           <div class="window-bar">
@@ -243,6 +243,9 @@ $ morrow replay app.mr trace.json</div>
               <button class="tab-btn" data-embed-tab="go" type="button">Go</button>
               <button class="tab-btn" data-embed-tab="python" type="button">Python</button>
               <button class="tab-btn" data-embed-tab="swift" type="button">Swift</button>
+              <button class="tab-btn" data-embed-tab="csharp" type="button">C#</button>
+              <button class="tab-btn" data-embed-tab="java" type="button">Java</button>
+              <button class="tab-btn" data-embed-tab="js" type="button">JS / TS</button>
               <button class="tab-btn" data-embed-tab="c" type="button">C99</button>
             </div>
             <button class="copy-btn" id="copy-embed" type="button">Copy</button>
@@ -334,7 +337,7 @@ $ morrow replay app.mr trace.json</div>
             <thead>
               <tr>
                 <th>Capability</th>
-                <th class="col-morrow">Morrow 0.4</th>
+                <th class="col-morrow">Morrow 0.6</th>
                 <th>Lua / Luau</th>
                 <th>Starlark</th>
                 <th>Rhai</th>
@@ -415,7 +418,7 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="install">
       <div class="container">
         <div class="section-header">
-          <h2>Get Morrow v0.5.0</h2>
+          <h2>Get Morrow v0.6.0</h2>
           <p>Prebuilt archives ship the single-binary CLI (including compiler, stdlib, and LSP), static and shared FFI libraries, C99/C++20 headers, and <code>std/*.mr</code>.</p>
         </div>
 
@@ -433,29 +436,29 @@ $ morrow replay app.mr trace.json</div>
         </div>
 
         <div class="release-links">
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz">
             <strong>Linux x86_64</strong>
-            <span>morrow-0.5.0-x86_64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-aarch64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-unknown-linux-gnu.tar.gz">
             <strong>Linux ARM64</strong>
-            <span>morrow-0.5.0-aarch64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.6.0-aarch64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-aarch64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz">
             <strong>macOS Apple Silicon</strong>
-            <span>morrow-0.5.0-aarch64-apple-darwin.tar.gz</span>
+            <span>morrow-0.6.0-aarch64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-apple-darwin.tar.gz">
             <strong>macOS Intel</strong>
-            <span>morrow-0.5.0-x86_64-apple-darwin.tar.gz</span>
+            <span>morrow-0.6.0-x86_64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-pc-windows-gnu.zip">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-pc-windows-gnu.zip">
             <strong>Windows x64</strong>
-            <span>morrow-0.5.0-x86_64-pc-windows-gnu.zip</span>
+            <span>morrow-0.6.0-x86_64-pc-windows-gnu.zip</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0">
             <strong>VS Code Extension</strong>
-            <span>.vsix on the v0.5.0 release page</span>
+            <span>.vsix on the v0.6.0 release page</span>
           </a>
         </div>
       </div>
@@ -464,7 +467,7 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.5.0 &middot; MIT License &middot; shared conformance suite &middot; 2,000-seed DST verified</div>
+      <div>Morrow v0.6.0 &middot; MIT License &middot; 120 conformance cases &middot; 2,000-seed DST verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/playground.html">Playground</a>

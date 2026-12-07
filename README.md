@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, and Swift.</strong>
+  <strong>A tiny, statically typed, deterministic, sandboxed language for standalone scripts, configs, and embedding in Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, and JavaScript/TypeScript.</strong>
 </p>
 
 <p align="center">
@@ -19,7 +19,15 @@
 
 Morrow compiles typed scripts to 32-bit bytecode and runs them in a zero-dependency virtual machine. Embed it for plugins or programmable configuration where the host needs to control which functions scripts can call and how much work they can do.
 
-## New in v0.5.0
+## New in v0.6.0
+
+- **Capability-gated standalone scripts.** Run executable `#!/usr/bin/env morrow` scripts, `morrow ./tool.mr arg`, and one-liners (`morrow run -e '1 + 2'`). A CLI-only `sys` host provides files, env, stdin, exec, and clock behind Deno-style `--allow-*` flags checked statically via `export_reaches` before execution (`morrow run --plan`), with `0600` `--record` transcripts that replay bit-for-bit offline. The core compiler, VM, and stdlib stay 100% pure.
+- **C# (.NET / Godot / Unity) binding (`csharp/`).** Zero-NuGet P/Invoke binding multi-targeting `net8.0;netstandard2.1` (verified on managed targets and Linux NativeAOT) with `SafeHandle`, `readonly struct MorrowValue`, `CallAsync` (Unity main-thread safe), frame-loop stepping, and flight recording.
+- **JVM (Java 22+ / Kotlin) binding (`java/`).** Zero-JNI, zero-Maven Foreign Function & Memory API (`org.morrowlang`) with sealed `MorrowValue` records, `AutoCloseable` + `Cleaner`, virtual-thread safety, and `CompletableFuture`.
+- **JavaScript / TypeScript WASM package (`js/`).** Zero-dependency ESM + `.d.ts` wrapper (`@morrow-lang/morrow`) over zero-import `morrow.wasm` with exact `bigint` 64-bit integer fidelity across Node, Bun, Deno, and browsers.
+- **C ABI v1 flight recorder.** Additive `morrow_vm_set_recording`, `morrow_vm_take_transcript_json`, and `morrow_replay_json` endpoints bring offline transcript replay to every native binding.
+
+## Also in v0.5.0
 
 - **Record defaults.** Omit fields with defaults such as `None`, `[]`, `[:]`, or a nested record constructor like `Plugins()`.
 - **Single-file plugin contracts.** Declare guest exports with `expect pub fn` and metadata with `expect pub const` alongside the host externs. Bindgen generates typed calls and metadata readers from that file.
@@ -249,9 +257,9 @@ In a separate measurement, the zdeck shell completer ran warm stepped Morrow com
 
 ### Verification
 
-- **113+ shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
+- **120 shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
 - **Deterministic simulation testing (DST):** `mise run soak` completes 2,000 seeds in **~4 seconds** with zero failures across differential AST-oracle runs, fuel/memory fault injections, bytecode mutations, stepped single-instruction slices, and mid-run cancellations.
-- **Cross-language FFI suite:** C99 (`-Wall -Wextra -Wpedantic -Werror`), C++20 (`g++` & `clang++`, `-fno-exceptions -fno-rtti`), Zig 0.16 (`zig build test`), Go 1.27 (`go test -race`), Python 3 (`ctypes` + `asyncio`), and Swift (`swift test`).
+- **Cross-language binding suite:** C99 (`-Wall -Wextra -Wpedantic -Werror`), C++20 (`g++` & `clang++`, `-fno-exceptions -fno-rtti`), Zig 0.16 (`zig build test`), Go 1.27 (`go test -race`), Python 3 (`ctypes` + `asyncio`), Swift (`swift test`), C# (`net8.0;netstandard2.1` + NativeAOT), Java 22+ FFM (`javac --release 22 -Xlint:all -Werror`), and JS/TS WASM (`node --test`, Bun, Deno).
 
 ## How Morrow compares
 
@@ -264,7 +272,7 @@ In a separate measurement, the zdeck shell completer ran warm stepped Morrow com
 | Static capability audit (`reach`) | Yes | No | No | No | No | Import list only |
 | Built-in `test`, `mock`, replay, LSP, bindgen | Yes | No | No | No | No | No |
 | Measured stripped footprint | **226,280 B** (VM delta), **748,680 B** (full delta) | 301,000 B (Lua 5.5.1), 620,792 B (LuaJIT 2.1) | n/a | 1,622,576 B (default features, host binary delta) | n/a | n/a |
-| Multi-language bindings | Rust, C, C++, Zig, Go, Python, Swift | C API | Go / Rust | Rust only | Rust only | Many |
+| Multi-language bindings | Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, JS/TS | C API | Go / Rust | Rust only | Rust only | Many |
 
 Choose Lua for a mature ecosystem or JIT throughput in tight numeric loops. Choose Wasm when plugins must be written in Rust, C, or Go. Choose Morrow for a tiny, statically checked sandbox where startup speed, static capability checks, resumable slices, and exact replay matter.
 
@@ -341,20 +349,23 @@ loop {
 }
 ```
 
-### C99, C++20, Zig, Go, Python, and Swift
+### C99, C++20, Zig, Go, Python, Swift, C#, Java/Kotlin, and JS/TS
 
-- **C99:** Include [`c/include/morrow.h`](c/include/morrow.h) and link `libmorrow_ffi.a` or `libmorrow_ffi.so`. See [`c/tests/smoke.c`](c/tests/smoke.c).
+- **C99:** Include [`c/include/morrow.h`](c/include/morrow.h) and link `libmorrow_ffi.a` or `libmorrow_ffi.so` (ABI v1, including flight recording and replay). See [`c/tests/smoke.c`](c/tests/smoke.c).
 - **C++20:** Header-only RAII wrapper [`cpp/include/morrow.hpp`](cpp/include/morrow.hpp) ([`cpp/README.md`](cpp/README.md)), tested under `g++` and `clang++` with `-fno-exceptions -fno-rtti`.
 - **Zig:** Idiomatic wrapper in [`zig/morrow.zig`](zig/morrow.zig) ([`zig/README.md`](zig/README.md)), tested with `zig build test` (Zig 0.16).
 - **Go:** Idiomatic cgo package in [`go/`](go/README.md), verified under `go test -race`. Deferred host calls run in plain Go loops with zero C callback trampolines.
 - **Python:** Zero-dependency `ctypes` package in [`python/`](python/README.md) with synchronous and `asyncio` deferred host call support.
 - **Swift:** SwiftPM package in [`swift/`](swift/README.md) with `async throws` host calls and strict concurrency support.
+- **C# (.NET / Godot / Unity):** Zero-NuGet binding in [`csharp/`](csharp/README.md) multi-targeting `net8.0;netstandard2.1` (verified under NativeAOT) with `SafeHandle`, `CallAsync`, frame-loop stepping, and flight recording.
+- **Java / Kotlin (JVM 22+ FFM):** Zero-JNI, zero-Maven Foreign Function & Memory API binding in [`java/`](java/README.md) (`org.morrowlang`) with sealed `MorrowValue` records, virtual-thread safety, and `CompletableFuture`.
+- **JavaScript / TypeScript (WASM):** Zero-dependency ESM + `.d.ts` package in [`js/`](js/README.md) (`@morrow-lang/morrow`) over zero-import `morrow.wasm` with exact `bigint` 64-bit integer fidelity across Node, Bun, Deno, and browsers.
 
-## Honest v0.4 scope
+## Honest v0.6 scope
 
 Morrow stays small and predictable by leaving several features out on purpose:
 
-- **No ambient I/O or global mutable state.** Every side effect enters through a typed `extern fn` declared in a host interface module.
+- **No ambient I/O or global mutable state in the core VM.** Every side effect enters through a typed `extern fn` (and standalone `morrow run` scripts gate `sys.*` behind explicit `--allow-*` flags checked before execution).
 - **No escaping closures or first-class function values.** Inline lambdas (`|x| expr`) work in built-in combinators and `mock` bindings. The compiler lowers them directly to flat loops with zero heap allocation.
 - **No recursive or user-defined generic types yet.** Built-in generics (`List<T>`, `Map<K, V>`, `Option<T>`, `Result<T, E>`) and nominal records and enums cover configs and plugins. Skipping cycles avoids needing a tracing GC.
 - **No JIT compiler.** Morrow uses a compact 32-bit stack interpreter. It prioritizes fast cold start, tiny binaries, and exact fuel accounting over long-running numeric kernels.
@@ -362,14 +373,14 @@ Morrow stays small and predictable by leaving several features out on purpose:
 ## Repository layout
 
 - [`spec/`](spec/README.md): language grammar, type system, `MRBC` v2/v3 bytecode format, VM/limits contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 19 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`decisions/`](decisions/): 23 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/morrow-std/std/`](crates/morrow-std/std/): source for all 16 pure standard library modules.
 - [`site/`](site/): static website, browser playground, documentation, and config guide published at [morrow-lang.org](https://morrow-lang.org).
 - [`crates/`](crates/): 13-crate zero-dependency Rust workspace (core, bytecode, syntax, compiler, VM, std, project, embedding facade, LSP, C99 FFI, CLI, conformance, and [`morrow-wasm`](crates/morrow-wasm/)).
-- [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md): host language bindings.
+- [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md): host language bindings.
 - [`editors/`](editors/README.md): Tree-sitter grammar, VS Code extension, Zed extension, Neovim and Helix configs.
-- [`conformance/`](conformance/): shared 113-case conformance suite and DST harness.
-- [`examples/`](examples/README.md): runnable tour, `zdeck` shell completer plugin, and `lithra` build recipe.
+- [`conformance/`](conformance/): shared 120-case conformance suite and DST harness.
+- [`examples/`](examples/README.md): runnable tour, standalone `sys` script, `zdeck` shell completer plugin, and `lithra` build recipe.
 
 ## Development
 

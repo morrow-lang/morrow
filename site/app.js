@@ -689,6 +689,88 @@ let instance = try linker.instantiate(program)
 let vm = try Vm()
 let outcome = try await vm.callAsync(instance, "f", limits: Limits(fuel: 10_000))`
     },
+    csharp: {
+      code: `<span class="tok-kw">using</span> Morrow;
+
+<span class="tok-kw">using var</span> sources = <span class="tok-kw">new</span> <span class="tok-ty">SourceSet</span>();
+sources.<span class="tok-fn">Add</span>(<span class="tok-str">"host"</span>, <span class="tok-str">"pub extern fn double_value(n: Int) -&gt; Int\\n"</span>);
+sources.<span class="tok-fn">Add</span>(<span class="tok-str">"main"</span>, <span class="tok-str">"import host\\npub fn run(n: Int) -&gt; Int { host.double_value(n) }\\n"</span>);
+<span class="tok-kw">using var</span> program = sources.<span class="tok-fn">Compile</span>(<span class="tok-str">"main"</span>);
+
+<span class="tok-kw">using var</span> linker = <span class="tok-kw">new</span> <span class="tok-ty">Linker</span>();
+linker.<span class="tok-fn">Bind</span>(<span class="tok-str">"host.double_value"</span>, args =&gt; args[<span class="tok-num">0</span>].<span class="tok-fn">AsInt</span>() * <span class="tok-num">2</span>);
+<span class="tok-kw">using var</span> instance = linker.<span class="tok-fn">Instantiate</span>(program);
+<span class="tok-kw">using var</span> vm = <span class="tok-kw">new</span> <span class="tok-ty">Vm</span>();
+
+<span class="tok-kw">var</span> result = instance.<span class="tok-fn">Call</span>(vm, <span class="tok-str">"run"</span>, <span class="tok-kw">new</span> <span class="tok-ty">MorrowValue</span>[] { <span class="tok-num">21</span> }); <span class="tok-cm">// 42</span>`,
+      raw: `using Morrow;
+
+using var sources = new SourceSet();
+sources.Add("host", "pub extern fn double_value(n: Int) -> Int\\n");
+sources.Add("main", "import host\\npub fn run(n: Int) -> Int { host.double_value(n) }\\n");
+using var program = sources.Compile("main");
+
+using var linker = new Linker();
+linker.Bind("host.double_value", args => args[0].AsInt() * 2);
+using var instance = linker.Instantiate(program);
+using var vm = new Vm();
+
+var result = instance.Call(vm, "run", new MorrowValue[] { 21 }); // 42`
+    },
+    java: {
+      code: `<span class="tok-kw">import</span> java.util.List;
+<span class="tok-kw">import</span> org.morrowlang.*;
+
+<span class="tok-kw">try</span> (<span class="tok-ty">SourceSet</span> sources = <span class="tok-kw">new</span> <span class="tok-ty">SourceSet</span>().<span class="tok-fn">add</span>(<span class="tok-str">"host"</span>, host).<span class="tok-fn">add</span>(<span class="tok-str">"main"</span>, main);
+     <span class="tok-ty">Program</span> program = sources.<span class="tok-fn">compile</span>(<span class="tok-str">"main"</span>);
+     <span class="tok-ty">Linker</span> linker = <span class="tok-kw">new</span> <span class="tok-ty">Linker</span>()) {
+    linker.<span class="tok-fn">bind</span>(<span class="tok-str">"host.lookup"</span>, args -&gt; <span class="tok-ty">MorrowValue</span>.<span class="tok-fn">of</span>(<span class="tok-num">41L</span>));
+    <span class="tok-kw">try</span> (<span class="tok-ty">Instance</span> instance = linker.<span class="tok-fn">instantiate</span>(program); <span class="tok-ty">Vm</span> vm = <span class="tok-kw">new</span> <span class="tok-ty">Vm</span>()) {
+        <span class="tok-ty">Outcome</span> out = instance.<span class="tok-fn">call</span>(vm, <span class="tok-str">"f"</span>, List.<span class="tok-fn">of</span>(), <span class="tok-ty">Limits</span>.DEFAULT.<span class="tok-fn">withFuel</span>(<span class="tok-num">10_000</span>));
+        System.out.<span class="tok-fn">println</span>(out.<span class="tok-fn">value</span>()); <span class="tok-cm">// IntVal[value=42], zero JNI (Java 22+ FFM)</span>
+    }
+}`,
+      raw: `import java.util.List;
+import org.morrowlang.*;
+
+try (SourceSet sources = new SourceSet().add("host", host).add("main", main);
+     Program program = sources.compile("main");
+     Linker linker = new Linker()) {
+    linker.bind("host.lookup", args -> MorrowValue.of(41L));
+    try (Instance instance = linker.instantiate(program); Vm vm = new Vm()) {
+        Outcome out = instance.call(vm, "f", List.of(), Limits.DEFAULT.withFuel(10_000));
+        System.out.println(out.value()); // IntVal[value=42], zero JNI (Java 22+ FFM)
+    }
+}`
+    },
+    js: {
+      code: `<span class="tok-kw">import</span> { <span class="tok-ty">Morrow</span> } <span class="tok-kw">from</span> <span class="tok-str">"@morrow-lang/morrow"</span>;
+
+<span class="tok-kw">const</span> runtime = <span class="tok-kw">await</span> <span class="tok-ty">Morrow</span>.<span class="tok-fn">load</span>(); <span class="tok-cm">// zero-import WASM: Node, Bun, Deno, browsers</span>
+<span class="tok-kw">const</span> program = runtime.<span class="tok-fn">compile</span>({
+  host: <span class="tok-str">"pub extern fn lookup(key: String) -&gt; Int"</span>,
+  main: <span class="tok-str">"import host\\npub fn f() -&gt; Int { host.lookup(\\"a\\") + 1 }"</span>,
+});
+
+<span class="tok-kw">const</span> { value, fuelUsed } = <span class="tok-kw">await</span> program.<span class="tok-fn">call</span>(<span class="tok-str">"f"</span>, [], {
+  hosts: { <span class="tok-str">"host.lookup"</span>: <span class="tok-kw">async</span> (key) =&gt; <span class="tok-num">41</span> },
+  limits: { fuel: <span class="tok-num">10_000</span> },
+});
+program.<span class="tok-fn">dispose</span>();`,
+      raw: `import { Morrow } from "@morrow-lang/morrow";
+
+const runtime = await Morrow.load(); // zero-import WASM: Node, Bun, Deno, browsers
+const program = runtime.compile({
+  host: "pub extern fn lookup(key: String) -> Int",
+  main: "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }",
+});
+
+const { value, fuelUsed } = await program.call("f", [], {
+  hosts: { "host.lookup": async (key) => 41 },
+  limits: { fuel: 10_000 },
+});
+program.dispose();`
+    },
     c: {
       code: `<span class="tok-kw">#include</span> <span class="tok-str">"morrow.h"</span>
 
@@ -729,14 +811,14 @@ morrow_vm_start(vm, instance, str_of("main"), NULL, 0, NULL, &trap);`
   };
 
   const INSTALL_SNIPPETS = {
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.5.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.5.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.5.0/morrow-0.5.0-x86_64-pc-windows-gnu.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.6.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.6.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-pc-windows-gnu.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-0.5.0-x86_64-pc-windows-gnu\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v0.5.0 https://github.com/morrow-lang/morrow.git
+.\\morrow-0.6.0-x86_64-pc-windows-gnu\\bin\\morrow.exe --version`,
+    cargo: `git clone --branch v0.6.0 https://github.com/morrow-lang/morrow.git
 cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };

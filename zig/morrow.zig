@@ -24,6 +24,7 @@ pub const Error = error{
     BadBytecode,
     Utf8,
     NonFinite,
+    BadState,
     Internal,
 };
 
@@ -40,6 +41,7 @@ pub fn check(status: c.morrow_status) Error!void {
         c.MORROW_ERR_BAD_BYTECODE => error.BadBytecode,
         c.MORROW_ERR_UTF8 => error.Utf8,
         c.MORROW_ERR_NON_FINITE => error.NonFinite,
+        c.MORROW_ERR_BAD_STATE => error.BadState,
         else => error.Internal,
     };
 }
