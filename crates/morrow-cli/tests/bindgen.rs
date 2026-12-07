@@ -143,7 +143,50 @@ fn generate(dir: &Path) {
         &["--interface", path(&zdeck)],
         &dir.join("zdeck_interface.rs"),
     );
+    for mode in ["stepped", "blocking"] {
+        bindgen(
+            &[
+                "--interface",
+                path(&zdeck),
+                "--exports",
+                path(&completer),
+                "--mode",
+                mode,
+            ],
+            &dir.join(format!("zdeck_{mode}.rs")),
+        );
+        bindgen(
+            &[
+                "--interface",
+                path(&edgy),
+                "--exports",
+                path(&edgy_plugin),
+                "--mode",
+                mode,
+            ],
+            &dir.join(format!("edgy_{mode}.rs")),
+        );
+        bindgen(
+            &["--interface", path(&bare), "--mode", mode],
+            &dir.join(format!("bare_{mode}.rs")),
+        );
+    }
 }
+
+/// Every generated file, by stem.
+const GENERATED: &[&str] = &[
+    "zdeck_bindings",
+    "lithra_bindings",
+    "zdeck_interface",
+    "edgy_bindings",
+    "bare_bindings",
+    "zdeck_stepped",
+    "zdeck_blocking",
+    "edgy_stepped",
+    "edgy_blocking",
+    "bare_stepped",
+    "bare_blocking",
+];
 
 /// Where Cargo put the `morrow` rlib and every crate it depends on.
 struct Deps {
@@ -328,7 +371,174 @@ fn bindgen_output_is_deterministic_and_complete() {
     assert!(interface_only.contains("pub trait Externs {"));
     assert!(interface_only.contains("pub fn verify("));
     assert!(!interface_only.contains("InvokeError"));
-    assert!(!interface_only.contains("pub fn complete"));
+    assert!(!interface_only.contains("pub fn complete<H>("));
+    assert!(!interface_only.contains("pub fn start_complete"));
+
+    for needle in [
+        "pub const INTERFACE_SOURCE: &str = r\"/// Host interface for zdeck",
+        "pub enum Capability {",
+        "    GitBranches,",
+        "    pub const ALL: &'static [Self] = &[",
+        "            Self::GitBranches => \"zdeck.git_branches\",",
+        "            \"zdeck.env\" => ::std::option::Option::Some(Self::Env),",
+        "pub fn reachable_capabilities(",
+        "pub fn instantiate_deferred<S>(",
+    ] {
+        assert!(written.contains(needle), "missing `{needle}`:\n{written}");
+    }
+}
+
+/// Top-level items each `--mode` must and must not emit.
+#[test]
+fn bindgen_modes_select_the_api() {
+    let zdeck = example("zdeck.mr");
+    let completer = example("zdeck_completer.mr");
+    let generate = |extra: &[&str]| {
+        let mut args = vec![
+            "bindgen",
+            "--interface",
+            path(&zdeck),
+            "--exports",
+            path(&completer),
+        ];
+        args.extend_from_slice(extra);
+        let out = morrow(&args);
+        assert_exit(&out, 0);
+        text(&out.stdout)
+    };
+    let both = generate(&[]);
+    assert_eq!(generate(&["--mode", "both"]), both);
+    let stepped = generate(&["--mode", "stepped"]);
+    let blocking = generate(&["--mode", "blocking"]);
+
+    let blocking_items = [
+        "pub trait Externs {",
+        "pub fn linker<",
+        "pub fn instantiate<",
+        "pub fn complete<H>(",
+        "fn bindgen_host_error(",
+    ];
+    let stepped_items = [
+        "pub fn deferred_linker<",
+        "pub fn instantiate_deferred<",
+        "pub enum ExternCall {",
+        "pub fn decode_pending_call<",
+        "pub fn start_complete<H>(",
+        "pub fn decode_complete_return(",
+    ];
+    let shared = [
+        "pub const INTERFACE_SOURCE",
+        "pub enum Capability {",
+        "pub fn reachable_capabilities(",
+        "pub fn verify(",
+        "pub enum InvokeError {",
+        "fn bindgen_arity(",
+    ];
+    for item in blocking_items.iter().chain(&stepped_items).chain(&shared) {
+        assert!(both.contains(item), "both: missing `{item}`");
+    }
+    for item in blocking_items.iter().chain(&shared) {
+        assert!(blocking.contains(item), "blocking: missing `{item}`");
+    }
+    for item in stepped_items.iter().chain(&shared) {
+        assert!(stepped.contains(item), "stepped: missing `{item}`");
+    }
+    for item in &stepped_items {
+        assert!(!blocking.contains(item), "blocking: unexpected `{item}`");
+    }
+    for item in &blocking_items {
+        assert!(!stepped.contains(item), "stepped: unexpected `{item}`");
+    }
+    assert!(blocking.contains("for blocking hosts (`--mode blocking`)"));
+    assert!(stepped.contains("for stepped hosts (`--mode stepped`)"));
+
+    // --serde adds the derives to every generated data type, and to nothing else.
+    let serde = generate(&["--serde"]);
+    assert!(!both.contains("serde"));
+    let derives = serde
+        .lines()
+        .filter(|line| line.contains("::serde::Serialize, ::serde::Deserialize"))
+        .count();
+    // Kind, Candidate, Context, Capability, ExternCall.
+    assert_eq!(derives, 5, "{serde}");
+    assert!(serde.contains(
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ::serde::Serialize, \
+         ::serde::Deserialize)]\npub enum Capability {"
+    ));
+
+    let out = morrow(&["bindgen", "--interface", path(&zdeck), "--mode", "async"]);
+    assert_exit(&out, 2);
+    assert!(text(&out.stderr).contains("unsupported `--mode async`"));
+}
+
+/// `INTERFACE_SOURCE` holds the interface file byte for byte, whatever quotes or `#` it has.
+#[test]
+fn interface_source_is_exact() {
+    let dir = scratch("interface_source");
+    let iface = dir.join("quoty.mr");
+    let source = "/// Says \"hi\" and \"#ok\"# and \"##.\n\
+                  pub extern fn say(text: String) -> Unit\n";
+    fs::write(&iface, source).unwrap();
+    let out = dir.join("quoty_bindings.rs");
+    bindgen(&["--interface", path(&iface)], &out);
+    let main = dir.join("main.rs");
+    fs::write(
+        &main,
+        format!(
+            "#[allow(dead_code)]\nmod quoty {{\n    include!(\"quoty_bindings.rs\");\n}}\n\
+             fn main() {{\n    assert_eq!(quoty::INTERFACE_SOURCE, {source:?});\n    \
+             assert_eq!(quoty::Capability::ALL, [quoty::Capability::Say]);\n    \
+             assert_eq!(quoty::Capability::Say.name(), \"quoty.say\");\n    \
+             assert_eq!(quoty::Capability::from_name(\"quoty.say\"), Some(quoty::Capability::Say));\n    \
+             assert_eq!(quoty::Capability::from_name(\"other.say\"), None);\n}}\n"
+        ),
+    )
+    .unwrap();
+    let generated = fs::read_to_string(&out).unwrap();
+    assert!(
+        generated.contains("pub const INTERFACE_SOURCE: &str = r###\""),
+        "{generated}"
+    );
+    let binary = dir.join("quoty");
+    compile(&rustc(), &main, "bin", &binary, &["-D", "warnings"]);
+    let run = Command::new(&binary).output().expect("run the check");
+    assert_exit(&run, 0);
+}
+
+/// Each mode's output compiles as a library crate under `-D warnings` (so with `dead_code`
+/// and `unused` denied) and `missing_docs`: no mode emits a private helper it does not use.
+#[test]
+fn every_mode_compiles_without_dead_code() {
+    let dir = scratch("modes");
+    generate(&dir);
+    for name in GENERATED {
+        let lib = dir.join(format!("lib_{name}.rs"));
+        fs::write(
+            &lib,
+            format!(
+                "//! Dead-code check for generated bindings.\n\
+                 /// The generated module.\npub mod bindings {{\n    include!(\"{name}.rs\");\n}}\n"
+            ),
+        )
+        .unwrap();
+        compile(
+            &rustc(),
+            &lib,
+            "lib",
+            &dir.join(format!("lib{name}.rmeta")),
+            &[
+                "--emit=metadata",
+                "-D",
+                "warnings",
+                "-D",
+                "dead_code",
+                "-D",
+                "unused",
+                "-D",
+                "missing_docs",
+            ],
+        );
+    }
 }
 
 /// The generated files compile as library crates without a single warning under the
@@ -346,13 +556,7 @@ fn generated_bindings_pass_strict_clippy() {
     }
     let dir = scratch("clippy");
     generate(&dir);
-    for name in [
-        "zdeck_bindings",
-        "lithra_bindings",
-        "zdeck_interface",
-        "edgy_bindings",
-        "bare_bindings",
-    ] {
+    for name in GENERATED {
         let lib = dir.join(format!("lint_{name}.rs"));
         fs::write(
             &lib,
@@ -426,6 +630,16 @@ mod edgy {
 #[allow(dead_code)]
 mod bare {
     include!("bare_bindings.rs");
+}
+
+#[allow(dead_code)]
+mod zdeck_stepped {
+    include!("zdeck_stepped.rs");
+}
+
+#[allow(dead_code)]
+mod zdeck_blocking {
+    include!("zdeck_blocking.rs");
 }
 
 fn compile(modules: &[(&str, &str)]) -> Arc<morrow::Program> {
@@ -582,6 +796,94 @@ fn zdeck_stepped(zdeck_src: &str, completer: &str) {
     assert_eq!(seen, ["zdeck.env", "zdeck.git_branches"]);
     assert_eq!(values(&rows), ["main", "spike"]);
     assert_eq!(rows[0].description.as_deref(), Some("default branch"));
+}
+
+/// The stepped-only bindings drive the plugin through `instantiate_deferred`.
+fn zdeck_stepped_only(zdeck_src: &str, completer: &str) {
+    let program = compile(&[("zdeck_completer", completer), ("zdeck", zdeck_src)]);
+    let instance = zdeck_stepped::instantiate_deferred::<()>(&program).unwrap();
+    let mut vm = Vm::new();
+    let ctx = zdeck_stepped::Context {
+        words: vec![s("git"), s("switch")],
+        current: s(""),
+        cwd: s("/r"),
+    };
+    zdeck_stepped::start_complete(&instance, &mut vm, ctx, Limits::default()).unwrap();
+    let rows = loop {
+        match instance.resume(&mut vm, &mut (), u64::MAX).unwrap() {
+            Step::Yielded => {}
+            Step::HostCall(call) => {
+                let reply = match zdeck_stepped::decode_pending_call(&instance, &call).unwrap() {
+                    zdeck_stepped::ExternCall::Env { .. } => None::<String>.into_value(),
+                    zdeck_stepped::ExternCall::GitBranches { .. } => vec![s("dev")].into_value(),
+                    zdeck_stepped::ExternCall::GitRemotes { .. } => panic!("unexpected git_remotes"),
+                };
+                instance.provide(&mut vm, Ok(reply.unwrap()), 0).unwrap();
+            }
+            Step::Done(outcome) => {
+                break zdeck_stepped::decode_complete_return(&outcome.value).unwrap();
+            }
+        }
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value, "dev");
+
+    // The blocking-only bindings decode the result without the stepped helpers.
+    let instance = zdeck_blocking::instantiate::<GitOnly>(&program).unwrap();
+    let ctx = zdeck_blocking::Context {
+        words: vec![s("git"), s("switch")],
+        current: s(""),
+        cwd: s("/r"),
+    };
+    let (rows, _) =
+        zdeck_blocking::complete(&instance, &mut vm, &mut GitOnly, ctx, Limits::default()).unwrap();
+    assert_eq!(rows.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(), ["main"]);
+}
+
+struct GitOnly;
+
+impl zdeck_blocking::Externs for GitOnly {
+    fn git_branches(&mut self, _ctx: &mut HostCtx<'_>, _cwd: String) -> Result<Vec<String>, HostError> {
+        Ok(vec![s("main")])
+    }
+
+    fn git_remotes(&mut self, _ctx: &mut HostCtx<'_>, _cwd: String) -> Result<Vec<String>, HostError> {
+        Ok(Vec::new())
+    }
+
+    fn env(&mut self, _ctx: &mut HostCtx<'_>, _name: String) -> Result<Option<String>, HostError> {
+        Ok(None)
+    }
+}
+
+/// `INTERFACE_SOURCE` and `reachable_capabilities` describe the plugin without running it.
+fn zdeck_capabilities(zdeck_src: &str, completer: &str) {
+    assert_eq!(zdeck::INTERFACE_SOURCE, zdeck_src);
+    assert_eq!(zdeck_stepped::INTERFACE_SOURCE, zdeck_src);
+    // A host can compile plugins against the embedded interface.
+    let program = compile(&[("zdeck_completer", completer), ("zdeck", zdeck::INTERFACE_SOURCE)]);
+    zdeck::verify(&program).unwrap();
+    assert_eq!(
+        zdeck::reachable_capabilities(&program, "complete"),
+        Some(vec![
+            zdeck::Capability::GitBranches,
+            zdeck::Capability::GitRemotes,
+            zdeck::Capability::Env,
+        ])
+    );
+    assert_eq!(zdeck::reachable_capabilities(&program, "missing"), None);
+    assert_eq!(
+        zdeck::Capability::ALL,
+        [zdeck::Capability::GitBranches, zdeck::Capability::GitRemotes, zdeck::Capability::Env]
+    );
+    for cap in zdeck::Capability::ALL {
+        assert_eq!(zdeck::Capability::from_name(cap.name()), Some(*cap));
+    }
+    assert_eq!(zdeck::Capability::Env.name(), "zdeck.env");
+    assert_eq!(zdeck::Capability::from_name("zdeck.secret"), None);
+
+    let pure = compile(&[("plain", "import zdeck\npub fn main() -> Int { 1 }\n"), ("zdeck", zdeck_src)]);
+    assert_eq!(zdeck::reachable_capabilities(&pure, "main"), Some(Vec::new()));
 }
 
 fn zdeck_mismatches(zdeck_src: &str) {
@@ -752,6 +1054,8 @@ fn main() {
     zdeck_blocking(&zdeck_src, &completer);
     zdeck_stepped(&zdeck_src, &completer);
     zdeck_mismatches(&zdeck_src);
+    zdeck_stepped_only(&zdeck_src, &completer);
+    zdeck_capabilities(&zdeck_src, &completer);
     lithra_package(&lithra_src, &package);
     edgy_names(&read(&args[4]), &read(&args[5]));
     println!("harness ok");

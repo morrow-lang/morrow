@@ -32,7 +32,7 @@ const SYNTHETIC_ROOT: &str = "morrow_bindgen_root";
 pub fn bindgen(args: &BindgenArgs) -> Result<(), Failure> {
     let model = build_model(args)?;
     let text = match args.lang {
-        BindgenLang::Rust => rust::render(&model),
+        BindgenLang::Rust => rust::render(&model, args.mode, args.serde),
     };
     args.out
         .as_ref()
@@ -58,6 +58,8 @@ fn write_output(path: &Path, text: &str) -> Result<(), Failure> {
 pub struct Model {
     /// Module name of the interface (`zdeck`).
     pub interface: String,
+    /// Exact text of the interface module file.
+    pub interface_source: String,
     /// Module name of the contract given with `--exports`, if any.
     pub contract: Option<String>,
     /// Nominal types in a stable order: interface types first, then contract types.
@@ -455,7 +457,7 @@ fn split_qualified<'a>(qualified: &'a str, root: &'a str) -> (&'a str, &'a str) 
 }
 
 /// Parameter names from an analysis detail such as `extern fn f(a: Int, b: Map<String, Int>)`.
-fn param_names(detail: &str, count: usize) -> Option<Vec<String>> {
+pub fn param_names(detail: &str, count: usize) -> Option<Vec<String>> {
     let (_, rest) = detail.split_once('(')?;
     let mut names = Vec::new();
     let mut depth: u32 = 0;
@@ -541,6 +543,10 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
     check_names(&args.interface, contract_name.as_deref(), &args.libs)?;
 
     let mut modules = vec![ModuleText::read(iface_name, &args.interface.path)?];
+    let interface_source = modules
+        .first()
+        .map(|module| module.text.clone())
+        .unwrap_or_default();
     for lib in &args.libs {
         modules.push(ModuleText::read(&lib.name, &lib.path)?);
     }
@@ -583,6 +589,7 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
 
     Ok(Model {
         interface: iface_name.to_owned(),
+        interface_source,
         contract: contract.map(|(_, name)| name.to_owned()),
         types,
         externs,

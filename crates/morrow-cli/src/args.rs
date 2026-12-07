@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use morrow::Limits;
+use morrow::{ConfigFormat, Limits};
 
 /// Subcommands understood by the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Sub {
     Fix,
     Explain,
     Bindgen,
+    Config,
     Lsp,
 }
 
@@ -38,6 +39,7 @@ impl Sub {
             "fix" => Some(Self::Fix),
             "explain" => Some(Self::Explain),
             "bindgen" => Some(Self::Bindgen),
+            "config" => Some(Self::Config),
             "lsp" => Some(Self::Lsp),
             _ => None,
         }
@@ -57,6 +59,7 @@ impl Sub {
             Self::Fix => "fix",
             Self::Explain => "explain",
             Self::Bindgen => "bindgen",
+            Self::Config => "config",
             Self::Lsp => "lsp",
         }
     }
@@ -89,7 +92,11 @@ impl Sub {
             Self::Explain => "morrow explain [--list] <CODE>",
             Self::Bindgen => {
                 "morrow bindgen [--lang rust] --interface [<name>=]<iface.mr> \
-                 [--exports <contract.mr>] [--lib <name>=<path>]... [--out <path.rs>]"
+                 [--exports <contract.mr>] [--mode both|stepped|blocking] [--serde] \
+                 [--lib <name>=<path>]... [--out <path.rs>]"
+            }
+            Self::Config => {
+                "morrow config eval|diff|schema [options] <file.mr> (see `morrow config --help`)"
             }
             Self::Lsp => "morrow lsp [--stdio]",
         }
@@ -109,6 +116,7 @@ impl Sub {
             Self::Fix => FIX_HELP,
             Self::Explain => EXPLAIN_HELP,
             Self::Bindgen => BINDGEN_HELP,
+            Self::Config => CONFIG_HELP,
             Self::Lsp => LSP_HELP,
         }
     }
@@ -133,6 +141,7 @@ Commands:
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
   bindgen   Generate typed Rust host bindings and a contract verifier
+  config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
   lsp       Run the Morrow language server over stdio
 
 Options:
@@ -333,7 +342,8 @@ Generate typed host bindings for a Morrow host interface module.
 
 Usage:
   morrow bindgen [--lang rust] --interface [<name>=]<iface.mr>
-                 [--exports <contract.mr>] [--lib <name>=<path>]... [--out <path.rs>]
+                 [--exports <contract.mr>] [--mode both|stepped|blocking] [--serde]
+                 [--lib <name>=<path>]... [--out <path.rs>]
 
 Options:
   --lang <lang>             Target language (default and only choice: rust)
@@ -343,20 +353,73 @@ Options:
                             module name is <name>, or the file stem by default
   --exports <path>          Contract module whose root `pub fn` items are the exports
                             every plugin must provide (optional)
+  --mode <mode>             Host style to generate: `both` (default), `stepped`
+                            (deferred externs only), or `blocking` (Externs trait only)
+  --serde                   Also derive `serde::Serialize` and `serde::Deserialize` on
+                            generated records, enums, `ExternCall`, and `Capability`
   --lib <name>=<path>       Add a module imported by the interface or the contract
                             (repeatable)
   -o, --out <path>          Write the bindings to <path>, creating parent directories
                             (default: print to stdout)
   -h, --help                Print help
 
-The Rust output depends only on `std` and the `morrow` crate. It contains a Rust
-type with `IntoValue` and `FromValue` for every record and enum, a `trait Externs`
-with one method per extern, `linker`, `deferred_linker`, and `decode_pending_call`
-for blocking and stepped hosts, a structural `verify(&Program)` contract check
-with `instantiate`, and, with --exports, typed `<export>`, `start_<export>`, and
-`decode_<export>_return` functions.
+The Rust output depends only on `std` and the `morrow` crate (plus `serde` with
+--serde). It contains `INTERFACE_SOURCE` (the interface module's exact text), a Rust
+type with `IntoValue` and `FromValue` for every record and enum, a `Capability`
+enum with one variant per extern and `reachable_capabilities(&Program, export)`,
+a structural `verify(&Program)` contract check, and per mode:
+
+  blocking  `trait Externs` with one method per extern, `linker`, `instantiate`,
+            and, with --exports, a typed `<export>` call per export
+  stepped   `deferred_linker`, `instantiate_deferred`, `ExternCall`,
+            `decode_pending_call`, and, with --exports, `start_<export>` and
+            `decode_<export>_return`
+  both      everything above
 
 No `morrow.toml` is read: pass every imported module with --lib.
+";
+
+const CONFIG_HELP: &str = "\
+Evaluate a pure config export and write it as JSON, YAML, TOML, or KDL; compare two
+configs semantically; or print the JSON Schema of a config.
+
+Usage:
+  morrow config eval [options] <file.mr>
+  morrow config diff [options] <old.mr> <new.mr>
+  morrow config schema [options] <file.mr>
+
+Common options:
+  --fn <export>         Exported function to evaluate (default: main)
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
+  -h, --help            Print help
+
+eval options:
+  --format <fmt>        json (default), yaml, toml, or kdl
+  --pretty              Indent JSON output with two spaces
+  --arg <name>=<json>   Pass parameter <name> as typed JSON (repeatable)
+  --stamp               Start YAML/TOML/KDL output with a provenance comment:
+                        `morrow: sha256=<canonical JSON digest> source=<file>`
+  --check <path>        Exit 0 if <path> already holds exactly this output, else
+                        exit 1 and explain (with a semantic diff for JSON)
+  -o, --output <path>   Write to <path> (atomically) instead of stdout
+  --fuel <N>            Instruction fuel budget (default: [limits] or 100000)
+  --memory <N>          Logical memory budget in bytes (default: [limits] or 1048576)
+  --depth <N>           Maximum call depth (default: [limits] or 64)
+
+diff options:
+  --arg <name>=<json>   Pass the same typed JSON argument to both configs
+  --json                Print the diff as JSON (RFC 6902-style operations)
+  --exit-code           Exit 1 when the configs differ (default: exit 0)
+
+schema options:
+  --of output|input     Describe the export's value (default; an outer
+                        `Result<T, String>` describes T) or its parameters object
+
+A config export must be pure: `morrow config` refuses, before running anything, an
+export from which any `extern fn` is reachable. An export returning
+`Result<T, String>` that yields `Err(message)` fails with that message.
+TOML and KDL need a record or map at the top level; TOML omits `None` fields.
 ";
 
 const LSP_HELP: &str = "\
@@ -496,14 +559,95 @@ pub enum BindgenLang {
     Rust,
 }
 
+/// Which host styles `morrow bindgen` generates code for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BindgenMode {
+    /// Blocking and stepped APIs.
+    #[default]
+    Both,
+    /// Only the deferred, stepped API.
+    Stepped,
+    /// Only the blocking `Externs` API.
+    Blocking,
+}
+
+impl BindgenMode {
+    /// Whether the blocking `Externs` API is generated.
+    pub const fn blocking(self) -> bool {
+        !matches!(self, Self::Stepped)
+    }
+
+    /// Whether the stepped, deferred API is generated.
+    pub const fn stepped(self) -> bool {
+        !matches!(self, Self::Blocking)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindgenArgs {
     pub lang: BindgenLang,
+    pub mode: BindgenMode,
+    /// Derive `serde::Serialize` and `serde::Deserialize` on generated types.
+    pub serde: bool,
     /// The interface module: its import name and path.
     pub interface: Lib,
     pub exports: Option<PathBuf>,
     pub libs: Vec<Lib>,
     pub out: Option<PathBuf>,
+}
+
+/// One `--arg <name>=<json>` of `morrow config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigArg {
+    pub name: String,
+    pub json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigEvalArgs {
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub export: String,
+    pub format: ConfigFormat,
+    pub args: Vec<ConfigArg>,
+    pub stamp: bool,
+    pub check: Option<PathBuf>,
+    pub output: Option<PathBuf>,
+    pub limits: LimitArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigDiffArgs {
+    pub libs: Vec<Lib>,
+    pub old: PathBuf,
+    pub new: PathBuf,
+    pub export: String,
+    pub args: Vec<ConfigArg>,
+    pub json: bool,
+    pub exit_code: bool,
+    pub limits: LimitArgs,
+}
+
+/// What `morrow config schema` describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaOf {
+    Output,
+    Input,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSchemaArgs {
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub export: String,
+    pub of: SchemaOf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigArgs {
+    Eval(ConfigEvalArgs),
+    Diff(ConfigDiffArgs),
+    Schema(ConfigSchemaArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,6 +673,7 @@ pub enum Command {
     Fix(FixArgs),
     Explain(ExplainArgs),
     Bindgen(BindgenArgs),
+    Config(ConfigArgs),
     Lsp,
 }
 
@@ -544,7 +689,9 @@ impl Command {
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
             Self::Fix(a) => a.json,
-            Self::Help(_)
+            Self::Config(ConfigArgs::Diff(a)) => a.json,
+            Self::Config(ConfigArgs::Eval(_) | ConfigArgs::Schema(_))
+            | Self::Help(_)
             | Self::Version
             | Self::Fmt(_)
             | Self::Disasm(_)
@@ -714,6 +861,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Fix => parse_fix(&mut tokens),
         Sub::Explain => parse_explain(&mut tokens),
         Sub::Bindgen => parse_bindgen(&mut tokens),
+        Sub::Config => parse_config(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
     }
 }
@@ -928,6 +1076,8 @@ fn parse_explain(t: &mut Tokens) -> Result<Command, UsageError> {
 
 fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut lang = BindgenLang::Rust;
+    let mut mode = BindgenMode::default();
+    let mut serde = false;
     let mut interface = None;
     let mut exports = None;
     let mut libs = Vec::new();
@@ -959,6 +1109,27 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
                     }
                     exports = Some(PathBuf::from(t.value(&name, inline)?));
                 }
+                "--mode" => {
+                    let value = t.value(&name, inline)?;
+                    mode = match value.as_str() {
+                        "both" => BindgenMode::Both,
+                        "stepped" => BindgenMode::Stepped,
+                        "blocking" => BindgenMode::Blocking,
+                        _ => {
+                            return Err(UsageError::new(
+                                t.sub,
+                                format!(
+                                    "unsupported `--mode {value}` (supported: both, stepped, \
+                                     blocking)"
+                                ),
+                            ));
+                        }
+                    };
+                }
+                "--serde" => {
+                    t.switch(&name, inline.as_ref())?;
+                    serde = true;
+                }
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "-o" | "--out" => out = Some(PathBuf::from(t.value(&name, inline)?)),
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Bindgen))),
@@ -976,11 +1147,280 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
         interface.ok_or_else(|| UsageError::new(t.sub, "missing `--interface <iface.mr>`"))?;
     Ok(Command::Bindgen(BindgenArgs {
         lang,
+        mode,
+        serde,
         interface,
         exports,
         libs,
         out,
     }))
+}
+
+/// Every flag any `morrow config` command accepts, collected before validation.
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // one bool per independent command-line switch
+struct ConfigFlags {
+    libs: Vec<Lib>,
+    export: Option<String>,
+    format: Option<ConfigFormat>,
+    pretty: bool,
+    args: Vec<ConfigArg>,
+    stamp: bool,
+    check: Option<PathBuf>,
+    output: Option<PathBuf>,
+    limits: LimitArgs,
+    json: bool,
+    exit_code: bool,
+    of: Option<SchemaOf>,
+    /// Flags given, for rejecting the ones the chosen command does not take.
+    seen: Vec<String>,
+    positionals: Vec<String>,
+}
+
+fn parse_config_arg(sub: Option<Sub>, spec: &str) -> Result<ConfigArg, UsageError> {
+    let Some((name, json)) = spec.split_once('=') else {
+        return Err(UsageError::new(
+            sub,
+            format!("`--arg {spec}` must have the form <name>=<json>"),
+        ));
+    };
+    let mut chars = name.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(UsageError::new(
+            sub,
+            format!("`--arg` parameter name `{name}` is not an identifier"),
+        ));
+    }
+    Ok(ConfigArg {
+        name: name.to_owned(),
+        json: json.to_owned(),
+    })
+}
+
+/// Collect the flags of a `morrow config` command. `Ok(None)` means help was requested.
+fn parse_config_flags(t: &mut Tokens) -> Result<Option<ConfigFlags>, UsageError> {
+    let mut flags = ConfigFlags::default();
+    while let Some(arg) = t.next_arg() {
+        let (name, inline) = match arg {
+            Arg::Flag { name, inline } => (name, inline),
+            Arg::Positional(value) => {
+                flags.positionals.push(value);
+                continue;
+            }
+        };
+        match name.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--lib" => flags.libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+            "--fn" => flags.export = Some(t.value(&name, inline)?),
+            "--format" => {
+                let value = t.value(&name, inline)?;
+                let format = ConfigFormat::from_name(&value).ok_or_else(|| {
+                    UsageError::new(
+                        t.sub,
+                        format!(
+                            "unsupported `--format {value}` (supported: json, yaml, toml, kdl)"
+                        ),
+                    )
+                })?;
+                flags.format = Some(format);
+            }
+            "--arg" => flags
+                .args
+                .push(parse_config_arg(t.sub, &t.value(&name, inline)?)?),
+            "--check" => flags.check = Some(PathBuf::from(t.value(&name, inline)?)),
+            "-o" | "--output" => flags.output = Some(PathBuf::from(t.value(&name, inline)?)),
+            "--fuel" | "--memory" | "--depth" => {
+                let value = t.value(&name, inline)?;
+                set_limit(t.sub, &mut flags.limits, &name, &value)?;
+            }
+            "--of" => {
+                let value = t.value(&name, inline)?;
+                flags.of = Some(match value.as_str() {
+                    "output" => SchemaOf::Output,
+                    "input" => SchemaOf::Input,
+                    _ => {
+                        return Err(UsageError::new(
+                            t.sub,
+                            format!("unsupported `--of {value}` (supported: output, input)"),
+                        ));
+                    }
+                });
+            }
+            "--pretty" | "--stamp" | "--json" | "--exit-code" => {
+                t.switch(&name, inline.as_ref())?;
+                match name.as_str() {
+                    "--pretty" => flags.pretty = true,
+                    "--stamp" => flags.stamp = true,
+                    "--json" => flags.json = true,
+                    _ => flags.exit_code = true,
+                }
+            }
+            _ => return Err(t.unknown(&name)),
+        }
+        let canonical = if name == "-o" { "--output" } else { &name };
+        flags.seen.push(canonical.to_owned());
+    }
+    Ok(Some(flags))
+}
+
+impl ConfigFlags {
+    /// Reject any flag outside `allowed` for `command`.
+    fn only(&self, sub: Option<Sub>, command: &str, allowed: &[&str]) -> Result<(), UsageError> {
+        self.seen
+            .iter()
+            .find(|f| !allowed.contains(&f.as_str()))
+            .map_or(Ok(()), |flag| {
+                Err(UsageError::new(
+                    sub,
+                    format!("`{flag}` is not an option of `morrow config {command}`"),
+                ))
+            })
+    }
+
+    fn export(&mut self) -> String {
+        self.export.take().unwrap_or_else(|| String::from("main"))
+    }
+}
+
+fn config_positionals(
+    sub: Option<Sub>,
+    positionals: Vec<String>,
+    names: &[&str],
+) -> Result<Vec<PathBuf>, UsageError> {
+    if positionals.len() > names.len() {
+        let extra = positionals.get(names.len()).cloned().unwrap_or_default();
+        return Err(UsageError::new(
+            sub,
+            format!("unexpected argument `{extra}`"),
+        ));
+    }
+    if let Some(missing) = names.get(positionals.len()) {
+        return Err(UsageError::new(sub, format!("missing {missing}")));
+    }
+    Ok(positionals.into_iter().map(PathBuf::from).collect())
+}
+
+fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
+    let Some(action) = t.items.next() else {
+        return Err(UsageError::new(
+            t.sub,
+            "missing config command (`eval`, `diff`, or `schema`)",
+        ));
+    };
+    let help = Ok(Command::Help(Some(Sub::Config)));
+    if matches!(action.as_str(), "-h" | "--help" | "help") {
+        return help;
+    }
+    if !matches!(action.as_str(), "eval" | "diff" | "schema") {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unknown config command `{action}` (expected `eval`, `diff`, or `schema`)"),
+        ));
+    }
+    let Some(mut flags) = parse_config_flags(t)? else {
+        return help;
+    };
+    let positionals = std::mem::take(&mut flags.positionals);
+    let sub = t.sub;
+    match action.as_str() {
+        "eval" => parse_config_eval(sub, flags, positionals),
+        "diff" => {
+            flags.only(
+                sub,
+                "diff",
+                &[
+                    "--lib",
+                    "--fn",
+                    "--arg",
+                    "--json",
+                    "--exit-code",
+                    "--fuel",
+                    "--memory",
+                    "--depth",
+                ],
+            )?;
+            let mut paths =
+                config_positionals(sub, positionals, &["old config file", "new config file"])?
+                    .into_iter();
+            let old = paths.next().unwrap_or_default();
+            let new = paths.next().unwrap_or_default();
+            Ok(Command::Config(ConfigArgs::Diff(ConfigDiffArgs {
+                export: flags.export(),
+                libs: flags.libs,
+                old,
+                new,
+                args: flags.args,
+                json: flags.json,
+                exit_code: flags.exit_code,
+                limits: flags.limits,
+            })))
+        }
+        _ => {
+            flags.only(sub, "schema", &["--lib", "--fn", "--of"])?;
+            let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
+            let input = paths.next().unwrap_or_default();
+            Ok(Command::Config(ConfigArgs::Schema(ConfigSchemaArgs {
+                export: flags.export(),
+                libs: flags.libs,
+                input,
+                of: flags.of.unwrap_or(SchemaOf::Output),
+            })))
+        }
+    }
+}
+
+fn parse_config_eval(
+    sub: Option<Sub>,
+    mut flags: ConfigFlags,
+    positionals: Vec<String>,
+) -> Result<Command, UsageError> {
+    flags.only(
+        sub,
+        "eval",
+        &[
+            "--lib", "--fn", "--format", "--pretty", "--arg", "--stamp", "--check", "--output",
+            "--fuel", "--memory", "--depth",
+        ],
+    )?;
+    let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
+    let input = paths.next().unwrap_or_default();
+    let format = match (flags.format.unwrap_or(ConfigFormat::Json), flags.pretty) {
+        (format, false) => format,
+        (ConfigFormat::Json | ConfigFormat::JsonPretty, true) => ConfigFormat::JsonPretty,
+        (_, true) => {
+            return Err(UsageError::new(
+                sub,
+                "`--pretty` applies only to `--format json`",
+            ));
+        }
+    };
+    if flags.stamp && format.comment_prefix().is_none() {
+        return Err(UsageError::new(
+            sub,
+            "`--stamp` needs a format with comments (yaml, toml, or kdl); JSON has none",
+        ));
+    }
+    if flags.check.is_some() && flags.output.is_some() {
+        return Err(UsageError::new(
+            sub,
+            "`--check` and `--output` cannot be combined",
+        ));
+    }
+    Ok(Command::Config(ConfigArgs::Eval(ConfigEvalArgs {
+        export: flags.export(),
+        libs: flags.libs,
+        input,
+        format,
+        args: flags.args,
+        stamp: flags.stamp,
+        check: flags.check,
+        output: flags.output,
+        limits: flags.limits,
+    })))
 }
 
 /// `--interface [<name>=]<path>`: the module name defaults to the file stem.
@@ -1398,6 +1838,28 @@ mod tests {
         assert_eq!(args.interface.name, "deck");
         assert_eq!(args.out, None);
 
+        assert_eq!(args.mode, BindgenMode::Both);
+        assert!(!args.serde);
+
+        let cmd = parse(argv(&[
+            "bindgen",
+            "--interface",
+            "a.mr",
+            "--mode",
+            "stepped",
+            "--serde",
+        ]))
+        .unwrap();
+        let Command::Bindgen(args) = cmd else {
+            panic!("expected bindgen, got {cmd:?}");
+        };
+        assert_eq!(args.mode, BindgenMode::Stepped);
+        assert!(args.serde);
+        assert!(!args.mode.blocking() && args.mode.stepped());
+        assert!(BindgenMode::Blocking.blocking() && !BindgenMode::Blocking.stepped());
+        assert!(parse(argv(&["bindgen", "--interface", "a.mr", "--mode", "async"])).is_err());
+        assert!(parse(argv(&["bindgen", "--interface", "a.mr", "--serde=yes"])).is_err());
+
         assert!(parse(argv(&["bindgen"])).is_err());
         assert!(parse(argv(&["bindgen", "--lang", "go", "--interface", "a.mr"])).is_err());
         assert!(parse(argv(&["bindgen", "--interface", "zdeck-v2.mr"])).is_err());
@@ -1405,6 +1867,87 @@ mod tests {
         assert_eq!(
             parse(argv(&["bindgen", "--help"])).unwrap(),
             Command::Help(Some(Sub::Bindgen))
+        );
+    }
+
+    #[test]
+    fn parses_config() {
+        let cmd = parse(argv(&[
+            "config",
+            "eval",
+            "app.mr",
+            "--fn",
+            "prod",
+            "--format",
+            "yaml",
+            "--stamp",
+            "--arg",
+            "env=\"prod\"",
+            "--arg=n=3",
+            "-o",
+            "out.yaml",
+            "--fuel",
+            "500",
+        ]))
+        .unwrap();
+        let Command::Config(ConfigArgs::Eval(args)) = cmd else {
+            panic!("expected config eval, got {cmd:?}");
+        };
+        assert_eq!(args.export, "prod");
+        assert_eq!(args.format, ConfigFormat::Yaml);
+        assert!(args.stamp);
+        assert_eq!(args.args.len(), 2);
+        assert_eq!(args.args[0].json, "\"prod\"");
+        assert_eq!(args.args[1].name, "n");
+        assert_eq!(args.output, Some(PathBuf::from("out.yaml")));
+        assert_eq!(args.limits.fuel, Some(500));
+
+        let cmd = parse(argv(&["config", "eval", "--pretty", "app.mr"])).unwrap();
+        let Command::Config(ConfigArgs::Eval(args)) = cmd else {
+            panic!("expected config eval, got {cmd:?}");
+        };
+        assert_eq!(args.format, ConfigFormat::JsonPretty);
+        assert_eq!(args.export, "main");
+
+        let cmd = parse(argv(&["config", "diff", "--json", "a.mr", "b.mr"])).unwrap();
+        assert!(cmd.wants_json());
+        let Command::Config(ConfigArgs::Diff(args)) = cmd else {
+            panic!("expected config diff, got {cmd:?}");
+        };
+        assert_eq!(args.old, PathBuf::from("a.mr"));
+        assert_eq!(args.new, PathBuf::from("b.mr"));
+
+        let cmd = parse(argv(&["config", "schema", "--of", "input", "a.mr"])).unwrap();
+        let Command::Config(ConfigArgs::Schema(args)) = cmd else {
+            panic!("expected config schema, got {cmd:?}");
+        };
+        assert_eq!(args.of, SchemaOf::Input);
+
+        for bad in [
+            &["config"][..],
+            &["config", "run", "a.mr"],
+            &["config", "eval"],
+            &["config", "eval", "a.mr", "b.mr"],
+            &["config", "eval", "--stamp", "a.mr"],
+            &["config", "eval", "--format", "toml", "--pretty", "a.mr"],
+            &["config", "eval", "--format", "xml", "a.mr"],
+            &["config", "eval", "--check", "x", "-o", "y", "a.mr"],
+            &["config", "eval", "--arg", "1x=2", "a.mr"],
+            &["config", "eval", "--arg", "novalue", "a.mr"],
+            &["config", "eval", "--json", "a.mr"],
+            &["config", "diff", "a.mr"],
+            &["config", "diff", "--format", "yaml", "a.mr", "b.mr"],
+            &["config", "schema", "--of", "both", "a.mr"],
+        ] {
+            assert!(parse(argv(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse(argv(&["config", "--help"])).unwrap(),
+            Command::Help(Some(Sub::Config))
+        );
+        assert_eq!(
+            parse(argv(&["config", "diff", "-h"])).unwrap(),
+            Command::Help(Some(Sub::Config))
         );
     }
 }
