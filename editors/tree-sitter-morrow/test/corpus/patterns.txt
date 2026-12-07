@@ -1,0 +1,133 @@
+================================================================================
+Match with guards, or-patterns, and literals
+================================================================================
+
+fn f(n: Int) -> String {
+    match n {
+        0 | 1 => "tiny",
+        -1 => "minus one"
+        x if x % 2 == 0 => f"even {x}",
+        _ => "odd",
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (or_pattern
+                (integer)
+                (integer))
+              (string
+                (string_content)))
+            (match_arm
+              (negative_literal
+                (integer))
+              (string
+                (string_content)))
+            (match_arm
+              (identifier)
+              (binary_expression
+                (binary_expression
+                  (identifier)
+                  (integer))
+                (integer))
+              (format_string
+                (string_content)
+                (interpolation
+                  (identifier))))
+            (match_arm
+              (wildcard_pattern)
+              (string
+                (string_content)))))))))
+
+================================================================================
+Match on records and qualified variants
+================================================================================
+
+fn f(t: lithra.Target) -> String {
+    match t {
+        lithra.Target(os: lithra.Os::MacOs, ..) => "apple-darwin",
+        Point(x: 0, y, ..) => "y-axis",
+        Color::Gray(0 | 100) => "edge",
+        Some("git") | None => "other",
+        true => "yes"
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (qualified_type
+          (identifier)
+          (type_identifier))))
+    (type_identifier)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (constructor_pattern
+                (qualified_identifier
+                  (identifier)
+                  (identifier))
+                (field_pattern
+                  (field_identifier)
+                  (scoped_identifier
+                    (identifier)
+                    (identifier)
+                    (identifier)))
+                (rest_pattern))
+              (string
+                (string_content)))
+            (match_arm
+              (constructor_pattern
+                (identifier)
+                (field_pattern
+                  (field_identifier)
+                  (integer))
+                (identifier)
+                (rest_pattern))
+              (string
+                (string_content)))
+            (match_arm
+              (constructor_pattern
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (or_pattern
+                  (integer)
+                  (integer)))
+              (string
+                (string_content)))
+            (match_arm
+              (or_pattern
+                (constructor_pattern
+                  (identifier)
+                  (string
+                    (string_content)))
+                (identifier))
+              (string
+                (string_content)))
+            (match_arm
+              (boolean)
+              (string
+                (string_content)))))))))

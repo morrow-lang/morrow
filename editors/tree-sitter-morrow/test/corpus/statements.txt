@@ -1,0 +1,332 @@
+================================================================================
+Let statements
+================================================================================
+
+fn f() {
+    let x = 1
+    let mut parts: List<String> = []
+    let _ = g(); let y = 2
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (mutable_specifier)
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))
+        (list_expression))
+      (let_statement
+        (wildcard_pattern)
+        (call_expression
+          (identifier)
+          (arguments)))
+      (let_statement
+        (identifier)
+        (integer)))))
+
+================================================================================
+Let else
+================================================================================
+
+fn f(xs: List<Int>) -> Int {
+    let Some(a) = xs.get(0) else {
+        return -1
+    }
+    let value = parse(a) else { return 0 }
+    a
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (type_identifier)
+    (block
+      (let_statement
+        (constructor_pattern
+          (identifier)
+          (identifier))
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (integer)))
+        (block
+          (return_statement
+            (unary_expression
+              (integer)))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)))
+        (block
+          (return_statement
+            (integer))))
+      (expression_statement
+        (identifier)))))
+
+================================================================================
+Assignments
+================================================================================
+
+fn f() {
+    x = 1
+    p.tags[0] += 2
+    n -= 1
+    n *= 2
+    n /= 3
+    n %= 4
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (integer))
+      (assignment_statement
+        (index_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (integer))
+        (integer))
+      (assignment_statement
+        (identifier)
+        (integer))
+      (assignment_statement
+        (identifier)
+        (integer))
+      (assignment_statement
+        (identifier)
+        (integer))
+      (assignment_statement
+        (identifier)
+        (integer)))))
+
+================================================================================
+For loops with index and ranges
+================================================================================
+
+fn f() {
+    for x in xs { total += x }
+    for i, x in ["a", "b"] {
+        out = out + x
+    }
+    for i in 0..5 {}
+    for i in max - 2..=max {}
+    for k, v in m {}
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (for_statement
+        (identifier)
+        (identifier)
+        (block
+          (assignment_statement
+            (identifier)
+            (identifier))))
+      (for_statement
+        (identifier)
+        (identifier)
+        (list_expression
+          (string
+            (string_content))
+          (string
+            (string_content)))
+        (block
+          (assignment_statement
+            (identifier)
+            (binary_expression
+              (identifier)
+              (identifier)))))
+      (for_statement
+        (identifier)
+        (range_expression
+          (integer)
+          (integer))
+        (block))
+      (for_statement
+        (identifier)
+        (range_expression
+          (binary_expression
+            (identifier)
+            (integer))
+          (identifier))
+        (block))
+      (for_statement
+        (identifier)
+        (identifier)
+        (identifier)
+        (block)))))
+
+================================================================================
+While and while let
+================================================================================
+
+fn f() {
+    while n > 0 {
+        n -= 1
+        if n == 3 { break }
+        continue
+    }
+    while let Some(item) = queue.pop() {
+        handle(item)
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (while_statement
+        (binary_expression
+          (identifier)
+          (integer))
+        (block
+          (assignment_statement
+            (identifier)
+            (integer))
+          (expression_statement
+            (if_expression
+              (binary_expression
+                (identifier)
+                (integer))
+              (block
+                (break_statement))))
+          (continue_statement)))
+      (while_statement
+        (let_condition
+          (constructor_pattern
+            (identifier)
+            (identifier))
+          (call_expression
+            (field_expression
+              (identifier)
+              (field_identifier))
+            (arguments)))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier)))))))))
+
+================================================================================
+Return without value
+================================================================================
+
+fn f() {
+    if done {
+        return
+    }
+    return g()
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block
+            (return_statement))))
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments))))))
+
+================================================================================
+Newline termination and continuation
+================================================================================
+
+fn f() {
+    let x = foo
+    (bar)
+    let y = a +
+        b
+    -1
+    let z = xs
+        // keep going
+        .len()
+    let w = call(
+        1,
+        2
+    )
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (identifier))
+      (expression_statement
+        (parenthesized_expression
+          (identifier)))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (expression_statement
+        (unary_expression
+          (integer)))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (comment)
+            (field_identifier))
+          (arguments)))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (integer)
+            (integer)))))))

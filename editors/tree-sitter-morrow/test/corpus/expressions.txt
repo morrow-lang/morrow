@@ -1,0 +1,441 @@
+================================================================================
+Operator precedence
+================================================================================
+
+fn f() {
+    let a = -x + 2 * y % 3 - !z
+    let b = a < b && c != d || e >= f
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (unary_expression
+              (identifier))
+            (binary_expression
+              (binary_expression
+                (integer)
+                (identifier))
+              (integer)))
+          (unary_expression
+            (identifier))))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (identifier)))))))
+
+================================================================================
+Pipelines
+================================================================================
+
+fn f() {
+    let a = 5 |> double |> add(1) |> lithra.wrap
+    let b = xs
+        .filter(|x| x > 0)
+        |> total
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (pipe_expression
+          (pipe_expression
+            (pipe_expression
+              (integer)
+              (identifier))
+            (call_expression
+              (identifier)
+              (arguments
+                (integer))))
+          (field_expression
+            (identifier)
+            (field_identifier))))
+      (let_statement
+        (identifier)
+        (pipe_expression
+          (call_expression
+            (field_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (lambda_expression
+                (lambda_parameters
+                  (lambda_parameter
+                    (identifier)))
+                (binary_expression
+                  (identifier)
+                  (integer)))))
+          (identifier))))))
+
+================================================================================
+Lambdas
+================================================================================
+
+fn f() {
+    let a = xs.map(|x| x * x)
+    let b = xs.fold(0, |acc, x| acc + x)
+    let c = items.sort_by_key(|it: Item| it.name)
+    let d = Some(1).map_or(|| 0)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (lambda_expression
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)))
+              (binary_expression
+                (identifier)
+                (identifier))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (integer)
+            (lambda_expression
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier))
+                (lambda_parameter
+                  (identifier)))
+              (binary_expression
+                (identifier)
+                (identifier))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (lambda_expression
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)
+                  (type_identifier)))
+              (field_expression
+                (identifier)
+                (field_identifier))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (call_expression
+              (identifier)
+              (arguments
+                (integer)))
+            (field_identifier))
+          (arguments
+            (lambda_expression
+              (integer))))))))
+
+================================================================================
+Records and variants
+================================================================================
+
+fn f() {
+    let p = Planet(name: "Earth", moons: 1, kind: Kind::Rocky)
+    let q = Planet(..p, moons: 2)
+    let r = zdeck.Candidate(..base, weight: 1000)
+    let s = lithra.Step::Install(from, to)
+    let t = Kind::Giant(317.8)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (named_argument
+              (field_identifier)
+              (string
+                (string_content)))
+            (named_argument
+              (field_identifier)
+              (integer))
+            (named_argument
+              (field_identifier)
+              (variant_expression
+                (identifier)
+                (identifier))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (spread_argument
+              (identifier))
+            (named_argument
+              (field_identifier)
+              (integer)))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (spread_argument
+              (identifier))
+            (named_argument
+              (field_identifier)
+              (integer)))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (variant_expression
+            (field_expression
+              (identifier)
+              (field_identifier))
+            (identifier))
+          (arguments
+            (identifier)
+            (identifier))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (variant_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (float)))))))
+
+================================================================================
+Lists, maps, and indexing
+================================================================================
+
+fn f() {
+    let xs = [1, 2, 3,]
+    let empty: Map<String, Int> = [:]
+    let m = ["a": 1, "b": 2]
+    let y = xs[0].to_string()
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (list_expression
+          (integer)
+          (integer)
+          (integer)))
+      (let_statement
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (type_identifier)))
+        (map_expression))
+      (let_statement
+        (identifier)
+        (map_expression
+          (map_entry
+            (string
+              (string_content))
+            (integer))
+          (map_entry
+            (string
+              (string_content))
+            (integer))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (index_expression
+              (identifier)
+              (integer))
+            (field_identifier))
+          (arguments))))))
+
+================================================================================
+Try and method chains
+================================================================================
+
+fn f() -> Result<Int, String> {
+    let pcre2 = lithra.resolve_dep("pcre2", ">=10.42")?
+    Ok(pcre2.len())
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))
+    (block
+      (let_statement
+        (identifier)
+        (try_expression
+          (call_expression
+            (field_expression
+              (identifier)
+              (field_identifier))
+            (arguments
+              (string
+                (string_content))
+              (string
+                (string_content))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (call_expression
+              (field_expression
+                (identifier)
+                (field_identifier))
+              (arguments))))))))
+
+================================================================================
+If and if let
+================================================================================
+
+fn f(c: Cmd) -> String {
+    if let Cmd::Move(x, y) = c {
+        f"move {x},{y}"
+    } else if let Cmd::Say(text) = c {
+        text
+    }
+    else if c == Cmd::Quit { "quit" } else { "?" }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (expression_statement
+        (if_expression
+          (let_condition
+            (constructor_pattern
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (identifier)
+              (identifier))
+            (identifier))
+          (block
+            (expression_statement
+              (format_string
+                (string_content)
+                (interpolation
+                  (identifier))
+                (string_content)
+                (interpolation
+                  (identifier)))))
+          (if_expression
+            (let_condition
+              (constructor_pattern
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (identifier))
+              (identifier))
+            (block
+              (expression_statement
+                (identifier)))
+            (if_expression
+              (binary_expression
+                (identifier)
+                (variant_expression
+                  (identifier)
+                  (identifier)))
+              (block
+                (expression_statement
+                  (string
+                    (string_content))))
+              (block
+                (expression_statement
+                  (string
+                    (string_content)))))))))))
+
+================================================================================
+Blocks and unit
+================================================================================
+
+fn f() -> Unit {
+    let x = { let y = 1; y + 1 }
+    ()
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (expression_statement
+            (binary_expression
+              (identifier)
+              (integer)))))
+      (expression_statement
+        (unit)))))

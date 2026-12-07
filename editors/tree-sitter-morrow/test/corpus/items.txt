@@ -1,0 +1,224 @@
+================================================================================
+Imports
+================================================================================
+
+import zdeck
+import std.text
+import std.text.case as case
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier)
+      (identifier))
+    (identifier)))
+
+================================================================================
+Constants
+================================================================================
+
+const GREETING = "Hello"
+pub const LIMIT: Int = -3
+const RATIO: Float = 1.5e-4
+const BIG = 1_000_000
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (string
+      (string_content)))
+  (const_declaration
+    (visibility_modifier)
+    (identifier)
+    (type_identifier)
+    (unary_expression
+      (integer)))
+  (const_declaration
+    (identifier)
+    (type_identifier)
+    (float))
+  (const_declaration
+    (identifier)
+    (integer)))
+
+================================================================================
+Type aliases
+================================================================================
+
+type Names = List<String>
+pub type Table = Map<String, List<Int>>
+type Remote = zdeck.Candidate
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_alias_declaration
+    (type_identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier))))
+  (type_alias_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))))
+  (type_alias_declaration
+    (type_identifier)
+    (qualified_type
+      (identifier)
+      (type_identifier))))
+
+================================================================================
+Records with defaults
+================================================================================
+
+pub record Config {
+    name: String,
+    jobs: Int = 4,
+    ratio: Float = 0.5
+    verbose: Bool = false,
+    pattern: String = r"^\d+$",
+    target: lithra.Target,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (record_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (integer))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (float))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (boolean))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (raw_string))
+      (field_declaration
+        (field_identifier)
+        (qualified_type
+          (identifier)
+          (type_identifier))))))
+
+================================================================================
+Enums
+================================================================================
+
+pub enum Step {
+    Cargo(List<String>),
+    Install(String, String),
+    Done
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier)
+        (variant_payload
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (type_identifier)))))
+      (enum_variant
+        (identifier)
+        (variant_payload
+          (type_identifier)
+          (type_identifier)))
+      (enum_variant
+        (identifier)))))
+
+================================================================================
+Functions and extern functions
+================================================================================
+
+/// Resolve a dependency.
+pub extern fn resolve_dep(name: String, req: String) -> Result<String, String>
+extern fn log(message: String)
+
+pub fn ok(s: String) -> Bool { s.starts_with("g") }
+
+fn nothing() {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (doc_comment)
+  (extern_function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier))))
+  (extern_function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))))
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments
+            (string
+              (string_content)))))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block)))

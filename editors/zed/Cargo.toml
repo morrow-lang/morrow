@@ -1,0 +1,27 @@
+[package]
+name = "zed_morrow"
+version = "0.2.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Zed extension for the Morrow language"
+repository = "https://github.com/morrow-lang/morrow"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+# Keep this crate out of the Morrow Cargo workspace at the repository root.
+[workspace]

@@ -1,0 +1,134 @@
+{
+  "name": "morrow",
+  "displayName": "Morrow",
+  "description": "Morrow language support: syntax highlighting, diagnostics, hover, inlay hints, and tests through `morrow lsp`.",
+  "version": "0.2.0",
+  "publisher": "morrow-lang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/morrow-lang/morrow.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Testing"
+  ],
+  "keywords": [
+    "morrow",
+    "embedded",
+    "scripting",
+    "lsp"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onLanguage:morrow"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "morrow",
+        "aliases": [
+          "Morrow",
+          "morrow"
+        ],
+        "extensions": [
+          ".mr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "morrow",
+        "scopeName": "source.morrow",
+        "path": "./syntaxes/morrow.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Morrow",
+      "properties": {
+        "morrow.server.path": {
+          "type": "string",
+          "default": "morrow",
+          "markdownDescription": "Path to the `morrow` executable. A bare name is looked up on `PATH`; `~` and paths relative to the first workspace folder also work.",
+          "scope": "machine-overridable"
+        },
+        "morrow.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lsp"
+          ],
+          "markdownDescription": "Arguments passed to `morrow.server.path` to start the language server over stdio.",
+          "scope": "machine-overridable"
+        },
+        "morrow.inlayHints.enable": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show inlay hints (inferred types and parameter names) from the language server."
+        },
+        "morrow.tests.runOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Ask the language server to run a file's `test` blocks after each save and report failures as diagnostics."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "morrow.runTests",
+        "title": "Run Tests in Current File",
+        "category": "Morrow",
+        "enablement": "editorLangId == morrow"
+      },
+      {
+        "command": "morrow.restartServer",
+        "title": "Restart Language Server",
+        "category": "Morrow"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "morrow.runTests",
+          "when": "editorLangId == morrow"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "morrow",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The Morrow source file whose tests to run."
+          }
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "~1.82.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.7.0"
+  }
+}

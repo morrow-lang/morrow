@@ -1,0 +1,32 @@
+{
+  "name": "tree-sitter-morrow",
+  "version": "0.2.0",
+  "description": "Morrow grammar for Tree-sitter",
+  "license": "MIT",
+  "author": "Niklas Heer",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/morrow-lang/morrow.git",
+    "directory": "editors/tree-sitter-morrow"
+  },
+  "keywords": [
+    "incremental",
+    "parsing",
+    "tree-sitter",
+    "morrow"
+  ],
+  "files": [
+    "grammar.js",
+    "tree-sitter.json",
+    "queries/*",
+    "src/**"
+  ],
+  "scripts": {
+    "generate": "tree-sitter generate --abi 14",
+    "test": "tree-sitter test",
+    "parse": "tree-sitter parse -p ."
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.26.9"
+  }
+}

@@ -1,0 +1,13 @@
+name = "Morrow"
+grammar = "morrow"
+path_suffixes = ["mr"]
+line_comments = ["// ", "/// ", "//! "]
+tab_size = 4
+hard_tabs = false
+autoclose_before = ";:.,=}])> \n\t"
+brackets = [
+    { start = "{", end = "}", close = true, newline = true },
+    { start = "[", end = "]", close = true, newline = true },
+    { start = "(", end = ")", close = true, newline = true },
+    { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+]

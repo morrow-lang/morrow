@@ -1,0 +1,19 @@
+id = "morrow"
+name = "Morrow"
+version = "0.2.0"
+schema_version = 1
+authors = ["Niklas Heer"]
+description = "Morrow language support: Tree-sitter highlighting, outline, and the `morrow lsp` language server."
+repository = "https://github.com/morrow-lang/morrow"
+
+[language_servers.morrow]
+name = "Morrow Language Server"
+languages = ["Morrow"]
+
+# The grammar lives in this repository under editors/tree-sitter-morrow.
+# `rev` must be a commit that contains that directory. For a local dev
+# install, see README.md ("Use a local grammar").
+[grammars.morrow]
+repository = "https://github.com/morrow-lang/morrow"
+rev = "0000000000000000000000000000000000000000"
+path = "editors/tree-sitter-morrow"

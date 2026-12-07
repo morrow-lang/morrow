@@ -1,0 +1,107 @@
+================================================================================
+Test blocks with mocks
+================================================================================
+
+test "branches rank the default branch first" {
+    mock zdeck.git_branches = |cwd| ["trunk", "spike"]
+    mock env = |name| if name == "X" { Some("trunk") } else { None }
+    let rows = complete(at(["git", "switch"], ""))
+    assert_eq(rows |> values, ["trunk", "spike"])
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (test_declaration
+    (string
+      (string_content))
+    (test_body
+      (mock_declaration
+        (qualified_identifier
+          (identifier)
+          (identifier))
+        (lambda_expression
+          (lambda_parameters
+            (lambda_parameter
+              (identifier)))
+          (list_expression
+            (string
+              (string_content))
+            (string
+              (string_content)))))
+      (mock_declaration
+        (identifier)
+        (lambda_expression
+          (lambda_parameters
+            (lambda_parameter
+              (identifier)))
+          (if_expression
+            (binary_expression
+              (identifier)
+              (string
+                (string_content)))
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (string
+                      (string_content))))))
+            (block
+              (expression_statement
+                (identifier))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (call_expression
+              (identifier)
+              (arguments
+                (list_expression
+                  (string
+                    (string_content))
+                  (string
+                    (string_content)))
+                (string))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (pipe_expression
+              (identifier)
+              (identifier))
+            (list_expression
+              (string
+                (string_content))
+              (string
+                (string_content)))))))))
+
+================================================================================
+Contextual keywords as identifiers
+================================================================================
+
+fn f() {
+    let test = 1
+    let mock = test + 1
+    let type_name = mock
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (integer)))
+      (let_statement
+        (identifier)
+        (identifier)))))

@@ -1,0 +1,112 @@
+================================================================================
+Strings and escapes
+================================================================================
+
+const A = "tab\there \"quoted\" \u{1F600} {not interpolated}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (string
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (escape_sequence)
+      (string_content))))
+
+================================================================================
+Format strings
+================================================================================
+
+const A = f"hi {name}, n={n + 1}, {{braces}} ok={xs.len()}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (format_string
+      (string_content)
+      (interpolation
+        (identifier))
+      (string_content)
+      (interpolation
+        (binary_expression
+          (identifier)
+          (integer)))
+      (string_content)
+      (brace_escape)
+      (string_content)
+      (brace_escape)
+      (string_content)
+      (interpolation
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments))))))
+
+================================================================================
+Raw strings
+================================================================================
+
+fn f() {
+    let a = r"raw\nstring"
+    let b = r#"multi
+"line""#
+    let c = r##"a "# b"##
+    let r = 1
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (raw_string))
+      (let_statement
+        (identifier)
+        (raw_string))
+      (let_statement
+        (identifier)
+        (raw_string))
+      (let_statement
+        (identifier)
+        (integer)))))
+
+================================================================================
+Comments and doc comments
+================================================================================
+
+//! call: main()
+/// Docs for main.
+pub fn main() -> Int {
+    // inline
+    1 // trailing
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (doc_comment)
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (comment)
+      (expression_statement
+        (integer))
+      (comment))))
