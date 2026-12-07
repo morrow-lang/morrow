@@ -11,9 +11,10 @@ name = "Morrow Language Server"
 languages = ["Morrow"]
 
 # The grammar lives in this repository under editors/tree-sitter-morrow.
-# `rev` must be a commit that contains that directory. For a local dev
-# install, see README.md ("Use a local grammar").
+# `rev` must be a commit that contains that directory; after this lands on
+# main, update it to a main commit. For a local dev install, see README.md
+# ("Use a local grammar").
 [grammars.morrow]
 repository = "https://github.com/morrow-lang/morrow"
-rev = "0000000000000000000000000000000000000000"
+rev = "e878f65eed47dd102cfc13216db765f463c639ab"
 path = "editors/tree-sitter-morrow"
