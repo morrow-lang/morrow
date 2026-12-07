@@ -1,0 +1,320 @@
+// std.encoding: hexadecimal and Base64 (RFC 4648) codecs over byte lists (`List<Int>` with
+// values in `0..=255`) and UTF-8 strings. Bad input becomes a `DecodeError`, never a trap.
+
+/// Why input could not be encoded or decoded, and where.
+pub record DecodeError {
+    /// Human-readable description of the problem.
+    message: String,
+    /// Byte offset into the input text, or index into the input byte list, of the problem.
+    offset: Int,
+}
+
+const HEX_DIGITS: String = "0123456789abcdef"
+
+const BASE64_ALPHABET: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Index of the first value outside `0..=255`, if any.
+fn first_non_byte(bytes: List<Int>) -> Option<Int> {
+    for i, b in bytes {
+        if b < 0 || b > 255 {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn non_byte_error(bytes: List<Int>, at: Int) -> DecodeError {
+    DecodeError(message: f"value {bytes[at]} at index {at} is not a byte in 0..=255", offset: at)
+}
+
+/// Lowercase hex of bytes already known to be in `0..=255`.
+fn hex_of(bytes: List<Int>) -> String {
+    let digits = HEX_DIGITS.chars()
+    let mut out: List<String> = []
+    for b in bytes {
+        out.push(digits[b / 16])
+        out.push(digits[b % 16])
+    }
+    out.join("")
+}
+
+/// Lowercase hexadecimal text of `bytes`, two digits per byte.
+/// Fails with the index of the first value outside `0..=255`.
+pub fn hex_encode(bytes: List<Int>) -> Result<String, DecodeError> {
+    match first_non_byte(bytes) {
+        Some(at) => Err(non_byte_error(bytes, at)),
+        None => Ok(hex_of(bytes)),
+    }
+}
+
+/// Value of one ASCII hex digit byte, accepting both cases.
+fn hex_value(b: Int) -> Option<Int> {
+    if b >= 48 && b <= 57 {
+        Some(b - 48)
+    } else if b >= 97 && b <= 102 {
+        Some(b - 87)
+    } else if b >= 65 && b <= 70 {
+        Some(b - 55)
+    } else {
+        None
+    }
+}
+
+/// Bytes of hexadecimal `text` (upper or lower case, no separators).
+/// Fails on odd length or at the byte offset of the first character that is not a hex digit.
+pub fn hex_decode(text: String) -> Result<List<Int>, DecodeError> {
+    let bytes = text.bytes()
+    let mut out: List<Int> = []
+    for i, b in bytes {
+        let Some(v) = hex_value(b) else {
+            return Err(DecodeError(message: f"invalid hex digit at offset {i}", offset: i))
+        }
+        if i % 2 == 0 {
+            out.push(v * 16)
+        } else {
+            let last = out.len() - 1
+            out[last] = out[last] + v
+        }
+    }
+    if bytes.len() % 2 != 0 {
+        return Err(DecodeError(message: "hex text has an odd number of digits", offset: bytes.len()))
+    }
+    Ok(out)
+}
+
+/// Lowercase hexadecimal text of the UTF-8 bytes of `text`.
+pub fn hex_encode_str(text: String) -> String {
+    hex_of(text.bytes())
+}
+
+/// Index of the first byte that does not start a valid UTF-8 sequence, if any.
+fn utf8_error_index(bytes: List<Int>) -> Option<Int> {
+    let mut i = 0
+    while i < bytes.len() {
+        let mut width = 0
+        for n in 1..=4 {
+            if bytes.slice(i, i + n).to_utf8().is_some() {
+                width = n
+                break
+            }
+        }
+        if width == 0 {
+            return Some(i)
+        }
+        i += width
+    }
+    None
+}
+
+fn utf8_error(at: Int, offset: Int) -> DecodeError {
+    DecodeError(message: f"decoded byte {at} is not valid UTF-8", offset: offset)
+}
+
+/// UTF-8 text from hexadecimal `text`, failing like `hex_decode` or on invalid UTF-8.
+/// A UTF-8 failure's offset is where the offending byte's digits start in `text`.
+pub fn hex_decode_str(text: String) -> Result<String, DecodeError> {
+    let bytes = hex_decode(text)?
+    let Some(decoded) = bytes.to_utf8() else {
+        let at = utf8_error_index(bytes).unwrap_or(0)
+        return Err(utf8_error(at, at * 2))
+    }
+    Ok(decoded)
+}
+
+/// Base64 text of bytes already known to be in `0..=255`.
+fn base64_of(bytes: List<Int>) -> String {
+    let alphabet = BASE64_ALPHABET.chars()
+    let mut out: List<String> = []
+    let mut i = 0
+    while i < bytes.len() {
+        let b0 = bytes[i]
+        let b1 = bytes.get(i + 1).unwrap_or(0)
+        let b2 = bytes.get(i + 2).unwrap_or(0)
+        let group = b0 * 65536 + b1 * 256 + b2
+        out.push(alphabet[group / 262144])
+        out.push(alphabet[group / 4096 % 64])
+        out.push(if i + 1 < bytes.len() { alphabet[group / 64 % 64] } else { "=" })
+        out.push(if i + 2 < bytes.len() { alphabet[group % 64] } else { "=" })
+        i += 3
+    }
+    out.join("")
+}
+
+/// Base64 text of `bytes` using the RFC 4648 standard alphabet with `=` padding.
+/// Fails with the index of the first value outside `0..=255`.
+pub fn base64_encode(bytes: List<Int>) -> Result<String, DecodeError> {
+    match first_non_byte(bytes) {
+        Some(at) => Err(non_byte_error(bytes, at)),
+        None => Ok(base64_of(bytes)),
+    }
+}
+
+/// Value of one Base64 alphabet byte (`A-Z`, `a-z`, `0-9`, `+`, `/`).
+fn base64_value(b: Int) -> Option<Int> {
+    if b >= 65 && b <= 90 {
+        Some(b - 65)
+    } else if b >= 97 && b <= 122 {
+        Some(b - 71)
+    } else if b >= 48 && b <= 57 {
+        Some(b + 4)
+    } else if b == 43 {
+        Some(62)
+    } else if b == 47 {
+        Some(63)
+    } else {
+        None
+    }
+}
+
+fn base64_error(message: String, offset: Int) -> DecodeError {
+    DecodeError(message: f"{message} at offset {offset}", offset: offset)
+}
+
+/// Bytes of padded standard Base64 `text` (RFC 4648), decoded strictly.
+/// Rejects a length that is not a multiple of 4, characters outside the alphabet, misplaced `=`,
+/// and non-zero leftover bits before padding; the error offset is the byte offset of the problem.
+pub fn base64_decode(text: String) -> Result<List<Int>, DecodeError> {
+    let chars = text.bytes()
+    let len = chars.len()
+    if len % 4 != 0 {
+        return Err(DecodeError(message: "Base64 text length is not a multiple of 4", offset: len))
+    }
+    let mut out: List<Int> = []
+    let mut i = 0
+    while i < len {
+        let last_quad = i + 4 == len
+        let mut values: List<Int> = []
+        let mut padding = 0
+        for k in 0..4 {
+            let at = i + k
+            let b = chars[at]
+            if b == 61 {
+                if !last_quad || k < 2 {
+                    return Err(base64_error("unexpected padding", at))
+                }
+                padding += 1
+            } else if padding > 0 {
+                return Err(base64_error("data after padding", at))
+            } else {
+                let Some(v) = base64_value(b) else {
+                    return Err(base64_error("invalid Base64 character", at))
+                }
+                values.push(v)
+            }
+        }
+        let group = values[0] * 262144 + values[1] * 4096 + values.get(2).unwrap_or(0) * 64 + values.get(3).unwrap_or(0)
+        out.push(group / 65536)
+        if padding == 2 {
+            if group % 65536 != 0 {
+                return Err(base64_error("non-zero bits before padding", i + 1))
+            }
+        } else {
+            out.push(group / 256 % 256)
+            if padding == 1 {
+                if group % 256 != 0 {
+                    return Err(base64_error("non-zero bits before padding", i + 2))
+                }
+            } else {
+                out.push(group % 256)
+            }
+        }
+        i += 4
+    }
+    Ok(out)
+}
+
+/// Base64 text of the UTF-8 bytes of `text`.
+pub fn base64_encode_str(text: String) -> String {
+    base64_of(text.bytes())
+}
+
+/// UTF-8 text from Base64 `text`, failing like `base64_decode` or on invalid UTF-8.
+/// A UTF-8 failure's offset is the Base64 character where the offending byte starts.
+pub fn base64_decode_str(text: String) -> Result<String, DecodeError> {
+    let bytes = base64_decode(text)?
+    let Some(decoded) = bytes.to_utf8() else {
+        let at = utf8_error_index(bytes).unwrap_or(0)
+        return Err(utf8_error(at, at / 3 * 4 + at % 3))
+    }
+    Ok(decoded)
+}
+
+test "hex_encode" {
+    assert_eq(hex_encode([0, 1, 15, 16, 127, 128, 255]), Ok("00010f107f80ff"))
+    let empty: List<Int> = []
+    assert_eq(hex_encode(empty), Ok(""))
+    assert_eq(hex_encode([1, 256, 2]), Err(DecodeError(message: "value 256 at index 1 is not a byte in 0..=255", offset: 1)))
+    let negative = hex_encode([-1])
+    assert_eq(negative.err().map(|e| e.offset), Some(0))
+}
+
+test "hex_decode" {
+    assert_eq(hex_decode("00010f107f80ff"), Ok([0, 1, 15, 16, 127, 128, 255]))
+    assert_eq(hex_decode("DEADbeef"), Ok([222, 173, 190, 239]))
+    let empty: List<Int> = []
+    assert_eq(hex_decode(""), Ok(empty))
+    assert_eq(hex_decode("abc"), Err(DecodeError(message: "hex text has an odd number of digits", offset: 3)))
+    assert_eq(hex_decode("0g"), Err(DecodeError(message: "invalid hex digit at offset 1", offset: 1)))
+    assert_eq(hex_decode("00 1").err().map(|e| e.offset), Some(2))
+    assert_eq(hex_decode("0x00").err().map(|e| e.offset), Some(1))
+    assert_eq(hex_decode("aé").err().map(|e| e.offset), Some(1))
+}
+
+test "hex strings" {
+    assert_eq(hex_encode_str("Hi!"), "486921")
+    assert_eq(hex_encode_str("é"), "c3a9")
+    assert_eq(hex_encode_str(""), "")
+    assert_eq(hex_decode_str("486921"), Ok("Hi!"))
+    assert_eq(hex_decode_str("C3A9"), Ok("é"))
+    assert_eq(hex_decode_str(hex_encode_str("héllo wörld ✓")), Ok("héllo wörld ✓"))
+    assert_eq(hex_decode_str("41ff42"), Err(DecodeError(message: "decoded byte 1 is not valid UTF-8", offset: 2)))
+    assert_eq(hex_decode_str("4142c3").err().map(|e| e.offset), Some(4))
+    assert_eq(hex_decode_str("4"), Err(DecodeError(message: "hex text has an odd number of digits", offset: 1)))
+}
+
+test "base64_encode" {
+    let empty: List<Int> = []
+    assert_eq(base64_encode(empty), Ok(""))
+    assert_eq(base64_encode([102]), Ok("Zg=="))
+    assert_eq(base64_encode([102, 111]), Ok("Zm8="))
+    assert_eq(base64_encode([102, 111, 111]), Ok("Zm9v"))
+    assert_eq(base64_encode([0, 0, 0, 255, 255, 255]), Ok("AAAA////"))
+    assert_eq(base64_encode([251, 255]), Ok("+/8="))
+    assert_eq(base64_encode([1, 2, 300]), Err(DecodeError(message: "value 300 at index 2 is not a byte in 0..=255", offset: 2)))
+}
+
+test "base64_decode" {
+    let empty: List<Int> = []
+    assert_eq(base64_decode(""), Ok(empty))
+    assert_eq(base64_decode("Zg=="), Ok([102]))
+    assert_eq(base64_decode("Zm8="), Ok([102, 111]))
+    assert_eq(base64_decode("Zm9v"), Ok([102, 111, 111]))
+    assert_eq(base64_decode("AAAA////"), Ok([0, 0, 0, 255, 255, 255]))
+    assert_eq(base64_decode("+/8="), Ok([251, 255]))
+    assert_eq(base64_decode("Zm9"), Err(DecodeError(message: "Base64 text length is not a multiple of 4", offset: 3)))
+    assert_eq(base64_decode("Zm9-"), Err(DecodeError(message: "invalid Base64 character at offset 3", offset: 3)))
+    assert_eq(base64_decode("Zg==Zg==").err().map(|e| e.offset), Some(2))
+    assert_eq(base64_decode("Z===").err().map(|e| e.offset), Some(1))
+    assert_eq(base64_decode("====").err().map(|e| e.offset), Some(0))
+    assert_eq(base64_decode("Zm=v").err().map(|e| e.offset), Some(3))
+    assert_eq(base64_decode("Zh=="), Err(DecodeError(message: "non-zero bits before padding at offset 1", offset: 1)))
+    assert_eq(base64_decode("Zm9=").err().map(|e| e.offset), Some(2))
+    assert_eq(base64_decode("Zm 9").err().map(|e| e.offset), Some(2))
+    assert_eq(base64_decode("Zm9v\n").err().map(|e| e.offset), Some(5))
+}
+
+test "base64 strings" {
+    assert_eq(base64_encode_str(""), "")
+    assert_eq(base64_encode_str("f"), "Zg==")
+    assert_eq(base64_encode_str("fo"), "Zm8=")
+    assert_eq(base64_encode_str("foo"), "Zm9v")
+    assert_eq(base64_encode_str("foob"), "Zm9vYg==")
+    assert_eq(base64_encode_str("fooba"), "Zm9vYmE=")
+    assert_eq(base64_encode_str("foobar"), "Zm9vYmFy")
+    assert_eq(base64_encode_str("é"), "w6k=")
+    assert_eq(base64_decode_str("Zm9vYmFy"), Ok("foobar"))
+    assert_eq(base64_decode_str(base64_encode_str("héllo wörld ✓")), Ok("héllo wörld ✓"))
+    assert_eq(base64_decode_str("QUH/"), Err(DecodeError(message: "decoded byte 2 is not valid UTF-8", offset: 2)))
+    assert_eq(base64_decode_str("QUJD/w=="), Err(DecodeError(message: "decoded byte 3 is not valid UTF-8", offset: 4)))
+    assert_eq(base64_decode_str("!!!!").err().map(|e| e.offset), Some(0))
+}

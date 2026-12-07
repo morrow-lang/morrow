@@ -1,0 +1,216 @@
+// std.path: lexical helpers for `/`-separated POSIX paths. Nothing here touches a file
+// system: `..` is resolved by text alone and symbolic links are never followed.
+
+/// Whether `p` starts at the root (`/`).
+pub fn is_absolute(p: String) -> Bool {
+    p.starts_with("/")
+}
+
+/// Non-empty segments of `p` other than `.`, keeping `..`.
+fn segments(p: String) -> List<String> {
+    p.split("/").filter(|s| s != "" && s != ".")
+}
+
+/// Rebuild a path from segments, using `.` for an empty relative path.
+fn assemble(absolute: Bool, parts: List<String>) -> String {
+    if absolute {
+        "/" + parts.join("/")
+    } else if parts.is_empty() {
+        "."
+    } else {
+        parts.join("/")
+    }
+}
+
+/// `p` with repeated `/`, `.` segments, and trailing `/` removed and `..` resolved lexically.
+/// `..` above the root of an absolute path is dropped; leading `..` of a relative path is kept.
+/// An empty relative result is `"."`.
+pub fn normalize(p: String) -> String {
+    let absolute = is_absolute(p)
+    let mut parts: List<String> = []
+    for seg in segments(p) {
+        let climbs = seg == ".." && parts.last().is_some() && parts.last() != Some("..")
+        if climbs {
+            let _ = parts.pop()
+        } else if seg != ".." || !absolute {
+            parts.push(seg)
+        }
+    }
+    assemble(absolute, parts)
+}
+
+/// `rel` resolved against `base` and normalized; an absolute `rel` replaces `base`.
+pub fn join(base: String, rel: String) -> String {
+    if is_absolute(rel) || base == "" {
+        normalize(rel)
+    } else {
+        normalize(base + "/" + rel)
+    }
+}
+
+/// Last segment of `p`, or `None` when there is none or it is `..` (as in `/`, `.`, or `a/..`).
+/// Trailing `/` and `.` segments are ignored: `basename("a/b/")` is `Some("b")`.
+pub fn basename(p: String) -> Option<String> {
+    let last = segments(p).last()?
+    if last == ".." {
+        None
+    } else {
+        Some(last)
+    }
+}
+
+/// `p` without its last segment, or `None` when `p` has no segments (as in `/`, `""`, or `.`).
+/// A single relative segment gives `"."` and a single absolute one gives `"/"`.
+pub fn dirname(p: String) -> Option<String> {
+    let parts = segments(p)
+    if parts.is_empty() {
+        return None
+    }
+    Some(assemble(is_absolute(p), parts.slice(0, parts.len() - 1)))
+}
+
+/// Byte offset of the last `.` in `name`, when it splits off an extension (not a leading dot).
+fn ext_dot(name: String) -> Option<Int> {
+    let bytes = name.bytes()
+    let mut i = bytes.len() - 1
+    while i > 0 {
+        if bytes[i] == 46 {
+            return Some(i)
+        }
+        i -= 1
+    }
+    None
+}
+
+/// Text after the last `.` of the basename, or `None` without one.
+/// A leading dot does not start an extension, so `.gitignore` has none; `a.` has `Some("")`.
+pub fn extension(p: String) -> Option<String> {
+    let name = basename(p)?
+    let dot = ext_dot(name)?
+    name.slice(dot + 1, name.byte_len())
+}
+
+/// Basename without its extension, or `None` when `p` has no basename.
+pub fn stem(p: String) -> Option<String> {
+    let name = basename(p)?
+    match ext_dot(name) {
+        Some(dot) => name.slice(0, dot),
+        None => Some(name),
+    }
+}
+
+/// `p` with the extension of its basename replaced by `ext` (removed when `ext` is empty).
+/// The result is rebuilt from `p`'s segments; `p` is returned unchanged when it has no basename.
+pub fn with_extension(p: String, ext: String) -> String {
+    let Some(name) = stem(p) else {
+        return p
+    }
+    let file = if ext == "" { name } else { name + "." + ext }
+    let parts = segments(p)
+    assemble(is_absolute(p), parts.slice(0, parts.len() - 1).concat([file]))
+}
+
+/// Segments of `p` in order, starting with `"/"` for an absolute path.
+/// Empty and `.` segments are skipped; `..` is kept.
+pub fn components(p: String) -> List<String> {
+    let parts = segments(p)
+    if is_absolute(p) {
+        ["/"].concat(parts)
+    } else {
+        parts
+    }
+}
+
+test "is_absolute" {
+    assert(is_absolute("/"))
+    assert(is_absolute("/usr/bin"))
+    assert(!is_absolute("usr/bin"))
+    assert(!is_absolute("./a"))
+    assert(!is_absolute(""))
+}
+
+test "normalize" {
+    assert_eq(normalize("/usr//local/./bin/"), "/usr/local/bin")
+    assert_eq(normalize("a/b/../c"), "a/c")
+    assert_eq(normalize("a/../.."), "..")
+    assert_eq(normalize("../../a/./b/.."), "../../a")
+    assert_eq(normalize("/../a/../../b"), "/b")
+    assert_eq(normalize("/.."), "/")
+    assert_eq(normalize("/"), "/")
+    assert_eq(normalize("//"), "/")
+    assert_eq(normalize("a/.."), ".")
+    assert_eq(normalize("./"), ".")
+    assert_eq(normalize(""), ".")
+    assert_eq(normalize("héllo/wörld/../ü"), "héllo/ü")
+}
+
+test "join" {
+    assert_eq(join("/usr", "bin"), "/usr/bin")
+    assert_eq(join("/usr/", "./local/../bin/"), "/usr/bin")
+    assert_eq(join("a/b", "../c"), "a/c")
+    assert_eq(join("a", "../../c"), "../c")
+    assert_eq(join("/usr", "/etc/passwd"), "/etc/passwd")
+    assert_eq(join("/usr", "../../.."), "/")
+    assert_eq(join("", "a/b"), "a/b")
+    assert_eq(join("a", ""), "a")
+    assert_eq(join("", ""), ".")
+}
+
+test "basename and dirname" {
+    assert_eq(basename("/usr/bin/env"), Some("env"))
+    assert_eq(basename("a/b/"), Some("b"))
+    assert_eq(basename("a/b/."), Some("b"))
+    assert_eq(basename("file.txt"), Some("file.txt"))
+    assert_eq(basename("/"), None)
+    assert_eq(basename(""), None)
+    assert_eq(basename("."), None)
+    assert_eq(basename("a/.."), None)
+    assert_eq(dirname("/usr/bin/env"), Some("/usr/bin"))
+    assert_eq(dirname("a/b/"), Some("a"))
+    assert_eq(dirname("/usr"), Some("/"))
+    assert_eq(dirname("file.txt"), Some("."))
+    assert_eq(dirname("a//b"), Some("a"))
+    assert_eq(dirname("a/.."), Some("a"))
+    assert_eq(dirname("/"), None)
+    assert_eq(dirname(""), None)
+    assert_eq(dirname("."), None)
+}
+
+test "extension and stem" {
+    assert_eq(extension("archive.tar.gz"), Some("gz"))
+    assert_eq(extension("/src/main.mr"), Some("mr"))
+    assert_eq(extension("dir.d/file"), None)
+    assert_eq(extension(".gitignore"), None)
+    assert_eq(extension(".config.toml"), Some("toml"))
+    assert_eq(extension("a."), Some(""))
+    assert_eq(extension("résumé.pdf"), Some("pdf"))
+    assert_eq(extension("/"), None)
+    assert_eq(extension(".."), None)
+    assert_eq(stem("archive.tar.gz"), Some("archive.tar"))
+    assert_eq(stem("/src/main.mr"), Some("main"))
+    assert_eq(stem(".gitignore"), Some(".gitignore"))
+    assert_eq(stem("README"), Some("README"))
+    assert_eq(stem("a."), Some("a"))
+    assert_eq(stem("/"), None)
+}
+
+test "with_extension" {
+    assert_eq(with_extension("a/b.txt", "md"), "a/b.md")
+    assert_eq(with_extension("/a/b", "md"), "/a/b.md")
+    assert_eq(with_extension("archive.tar.gz", "zip"), "archive.tar.zip")
+    assert_eq(with_extension("a/b.txt", ""), "a/b")
+    assert_eq(with_extension(".bashrc", "bak"), ".bashrc.bak")
+    assert_eq(with_extension("x//y/./z.c/", "h"), "x/y/z.h")
+    assert_eq(with_extension("/", "md"), "/")
+    assert_eq(with_extension("a/..", "md"), "a/..")
+}
+
+test "components" {
+    assert_eq(components("/usr/bin/env"), ["/", "usr", "bin", "env"])
+    assert_eq(components("a//b/./c/"), ["a", "b", "c"])
+    assert_eq(components("../a"), ["..", "a"])
+    assert_eq(components("/"), ["/"])
+    let none: List<String> = []
+    assert_eq(components(""), none)
+    assert_eq(components("."), none)
+}

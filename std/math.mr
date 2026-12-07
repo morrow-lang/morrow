@@ -1,0 +1,346 @@
+// std.math: integer and float helpers that report invalid input or overflow as `None`
+// instead of trapping.
+
+/// Ratio of a circle's circumference to its diameter.
+pub const PI: Float = 3.141592653589793
+
+/// Euler's number, the base of the natural logarithm.
+pub const E: Float = 2.718281828459045
+
+/// Ratio of a circle's circumference to its radius (`2 * PI`).
+pub const TAU: Float = 6.283185307179586
+
+/// Largest `Int` value (`2^63 - 1`).
+pub const INT_MAX: Int = 9223372036854775807
+
+/// Smallest `Int` value (`-2^63`).
+pub const INT_MIN: Int = -9223372036854775808
+
+/// Sign of `n`: `-1` when negative, `0` when zero, `1` when positive.
+pub fn sign(n: Int) -> Int {
+    if n < 0 {
+        -1
+    } else if n > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// `v` limited to `lo..=hi`, or `None` when `lo > hi`.
+pub fn clamp_int(v: Int, lo: Int, hi: Int) -> Option<Int> {
+    if lo > hi {
+        return None
+    }
+    Some(v.max(lo).min(hi))
+}
+
+/// `v` limited to `lo..=hi`, or `None` when `lo > hi`.
+pub fn clamp_float(v: Float, lo: Float, hi: Float) -> Option<Float> {
+    if lo > hi {
+        return None
+    }
+    if v < lo {
+        Some(lo)
+    } else if v > hi {
+        Some(hi)
+    } else {
+        Some(v)
+    }
+}
+
+/// `a + b`, or `None` when the sum overflows `Int`.
+pub fn checked_add(a: Int, b: Int) -> Option<Int> {
+    if b > 0 && a > INT_MAX - b {
+        return None
+    }
+    if b < 0 && a < INT_MIN - b {
+        return None
+    }
+    Some(a + b)
+}
+
+/// `a - b`, or `None` when the difference overflows `Int`.
+pub fn checked_sub(a: Int, b: Int) -> Option<Int> {
+    if b > 0 && a < INT_MIN + b {
+        return None
+    }
+    if b < 0 && a > INT_MAX + b {
+        return None
+    }
+    Some(a - b)
+}
+
+/// `a * b`, or `None` when the product overflows `Int`.
+pub fn checked_mul(a: Int, b: Int) -> Option<Int> {
+    if a == 0 || b == 0 {
+        return Some(0)
+    }
+    if a == -1 {
+        return if b == INT_MIN { None } else { Some(-b) }
+    }
+    if b == -1 {
+        return if a == INT_MIN { None } else { Some(-a) }
+    }
+    let overflows = if a > 0 {
+        if b > 0 { a > INT_MAX / b } else { b < INT_MIN / a }
+    } else {
+        if b > 0 { a < INT_MIN / b } else { a < INT_MAX / b }
+    }
+    if overflows {
+        None
+    } else {
+        Some(a * b)
+    }
+}
+
+/// `a / b` rounded toward zero, or `None` when `b == 0` or the quotient overflows (`INT_MIN / -1`).
+pub fn checked_div(a: Int, b: Int) -> Option<Int> {
+    if b == 0 || a == INT_MIN && b == -1 {
+        return None
+    }
+    Some(a / b)
+}
+
+/// `base` raised to `exp`, or `None` when `exp` is negative or the result overflows.
+pub fn pow(base: Int, exp: Int) -> Option<Int> {
+    if exp < 0 {
+        return None
+    }
+    let mut result = 1
+    let mut factor = base
+    let mut e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            result = checked_mul(result, factor)?
+        }
+        e = e / 2
+        if e > 0 {
+            factor = checked_mul(factor, factor)?
+        }
+    }
+    Some(result)
+}
+
+/// Greatest common divisor of `a` and `b`, always non-negative; `gcd(0, 0)` is `0`.
+/// The only result that does not fit in `Int` is `2^63` (for `INT_MIN` with `0` or `INT_MIN`), which is returned as `INT_MIN`.
+pub fn gcd(a: Int, b: Int) -> Int {
+    // Euclid on non-positive values, since every `Int` has a non-positive counterpart.
+    let mut x = if a > 0 { -a } else { a }
+    let mut y = if b > 0 { -b } else { b }
+    while y != 0 {
+        let r = if y == -1 { 0 } else { x % y }
+        x = y
+        y = r
+    }
+    if x == INT_MIN {
+        INT_MIN
+    } else {
+        -x
+    }
+}
+
+/// Least common multiple of `a` and `b`, always non-negative, or `None` when it overflows; `lcm` with `0` is `0`.
+pub fn lcm(a: Int, b: Int) -> Option<Int> {
+    if a == 0 || b == 0 {
+        return Some(0)
+    }
+    let g = gcd(a, b)
+    if g == INT_MIN {
+        return None
+    }
+    let product = checked_mul(a / g, b)?
+    if product == INT_MIN {
+        None
+    } else {
+        Some(product.abs())
+    }
+}
+
+/// Largest `r` with `r * r <= n`, or `None` when `n` is negative.
+pub fn isqrt(n: Int) -> Option<Int> {
+    if n < 0 {
+        return None
+    }
+    if n < 2 {
+        return Some(n)
+    }
+    let mut r = n.to_float().sqrt().to_int()
+    while r > n / r {
+        r -= 1
+    }
+    while r + 1 <= n / (r + 1) {
+        r += 1
+    }
+    Some(r)
+}
+
+/// `a / b` rounded toward negative infinity, or `None` when `b == 0` or the quotient overflows.
+pub fn div_floor(a: Int, b: Int) -> Option<Int> {
+    let q = checked_div(a, b)?
+    let signs_differ = a < 0 != b < 0
+    if a % b != 0 && signs_differ {
+        Some(q - 1)
+    } else {
+        Some(q)
+    }
+}
+
+/// Remainder of `div_floor(a, b)`, with the sign of `b`, or `None` when `b == 0`.
+pub fn mod_floor(a: Int, b: Int) -> Option<Int> {
+    if b == 0 {
+        return None
+    }
+    if b == -1 {
+        return Some(0)
+    }
+    let r = a % b
+    let signs_differ = r < 0 != b < 0
+    if r != 0 && signs_differ {
+        Some(r + b)
+    } else {
+        Some(r)
+    }
+}
+
+test "constants" {
+    assert(PI > 3.14159 && PI < 3.1416)
+    assert(E > 2.71828 && E < 2.71829)
+    assert_eq(TAU, PI * 2.0)
+    assert_eq(INT_MAX, 9223372036854775807)
+    assert_eq(INT_MIN + INT_MAX, -1)
+}
+
+test "sign" {
+    assert_eq(sign(-42), -1)
+    assert_eq(sign(0), 0)
+    assert_eq(sign(7), 1)
+    assert_eq(sign(INT_MIN), -1)
+    assert_eq(sign(INT_MAX), 1)
+}
+
+test "clamp_int" {
+    assert_eq(clamp_int(5, 0, 10), Some(5))
+    assert_eq(clamp_int(-5, 0, 10), Some(0))
+    assert_eq(clamp_int(15, 0, 10), Some(10))
+    assert_eq(clamp_int(3, 3, 3), Some(3))
+    assert_eq(clamp_int(INT_MIN, -1, 1), Some(-1))
+    assert_eq(clamp_int(1, 10, 0), None)
+}
+
+test "clamp_float" {
+    assert_eq(clamp_float(0.5, 0.0, 1.0), Some(0.5))
+    assert_eq(clamp_float(-2.5, 0.0, 1.0), Some(0.0))
+    assert_eq(clamp_float(2.5, 0.0, 1.0), Some(1.0))
+    assert_eq(clamp_float(1.0, 1.0, 1.0), Some(1.0))
+    assert_eq(clamp_float(0.0, 1.0, -1.0), None)
+}
+
+test "checked_add and checked_sub" {
+    assert_eq(checked_add(2, 3), Some(5))
+    assert_eq(checked_add(-2, -3), Some(-5))
+    assert_eq(checked_add(INT_MAX, 0), Some(INT_MAX))
+    assert_eq(checked_add(INT_MAX, 1), None)
+    assert_eq(checked_add(INT_MIN, -1), None)
+    assert_eq(checked_add(INT_MIN, INT_MAX), Some(-1))
+    assert_eq(checked_sub(5, 3), Some(2))
+    assert_eq(checked_sub(INT_MIN, 1), None)
+    assert_eq(checked_sub(INT_MAX, -1), None)
+    assert_eq(checked_sub(0, INT_MIN), None)
+    assert_eq(checked_sub(-1, INT_MIN), Some(INT_MAX))
+    assert_eq(checked_sub(INT_MIN, INT_MIN), Some(0))
+}
+
+test "checked_mul" {
+    assert_eq(checked_mul(6, 7), Some(42))
+    assert_eq(checked_mul(-6, 7), Some(-42))
+    assert_eq(checked_mul(-6, -7), Some(42))
+    assert_eq(checked_mul(0, INT_MIN), Some(0))
+    assert_eq(checked_mul(INT_MIN, 1), Some(INT_MIN))
+    assert_eq(checked_mul(INT_MIN, -1), None)
+    assert_eq(checked_mul(-1, INT_MIN), None)
+    assert_eq(checked_mul(-1, INT_MAX), Some(-INT_MAX))
+    assert_eq(checked_mul(INT_MAX, 2), None)
+    assert_eq(checked_mul(INT_MIN, 2), None)
+    assert_eq(checked_mul(-4611686018427387904, 2), Some(INT_MIN))
+    assert_eq(checked_mul(4611686018427387904, -2), Some(INT_MIN))
+    assert_eq(checked_mul(4611686018427387904, 2), None)
+    assert_eq(checked_mul(-3037000500, -3037000500), None)
+    assert_eq(checked_mul(3037000499, 3037000499), Some(9223372030926249001))
+}
+
+test "checked_div" {
+    assert_eq(checked_div(7, 2), Some(3))
+    assert_eq(checked_div(-7, 2), Some(-3))
+    assert_eq(checked_div(7, 0), None)
+    assert_eq(checked_div(INT_MIN, -1), None)
+    assert_eq(checked_div(INT_MIN, 1), Some(INT_MIN))
+}
+
+test "pow" {
+    assert_eq(pow(2, 10), Some(1024))
+    assert_eq(pow(-3, 3), Some(-27))
+    assert_eq(pow(5, 0), Some(1))
+    assert_eq(pow(0, 0), Some(1))
+    assert_eq(pow(0, 5), Some(0))
+    assert_eq(pow(1, INT_MAX), Some(1))
+    assert_eq(pow(-1, INT_MAX), Some(-1))
+    assert_eq(pow(2, 62), Some(4611686018427387904))
+    assert_eq(pow(2, 63), None)
+    assert_eq(pow(-2, 63), Some(INT_MIN))
+    assert_eq(pow(10, 19), None)
+    assert_eq(pow(2, -1), None)
+}
+
+test "gcd and lcm" {
+    assert_eq(gcd(12, 18), 6)
+    assert_eq(gcd(-12, 18), 6)
+    assert_eq(gcd(12, -18), 6)
+    assert_eq(gcd(0, 5), 5)
+    assert_eq(gcd(5, 0), 5)
+    assert_eq(gcd(0, 0), 0)
+    assert_eq(gcd(17, 5), 1)
+    assert_eq(gcd(INT_MIN, 6), 2)
+    assert_eq(gcd(INT_MIN, INT_MAX), 1)
+    assert_eq(gcd(INT_MIN, -1), 1)
+    assert_eq(gcd(INT_MIN, 0), INT_MIN)
+    assert_eq(lcm(4, 6), Some(12))
+    assert_eq(lcm(-4, 6), Some(12))
+    assert_eq(lcm(0, 6), Some(0))
+    assert_eq(lcm(7, 1), Some(7))
+    assert_eq(lcm(INT_MAX, 2), None)
+    assert_eq(lcm(INT_MIN, 1), None)
+    assert_eq(lcm(INT_MIN, INT_MIN), None)
+}
+
+test "isqrt" {
+    assert_eq(isqrt(0), Some(0))
+    assert_eq(isqrt(1), Some(1))
+    assert_eq(isqrt(2), Some(1))
+    assert_eq(isqrt(15), Some(3))
+    assert_eq(isqrt(16), Some(4))
+    assert_eq(isqrt(17), Some(4))
+    assert_eq(isqrt(INT_MAX), Some(3037000499))
+    assert_eq(isqrt(9223372030926249001), Some(3037000499))
+    assert_eq(isqrt(9223372030926249000), Some(3037000498))
+    assert_eq(isqrt(-1), None)
+}
+
+test "div_floor and mod_floor" {
+    assert_eq(div_floor(7, 2), Some(3))
+    assert_eq(div_floor(-7, 2), Some(-4))
+    assert_eq(div_floor(7, -2), Some(-4))
+    assert_eq(div_floor(-7, -2), Some(3))
+    assert_eq(div_floor(-6, 2), Some(-3))
+    assert_eq(div_floor(1, 0), None)
+    assert_eq(div_floor(INT_MIN, -1), None)
+    assert_eq(div_floor(INT_MIN, 1), Some(INT_MIN))
+    assert_eq(mod_floor(7, 3), Some(1))
+    assert_eq(mod_floor(-7, 3), Some(2))
+    assert_eq(mod_floor(7, -3), Some(-2))
+    assert_eq(mod_floor(-7, -3), Some(-1))
+    assert_eq(mod_floor(-6, 3), Some(0))
+    assert_eq(mod_floor(5, 0), None)
+    assert_eq(mod_floor(INT_MIN, -1), Some(0))
+    assert_eq(mod_floor(INT_MIN, INT_MAX), Some(INT_MAX - 1))
+}

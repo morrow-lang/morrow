@@ -1,0 +1,291 @@
+// std.text: string helpers. Widths and counts are in Unicode scalar values (`char_len`),
+// and every function returns a value instead of trapping on unusual input.
+
+/// The two halves of a string split around a separator.
+pub record Split {
+    /// Text before the separator.
+    before: String,
+    /// Text after the separator.
+    after: String,
+}
+
+/// Split `s` around the first occurrence of `sep`, or `None` when `sep` does not occur.
+/// An empty `sep` matches at the start.
+pub fn split_once(s: String, sep: String) -> Option<Split> {
+    let at = s.find(sep)?
+    let before = s.slice(0, at)?
+    let after = s.slice(at + sep.byte_len(), s.byte_len())?
+    Some(Split(before: before, after: after))
+}
+
+/// Split `s` around the last occurrence of `sep`, or `None` when `sep` does not occur.
+/// An empty `sep` matches at the end.
+pub fn rsplit_once(s: String, sep: String) -> Option<Split> {
+    let len = s.byte_len()
+    let sep_len = sep.byte_len()
+    let mut at = len - sep_len
+    while at >= 0 {
+        if s.slice(at, at + sep_len) == Some(sep) {
+            let before = s.slice(0, at)?
+            let after = s.slice(at + sep_len, len)?
+            return Some(Split(before: before, after: after))
+        }
+        at -= 1
+    }
+    None
+}
+
+/// `s` repeated `count` times; `count <= 0` gives `""`.
+pub fn repeat(s: String, count: Int) -> String {
+    let mut parts: List<String> = []
+    for _ in 0..count {
+        parts.push(s)
+    }
+    parts.join("")
+}
+
+/// The first `count` characters of `pad` repeated as often as needed; `""` when `pad` is empty.
+fn fill(pad: String, count: Int) -> String {
+    let chars = pad.chars()
+    if chars.is_empty() {
+        return ""
+    }
+    let mut parts: List<String> = []
+    for i in 0..count {
+        parts.push(chars[i % chars.len()])
+    }
+    parts.join("")
+}
+
+/// `s` padded on the left with repetitions of `pad` to `width` characters.
+/// Returns `s` unchanged when it is already that wide or `pad` is empty.
+pub fn pad_left(s: String, width: Int, pad: String) -> String {
+    fill(pad, width - s.char_len()) + s
+}
+
+/// `s` padded on the right with repetitions of `pad` to `width` characters.
+/// Returns `s` unchanged when it is already that wide or `pad` is empty.
+pub fn pad_right(s: String, width: Int, pad: String) -> String {
+    s + fill(pad, width - s.char_len())
+}
+
+fn is_digit_byte(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn is_alpha_byte(b: Int) -> Bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+/// Whether every character of `s` is ASCII; `true` for `""`.
+pub fn is_ascii(s: String) -> Bool {
+    s.bytes().all(|b| b < 128)
+}
+
+/// Whether `s` is non-empty and every character is an ASCII digit `0`-`9`.
+pub fn is_ascii_digit(s: String) -> Bool {
+    !s.is_empty() && s.bytes().all(|b| is_digit_byte(b))
+}
+
+/// Whether `s` is non-empty and every character is an ASCII letter.
+pub fn is_ascii_alpha(s: String) -> Bool {
+    !s.is_empty() && s.bytes().all(|b| is_alpha_byte(b))
+}
+
+/// Whether `s` is non-empty and every character is an ASCII letter or digit.
+pub fn is_ascii_alnum(s: String) -> Bool {
+    !s.is_empty() && s.bytes().all(|b| is_alpha_byte(b) || is_digit_byte(b))
+}
+
+/// `s` with `prefix` added to the start of every line that is not blank.
+pub fn indent(s: String, prefix: String) -> String {
+    s.split("\n").map(|line| if line.trim().is_empty() { line } else { prefix + line }).join("\n")
+}
+
+/// Leading spaces and tabs of `line`.
+fn leading_space(line: String) -> String {
+    let mut end = 0
+    for b in line.bytes() {
+        if b != 32 && b != 9 {
+            break
+        }
+        end += 1
+    }
+    line.slice(0, end).unwrap_or("")
+}
+
+/// Longest common prefix of two strings made of spaces and tabs.
+fn common_space(a: String, b: String) -> String {
+    let ab = a.bytes()
+    let bb = b.bytes()
+    let mut end = 0
+    while end < ab.len() && end < bb.len() && ab[end] == bb[end] {
+        end += 1
+    }
+    a.slice(0, end).unwrap_or("")
+}
+
+/// `s` with the leading whitespace shared by every non-blank line removed.
+/// Blank lines become empty. Spaces and tabs are compared literally, so they never mix.
+pub fn dedent(s: String) -> String {
+    let lines = s.split("\n")
+    let mut margin: Option<String> = None
+    for line in lines {
+        if line.trim().is_empty() {
+            continue
+        }
+        let lead = leading_space(line)
+        margin = match margin {
+            None => Some(lead),
+            Some(m) => Some(common_space(m, lead)),
+        }
+    }
+    let cut = margin.unwrap_or("")
+    lines.map(|line| if line.trim().is_empty() { "" } else { line.strip_prefix(cut).unwrap_or(line) }).join("\n")
+}
+
+/// The first `n` characters of `s`.
+fn take_chars(s: String, n: Int) -> String {
+    s.chars().slice(0, n).join("")
+}
+
+/// `s` shortened to at most `max_chars` characters, ending in `suffix` when it was cut.
+/// If `suffix` alone does not fit, `s` is cut to `max_chars` without it; `max_chars <= 0` gives `""`.
+pub fn truncate(s: String, max_chars: Int, suffix: String) -> String {
+    if max_chars <= 0 {
+        return ""
+    }
+    if s.char_len() <= max_chars {
+        return s
+    }
+    let keep = max_chars - suffix.char_len()
+    if keep < 0 {
+        take_chars(s, max_chars)
+    } else {
+        take_chars(s, keep) + suffix
+    }
+}
+
+/// Minimum number of single-character insertions, deletions, and substitutions turning `a` into `b`.
+pub fn levenshtein(a: String, b: String) -> Int {
+    let xs = a.chars()
+    let ys = b.chars()
+    let mut prev: List<Int> = []
+    for j in 0..=ys.len() {
+        prev.push(j)
+    }
+    for i, x in xs {
+        let mut cur = [i + 1]
+        for j, y in ys {
+            let cost = if x == y { 0 } else { 1 }
+            let best = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1)
+            cur.push(best)
+        }
+        prev = cur
+    }
+    prev[ys.len()]
+}
+
+test "split_once" {
+    assert_eq(split_once("key=value=x", "="), Some(Split(before: "key", after: "value=x")))
+    assert_eq(split_once("a::b::c", "::"), Some(Split(before: "a", after: "b::c")))
+    assert_eq(split_once("=x", "="), Some(Split(before: "", after: "x")))
+    assert_eq(split_once("x=", "="), Some(Split(before: "x", after: "")))
+    assert_eq(split_once("héllo wörld", "ö"), Some(Split(before: "héllo w", after: "rld")))
+    assert_eq(split_once("abc", ""), Some(Split(before: "", after: "abc")))
+    assert_eq(split_once("abc", "x"), None)
+    assert_eq(split_once("", "x"), None)
+}
+
+test "rsplit_once" {
+    assert_eq(rsplit_once("key=value=x", "="), Some(Split(before: "key=value", after: "x")))
+    assert_eq(rsplit_once("a::b::c", "::"), Some(Split(before: "a::b", after: "c")))
+    assert_eq(rsplit_once("aaa", "aa"), Some(Split(before: "a", after: "")))
+    assert_eq(rsplit_once("é/ü/ö", "/"), Some(Split(before: "é/ü", after: "ö")))
+    assert_eq(rsplit_once("abc", ""), Some(Split(before: "abc", after: "")))
+    assert_eq(rsplit_once("abc", "abcd"), None)
+    assert_eq(rsplit_once("abc", "x"), None)
+}
+
+test "repeat" {
+    assert_eq(repeat("ab", 3), "ababab")
+    assert_eq(repeat("é", 2), "éé")
+    assert_eq(repeat("x", 1), "x")
+    assert_eq(repeat("x", 0), "")
+    assert_eq(repeat("x", -5), "")
+    assert_eq(repeat("", 10), "")
+}
+
+test "pad_left and pad_right" {
+    assert_eq(pad_left("7", 3, "0"), "007")
+    assert_eq(pad_left("abc", 7, "-="), "-=-=abc")
+    assert_eq(pad_left("é", 3, "·"), "··é")
+    assert_eq(pad_left("abc", 2, " "), "abc")
+    assert_eq(pad_left("abc", -1, " "), "abc")
+    assert_eq(pad_left("abc", 10, ""), "abc")
+    assert_eq(pad_right("ab", 5, "."), "ab...")
+    assert_eq(pad_right("ab", 5, "xy"), "abxyx")
+    assert_eq(pad_right("abc", 3, "."), "abc")
+    assert_eq(pad_right("", 2, "é"), "éé")
+}
+
+test "ascii classification" {
+    assert(is_ascii("Hello, World! 123"))
+    assert(is_ascii(""))
+    assert(!is_ascii("héllo"))
+    assert(is_ascii_digit("0123456789"))
+    assert(!is_ascii_digit(""))
+    assert(!is_ascii_digit("12a"))
+    assert(!is_ascii_digit("-1"))
+    assert(!is_ascii_digit("١٢"))
+    assert(is_ascii_alpha("abcXYZ"))
+    assert(!is_ascii_alpha("abc1"))
+    assert(!is_ascii_alpha(""))
+    assert(!is_ascii_alpha("é"))
+    assert(!is_ascii_alpha("a b"))
+    assert(is_ascii_alnum("abc123XYZ"))
+    assert(!is_ascii_alnum("abc_123"))
+    assert(!is_ascii_alnum(""))
+    assert(!is_ascii_alnum("@"))
+}
+
+test "indent" {
+    assert_eq(indent("a\nb", "  "), "  a\n  b")
+    assert_eq(indent("a\n\n  \nb\n", "> "), "> a\n\n  \n> b\n")
+    assert_eq(indent("", "  "), "")
+    assert_eq(indent("x", ""), "x")
+}
+
+test "dedent" {
+    assert_eq(dedent("    a\n      b\n    c"), "a\n  b\nc")
+    assert_eq(dedent("\n    a\n\n    b\n"), "\na\n\nb\n")
+    assert_eq(dedent("  a\n   \n  b"), "a\n\nb")
+    assert_eq(dedent("\ta\n\t\tb"), "a\n\tb")
+    assert_eq(dedent("\ta\n  b"), "\ta\n  b")
+    assert_eq(dedent("a\n  b"), "a\n  b")
+    assert_eq(dedent(""), "")
+    assert_eq(dedent("   "), "")
+}
+
+test "truncate" {
+    assert_eq(truncate("hello world", 8, "..."), "hello...")
+    assert_eq(truncate("hello", 5, "..."), "hello")
+    assert_eq(truncate("hello", 10, "..."), "hello")
+    assert_eq(truncate("héllo wörld", 6, "…"), "héllo…")
+    assert_eq(truncate("hello", 3, "..."), "...")
+    assert_eq(truncate("hello", 2, "..."), "he")
+    assert_eq(truncate("hello", 3, ""), "hel")
+    assert_eq(truncate("hello", 0, "..."), "")
+    assert_eq(truncate("hello", -3, "..."), "")
+}
+
+test "levenshtein" {
+    assert_eq(levenshtein("kitten", "sitting"), 3)
+    assert_eq(levenshtein("flaw", "lawn"), 2)
+    assert_eq(levenshtein("", ""), 0)
+    assert_eq(levenshtein("abc", ""), 3)
+    assert_eq(levenshtein("", "abc"), 3)
+    assert_eq(levenshtein("same", "same"), 0)
+    assert_eq(levenshtein("héllo", "hello"), 1)
+    assert_eq(levenshtein("ab", "ba"), 2)
+}
