@@ -206,6 +206,7 @@ pub fn parse_cidr(text: String) -> Result<Cidr, String> {
     Ok(Cidr(ip: network(ip, prefix), prefix: prefix))
 }
 
+/// Format a CIDR range in canonical normalized notation (`address/prefix`).
 pub fn format_cidr(cidr: Cidr) -> String {
     // Use the canonical network even for a record constructed by the caller.
     let prefix = cidr.prefix.max(0).min(width(cidr.ip))
@@ -218,10 +219,12 @@ pub fn contains(cidr: Cidr, ip: Ip) -> Bool {
     cidr.prefix >= 0 && cidr.prefix <= bits && bits == width(ip) && network(cidr.ip, cidr.prefix) == network(ip, cidr.prefix)
 }
 
+/// Whether two CIDR networks share at least one address.
 pub fn overlaps(a: Cidr, b: Cidr) -> Bool {
     a.prefix >= 0 && a.prefix <= width(a.ip) && b.prefix >= 0 && b.prefix <= width(b.ip) && (contains(a, b.ip) || contains(b, a.ip))
 }
 
+/// Whether the address is a loopback address (`127.0.0.0/8` or `::1`).
 pub fn is_loopback(ip: Ip) -> Bool {
     match ip {
         Ip::V4(n) => n / 16777216 == 127,

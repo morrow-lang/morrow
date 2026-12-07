@@ -17,22 +17,44 @@ use morrow::{
     SourceSet, Vm, compile, compile_with_options, format_source, run_tests,
 };
 
-/// Modules bundled regardless of features, in `MODULES` order.
-const BASE_NAMES: [&str; 7] = [
-    "std.math",
-    "std.text",
-    "std.path",
-    "std.encoding",
-    "std.semver",
-    "std.ini",
-    "std.toml",
-];
-
-/// Every bundled module: the base set plus `std.regex` when the `regex` feature is on.
+/// Every bundled module enabled by the active Cargo features, in `MODULES` order.
 fn std_names() -> Vec<&'static str> {
-    let mut names = BASE_NAMES.to_vec();
+    let mut names = Vec::new();
+    if cfg!(feature = "std-core") {
+        names.extend(["std.math", "std.text", "std.path", "std.encoding"]);
+    }
+    if cfg!(feature = "std-semver") {
+        names.push("std.semver");
+    }
+    if cfg!(feature = "std-ini") {
+        names.push("std.ini");
+    }
+    if cfg!(feature = "std-toml") {
+        names.push("std.toml");
+    }
     if cfg!(feature = "regex") {
         names.push("std.regex");
+    }
+    if cfg!(feature = "std-data") {
+        names.push("std.data");
+    }
+    if cfg!(feature = "std-json") {
+        names.push("std.json");
+    }
+    if cfg!(feature = "std-yaml") {
+        names.push("std.yaml");
+    }
+    if cfg!(feature = "std-kdl") {
+        names.push("std.kdl");
+    }
+    if cfg!(feature = "std-units") {
+        names.extend(["std.duration", "std.size"]);
+    }
+    if cfg!(feature = "std-net") {
+        names.push("std.net");
+    }
+    if cfg!(feature = "std-url") {
+        names.push("std.url");
     }
     names
 }

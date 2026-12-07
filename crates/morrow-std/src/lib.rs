@@ -38,6 +38,16 @@ pub const MODULES: &[(&str, &str)] = &[
     ("std.json", include_str!("../std/json.mr")),
     #[cfg(feature = "std-yaml")]
     ("std.yaml", include_str!("../std/yaml.mr")),
+    #[cfg(feature = "std-kdl")]
+    ("std.kdl", include_str!("../std/kdl.mr")),
+    #[cfg(feature = "std-units")]
+    ("std.duration", include_str!("../std/duration.mr")),
+    #[cfg(feature = "std-units")]
+    ("std.size", include_str!("../std/size.mr")),
+    #[cfg(feature = "std-net")]
+    ("std.net", include_str!("../std/net.mr")),
+    #[cfg(feature = "std-url")]
+    ("std.url", include_str!("../std/url.mr")),
 ];
 
 /// Install every bundled `std.*` module into `sources`, preserving existing `SourceId`s.

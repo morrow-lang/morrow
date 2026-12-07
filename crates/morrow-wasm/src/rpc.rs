@@ -466,7 +466,11 @@ fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> 
 }
 
 fn config_eval(request: &Request<'_>) -> Result<String, String> {
-    let export = request.0.get("export").and_then(Json::as_str).unwrap_or("main");
+    let export = request
+        .0
+        .get("export")
+        .and_then(Json::as_str)
+        .unwrap_or("main");
     let limits = request.limits()?;
     let (program, sources) = match request.sources()?.compile(false) {
         Ok(compiled) => compiled,
@@ -481,8 +485,8 @@ fn config_eval(request: &Request<'_>) -> Result<String, String> {
         None => &[],
     };
     let args = value::decode_arguments(args, &function.sig.params, &program.types)?;
-    let out_ty = export_output_type(&program, export)
-        .ok_or_else(|| format!("unknown export `{export}`"))?;
+    let out_ty =
+        export_output_type(&program, export).ok_or_else(|| format!("unknown export `{export}`"))?;
     let outcome = match eval_pure_value(&program, export, &args, limits) {
         Ok(outcome) => outcome,
         Err(err) => return Ok(config_error_response(&err, &sources)),
@@ -531,7 +535,10 @@ fn config_eval(request: &Request<'_>) -> Result<String, String> {
 fn config_error_response(err: &ConfigError, sources: &SourceSet) -> String {
     let mut response = Response::new(false);
     response.text("error", &err.to_string());
-    response.text("rendered", &err.render(Some(sources), RenderOptions::plain()));
+    response.text(
+        "rendered",
+        &err.render(Some(sources), RenderOptions::plain()),
+    );
     if let ConfigError::ImpureExport { reaches, .. } = err {
         let w = response.field("reaches");
         w.push_char('[');

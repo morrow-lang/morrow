@@ -127,11 +127,11 @@ impl fmt::Display for CompileError {
 impl std::error::Error for CompileError {}
 
 #[cfg(feature = "compiler")]
-#[cfg_attr(not(feature = "stdlib"), allow(clippy::unnecessary_wraps))]
+#[cfg_attr(not(feature = "std-any"), allow(clippy::unnecessary_wraps))]
 fn prepare_sources(sources: &SourceSet) -> Result<SourceSet, CompileError> {
-    #[cfg_attr(not(feature = "stdlib"), allow(unused_mut))]
+    #[cfg_attr(not(feature = "std-any"), allow(unused_mut))]
     let mut augmented = sources.clone();
-    #[cfg(feature = "stdlib")]
+    #[cfg(feature = "std-any")]
     if let Err(err) = morrow_std::install(&mut augmented) {
         let diag = Diagnostic::error(
             "E0002",
@@ -235,7 +235,7 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
 }
 
 /// Install the bundled `std.*` modules into `sources`, preserving existing `SourceId`s.
-#[cfg(feature = "stdlib")]
+#[cfg(feature = "std-any")]
 pub fn install_std(sources: &mut SourceSet) -> Result<(), SourceError> {
     morrow_std::install(sources)
 }

@@ -5,6 +5,7 @@ pub record ParseError {
     message: String,
 }
 
+/// A KDL v2 scalar value (argument or property value).
 pub enum Scalar {
     Null,
     Bool(Bool),
