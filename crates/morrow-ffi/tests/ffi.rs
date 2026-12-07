@@ -1563,7 +1563,7 @@ fn schema_and_reaches_json() {
         );
         let json = buffer_text(buf);
         let expected = format!(
-            "{{\"exports\":[\
+            "{{\"consts\":[],\"exports\":[\
 {{\"may_call\":[],\"name\":\"pure\",\"params\":[\"Point\",\"List<String>\"],\"returns\":\"Option<Int>\"}},\
 {{\"may_call\":[\"host.log\",\"host.lookup\"],\"name\":\"total\",\"params\":[\"String\"],\"returns\":\"Int\"}}],\
 \"externs\":[\

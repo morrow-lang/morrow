@@ -123,7 +123,7 @@ Usage:
 Commands:
   check     Typecheck a script and report diagnostics
   fmt       Print, check, or rewrite canonical formatting
-  compile   Compile a script to MRBC v2 bytecode (.mrb)
+  compile   Compile a script to MRBC v2/v3 bytecode (.mrb)
   run       Run an exported function of a .mr or .mrb file
   test      Run the script's `test \"...\"` blocks in the sandbox
   schema    Print the capability manifest: exports, externs, and types
@@ -177,7 +177,7 @@ Without --check or --write the formatted source is printed to stdout.
 ";
 
 const COMPILE_HELP: &str = "\
-Compile a script to MRBC v2 bytecode.
+Compile a script to MRBC v2/v3 bytecode.
 
 Usage:
   morrow compile [--json] [--lib <name>=<path>]... <file.mr> -o <out.mrb>

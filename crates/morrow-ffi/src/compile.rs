@@ -4,7 +4,7 @@ use core::fmt::Write as _;
 use core::ptr;
 use std::sync::Arc;
 
-use morrow::{Program, SourceSet, TypeDef, TypeRef};
+use morrow::{Program, PublicConstValue, SourceSet, TypeDef, TypeRef, format_float_canonical};
 
 use crate::buffer::morrow_buffer;
 use crate::types::{morrow_status, morrow_str};
@@ -296,9 +296,66 @@ fn reachable_names(program: &Program, func_idx: u32) -> Vec<&str> {
     names
 }
 
+fn push_pub_consts(out: &mut String, program: &Program) {
+    out.push_str("{\"consts\":[");
+    for (n, pc) in program.pub_consts.iter().enumerate() {
+        push_sep(out, n);
+        out.push_str("{\"name\":");
+        push_json_str(out, &pc.name);
+        out.push_str(",\"type\":");
+        match &pc.value {
+            PublicConstValue::Unit => {
+                push_json_str(out, "Unit");
+                out.push_str(",\"value\":null");
+            }
+            PublicConstValue::Bool(b) => {
+                push_json_str(out, "Bool");
+                out.push_str(if *b {
+                    ",\"value\":true"
+                } else {
+                    ",\"value\":false"
+                });
+            }
+            PublicConstValue::Int(i) => {
+                push_json_str(out, "Int");
+                let _ = write!(out, ",\"value\":{i}");
+            }
+            PublicConstValue::Float(f) => {
+                push_json_str(out, "Float");
+                let _ = write!(out, ",\"value\":{}", format_float_canonical(*f));
+            }
+            PublicConstValue::String(idx) => {
+                push_json_str(out, "String");
+                out.push_str(",\"value\":");
+                let s = usize::try_from(*idx)
+                    .ok()
+                    .and_then(|i| program.strings.get(i))
+                    .map_or("", String::as_str);
+                push_json_str(out, s);
+            }
+            PublicConstValue::StringList(indices) => {
+                push_json_str(out, "List<String>");
+                out.push_str(",\"value\":");
+                push_str_array(
+                    out,
+                    indices.iter().map(|&idx| {
+                        usize::try_from(idx)
+                            .ok()
+                            .and_then(|i| program.strings.get(i))
+                            .map_or("", String::as_str)
+                    }),
+                );
+            }
+        }
+        out.push('}');
+    }
+    out.push_str("],\"exports\":[");
+}
+
 fn schema_json(program: &Program) -> String {
     let ty = |t: &TypeRef| t.display_with(&program.types);
-    let mut out = String::from("{\"exports\":[");
+    let mut out = String::new();
+    push_pub_consts(&mut out, program);
 
     let mut exports: Vec<(u32, &str, &morrow::FnSig)> = program
         .funcs

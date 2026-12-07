@@ -141,50 +141,50 @@ morrow replay examples/hello.mr trace.json`,
       unit: "us",
       note: "Fresh sandbox creation (lower is better). Morrow Vm::new() allocates zero heap memory until first call, making per-request isolated sandboxes effectively free. Measured on AMD Ryzen 7 PRO 7840U, pinned core.",
       rows: [
-        { name: "Morrow 0.2", sub: "Vm::new()", val: 0.03, p95: 0.03, cls: "bar-morrow", label: "0.03 us" },
-        { name: "Lua 5.5.1", sub: "luaL_newstate + safe libs", val: 7.18, p95: 7.36, cls: "bar-lua", label: "7.18 us (240x)" },
-        { name: "LuaJIT 2.1", sub: "luaL_newstate + safe + jit", val: 25.19, p95: 28.50, cls: "bar-luajit", label: "25.19 us (840x)" }
+        { name: "Morrow 0.3", sub: "Vm::new()", val: 0.02, p95: 0.02, cls: "bar-morrow", label: "0.02 us" },
+        { name: "Lua 5.5.1", sub: "luaL_newstate + safe libs", val: 7.15, p95: 7.33, cls: "bar-lua", label: "7.15 us (357x)" },
+        { name: "LuaJIT 2.1", sub: "luaL_newstate + safe + jit", val: 26.50, p95: 31.00, cls: "bar-luajit", label: "26.50 us (1,325x)" }
       ]
     },
     json: {
       unit: "us",
       note: "Parse JSON config, transform fields, serialize canonically, and compute a 64-hex SHA-256 digest (identical output verified across all engines). Morrow ships typed JSON and SHA-256 as zero-dep built-ins; standard Lua runs both in pure Lua.",
       rows: [
-        { name: "Native Rust", sub: "reference baseline", val: 0.90, p95: 0.94, cls: "bar-rust", label: "0.90 us" },
-        { name: "Morrow 0.2", sub: "parse_json + digest()", val: 2.02, p95: 2.09, cls: "bar-morrow", label: "2.02 us" },
-        { name: "LuaJIT 2.1", sub: "pure Lua JSON + bit SHA-256", val: 5.48, p95: 11.53, cls: "bar-luajit", label: "5.48 us (2.7x)" },
-        { name: "Lua 5.5.1", sub: "pure Lua JSON + SHA-256", val: 50.69, p95: 55.49, cls: "bar-lua", label: "50.69 us (25x)" }
+        { name: "Native Rust", sub: "reference baseline", val: 0.88, p95: 0.93, cls: "bar-rust", label: "0.88 us" },
+        { name: "Morrow 0.3", sub: "parse_json + digest()", val: 1.86, p95: 1.90, cls: "bar-morrow", label: "1.86 us" },
+        { name: "LuaJIT 2.1", sub: "pure Lua JSON + bit SHA-256", val: 5.57, p95: 11.73, cls: "bar-luajit", label: "5.57 us (3.0x)" },
+        { name: "Lua 5.5.1", sub: "pure Lua JSON + SHA-256", val: 49.42, p95: 54.51, cls: "bar-lua", label: "49.42 us (26.6x)" }
       ]
     },
     footprint: {
       unit: "KiB",
-      note: "Stripped binary footprint (lower is better). Morrow VM-only (--no-default-features, --profile size) includes bytecode validation, stepped execution, RC+COW arena, typed JSON, SHA-256, and non-backtracking glob matching.",
+      note: "Stripped binary footprint (lower is better). Morrow VM-only (--no-default-features, --profile size) includes bytecode validation, register-cached stepped VM, RC+COW arena, typed JSON, SHA-256, and non-backtracking glob matching.",
       rows: [
-        { name: "Morrow VM only", sub: "delta added to Rust binary", val: 210.3, p95: null, cls: "bar-morrow", label: "210 KiB (215,304 B)" },
+        { name: "Morrow VM only", sub: "delta added to Rust binary", val: 221.0, p95: null, cls: "bar-morrow", label: "221 KiB (226,264 B)" },
         { name: "liblua.so.5.5", sub: "system shared library", val: 293.9, p95: null, cls: "bar-lua", label: "294 KiB (301,000 B)" },
         { name: "libluajit-5.1.so", sub: "system shared library", val: 606.2, p95: null, cls: "bar-luajit", label: "606 KiB (620,792 B)" },
-        { name: "Morrow full", sub: "VM + compiler + std delta", val: 633.8, p95: null, cls: "bar-stepped", label: "634 KiB (649,032 B)" }
+        { name: "Morrow full", sub: "VM + compiler + std delta", val: 668.7, p95: null, cls: "bar-stepped", label: "669 KiB (684,728 B)" }
       ]
     },
     completer: {
       unit: "us",
-      note: "Filter 50 git branches with glob matching, rank default branch first, sort descending, and slice top 12. Morrow completes in 0.036 ms (40x under a 1.5 ms keystroke budget), and stepped slicing adds only 5.2 us for instant UI preemption.",
+      note: "Filter 50 git branches with glob matching, rank default branch first, sort descending, and slice top 12. Cold load + link + call takes 25.4 us (matching Lua 5.5 at 23.8 us and 1.5x faster than LuaJIT at 37.8 us). Warm stepped slicing adds only 0.56 us (2.7%) for instant UI preemption.",
       rows: [
-        { name: "Native Rust", sub: "reference baseline", val: 0.33, p95: 0.47, cls: "bar-rust", label: "0.33 us" },
-        { name: "LuaJIT 2.1", sub: "warm JIT trace", val: 4.78, p95: 9.48, cls: "bar-luajit", label: "4.78 us" },
-        { name: "Lua 5.5.1", sub: "warm interpreter", val: 8.79, p95: 12.95, cls: "bar-lua", label: "8.79 us" },
-        { name: "Morrow 0.2", sub: "warm blocking call", val: 35.78, p95: 37.95, cls: "bar-morrow", label: "35.78 us" },
-        { name: "Morrow stepped", sub: "slice=200 + deferred host", val: 41.03, p95: 42.37, cls: "bar-stepped", label: "41.03 us" }
+        { name: "Native Rust", sub: "reference baseline", val: 0.31, p95: 0.45, cls: "bar-rust", label: "0.31 us" },
+        { name: "LuaJIT 2.1", sub: "warm JIT trace", val: 4.90, p95: 10.36, cls: "bar-luajit", label: "4.90 us" },
+        { name: "Lua 5.5.1", sub: "warm interpreter", val: 8.62, p95: 12.89, cls: "bar-lua", label: "8.62 us" },
+        { name: "Morrow 0.3", sub: "warm blocking call", val: 20.43, p95: 21.22, cls: "bar-morrow", label: "20.43 us" },
+        { name: "Morrow stepped", sub: "slice=200 + deferred host", val: 20.99, p95: 21.61, cls: "bar-stepped", label: "20.99 us" }
       ]
     },
     compute: {
       unit: "us",
-      note: "Honest trade-off: pure compute loop (Sieve of Eratosthenes to 2,000, returning 303 primes). Morrow meters exact fuel and logical memory on every instruction (~7.8 ns/op) with no JIT. Choose LuaJIT for heavy numeric kernels; choose Morrow for small, safe, auditable plugins and configs.",
+      note: "Pure compute loop (Sieve of Eratosthenes to 2,000, returning 303 primes). Morrow v0.3 cut pure-compute runtime by 3.2x (down from 950 us) with a register-cached safe Rust interpreter while keeping exact per-instruction fuel and memory metering. Choose LuaJIT for heavy numeric kernels; choose Morrow for safe, auditable plugins and configs.",
       rows: [
-        { name: "Native Rust", sub: "LLVM -O3", val: 1.85, p95: 1.86, cls: "bar-rust", label: "1.85 us" },
-        { name: "LuaJIT 2.1", sub: "tracing JIT", val: 5.84, p95: 8.26, cls: "bar-luajit", label: "5.84 us" },
-        { name: "Lua 5.5.1", sub: "register interpreter", val: 38.33, p95: 39.49, cls: "bar-lua", label: "38.33 us" },
-        { name: "Morrow 0.2", sub: "fuel-metered stack VM", val: 950.42, p95: 977.96, cls: "bar-morrow", label: "950.4 us" }
+        { name: "Native Rust", sub: "LLVM -O3", val: 1.80, p95: 1.80, cls: "bar-rust", label: "1.80 us" },
+        { name: "LuaJIT 2.1", sub: "tracing JIT", val: 6.09, p95: 8.69, cls: "bar-luajit", label: "6.09 us" },
+        { name: "Lua 5.5.1", sub: "register interpreter", val: 38.08, p95: 40.60, cls: "bar-lua", label: "38.08 us" },
+        { name: "Morrow 0.3", sub: "fuel-metered stack VM", val: 295.97, p95: 317.78, cls: "bar-morrow", label: "296.0 us" }
       ]
     }
   };
