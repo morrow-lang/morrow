@@ -34,10 +34,10 @@ use alloc::vec::Vec;
 use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, ExternFnDecl, FieldDecl,
-    FnDecl, Ident, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param,
-    Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl,
-    TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
+    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, Expr, ExprKind, ExternFnDecl,
+    FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module,
+    Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart,
+    TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::lex_with_base;
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -723,7 +723,11 @@ impl<'d> Parser<'d> {
             None
         };
         self.expect(&T::Eq, "`=`")?;
-        let value = self.parse_const_lit()?;
+        let value = if self.at(&T::LBracket) {
+            self.parse_const_list(ty.is_some())?
+        } else {
+            self.parse_const_lit()?
+        };
         Some(ConstDecl {
             is_pub,
             name,
@@ -774,6 +778,33 @@ impl<'d> Parser<'d> {
             self.bump();
         }
         Some(value)
+    }
+
+    /// Parse a `List<String>` constant literal; the current token is `[`.
+    fn parse_const_list(&mut self, annotated: bool) -> Option<ConstLit> {
+        let open = self.bump();
+        if !annotated {
+            self.error(
+                "E0034",
+                open.span,
+                "a list `const` needs an explicit `List<String>` type annotation",
+            );
+        }
+        let (items, _) = self.comma_list(&T::RBracket, "`]`", |p| {
+            let span = p.peek_span();
+            if let T::String(value) = p.peek().clone() {
+                p.bump();
+                Some(ConstStr { value, span })
+            } else {
+                p.error(
+                    "E0034",
+                    span,
+                    "list `const` elements must be plain String literals",
+                );
+                None
+            }
+        })?;
+        Some(ConstLit::StringList(items))
     }
 
     fn const_error(&mut self, span: Span) {

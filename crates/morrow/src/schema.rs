@@ -4,10 +4,10 @@
 //! and the nominal types crossing the host boundary. It is computed from bytecode alone,
 //! without executing a single instruction.
 
-use morrow_bytecode::{Program, encode};
+use morrow_bytecode::{Program, PublicConstValue, encode};
 use morrow_core::json::JsonWriter;
 use morrow_core::sha256::sha256_hex;
-use morrow_core::{Limits, TypeDef, TypeRef};
+use morrow_core::{Limits, TypeDef, TypeRef, format_float_canonical};
 
 /// Version of the JSON document produced by [`program_schema_json`].
 pub const SCHEMA_VERSION: u32 = 1;
@@ -127,11 +127,48 @@ fn push_types(w: &mut JsonWriter, program: &Program) {
     w.push_char(']');
 }
 
+/// `"consts":[{"name":..,"type":..,"value":..},..]` for the root module's `pub const`s,
+/// in the program's name order.
+fn push_consts(w: &mut JsonWriter, program: &Program) {
+    let string = |idx: u32| program.string(idx).unwrap_or_default();
+    w.push_raw("\"consts\":[");
+    for (i, c) in program.pub_consts.iter().enumerate() {
+        if i > 0 {
+            w.push_char(',');
+        }
+        w.push_raw("{\"name\":");
+        w.push_str(&c.name);
+        w.push_raw(",\"type\":");
+        w.push_str(c.value.type_name());
+        w.push_raw(",\"value\":");
+        match &c.value {
+            PublicConstValue::Unit => w.push_null(),
+            PublicConstValue::Bool(b) => w.push_bool(*b),
+            PublicConstValue::Int(n) => w.push_i64(*n),
+            PublicConstValue::Float(f) => w.push_raw(&format_float_canonical(*f)),
+            PublicConstValue::String(idx) => w.push_str(string(*idx)),
+            PublicConstValue::StringList(items) => {
+                w.push_char('[');
+                for (j, &idx) in items.iter().enumerate() {
+                    if j > 0 {
+                        w.push_char(',');
+                    }
+                    w.push_str(string(idx));
+                }
+                w.push_char(']');
+            }
+        }
+        w.push_char('}');
+    }
+    w.push_char(']');
+}
+
 /// Canonical JSON capability manifest for `program`.
 ///
 /// Contains `schema_version`, `program_sha256`, every export with its signature and the
 /// sorted host functions it `may_call`, every extern signature, every user record and enum,
-/// and the default runtime `limits`. Equal programs always produce byte-identical output.
+/// the root module's `pub const` values (`consts`), and the default runtime `limits`. Equal
+/// programs always produce byte-identical output.
 pub fn program_schema_json(program: &Program) -> String {
     let mut w = JsonWriter::new();
     w.push_raw("{\"schema_version\":");
@@ -170,6 +207,8 @@ pub fn program_schema_json(program: &Program) -> String {
     }
     w.push_raw("],");
     push_types(&mut w, program);
+    w.push_char(',');
+    push_consts(&mut w, program);
     let limits = Limits::default();
     w.push_raw(",\"limits\":{\"fuel\":");
     w.push_u64(limits.fuel);
@@ -179,4 +218,53 @@ pub fn program_schema_json(program: &Program) -> String {
     w.push_u32(limits.call_depth);
     w.push_raw("}}");
     w.into_string()
+}
+
+#[cfg(all(test, feature = "compiler"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::program_schema_json;
+    use crate::{compile_single, encode, load_program};
+
+    #[test]
+    fn schema_lists_root_pub_consts_after_types() {
+        let program = compile_single(
+            "plugin",
+            r#"
+pub const COMMANDS: List<String> = ["git", "gh"]
+pub const MAX_ROWS: Int = 12
+pub const ENABLED = true
+pub const TITLE = "demo"
+pub const RATIO = 1.5
+pub const UNIT = ()
+pub const EMPTY: List<String> = []
+const PRIVATE = 7
+
+pub fn main() -> Int { 1 }
+"#,
+        )
+        .map_err(|e| e.diagnostics)
+        .unwrap();
+        let schema = program_schema_json(&program);
+        let consts = "\"types\":[],\"consts\":[\
+            {\"name\":\"COMMANDS\",\"type\":\"List<String>\",\"value\":[\"git\",\"gh\"]},\
+            {\"name\":\"EMPTY\",\"type\":\"List<String>\",\"value\":[]},\
+            {\"name\":\"ENABLED\",\"type\":\"Bool\",\"value\":true},\
+            {\"name\":\"MAX_ROWS\",\"type\":\"Int\",\"value\":12},\
+            {\"name\":\"RATIO\",\"type\":\"Float\",\"value\":1.5},\
+            {\"name\":\"TITLE\",\"type\":\"String\",\"value\":\"demo\"},\
+            {\"name\":\"UNIT\",\"type\":\"Unit\",\"value\":null}],\"limits\":";
+        assert!(schema.contains(consts), "{schema}");
+        let reloaded = load_program(&encode(&program)).unwrap();
+        assert_eq!(program_schema_json(&reloaded), schema);
+    }
+
+    #[test]
+    fn schema_has_empty_consts_without_pub_consts() {
+        let program = compile_single("plain", "pub fn main() -> Int { 1 }")
+            .map_err(|e| e.diagnostics)
+            .unwrap();
+        assert!(program_schema_json(&program).contains("\"types\":[],\"consts\":[],\"limits\":"));
+    }
 }

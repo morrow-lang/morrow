@@ -35,17 +35,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use morrow_bytecode::{
-    BuiltinId, ConstValue, DebugEntry, FuncDesc, Op, Program, TestDesc, encode_inst, pack_variant,
+    BuiltinId, ConstValue, DebugEntry, FuncDesc, Op, Program, PublicConst, PublicConstValue,
+    TestDesc, encode_inst, pack_variant,
 };
 use morrow_core::{
-    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeRef, compute_line_col,
+    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeRef, canonicalize_float,
+    compute_line_col,
 };
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
 use crate::hir::{
-    HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind, HirMatchArm,
-    HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirResultHofKind, HirStmt,
-    HirStmtKind, direct_calls,
+    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
+    HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram,
+    HirResultHofKind, HirStmt, HirStmtKind, direct_calls,
 };
 
 /// New index of every function reachable from exports and tests (`None` when pruned).
@@ -142,6 +144,28 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
         }
     }
 
+    // Public constants intern their strings after all code, so v2-compatible programs keep
+    // their exact string pool.
+    let pub_consts = hir
+        .pub_consts
+        .iter()
+        .map(|c| PublicConst {
+            name: c.name.clone(),
+            value: match &c.value {
+                HirConstValue::Unit => PublicConstValue::Unit,
+                HirConstValue::Bool(b) => PublicConstValue::Bool(*b),
+                HirConstValue::Int(n) => PublicConstValue::Int(*n),
+                HirConstValue::Float(f) => {
+                    PublicConstValue::Float(canonicalize_float(*f).unwrap_or(*f))
+                }
+                HirConstValue::String(text) => PublicConstValue::String(pool.string(text)),
+                HirConstValue::StringList(items) => PublicConstValue::StringList(
+                    items.iter().map(|item| pool.string(item)).collect(),
+                ),
+            },
+        })
+        .collect();
+
     Program {
         strings: pool.strings,
         consts: pool.consts,
@@ -165,6 +189,7 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
                     .collect(),
             })
             .collect(),
+        pub_consts,
     }
 }
 

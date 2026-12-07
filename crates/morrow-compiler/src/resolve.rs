@@ -1294,6 +1294,7 @@ fn const_lit_type(
             TypeRef::Float
         }
         ConstLit::String(_) => TypeRef::String,
+        ConstLit::StringList(_) => TypeRef::List(alloc::boxed::Box::new(TypeRef::String)),
     })
 }
 
@@ -1427,6 +1428,17 @@ fn resolve_const<'a>(
     diags: &mut Diags<'_>,
 ) -> Option<ConstEntry<'a>> {
     let lit_ty = const_lit_type(&decl.value, decl.span, "float constants", diags)?;
+    if decl.ty.is_none() && matches!(decl.value, ConstLit::StringList(_)) {
+        diags.error(
+            "E0034",
+            decl.span,
+            format!(
+                "constant `{}` needs an explicit `List<String>` type annotation",
+                decl.name
+            ),
+        );
+        return None;
+    }
     if let Some(ann) = &decl.ty {
         let want = globals.resolve_annotation(module, ann, diags)?;
         if want != lit_ty {

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{SplitMix64, fix_total_len, rich_program, single_func};
+use common::{SplitMix64, fix_total_len, pub_const_program, rich_program, single_func};
 use morrow_bytecode::{Op, decode, disassemble, encode, encode_inst, validate};
 
 const SEEDS: u64 = 500;
@@ -53,6 +53,7 @@ fn mutate(rng: &mut SplitMix64, image: &[u8]) -> Vec<u8> {
 fn byte_mutations_never_panic() {
     let images = [
         encode(&rich_program()),
+        encode(&pub_const_program()),
         encode(&single_func(
             1,
             2,

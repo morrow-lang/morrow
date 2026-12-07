@@ -559,6 +559,25 @@ impl Formatter<'_> {
             self.type_expr(ty);
         }
         self.push(" = ");
+        if let ConstLit::StringList(items) = &d.value {
+            let multi = !items.is_empty() && self.region_is_multiline(d.span.start, d.span.end);
+            self.delimited(
+                ListLayout {
+                    open: "[",
+                    close: "]",
+                    multi,
+                    end: d.span.end,
+                    indent: 0,
+                },
+                items,
+                |item| item.span,
+                |f, item, _| {
+                    let text = f.string_text(item.span, &item.value);
+                    f.push(&text);
+                },
+            );
+            return;
+        }
         let text = self.const_lit_text(&d.value, d.span);
         self.push(&text);
     }
@@ -569,6 +588,13 @@ impl Formatter<'_> {
             ConstLit::Unit => "()".to_string(),
             ConstLit::Bool(b) => b.to_string(),
             ConstLit::String(s) => self.raw_string_in(decl).unwrap_or_else(|| quoted(s)),
+            ConstLit::StringList(items) => {
+                let parts: Vec<String> = items
+                    .iter()
+                    .map(|item| self.string_text(item.span, &item.value))
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            }
             ConstLit::Int(v) => {
                 let sign = if *v < 0 { "-" } else { "" };
                 let body = self.const_number(decl, || v.unsigned_abs().to_string());

@@ -53,9 +53,9 @@ use morrow_syntax::{
 
 use crate::CompileOptions;
 use crate::hir::{
-    HirBlock, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind, HirMatchArm,
-    HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirResultHofKind, HirStmt,
-    HirStmtKind, HirTest,
+    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
+    HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirPubConst,
+    HirResultHofKind, HirStmt, HirStmtKind, HirTest,
 };
 use crate::resolve::{
     Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph_with, collect_globals,
@@ -197,6 +197,7 @@ fn check_modules(
         externs: globals.externs.clone(),
         funcs,
         tests,
+        pub_consts: root_pub_consts(&globals),
     })
 }
 
@@ -729,6 +730,15 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
 
     fn is_module_ref(&self, name: &str) -> bool {
         self.local(name).is_none() && self.g.imported_module(self.module, name).is_some()
+    }
+
+    /// Whether the body being checked belongs to a bundled `std.*` module.
+    fn in_std_module(&self) -> bool {
+        self.g
+            .graph
+            .modules
+            .get(self.module)
+            .is_some_and(|m| m.name.starts_with("std."))
     }
 
     fn display(&self, ty: &TypeRef) -> String {
@@ -1923,7 +1933,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             .get(usize::try_from(idx).ok()?)
             .and_then(Option::as_ref)?;
         Some(Ck::new(
-            lit_kind(entry.value),
+            lit_kind(entry.value, span),
             entry.ty.clone(),
             span,
             false,
@@ -2564,7 +2574,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 && let Some(lit) = self.g.field_default(id, idx)
             {
                 *slot = Some(HirExpr {
-                    kind: lit_kind(lit),
+                    kind: lit_kind(lit, span),
                     ty: field.ty.clone(),
                     span,
                 });
@@ -4209,7 +4219,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         if is_special_method(&recv.e.ty, method) {
             return self.special_method(recv, method, args, exp, span);
         }
-        let Some((kind, params, ret)) = method_sig(&recv.e.ty, method) else {
+        let sig = method_sig(&recv.e.ty, method).or_else(|| {
+            self.in_std_module()
+                .then(|| std_intrinsic_sig(&recv.e.ty, method))
+                .flatten()
+        });
+        let Some((kind, params, ret)) = sig else {
             let msg = format!(
                 "type `{}` has no method `{method}`",
                 self.display(&recv.e.ty)
@@ -5072,15 +5087,71 @@ fn fail(message: HirExpr, ty: TypeRef, span: Span) -> HirExpr {
     }
 }
 
-/// HIR literal for a checked scalar constant.
-fn lit_kind(lit: &ConstLit) -> HirExprKind {
+/// HIR literal for a checked constant; a `List<String>` constant becomes a fresh list
+/// literal at every use, so each reference gets its own list.
+fn lit_kind(lit: &ConstLit, span: Span) -> HirExprKind {
     match lit {
         ConstLit::Unit => HirExprKind::Unit,
         ConstLit::Bool(b) => HirExprKind::Bool(*b),
         ConstLit::Int(n) => HirExprKind::Int(*n),
         ConstLit::Float(f) => HirExprKind::Float(*f),
         ConstLit::String(s) => HirExprKind::String(s.clone()),
+        ConstLit::StringList(items) => HirExprKind::List(
+            items
+                .iter()
+                .map(|item| HirExpr {
+                    kind: HirExprKind::String(item.value.clone()),
+                    ty: TypeRef::String,
+                    span,
+                })
+                .collect(),
+        ),
     }
+}
+
+/// Static metadata for a checked constant.
+fn const_value(lit: &ConstLit) -> HirConstValue {
+    match lit {
+        ConstLit::Unit => HirConstValue::Unit,
+        ConstLit::Bool(b) => HirConstValue::Bool(*b),
+        ConstLit::Int(n) => HirConstValue::Int(*n),
+        ConstLit::Float(f) => HirConstValue::Float(*f),
+        ConstLit::String(s) => HirConstValue::String(s.clone()),
+        ConstLit::StringList(items) => {
+            HirConstValue::StringList(items.iter().map(|item| item.value.clone()).collect())
+        }
+    }
+}
+
+/// Every successfully checked `pub const` of the root module, sorted by name.
+fn root_pub_consts(globals: &Globals<'_>) -> Vec<HirPubConst> {
+    let root = globals.graph.root;
+    let (Some(module), Some(names)) = (globals.graph.modules.get(root), globals.items.get(root))
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<HirPubConst> = module
+        .ast
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Const(decl) if decl.is_pub => Some(decl),
+            _ => None,
+        })
+        .filter_map(|decl| {
+            let ItemKind::Const(idx) = names.get(decl.name.as_str())?.kind else {
+                return None;
+            };
+            let entry = globals.consts.get(usize::try_from(idx).ok()?)?.as_ref()?;
+            Some(HirPubConst {
+                name: decl.name.clone(),
+                value: const_value(entry.value),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
+    out
 }
 
 /// Higher-order `List` methods taking an inline lambda.
@@ -5171,6 +5242,26 @@ fn expr_path(expr: &Expr) -> Option<(&str, Span, Vec<PathStep<'_>>)> {
             }
             _ => return None,
         }
+    }
+}
+
+/// Internal `String` methods callable only from bundled `std.*` modules, which wrap them in
+/// a public API (`std.regex`). Elsewhere they are unknown methods.
+fn std_intrinsic_sig(recv: &TypeRef, method: &str) -> Option<(MethodKind, Vec<TypeRef>, TypeRef)> {
+    use TypeRef as T;
+    let result = |ok: TypeRef| T::Result(bx(ok), bx(T::String));
+    match (recv, method) {
+        (T::String, "__regex_is_match") => Some((
+            MethodKind::Builtin(BuiltinId::RegexIsMatch),
+            alloc::vec![T::String],
+            result(T::Bool),
+        )),
+        (T::String, "__regex_find") => Some((
+            MethodKind::Builtin(BuiltinId::RegexFind),
+            alloc::vec![T::String, T::Int],
+            result(T::List(bx(T::Int))),
+        )),
+        _ => None,
     }
 }
 

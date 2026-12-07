@@ -1,7 +1,25 @@
-//! Little-endian `MRBC` v1 binary image encoder and decoder.
+//! Little-endian `MRBC` binary image encoder and decoder (format versions 2 and 3).
 //!
 //! The encoding is canonical: every image that [`decode`] accepts re-encodes to
 //! exactly the same bytes with [`encode`].
+//!
+//! # Lowest-version encoding
+//!
+//! [`encode`] writes the lowest versions that can represent a program (see
+//! [`required_versions`]):
+//!
+//! - Format v2 (nine sections, byte-for-byte identical to Morrow v0.2) when the program has
+//!   no `pub_consts` and calls no builtin newer than builtin table v2.
+//! - Format v3 otherwise: the nine v2 sections followed by a tenth `PUBLIC_CONSTS` section.
+//!   The builtin table version is 3 only when the code calls a regex builtin.
+//!
+//! [`decode`] accepts both formats and rejects headers that claim a higher version than the
+//! program needs, so decoding and re-encoding never changes an image.
+//!
+//! `PUBLIC_CONSTS` layout: `u32 count`, then per entry `u32 name_len`, UTF-8 `name`, and a
+//! `u8 tag` followed by its payload: `0` Unit, `1` Bool (`u8` 0 or 1), `2` Int (`i64` LE),
+//! `3` Float (`f64` LE bits), `4` String (`u32` string index), `5` `List<String>` (`u32` length,
+//! then that many `u32` string indices).
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -13,14 +31,23 @@ use morrow_core::{
     ExternSig, FieldDef, FnSig, MapKeyType, TypeDef, TypeId, TypeRef, TypeTable, VariantDef,
 };
 
-use crate::opcode::{BUILTIN_TABLE_VERSION, FORMAT_VERSION, MAGIC};
-use crate::program::{ConstValue, DebugEntry, DecodeError, FuncDesc, Program, TestDesc};
+use crate::opcode::{
+    BUILTIN_TABLE_V2, BUILTIN_TABLE_V3, BuiltinId, FORMAT_VERSION_V2, FORMAT_VERSION_V3, MAGIC, Op,
+    decode_inst,
+};
+use crate::program::{
+    ConstValue, DebugEntry, DecodeError, FuncDesc, Program, PublicConst, PublicConstValue, TestDesc,
+};
 use crate::validate::validate;
 
 /// Size of the fixed `MRBC` header in bytes.
 pub const HEADER_LEN: usize = 20;
 /// Number of sections in a v2 image.
-pub const SECTION_COUNT: u32 = 9;
+pub const SECTION_COUNT: u32 = SECTION_COUNT_V2;
+/// Number of sections in a v2 image.
+pub const SECTION_COUNT_V2: u32 = 9;
+/// Number of sections in a v3 image (v2 plus `PUBLIC_CONSTS`).
+pub const SECTION_COUNT_V3: u32 = 10;
 /// Byte offset of the `total_len` header field.
 pub const TOTAL_LEN_OFFSET: usize = 12;
 
@@ -46,6 +73,13 @@ const TYPE_TAG_ENUM: u8 = 10;
 const MAP_KEY_TAG_INT: u8 = 0;
 const MAP_KEY_TAG_STRING: u8 = 1;
 
+const PUB_CONST_TAG_UNIT: u8 = 0;
+const PUB_CONST_TAG_BOOL: u8 = 1;
+const PUB_CONST_TAG_INT: u8 = 2;
+const PUB_CONST_TAG_FLOAT: u8 = 3;
+const PUB_CONST_TAG_STRING: u8 = 4;
+const PUB_CONST_TAG_STRING_LIST: u8 = 5;
+
 /// Bit pattern of IEEE-754 negative zero, which is never a canonical Morrow float.
 const NEGATIVE_ZERO_BITS: u64 = 0x8000_0000_0000_0000;
 
@@ -63,26 +97,56 @@ const MIN_WORD: usize = 4;
 const MIN_DEBUG_ENTRY: usize = 28;
 const MIN_TEST_DESC: usize = MIN_STRING + 8;
 const MIN_TEST_MOCK: usize = 8;
+const MIN_PUB_CONST: usize = MIN_STRING + 1;
+const MIN_PUB_CONST_ITEM: usize = 4;
+
+/// Lowest `(format_version, builtin_table_version)` able to represent `program`.
+///
+/// Format v3 is needed for public constants or v3 builtins; builtin table v3 only for
+/// builtins introduced in it (the regex builtins).
+pub fn required_versions(program: &Program) -> (u16, u16) {
+    let builtin_table = program
+        .code
+        .iter()
+        .filter_map(|&word| decode_inst(word))
+        .filter(|&(op, _)| op == Op::Builtin)
+        .filter_map(|(_, operand)| BuiltinId::from_id(operand))
+        .map(BuiltinId::min_table_version)
+        .max()
+        .unwrap_or(BUILTIN_TABLE_V2);
+    let format = if program.pub_consts.is_empty() && builtin_table == BUILTIN_TABLE_V2 {
+        FORMAT_VERSION_V2
+    } else {
+        FORMAT_VERSION_V3
+    };
+    (format, builtin_table)
+}
 
 // ---------------------------------------------------------------------------
 // Encoding
 // ---------------------------------------------------------------------------
 
-/// Encode a `Program` into the versioned little-endian `MRBC` v1 binary format.
+/// Encode a `Program` into the lowest-version little-endian `MRBC` binary format.
 ///
 /// Counts and lengths that do not fit in `u32` saturate, which produces an image
 /// that [`decode`] rejects; well-formed programs never reach that limit.
 #[allow(clippy::too_many_lines)]
 pub fn encode(program: &Program) -> Vec<u8> {
     let mut w = Writer::default();
+    let (format, builtin_table) = required_versions(program);
+    let v3 = format == FORMAT_VERSION_V3;
 
     w.bytes(&MAGIC);
-    w.u16(FORMAT_VERSION);
+    w.u16(format);
     w.u16(FUEL_SCHEDULE_VERSION);
-    w.u16(BUILTIN_TABLE_VERSION);
+    w.u16(builtin_table);
     w.u16(0);
     w.u32(0); // total_len, patched below
-    w.u32(SECTION_COUNT);
+    w.u32(if v3 {
+        SECTION_COUNT_V3
+    } else {
+        SECTION_COUNT_V2
+    });
 
     // 1. STRINGS
     w.len(program.strings.len());
@@ -197,6 +261,40 @@ pub fn encode(program: &Program) -> Vec<u8> {
         }
     }
 
+    // 10. PUBLIC_CONSTS (v3 only)
+    if v3 {
+        w.len(program.pub_consts.len());
+        for c in &program.pub_consts {
+            w.string(&c.name);
+            match &c.value {
+                PublicConstValue::Unit => w.u8(PUB_CONST_TAG_UNIT),
+                PublicConstValue::Bool(b) => {
+                    w.u8(PUB_CONST_TAG_BOOL);
+                    w.u8(u8::from(*b));
+                }
+                PublicConstValue::Int(v) => {
+                    w.u8(PUB_CONST_TAG_INT);
+                    w.bytes(&v.to_le_bytes());
+                }
+                PublicConstValue::Float(f) => {
+                    w.u8(PUB_CONST_TAG_FLOAT);
+                    w.u64(f.to_bits());
+                }
+                PublicConstValue::String(idx) => {
+                    w.u8(PUB_CONST_TAG_STRING);
+                    w.u32(*idx);
+                }
+                PublicConstValue::StringList(items) => {
+                    w.u8(PUB_CONST_TAG_STRING_LIST);
+                    w.len(items.len());
+                    for &idx in items {
+                        w.u32(idx);
+                    }
+                }
+            }
+        }
+    }
+
     let total = saturating_u32(w.out.len()).to_le_bytes();
     let end = TOTAL_LEN_OFFSET.saturating_add(total.len());
     if let Some(slot) = w.out.get_mut(TOTAL_LEN_OFFSET..end) {
@@ -303,7 +401,7 @@ impl Writer {
 // Decoding
 // ---------------------------------------------------------------------------
 
-/// Decode and validate a `Program` from `MRBC` v1 bytes.
+/// Decode and validate a `Program` from `MRBC` v2 or v3 bytes.
 ///
 /// Only images that pass every structural check and [`validate`] produce a
 /// `Program`. Malformed input returns an error and never panics.
@@ -316,29 +414,80 @@ pub fn decode(bytes: &[u8]) -> Result<Program, DecodeError> {
     }
 
     let mut r = Reader { bytes, pos: 0 };
-    read_header(&mut r)?;
-    let program = read_sections(&mut r)?;
+    let header = read_header(&mut r)?;
+    let mut program = read_sections(&mut r)?;
+    if header.format == FORMAT_VERSION_V3 {
+        program.pub_consts = read_pub_consts(&mut r)?;
+    }
     let trailing = r.remaining();
     if trailing != 0 {
         return Err(DecodeError::new(alloc::format!(
-            "{trailing} trailing bytes after the DEBUG section"
+            "{trailing} trailing bytes after the last section"
         )));
     }
     validate(&program)?;
+    check_canonical_versions(&program, &header)?;
     Ok(program)
 }
 
+/// Versions declared by an image header.
+struct Header {
+    format: u16,
+    builtin_table: u16,
+}
+
+/// Reject headers whose versions are not the lowest that can represent `program`.
+fn check_canonical_versions(program: &Program, header: &Header) -> Result<(), DecodeError> {
+    let (format, builtin_table) = required_versions(program);
+    if header.builtin_table < builtin_table {
+        return Err(DecodeError::new(alloc::format!(
+            "program calls a builtin that requires builtin table version {builtin_table}, \
+             but the header declares builtin table version {}",
+            header.builtin_table
+        )));
+    }
+    if header.builtin_table != builtin_table {
+        return Err(DecodeError::new(alloc::format!(
+            "non-canonical header: builtin table version {} where the program needs {builtin_table}",
+            header.builtin_table
+        )));
+    }
+    if header.format != format {
+        return Err(DecodeError::new(alloc::format!(
+            "non-canonical header: format version {} where the program needs {format}",
+            header.format
+        )));
+    }
+    Ok(())
+}
+
 /// Read and check the fixed 20-byte header.
-fn read_header(r: &mut Reader<'_>) -> Result<(), DecodeError> {
+fn read_header(r: &mut Reader<'_>) -> Result<Header, DecodeError> {
     let image_len = r.bytes.len();
 
     let magic = r.take(MAGIC.len())?;
     if magic != MAGIC {
         return Err(DecodeError::new("bad magic: expected `MRBC`"));
     }
-    expect_version(r.u16()?, FORMAT_VERSION, "format")?;
+    let format = r.u16()?;
+    if format != FORMAT_VERSION_V2 && format != FORMAT_VERSION_V3 {
+        return Err(DecodeError::new(alloc::format!(
+            "unsupported format version {format} (expected {FORMAT_VERSION_V2} or {FORMAT_VERSION_V3})"
+        )));
+    }
     expect_version(r.u16()?, FUEL_SCHEDULE_VERSION, "fuel schedule")?;
-    expect_version(r.u16()?, BUILTIN_TABLE_VERSION, "builtin table")?;
+    let builtin_table = r.u16()?;
+    if builtin_table != BUILTIN_TABLE_V2 && builtin_table != BUILTIN_TABLE_V3 {
+        return Err(DecodeError::new(alloc::format!(
+            "unsupported builtin table version {builtin_table} \
+             (expected {BUILTIN_TABLE_V2} or {BUILTIN_TABLE_V3})"
+        )));
+    }
+    if format == FORMAT_VERSION_V2 && builtin_table != BUILTIN_TABLE_V2 {
+        return Err(DecodeError::new(alloc::format!(
+            "builtin table version {builtin_table} requires format version {FORMAT_VERSION_V3}"
+        )));
+    }
     let flags = r.u16()?;
     if flags != 0 {
         return Err(DecodeError::new(alloc::format!(
@@ -352,16 +501,77 @@ fn read_header(r: &mut Reader<'_>) -> Result<(), DecodeError> {
         )));
     }
     let section_count = r.u32()?;
-    if section_count != SECTION_COUNT {
+    let expected_sections = if format == FORMAT_VERSION_V3 {
+        SECTION_COUNT_V3
+    } else {
+        SECTION_COUNT_V2
+    };
+    if section_count != expected_sections {
         return Err(DecodeError::new(alloc::format!(
-            "expected {SECTION_COUNT} sections, found {section_count}"
+            "format version {format} expects {expected_sections} sections, found {section_count}"
         )));
     }
 
-    Ok(())
+    Ok(Header {
+        format,
+        builtin_table,
+    })
 }
 
-/// Read the seven sections in their fixed order.
+/// Read the v3 `PUBLIC_CONSTS` section.
+fn read_pub_consts(r: &mut Reader<'_>) -> Result<Vec<PublicConst>, DecodeError> {
+    let n = r.count(MIN_PUB_CONST, "public constant")?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let name = r.string()?;
+        let value = match r.u8()? {
+            PUB_CONST_TAG_UNIT => PublicConstValue::Unit,
+            PUB_CONST_TAG_BOOL => match r.u8()? {
+                0 => PublicConstValue::Bool(false),
+                1 => PublicConstValue::Bool(true),
+                other => {
+                    return Err(DecodeError::new(alloc::format!(
+                        "public constant `{name}` has invalid Bool byte {other}"
+                    )));
+                }
+            },
+            PUB_CONST_TAG_INT => PublicConstValue::Int(i64::from_le_bytes(r.array()?)),
+            PUB_CONST_TAG_FLOAT => {
+                let bits = r.u64()?;
+                let value = f64::from_bits(bits);
+                if !value.is_finite() {
+                    return Err(DecodeError::new(alloc::format!(
+                        "public constant `{name}` is not a finite float"
+                    )));
+                }
+                if bits == NEGATIVE_ZERO_BITS {
+                    return Err(DecodeError::new(alloc::format!(
+                        "public constant `{name}` is negative zero"
+                    )));
+                }
+                PublicConstValue::Float(value)
+            }
+            PUB_CONST_TAG_STRING => PublicConstValue::String(r.u32()?),
+            PUB_CONST_TAG_STRING_LIST => {
+                let len = r.count(MIN_PUB_CONST_ITEM, "public constant list item")?;
+                let mut items = Vec::with_capacity(len);
+                for _ in 0..len {
+                    items.push(r.u32()?);
+                }
+                PublicConstValue::StringList(items)
+            }
+            tag => {
+                return Err(DecodeError::new(alloc::format!(
+                    "public constant `{name}` has invalid tag {tag}"
+                )));
+            }
+        };
+        out.push(PublicConst { name, value });
+    }
+    Ok(out)
+}
+
+/// Read the nine v2 sections in their fixed order.
 #[allow(clippy::too_many_lines)]
 fn read_sections(r: &mut Reader<'_>) -> Result<Program, DecodeError> {
     // 1. STRINGS
@@ -491,6 +701,7 @@ fn read_sections(r: &mut Reader<'_>) -> Result<Program, DecodeError> {
         debug_entries,
         type_refs,
         tests,
+        pub_consts: Vec::new(),
     })
 }
 

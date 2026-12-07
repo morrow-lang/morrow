@@ -618,6 +618,9 @@ impl Interp<'_> {
                     Some(ConstLit::Int(n)) => Ok(Val::Int(*n)),
                     Some(ConstLit::Float(f)) => canon(*f),
                     Some(ConstLit::String(s)) => Ok(Val::Str(s.clone())),
+                    Some(ConstLit::StringList(items)) => Ok(Val::List(
+                        items.iter().map(|i| Val::Str(i.value.clone())).collect(),
+                    )),
                     None => unsupported(format!("unresolved name `{name}`")),
                 }
             }

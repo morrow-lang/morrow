@@ -110,6 +110,15 @@ pub enum ConstLit {
     Int(i64),
     Float(f64),
     String(String),
+    /// `["git", "gh"]`; only valid as the value of a `const` annotated `List<String>`.
+    StringList(Vec<ConstStr>),
+}
+
+/// One plain string element of a [`ConstLit::StringList`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstStr {
+    pub value: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]

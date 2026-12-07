@@ -1,0 +1,15 @@
+//! call: main()
+//! expect: value ["git", "gh", "jj", "2", "git|gh", "[]"]
+pub const COMMANDS: List<String> = ["git", "gh"]
+
+const EMPTY: List<String> = []
+
+pub fn main() -> List<String> {
+    let mut xs = COMMANDS
+    xs.push("jj")
+    let empty = EMPTY
+    xs.push(COMMANDS.len().to_string())
+    xs.push(COMMANDS.join("|"))
+    xs.push(if empty.is_empty() { "[]" } else { "?" })
+    xs
+}

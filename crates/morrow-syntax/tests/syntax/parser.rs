@@ -772,3 +772,47 @@ fn depth_limit_is_configurable() {
     let (_, diags) = parse_with(&format!("fn t() {{\n{stmts}}}"), &limits);
     assert!(diags.is_empty(), "{diags:?}");
 }
+
+fn string_list(module: &morrow_syntax::Module, idx: usize) -> Vec<String> {
+    match &module.items[idx] {
+        Item::Const(c) => match &c.value {
+            ConstLit::StringList(items) => items.iter().map(|i| i.value.clone()).collect(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn const_string_lists() {
+    let src = "pub const COMMANDS: List<String> = [\"git\", \"gh\"]\n\
+               const EMPTY: List<String> = []\n\
+               const TRAILING: List<String> = [\n    \"a\",\n    r\"\\d\",\n]";
+    let module = parse_ok(src);
+    assert_eq!(string_list(&module, 0), ["git", "gh"]);
+    assert_eq!(string_list(&module, 1), Vec::<String>::new());
+    assert_eq!(string_list(&module, 2), ["a", "\\d"]);
+    let Item::Const(c) = &module.items[0] else {
+        panic!()
+    };
+    assert!(c.is_pub);
+    let ConstLit::StringList(items) = &c.value else {
+        panic!()
+    };
+    assert_eq!(slice(src, items[1].span), "\"gh\"");
+}
+
+#[test]
+fn const_string_lists_need_annotation_and_string_elements() {
+    let diags = parse_errs("const A = [\"x\"]");
+    assert_eq!(codes(&diags), vec!["E0034"]);
+    assert!(diags[0].message.contains("List<String>"), "{diags:?}");
+    let diags = parse_errs("const B: List<String> = [\"x\", 1]");
+    assert_eq!(codes(&diags), vec!["E0034"]);
+    assert!(diags[0].message.contains("plain String"), "{diags:?}");
+    let diags = parse_errs("const C: List<String> = [f\"{x}\"]");
+    assert_eq!(codes(&diags), vec!["E0034"]);
+    // Record field defaults stay scalar.
+    let diags = parse_errs("record R { tags: List<String> = [] }");
+    assert_eq!(codes(&diags), vec!["E0034"]);
+}

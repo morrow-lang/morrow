@@ -2,7 +2,9 @@
 #![allow(dead_code)]
 
 use morrow_bytecode::codec::TOTAL_LEN_OFFSET;
-use morrow_bytecode::{BuiltinId, DebugEntry, Op, Program, ProgramBuilder, pack_variant};
+use morrow_bytecode::{
+    BuiltinId, DebugEntry, Op, Program, ProgramBuilder, PublicConstValue, pack_variant,
+};
 use morrow_core::{
     ExternSig, FieldDef, FnSig, MapKeyType, TrapKind, TypeDef, TypeId, TypeRef, VariantDef,
 };
@@ -275,6 +277,30 @@ pub fn single_func(local_count: u32, max_stack: u32, code: &[(Op, u32)]) -> Prog
     b.build()
 }
 
+/// A small program with one of every public constant kind.
+pub fn pub_const_program() -> Program {
+    let mut b = ProgramBuilder::new();
+    b.add_const_int(1).unwrap();
+    b.add_func(
+        "main",
+        true,
+        sig(vec![TypeRef::Int], TypeRef::Int),
+        1,
+        1,
+        &[(Op::Load, 0), (Op::Ret, 0)],
+    )
+    .unwrap();
+    b.add_pub_const_strings("COMMANDS", &["git", "gh"]).unwrap();
+    b.add_pub_const("UNIT", PublicConstValue::Unit);
+    b.add_pub_const("ENABLED", PublicConstValue::Bool(true));
+    b.add_pub_const("MAX_ROWS", PublicConstValue::Int(-12));
+    b.add_pub_const("RATIO", PublicConstValue::Float(1.5));
+    let title = b.intern_string("demo").unwrap();
+    b.add_pub_const("TITLE", PublicConstValue::String(title));
+    b.add_pub_const_strings("EMPTY", &[]).unwrap();
+    b.build()
+}
+
 /// Field-wise equality (`Program` does not implement `PartialEq`).
 pub fn assert_same_program(a: &Program, b: &Program) {
     assert_eq!(a.strings, b.strings);
@@ -293,6 +319,7 @@ pub fn assert_same_program(a: &Program, b: &Program) {
     assert_eq!(a.code, b.code);
     assert_eq!(a.debug_sources, b.debug_sources);
     assert_eq!(a.debug_entries, b.debug_entries);
+    assert_eq!(a.pub_consts, b.pub_consts);
 }
 
 /// Rewrite the header `total_len` field to match `image.len()`.

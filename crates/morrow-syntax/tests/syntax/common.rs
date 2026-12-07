@@ -439,7 +439,13 @@ pub fn mock_sexpr(m: &MockDecl) -> String {
 }
 
 fn const_lit_sexpr(value: &ConstLit) -> String {
-    format!("{value:?}")
+    match value {
+        ConstLit::StringList(items) => format!(
+            "StringList({:?})",
+            items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>()
+        ),
+        other => format!("{other:?}"),
+    }
 }
 
 fn params_sexpr(params: &[morrow_syntax::Param]) -> String {

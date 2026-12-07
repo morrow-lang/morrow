@@ -16,6 +16,44 @@ pub enum ConstValue {
     String(u32),
 }
 
+/// Statically inspectable `pub const` declared by the root module.
+///
+/// Hosts read these without executing the program, for example to route a command line to
+/// the plugin whose `pub const COMMANDS: List<String>` names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicConst {
+    pub name: String,
+    pub value: PublicConstValue,
+}
+
+/// Value of a [`PublicConst`]. String payloads index into `Program::strings`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PublicConstValue {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    /// Canonical finite float (never negative zero).
+    Float(f64),
+    /// Index into `Program::strings`.
+    String(u32),
+    /// Indices into `Program::strings`, in declaration order.
+    StringList(Vec<u32>),
+}
+
+impl PublicConstValue {
+    /// Morrow type name of the value (`Int`, `List<String>`, ...).
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::Unit => "Unit",
+            Self::Bool(_) => "Bool",
+            Self::Int(_) => "Int",
+            Self::Float(_) => "Float",
+            Self::String(_) => "String",
+            Self::StringList(_) => "List<String>",
+        }
+    }
+}
+
 /// Compiled function metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuncDesc {
@@ -82,6 +120,8 @@ pub struct Program {
     pub debug_entries: Vec<DebugEntry>,
     pub type_refs: Vec<TypeRef>,
     pub tests: Vec<TestDesc>,
+    /// Root-module `pub const` declarations, sorted by name (`MRBC` v3 `PUBLIC_CONSTS`).
+    pub pub_consts: Vec<PublicConst>,
 }
 
 impl Program {
@@ -96,9 +136,60 @@ impl Program {
         let code_bytes = u64::try_from(self.code.len())
             .unwrap_or(u64::MAX)
             .saturating_mul(4);
+        let pub_const_bytes = self.pub_consts.iter().fold(0u64, |acc, c| {
+            let list_len = match &c.value {
+                PublicConstValue::StringList(items) => items.len(),
+                _ => 0,
+            };
+            let entry = u64::try_from(c.name.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(16)
+                .saturating_add(
+                    u64::try_from(list_len)
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(4),
+                );
+            acc.saturating_add(entry)
+        });
         str_bytes
             .saturating_add(const_bytes)
             .saturating_add(code_bytes)
+            .saturating_add(pub_const_bytes)
+    }
+
+    /// Look up a root-module `pub const` by name (binary search over the sorted table).
+    pub fn find_pub_const(&self, name: &str) -> Option<&PublicConst> {
+        self.pub_consts
+            .binary_search_by(|c| c.name.as_str().cmp(name))
+            .ok()
+            .and_then(|i| self.pub_consts.get(i))
+    }
+
+    /// The strings of a `pub const NAME: List<String>`, resolved from the string pool.
+    ///
+    /// `None` when there is no such constant, it is not a `List<String>`, or an index is
+    /// out of range (impossible for a validated program).
+    pub fn pub_const_strings(&self, name: &str) -> Option<Vec<&str>> {
+        let PublicConstValue::StringList(items) = &self.find_pub_const(name)?.value else {
+            return None;
+        };
+        items
+            .iter()
+            .map(|&idx| {
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| self.strings.get(i))
+                    .map(String::as_str)
+            })
+            .collect()
+    }
+
+    /// The string pool entry at `idx`, if it exists.
+    pub fn string(&self, idx: u32) -> Option<&str> {
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| self.strings.get(i))
+            .map(String::as_str)
     }
 
     /// Look up an exported function index and descriptor by name.
@@ -197,6 +288,7 @@ pub struct ProgramBuilder {
     debug_entries: Vec<DebugEntry>,
     type_refs: Vec<TypeRef>,
     tests: Vec<TestDesc>,
+    pub_consts: Vec<PublicConst>,
 }
 
 impl ProgramBuilder {
@@ -212,6 +304,7 @@ impl ProgramBuilder {
             debug_entries: Vec::new(),
             type_refs: Vec::new(),
             tests: Vec::new(),
+            pub_consts: Vec::new(),
         }
     }
 
@@ -281,6 +374,24 @@ impl ProgramBuilder {
         self.tests.push(desc);
     }
 
+    /// Record a root-module `pub const`; [`Self::build`] sorts the table by name.
+    pub fn add_pub_const(&mut self, name: impl Into<String>, value: PublicConstValue) {
+        self.pub_consts.push(PublicConst {
+            name: name.into(),
+            value,
+        });
+    }
+
+    /// Record a `pub const NAME: List<String>`, interning each string.
+    pub fn add_pub_const_strings(&mut self, name: impl Into<String>, items: &[&str]) -> Option<()> {
+        let mut indices = Vec::with_capacity(items.len());
+        for item in items {
+            indices.push(self.intern_string(item)?);
+        }
+        self.add_pub_const(name, PublicConstValue::StringList(indices));
+        Some(())
+    }
+
     pub fn add_func(
         &mut self,
         name: impl Into<String>,
@@ -309,7 +420,8 @@ impl ProgramBuilder {
         Some(func_idx)
     }
 
-    pub fn build(self) -> Program {
+    pub fn build(mut self) -> Program {
+        self.pub_consts.sort_by(|a, b| a.name.cmp(&b.name));
         Program {
             strings: self.strings,
             consts: self.consts,
@@ -321,6 +433,7 @@ impl ProgramBuilder {
             debug_entries: self.debug_entries,
             type_refs: self.type_refs,
             tests: self.tests,
+            pub_consts: self.pub_consts,
         }
     }
 }

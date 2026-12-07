@@ -12,11 +12,11 @@ use core::fmt::Display;
 use morrow_core::limits::{MAX_FRAME_SLOTS, MAX_TYPE_DEPTH};
 use morrow_core::{
     FnSig, OPTION_TYPE_ID, RESULT_TYPE_ID, TrapKind, TypeDef, TypeId, TypeRef, TypeTable,
-    USER_TYPE_START,
+    USER_TYPE_START, canonicalize_float,
 };
 
 use crate::opcode::{BuiltinId, Op, decode_inst, unpack_variant};
-use crate::program::{ConstValue, DecodeError, FuncDesc, Program};
+use crate::program::{ConstValue, DecodeError, FuncDesc, Program, PublicConstValue};
 
 /// Maximum number of variants in one enum (variant indices are `u8`).
 pub const MAX_ENUM_VARIANTS: usize = 256;
@@ -30,6 +30,56 @@ pub fn validate(program: &Program) -> Result<(), DecodeError> {
     validate_funcs(program)?;
     validate_tests(program)?;
     validate_debug(program)?;
+    validate_pub_consts(program)?;
+    Ok(())
+}
+
+/// Public constants: non-empty, strictly sorted (so unique) names, canonical finite floats,
+/// and string indices inside the string pool.
+fn validate_pub_consts(program: &Program) -> Result<(), DecodeError> {
+    let mut prev: Option<&str> = None;
+    for c in &program.pub_consts {
+        if c.name.is_empty() {
+            return Err(err("public constant has an empty name"));
+        }
+        if let Some(prev) = prev
+            && prev >= c.name.as_str()
+        {
+            return Err(err(alloc::format!(
+                "public constants are not strictly sorted by name: `{prev}` then `{}`",
+                c.name
+            )));
+        }
+        prev = Some(c.name.as_str());
+        let string_ok = |idx: u32| -> Result<(), DecodeError> {
+            if index_ok(idx, program.strings.len()) {
+                Ok(())
+            } else {
+                Err(err(alloc::format!(
+                    "public constant `{}` references missing string s{idx}",
+                    c.name
+                )))
+            }
+        };
+        match &c.value {
+            PublicConstValue::Unit | PublicConstValue::Bool(_) | PublicConstValue::Int(_) => {}
+            PublicConstValue::Float(f) => {
+                let canonical = canonicalize_float(*f).ok();
+                if canonical.map(f64::to_bits) != Some(f.to_bits()) {
+                    return Err(err(alloc::format!(
+                        "public constant `{}` is not a canonical finite float",
+                        c.name
+                    )));
+                }
+            }
+            PublicConstValue::String(idx) => string_ok(*idx)?,
+            PublicConstValue::StringList(items) => {
+                for &idx in items {
+                    string_ok(idx)?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 

@@ -1,9 +1,20 @@
 /// `MRBC` binary image magic header.
 pub const MAGIC: [u8; 4] = *b"MRBC";
-/// Bytecode image format version.
-pub const FORMAT_VERSION: u16 = 2;
-/// Versioned builtin dispatch table identifier.
-pub const BUILTIN_TABLE_VERSION: u16 = 2;
+/// `MRBC` v2 image format: nine sections, byte-for-byte compatible with Morrow v0.2.
+pub const FORMAT_VERSION_V2: u16 = 2;
+/// `MRBC` v3 image format: the nine v2 sections plus `PUBLIC_CONSTS`.
+pub const FORMAT_VERSION_V3: u16 = 3;
+/// Newest image format version this crate reads and writes.
+///
+/// [`crate::encode`] always writes the lowest version that can represent a program; see
+/// [`crate::codec::required_versions`].
+pub const FORMAT_VERSION: u16 = FORMAT_VERSION_V3;
+/// Builtin table v2: builtins 0 through 58 (Morrow v0.2).
+pub const BUILTIN_TABLE_V2: u16 = 2;
+/// Builtin table v3: adds the regex builtins 59 and 60.
+pub const BUILTIN_TABLE_V3: u16 = 3;
+/// Newest builtin dispatch table version this crate reads and writes.
+pub const BUILTIN_TABLE_VERSION: u16 = BUILTIN_TABLE_V3;
 
 /// Maximum 24-bit operand value encodable in one 32-bit instruction word.
 pub const MAX_OPERAND: u32 = 0x00FF_FFFF;
@@ -592,6 +603,14 @@ impl BuiltinId {
             | Self::StringMatchesGlob
             | Self::RegexIsMatch => 2,
             Self::StringSlice | Self::StringReplace | Self::ListSlice | Self::RegexFind => 3,
+        }
+    }
+
+    /// Lowest builtin table version that contains this builtin.
+    pub const fn min_table_version(self) -> u16 {
+        match self {
+            Self::RegexIsMatch | Self::RegexFind => BUILTIN_TABLE_V3,
+            _ => BUILTIN_TABLE_V2,
         }
     }
 

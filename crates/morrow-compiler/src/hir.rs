@@ -20,6 +20,26 @@ pub struct HirProgram {
     pub externs: Vec<ExternSig>,
     pub funcs: Vec<HirFn>,
     pub tests: Vec<HirTest>,
+    /// Every checked `pub const` of the root module, sorted by name.
+    pub pub_consts: Vec<HirPubConst>,
+}
+
+/// A root-module `pub const`, kept as static program metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirPubConst {
+    pub name: String,
+    pub value: HirConstValue,
+}
+
+/// Value of a [`HirPubConst`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum HirConstValue {
+    Unit,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    StringList(Vec<String>),
 }
 
 /// One resolved and typechecked function.

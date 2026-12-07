@@ -418,3 +418,15 @@ fn syntax_errors_are_returned() {
     let err = format_source(SRC, "fn t( {", &limits).unwrap_err();
     assert_eq!(codes(&err), vec!["E0030"]);
 }
+
+#[test]
+fn formats_const_string_lists() {
+    assert_formats(
+        "pub const   COMMANDS:List<String>=[\"git\" ,\"gh\",]\nconst E: List<String> = [ ]",
+        "pub const COMMANDS: List<String> = [\"git\", \"gh\"]\n\nconst E: List<String> = []\n",
+    );
+    assert_formats(
+        "const PATTERNS: List<String> = [\n  r\"\\d+\", // digits\n  \"a\\tb\"\n]",
+        "const PATTERNS: List<String> = [\n    r\"\\d+\", // digits\n    \"a\\tb\",\n]\n",
+    );
+}

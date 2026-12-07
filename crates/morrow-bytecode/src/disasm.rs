@@ -14,10 +14,9 @@ use morrow_core::{
     USER_TYPE_START, format_float_canonical,
 };
 
-use crate::opcode::{
-    BUILTIN_TABLE_VERSION, BuiltinId, FORMAT_VERSION, Op, decode_inst, unpack_variant,
-};
-use crate::program::{ConstValue, FuncDesc, Program};
+use crate::codec::required_versions;
+use crate::opcode::{BuiltinId, Op, decode_inst, unpack_variant};
+use crate::program::{ConstValue, FuncDesc, Program, PublicConstValue};
 
 /// Produce a deterministic human-readable disassembly of `program`.
 pub fn disassemble(program: &Program) -> String {
@@ -28,9 +27,10 @@ pub fn disassemble(program: &Program) -> String {
 }
 
 fn write_program(out: &mut String, p: &Program) -> core::fmt::Result {
+    let (format, builtin_table) = required_versions(p);
     writeln!(
         out,
-        "; MRBC v{FORMAT_VERSION} fuel_schedule=v{FUEL_SCHEDULE_VERSION} builtin_table=v{BUILTIN_TABLE_VERSION}"
+        "; MRBC v{format} fuel_schedule=v{FUEL_SCHEDULE_VERSION} builtin_table=v{builtin_table}"
     )?;
     writeln!(
         out,
@@ -54,6 +54,19 @@ fn write_program(out: &mut String, p: &Program) -> core::fmt::Result {
         writeln!(out, "\n.consts")?;
         for (i, c) in p.consts.iter().enumerate() {
             writeln!(out, "  k{i} {}", const_text(p, c))?;
+        }
+    }
+
+    if !p.pub_consts.is_empty() {
+        writeln!(out, "\n.pub_consts")?;
+        for c in &p.pub_consts {
+            writeln!(
+                out,
+                "  pub const {}: {} = {}",
+                c.name,
+                c.value.type_name(),
+                pub_const_text(p, &c.value)
+            )?;
         }
     }
 
@@ -288,6 +301,39 @@ fn const_text(p: &Program, c: &ConstValue) -> String {
                 || alloc::format!("str s{idx} <out of range>"),
                 |s| alloc::format!("str s{idx} {s:?}"),
             )
+        }
+    }
+}
+
+fn pub_const_text(p: &Program, value: &PublicConstValue) -> String {
+    let string = |idx: u32| {
+        p.string(idx).map_or_else(
+            || alloc::format!("s{idx} <out of range>"),
+            |s| alloc::format!("{s:?}"),
+        )
+    };
+    match value {
+        PublicConstValue::Unit => String::from("()"),
+        PublicConstValue::Bool(b) => alloc::format!("{b}"),
+        PublicConstValue::Int(v) => alloc::format!("{v}"),
+        PublicConstValue::Float(f) => {
+            if f.is_finite() {
+                format_float_canonical(*f)
+            } else {
+                alloc::format!("<non-finite {:#018x}>", f.to_bits())
+            }
+        }
+        PublicConstValue::String(idx) => string(*idx),
+        PublicConstValue::StringList(items) => {
+            let mut s = String::from("[");
+            for (i, &idx) in items.iter().enumerate() {
+                if i > 0 {
+                    s.push_str(", ");
+                }
+                s.push_str(&string(idx));
+            }
+            s.push(']');
+            s
         }
     }
 }

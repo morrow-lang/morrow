@@ -10,7 +10,7 @@ mod common;
 use common::{assert_same_program, rich_program, sig, single_func};
 use morrow_bytecode::codec::{HEADER_LEN, SECTION_COUNT};
 use morrow_bytecode::{
-    BUILTIN_TABLE_VERSION, ConstValue, FORMAT_VERSION, MAGIC, Op, Program, ProgramBuilder, decode,
+    BUILTIN_TABLE_V2, ConstValue, FORMAT_VERSION_V2, MAGIC, Op, Program, ProgramBuilder, decode,
     disassemble, encode, validate,
 };
 use morrow_core::costs::FUEL_SCHEDULE_VERSION;
@@ -36,9 +36,9 @@ fn header_layout_matches_spec() {
     let bytes = encode(&rich_program());
     assert!(bytes.len() > HEADER_LEN);
     assert_eq!(bytes[0..4], MAGIC);
-    assert_eq!(bytes[4..6], FORMAT_VERSION.to_le_bytes());
+    assert_eq!(bytes[4..6], FORMAT_VERSION_V2.to_le_bytes());
     assert_eq!(bytes[6..8], FUEL_SCHEDULE_VERSION.to_le_bytes());
-    assert_eq!(bytes[8..10], BUILTIN_TABLE_VERSION.to_le_bytes());
+    assert_eq!(bytes[8..10], BUILTIN_TABLE_V2.to_le_bytes());
     assert_eq!(bytes[10..12], [0, 0]);
     let total = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
     assert_eq!(usize::try_from(total).unwrap(), bytes.len());
