@@ -1,0 +1,95 @@
+/// zdeck completer plugin for `git`: subcommands, common flags, branches, and remotes.
+///
+///     morrow check --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+
+import zdeck
+
+const MAX_ROWS = 12
+
+fn candidate(value: String, description: String, kind: zdeck.Kind, weight: Int) -> zdeck.Candidate {
+    zdeck.Candidate(
+        value: value,
+        description: if description.is_empty() { None } else { Some(description) },
+        kind: kind,
+        weight: weight,
+    )
+}
+
+fn subcommands() -> Map<String, String> {
+    [
+        "checkout": "switch branches or restore files",
+        "commit": "record changes to the repository",
+        "fetch": "download objects from a remote",
+        "push": "update a remote branch",
+        "status": "show the working tree status",
+        "switch": "switch branches",
+    ]
+}
+
+fn flags_for(sub: String) -> List<String> {
+    match sub {
+        "commit" => ["--all", "--amend", "--message", "--no-verify"],
+        "push" => ["--force-with-lease", "--set-upstream", "--tags"],
+        "switch" => ["--create", "--detach"],
+        _ => [],
+    }
+}
+
+fn branch_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+    let default_branch = zdeck.env("GIT_DEFAULT_BRANCH").unwrap_or("main")
+    let mut out: List<zdeck.Candidate> = []
+    for branch in zdeck.git_branches(ctx.cwd) {
+        if out.len() >= MAX_ROWS {
+            break
+        }
+        if !branch.starts_with(ctx.current) {
+            continue
+        }
+        let note = if branch == default_branch { "default branch" } else { "" }
+        out.push(candidate(branch, note, zdeck.Kind::Branch, 100 - branch.byte_len()))
+    }
+    out
+}
+
+fn remote_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+    let mut out: List<zdeck.Candidate> = []
+    for remote in zdeck.git_remotes(ctx.cwd) {
+        if remote.starts_with(ctx.current) {
+            out.push(candidate(remote, "remote", zdeck.Kind::Branch, 50))
+        }
+    }
+    out
+}
+
+/// Entry point called by the zdeck host for every completion request.
+pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+    if ctx.words.is_empty() || ctx.words[0] != "git" {
+        return []
+    }
+    if ctx.words.len() < 2 {
+        let mut out: List<zdeck.Candidate> = []
+        for name, about in subcommands() {
+            if name.starts_with(ctx.current) {
+                out.push(candidate(name, about, zdeck.Kind::Subcommand, 10))
+            }
+        }
+        return out
+    }
+    let sub = ctx.words[1]
+    if ctx.current.starts_with("-") {
+        let mut out: List<zdeck.Candidate> = []
+        for flag in flags_for(sub) {
+            if flag.starts_with(ctx.current) {
+                out.push(candidate(flag, "", zdeck.Kind::Flag, 5))
+            }
+        }
+        return out
+    }
+    match sub {
+        "checkout" => branch_rows(ctx),
+        "switch" => branch_rows(ctx),
+        "push" => if ctx.words.len() == 2 { remote_rows(ctx) } else { branch_rows(ctx) },
+        "fetch" => remote_rows(ctx),
+        _ => [],
+    }
+}

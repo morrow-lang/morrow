@@ -1,0 +1,35 @@
+/// Host interface for zdeck, a shell completion engine that loads Morrow completer plugins.
+///
+/// The host implements every `extern fn` below and calls a plugin's `pub fn complete`.
+
+/// What a completion candidate inserts.
+pub enum Kind {
+    Subcommand,
+    Flag,
+    Branch,
+    File,
+}
+
+/// One row in the completion menu.
+pub record Candidate {
+    value: String,
+    description: Option<String>,
+    kind: Kind,
+    weight: Int,
+}
+
+/// The command line being completed.
+pub record Context {
+    words: List<String>,
+    current: String,
+    cwd: String,
+}
+
+/// Local branch names of the Git repository at `cwd`, most recently used first.
+pub extern fn git_branches(cwd: String) -> List<String>
+
+/// Remote names configured for the Git repository at `cwd`.
+pub extern fn git_remotes(cwd: String) -> List<String>
+
+/// Value of environment variable `name`, if the host chooses to expose it.
+pub extern fn env(name: String) -> Option<String>

@@ -1,11 +1,57 @@
+//! `morrow`: check, format, compile, run, and disassemble Morrow scripts.
+
+mod args;
+mod commands;
+mod report;
+
 use std::process::ExitCode;
 
+use args::{Command, MAIN_HELP};
+use report::Failure;
+
 fn main() -> ExitCode {
-    let limits = morrow::CompileLimits::default();
-    let _ = morrow_syntax::lex(morrow::SourceId(0), "", &mut Vec::new());
-    println!(
-        "morrow v0.1.0 (max source {} bytes)",
-        limits.max_source_bytes
-    );
-    ExitCode::SUCCESS
+    let mut argv = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(arg) => argv.push(arg),
+            Err(raw) => {
+                report::stderr(&format!(
+                    "error: argument {} is not valid UTF-8\n",
+                    raw.display()
+                ));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let command = match args::parse(argv) {
+        Ok(command) => command,
+        Err(err) => {
+            report::stderr(&format!("{err}\n"));
+            return ExitCode::from(2);
+        }
+    };
+    let json = command.wants_json();
+    let result = match &command {
+        Command::Help(None) => report::stdout(MAIN_HELP),
+        Command::Help(Some(sub)) => report::stdout(sub.help()),
+        Command::Version => report::stdout(concat!("morrow ", env!("CARGO_PKG_VERSION"), "\n")),
+        Command::Check(a) => commands::check(a),
+        Command::Fmt(a) => commands::fmt(a),
+        Command::Compile(a) => commands::compile(a),
+        Command::Run(a) => commands::run(a),
+        Command::Disasm(a) => commands::disasm(a),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Reported) => ExitCode::FAILURE,
+        Err(Failure::Error(message)) => {
+            if json {
+                // Best effort: stdout itself may be the thing that failed.
+                let _ = report::stdout(&report::error_json(&message));
+            } else {
+                report::stderr(&format!("error: {message}\n"));
+            }
+            ExitCode::FAILURE
+        }
+    }
 }

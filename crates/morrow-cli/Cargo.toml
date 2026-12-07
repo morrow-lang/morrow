@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 morrow.workspace = true
-morrow-syntax.workspace = true
+morrow-core.workspace = true
 
 [lints]
 workspace = true

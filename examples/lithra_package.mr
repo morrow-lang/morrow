@@ -1,0 +1,64 @@
+/// lithra recipe for ripgrep.
+///
+///     morrow check --lib lithra=examples/lithra.mr examples/lithra_package.mr
+
+import lithra
+
+const NAME = "ripgrep"
+
+const VERSION = "14.1.1"
+
+/// Placeholder digest; a real recipe pins the archive's SHA-256 here.
+const SOURCE_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+fn check_target(target: lithra.Target) -> Result<Unit, String> {
+    match target.os {
+        lithra.Os::Linux => Ok(()),
+        lithra.Os::MacOs => if target.musl { Err("musl targets are Linux-only") } else { Ok(()) },
+    }
+}
+
+fn triple(target: lithra.Target) -> String {
+    let arch = match target.arch {
+        lithra.Arch::X86_64 => "x86_64",
+        lithra.Arch::Aarch64 => "aarch64",
+    }
+    let rest = match target.os {
+        lithra.Os::Linux => if target.musl { "unknown-linux-musl" } else { "unknown-linux-gnu" },
+        lithra.Os::MacOs => "apple-darwin",
+    }
+    f"{arch}-{rest}"
+}
+
+/// Entry point called by the lithra host for every build.
+pub fn package(target: lithra.Target) -> Result<lithra.Package, String> {
+    check_target(target)?
+    let pcre2 = lithra.resolve_dep("pcre2", ">=10.42")?
+    let triple = triple(target)
+    lithra.log(f"building {NAME} {VERSION} for {triple}")
+
+    let mut flags = ["--release", "--locked", f"--target={triple}"]
+    let mut env: Map<String, String> = ["PCRE2_SYS_STATIC": "1"]
+    if target.musl {
+        flags.push("--features=pcre2")
+        env.insert("RUSTFLAGS", "-C target-feature=+crt-static")
+    }
+
+    Ok(
+        lithra.Package(
+            name: NAME,
+            version: VERSION,
+            source: lithra.Source(
+                url: f"https://github.com/BurntSushi/ripgrep/archive/refs/tags/{VERSION}.tar.gz",
+                sha256: SOURCE_SHA256,
+            ),
+            deps: [f"pcre2@{pcre2}"],
+            env: env,
+            steps: [
+                lithra.Step::Cargo(flags),
+                lithra.Step::Install(f"target/{triple}/release/rg", "bin/rg"),
+                lithra.Step::Install("doc/rg.1", "share/man/man1/rg.1"),
+            ],
+        ),
+    )
+}

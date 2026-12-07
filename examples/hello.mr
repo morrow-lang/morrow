@@ -1,0 +1,48 @@
+/// A short tour of Morrow v0.1: records, enums, `match`, loops, f-strings, lists, and maps.
+///
+///     morrow run examples/hello.mr
+
+const GREETING = "Hello"
+
+enum Kind {
+    Rocky,
+    Giant(Float),
+}
+
+record Planet {
+    name: String,
+    moons: Int,
+    kind: Kind,
+}
+
+fn label(kind: Kind) -> String {
+    match kind {
+        Kind::Rocky => "rocky",
+        Kind::Giant(mass) => if mass > 100.0 { "gas giant" } else { "ice giant" },
+    }
+}
+
+fn planets() -> List<Planet> {
+    [
+        Planet(name: "Mercury", moons: 0, kind: Kind::Rocky),
+        Planet(name: "Earth", moons: 1, kind: Kind::Rocky),
+        Planet(name: "Jupiter", moons: 95, kind: Kind::Giant(317.8)),
+        Planet(name: "Neptune", moons: 16, kind: Kind::Giant(17.1)),
+    ]
+}
+
+pub fn main() -> String {
+    let mut moons: Map<String, Int> = [:]
+    let mut total = 0
+    for planet in planets() {
+        let kind = label(planet.kind)
+        let seen = moons.get(kind).unwrap_or(0)
+        moons.insert(kind, seen + planet.moons)
+        total += planet.moons
+    }
+    let mut parts: List<String> = []
+    for kind, count in moons {
+        parts.push(f"{kind}={count}")
+    }
+    f"{GREETING}, {planets().len()} worlds with {total} moons!" + " (" + parts.join(", ") + ")"
+}

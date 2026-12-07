@@ -1,0 +1,52 @@
+/// Host interface for lithra, a package builder whose recipes are Morrow modules.
+///
+/// The host calls a recipe's `pub fn package(target)` and executes the returned build steps.
+
+/// CPU architecture of the build target.
+pub enum Arch {
+    X86_64,
+    Aarch64,
+}
+
+/// Operating system of the build target.
+pub enum Os {
+    Linux,
+    MacOs,
+}
+
+/// One build step, run in order inside the unpacked source tree.
+pub enum Step {
+    Cargo(List<String>),
+    Configure(List<String>),
+    Make(List<String>),
+    Install(String, String),
+}
+
+/// The platform a package is built for.
+pub record Target {
+    arch: Arch,
+    os: Os,
+    musl: Bool,
+}
+
+/// A pinned source archive.
+pub record Source {
+    url: String,
+    sha256: String,
+}
+
+/// Everything lithra needs to fetch, build, and install a package.
+pub record Package {
+    name: String,
+    version: String,
+    source: Source,
+    deps: List<String>,
+    env: Map<String, String>,
+    steps: List<Step>,
+}
+
+/// Resolve dependency `name` against a semver requirement to an exact pinned version.
+pub extern fn resolve_dep(name: String, req: String) -> Result<String, String>
+
+/// Emit a build log line through the host.
+pub extern fn log(message: String)
