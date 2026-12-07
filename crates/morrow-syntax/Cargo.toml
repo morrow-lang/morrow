@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "Lexer, parser, AST, and canonical formatter for Morrow"
 
+[features]
+default = []
+fmt = []
+
 [dependencies]
 morrow-core.workspace = true
 

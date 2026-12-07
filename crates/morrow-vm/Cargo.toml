@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Deterministic, fuel- and memory-bounded stack bytecode VM for Morrow"
+description = "Pure deterministic, fuel- and memory-bounded stack VM for Morrow"
+
+[features]
+default = []
+regex = []
 
 [dependencies]
 morrow-bytecode.workspace = true

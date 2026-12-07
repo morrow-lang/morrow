@@ -86,7 +86,7 @@ fn help_and_version() {
 
     let out = morrow(&["--version"]);
     assert_exit(&out, 0);
-    assert_eq!(stdout(&out), "morrow 0.2.0\n");
+    assert_eq!(stdout(&out), "morrow 0.3.0\n");
 }
 
 #[test]

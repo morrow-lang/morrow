@@ -8,8 +8,12 @@ repository.workspace = true
 description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
 
 [features]
-default = ["compiler"]
-compiler = ["dep:morrow-compiler", "dep:morrow-std", "dep:morrow-syntax"]
+default = ["compiler", "stdlib", "fmt", "analysis", "regex"]
+compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
+stdlib = ["compiler", "dep:morrow-std"]
+fmt = ["dep:morrow-syntax", "morrow-syntax/fmt"]
+analysis = ["compiler", "morrow-compiler/analysis"]
+regex = ["morrow-vm/regex", "morrow-std?/regex"]
 
 [dependencies]
 morrow-bytecode.workspace = true

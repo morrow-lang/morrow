@@ -5,18 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "C99 ABI static and shared library for embedding Morrow in C, Zig, and Go"
+description = "C99 ABI static and shared library for embedding Morrow in C, C++, Zig, Go, Python, and Swift"
 
 [lib]
 name = "morrow_ffi"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
-default = ["compiler"]
+default = ["compiler", "stdlib", "regex"]
 compiler = ["morrow/compiler"]
+stdlib = ["compiler", "morrow/stdlib"]
+regex = ["morrow/regex"]
 
 [dependencies]
-morrow = { workspace = true, default-features = false }
+morrow.workspace = true
 
 [lints.rust]
 unsafe_code = "deny"

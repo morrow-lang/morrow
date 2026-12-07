@@ -4,6 +4,8 @@ use core::fmt;
 
 use crate::json::JsonWriter;
 use crate::limits::RunStats;
+use crate::render::{RenderOptions, render_trap};
+use crate::source::SourceSet;
 
 /// Stable trap kind codes shared with `c/include/morrow.h`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,6 +167,11 @@ pub struct Trap {
 }
 
 impl Trap {
+    /// Render this trap with source snippet (when `sources` is provided), stack trace, stats, and help.
+    pub fn render(&self, sources: Option<&SourceSet>, opts: RenderOptions) -> String {
+        render_trap(self, sources, opts)
+    }
+
     pub fn to_json(&self) -> String {
         let mut w = JsonWriter::new();
         w.push_raw("{\"trap\":");

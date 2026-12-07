@@ -550,6 +550,7 @@ mod tests {
         // Some checks (such as test names) run only in a full compile.
         morrow::compile_with_options(&sources, "main", &options)
             .err()
+            .map(morrow::CompileError::into_diagnostics)
             .unwrap_or_default()
     }
 

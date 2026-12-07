@@ -5,18 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CLI runner, checker, formatter, and disassembler for Morrow"
+description = "CLI runner, checker, formatter, bindgen, LSP, and disassembler for Morrow"
 
 [[bin]]
 name = "morrow"
 path = "src/main.rs"
 
 [dependencies]
-morrow.workspace = true
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "analysis", "regex"] }
 morrow-core.workspace = true
 morrow-lsp.workspace = true
 morrow-project.workspace = true
-morrow-std.workspace = true
+morrow-std = { workspace = true, features = ["regex"] }
 
 [lints]
 workspace = true

@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+#[cfg(feature = "analysis")]
 pub mod analysis;
 pub mod check;
 pub mod emit;
@@ -12,6 +13,7 @@ use alloc::vec::Vec;
 use morrow_bytecode::Program;
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet, sort_diagnostics};
 
+#[cfg(feature = "analysis")]
 pub use analysis::{
     Analysis, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind,
     TestSymbolInfo, analyze,

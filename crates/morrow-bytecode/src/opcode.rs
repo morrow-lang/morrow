@@ -393,6 +393,8 @@ pub enum BuiltinId {
     StringBytes = 56,
     StringChars = 57,
     ListToUtf8 = 58,
+    RegexIsMatch = 59,
+    RegexFind = 60,
 }
 
 impl BuiltinId {
@@ -457,6 +459,8 @@ impl BuiltinId {
             Self::StringBytes => 56,
             Self::StringChars => 57,
             Self::ListToUtf8 => 58,
+            Self::RegexIsMatch => 59,
+            Self::RegexFind => 60,
         }
     }
 
@@ -521,6 +525,8 @@ impl BuiltinId {
             56 => Some(Self::StringBytes),
             57 => Some(Self::StringChars),
             58 => Some(Self::ListToUtf8),
+            59 => Some(Self::RegexIsMatch),
+            60 => Some(Self::RegexFind),
             _ => None,
         }
     }
@@ -583,8 +589,9 @@ impl BuiltinId {
             | Self::StringStripPrefix
             | Self::StringStripSuffix
             | Self::StringFind
-            | Self::StringMatchesGlob => 2,
-            Self::StringSlice | Self::StringReplace | Self::ListSlice => 3,
+            | Self::StringMatchesGlob
+            | Self::RegexIsMatch => 2,
+            Self::StringSlice | Self::StringReplace | Self::ListSlice | Self::RegexFind => 3,
         }
     }
 
@@ -649,6 +656,8 @@ impl BuiltinId {
             Self::StringBytes => "String.bytes",
             Self::StringChars => "String.chars",
             Self::ListToUtf8 => "List.to_utf8",
+            Self::RegexIsMatch => "Regex.is_match",
+            Self::RegexFind => "Regex.find",
         }
     }
 }

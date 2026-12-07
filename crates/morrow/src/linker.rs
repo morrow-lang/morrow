@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use morrow_bytecode::Program;
-use morrow_core::{HostError, HostValue, Limits, Trap};
+use morrow_core::{HostError, HostValue, Limits, RenderOptions, SourceSet, Trap};
 use morrow_vm::{Host, HostCtx, HostReply, Outcome, Step, Vm};
 
 type HostCallback<S> = Arc<
@@ -33,6 +33,16 @@ impl std::error::Error for LinkError {}
 pub enum CallError {
     ExportNotFound(String),
     Trap(Trap),
+}
+
+impl CallError {
+    /// Render a human-readable error or rich trap report (with source snippet when `sources` is given).
+    pub fn render(&self, sources: Option<&SourceSet>, opts: RenderOptions) -> String {
+        match self {
+            Self::ExportNotFound(name) => format!("error: export `{name}` not found\n"),
+            Self::Trap(trap) => trap.render(sources, opts),
+        }
+    }
 }
 
 impl fmt::Display for CallError {

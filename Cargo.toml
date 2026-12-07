@@ -21,7 +21,7 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -30,14 +30,14 @@ repository = "https://github.com/morrow-lang/morrow"
 [workspace.dependencies]
 morrow-core = { path = "crates/morrow-core" }
 morrow-bytecode = { path = "crates/morrow-bytecode" }
-morrow-syntax = { path = "crates/morrow-syntax" }
-morrow-compiler = { path = "crates/morrow-compiler" }
-morrow-vm = { path = "crates/morrow-vm" }
-morrow-std = { path = "crates/morrow-std" }
+morrow-syntax = { path = "crates/morrow-syntax", default-features = false }
+morrow-compiler = { path = "crates/morrow-compiler", default-features = false }
+morrow-vm = { path = "crates/morrow-vm", default-features = false }
+morrow-std = { path = "crates/morrow-std", default-features = false }
 morrow-project = { path = "crates/morrow-project" }
 morrow-lsp = { path = "crates/morrow-lsp" }
-morrow = { path = "crates/morrow" }
-morrow-ffi = { path = "crates/morrow-ffi" }
+morrow = { path = "crates/morrow", default-features = false }
+morrow-ffi = { path = "crates/morrow-ffi", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

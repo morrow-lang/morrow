@@ -8,11 +8,11 @@ repository.workspace = true
 description = "Zero-dependency Language Server Protocol implementation for Morrow"
 
 [dependencies]
-morrow.workspace = true
-morrow-compiler.workspace = true
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "analysis", "regex"] }
+morrow-compiler = { workspace = true, features = ["analysis"] }
 morrow-core.workspace = true
 morrow-project.workspace = true
-morrow-std.workspace = true
+morrow-std = { workspace = true, features = ["regex"] }
 
 [lints]
 workspace = true

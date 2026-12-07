@@ -5,17 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared conformance corpus runner and deterministic simulation testing harness"
-publish = false
+description = "Shared conformance suite, reference AST oracle, and deterministic simulation tests for Morrow"
 
 [dependencies]
-morrow.workspace = true
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex"] }
 morrow-bytecode.workspace = true
 morrow-core.workspace = true
-morrow-syntax.workspace = true
+morrow-syntax = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
-morrow-ffi.workspace = true
+morrow-ffi = { workspace = true, features = ["compiler", "stdlib", "regex"] }
 
 [lints]
 workspace = true

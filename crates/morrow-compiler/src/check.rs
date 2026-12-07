@@ -202,6 +202,7 @@ fn check_modules(
 
 /// Facts recorded while checking one function or test body for editor analysis.
 #[derive(Debug)]
+#[cfg_attr(not(feature = "analysis"), allow(dead_code))]
 pub(crate) struct BodyFacts {
     /// Module (graph index) the body belongs to.
     pub module: usize,
@@ -215,6 +216,7 @@ pub(crate) struct BodyFacts {
 /// Check every function body (and, with `include_tests`, every root-module test body) while
 /// recording types, references, and local bindings. Errors are reported but never stop the
 /// walk, so partially broken modules still yield facts for the bodies that checked.
+#[cfg_attr(not(feature = "analysis"), allow(dead_code))]
 pub(crate) fn analyze_bodies(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
@@ -427,6 +429,7 @@ pub(crate) enum BindSite {
 }
 
 impl BindSite {
+    #[cfg_attr(not(feature = "analysis"), allow(dead_code))]
     pub(crate) const fn span(self) -> Span {
         match self {
             Self::Param(s) | Self::Let(s) | Self::Other(s) => s,

@@ -776,7 +776,9 @@ fn dispatch(
         | BuiltinId::StringSha256
         | BuiltinId::StringBytes
         | BuiltinId::StringChars
-        | BuiltinId::ListToUtf8 => v02_builtin(id, program, heap, args),
+        | BuiltinId::ListToUtf8
+        | BuiltinId::RegexIsMatch
+        | BuiltinId::RegexFind => v02_builtin(id, program, heap, args),
     }
 }
 

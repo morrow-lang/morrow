@@ -1,9 +1,9 @@
 //! Public Rust embedding facade for Morrow.
 //!
-//! Beyond compiling and calling scripts, the facade offers the v0.2 host superpowers:
-//! stepped runs with deferred host calls ([`Instance::start`]), a static capability manifest
-//! ([`program_schema_json`]), flight-recorder transcripts with exact offline replay
-//! ([`record_run`], [`replay_transcript`]), and a sandboxed test runner ([`run_tests`]).
+//! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
+//! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), flight-recorder
+//! transcripts with exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test
+//! runner ([`run_tests`]), and self-contained [`CompileError`] diagnostics.
 
 mod json_read;
 pub mod linker;
@@ -12,14 +12,20 @@ pub mod testing;
 pub mod transcript;
 pub mod typed;
 
+#[cfg(feature = "compiler")]
+use std::fmt;
+#[cfg(feature = "compiler")]
+use std::ops::Deref;
 use std::sync::Arc;
 
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{DecodeError, Program, TestDesc, decode, disassemble, encode, validate};
 #[cfg(feature = "compiler")]
+pub use morrow_compiler::CompileOptions;
+#[cfg(feature = "analysis")]
 pub use morrow_compiler::{
-    Analysis, CompileOptions, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo,
-    SymbolKind, TestSymbolInfo,
+    Analysis, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind,
+    TestSymbolInfo,
 };
 pub use morrow_core::{
     Applicability, CompileLimits, DiagLabel, Diagnostic, ExternSig, FieldDef, Fix, FnSig,
@@ -38,13 +44,94 @@ pub use transcript::{
 };
 pub use typed::{FromValue, IntoValue, ValueConversionError};
 
+/// Self-contained compilation error retaining both diagnostics and the augmented `SourceSet`
+/// (including any bundled `std.*` modules), so hosts can render or serialize errors directly.
+#[cfg(feature = "compiler")]
+#[derive(Debug, Clone)]
+pub struct CompileError {
+    diagnostics: Vec<Diagnostic>,
+    sources: SourceSet,
+}
+
+#[cfg(feature = "compiler")]
+impl CompileError {
+    pub const fn new(diagnostics: Vec<Diagnostic>, sources: SourceSet) -> Self {
+        Self {
+            diagnostics,
+            sources,
+        }
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    pub const fn sources(&self) -> &SourceSet {
+        &self.sources
+    }
+
+    pub fn into_diagnostics(self) -> Vec<Diagnostic> {
+        self.diagnostics
+    }
+
+    pub fn into_parts(self) -> (Vec<Diagnostic>, SourceSet) {
+        (self.diagnostics, self.sources)
+    }
+
+    /// Render all diagnostics with source snippets, secondary labels, notes, and fix previews.
+    pub fn render(&self, opts: RenderOptions) -> String {
+        render_diagnostics(&self.diagnostics, Some(&self.sources), opts)
+    }
+
+    /// Serialize all diagnostics to canonical JSON (`schema_version: 1`) with resolved paths and lines.
+    pub fn to_json(&self) -> String {
+        diagnostics_to_json(&self.diagnostics, Some(&self.sources))
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl Deref for CompileError {
+    type Target = [Diagnostic];
+
+    fn deref(&self) -> &Self::Target {
+        &self.diagnostics
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.render(RenderOptions::plain()))
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl std::error::Error for CompileError {}
+
+#[cfg(feature = "compiler")]
+#[cfg_attr(not(feature = "stdlib"), allow(clippy::unnecessary_wraps))]
+fn prepare_sources(sources: &SourceSet) -> Result<SourceSet, CompileError> {
+    #[cfg_attr(not(feature = "stdlib"), allow(unused_mut))]
+    let mut augmented = sources.clone();
+    #[cfg(feature = "stdlib")]
+    if let Err(err) = morrow_std::install(&mut augmented) {
+        let diag = Diagnostic::error(
+            "E0002",
+            Span::new(SourceId(0), 0, 0),
+            format!("failed to install standard library: {err}"),
+        );
+        return Err(CompileError::new(vec![diag], augmented));
+    }
+    Ok(augmented)
+}
+
 /// Compile a `SourceSet` starting at `root_module` into an immutable, verified `Program`.
 #[cfg(feature = "compiler")]
 pub fn compile(
     sources: &SourceSet,
     root_module: &str,
     limits: &CompileLimits,
-) -> Result<Arc<Program>, Vec<Diagnostic>> {
+) -> Result<Arc<Program>, CompileError> {
     compile_with_options(
         sources,
         root_module,
@@ -55,42 +142,48 @@ pub fn compile(
     )
 }
 
-#[cfg(feature = "compiler")]
-fn with_std(sources: &SourceSet) -> SourceSet {
-    let mut augmented = sources.clone();
-    let _ = morrow_std::install(&mut augmented);
-    augmented
-}
-
 /// Compile a `SourceSet` with explicit `CompileOptions` (e.g. `include_tests: true`).
 #[cfg(feature = "compiler")]
 pub fn compile_with_options(
     sources: &SourceSet,
     root_module: &str,
     options: &CompileOptions,
-) -> Result<Arc<Program>, Vec<Diagnostic>> {
-    let augmented = with_std(sources);
-    let program = morrow_compiler::compile_sources_with_options(&augmented, root_module, options)?;
-    validate(&program).map_err(|err| {
-        vec![Diagnostic::error(
+) -> Result<Arc<Program>, CompileError> {
+    compile_with_sources(sources, root_module, options).map(|(prog, _)| prog)
+}
+
+/// Compile a `SourceSet` and also return the augmented `SourceSet` (including bundled `std.*`)
+/// so hosts can render runtime trap snippets without keeping a second copy.
+#[cfg(feature = "compiler")]
+pub fn compile_with_sources(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<(Arc<Program>, SourceSet), CompileError> {
+    let augmented = prepare_sources(sources)?;
+    let program =
+        match morrow_compiler::compile_sources_with_options(&augmented, root_module, options) {
+            Ok(program) => program,
+            Err(diags) => return Err(CompileError::new(diags, augmented)),
+        };
+    if let Err(err) = validate(&program) {
+        let diag = Diagnostic::error(
             "E0900",
             Span::new(SourceId(0), 0, 0),
             format!("internal bytecode validation failed: {err}"),
-        )]
-    })?;
-    Ok(Arc::new(program))
+        );
+        return Err(CompileError::new(vec![diag], augmented));
+    }
+    Ok((Arc::new(program), augmented))
 }
 
 /// Compile a single named Morrow source module with default compile limits.
 #[cfg(feature = "compiler")]
-pub fn compile_single(name: &str, source: &str) -> Result<Arc<Program>, Vec<Diagnostic>> {
+pub fn compile_single(name: &str, source: &str) -> Result<Arc<Program>, CompileError> {
     let mut sources = SourceSet::new();
     if let Err(err) = sources.add(name, source) {
-        return Err(vec![Diagnostic::error(
-            "E0002",
-            Span::new(SourceId(0), 0, 0),
-            err.to_string(),
-        )]);
+        let diag = Diagnostic::error("E0002", Span::new(SourceId(0), 0, 0), err.to_string());
+        return Err(CompileError::new(vec![diag], sources));
     }
     compile(&sources, name, &CompileLimits::default())
 }
@@ -101,26 +194,36 @@ pub fn check(
     sources: &SourceSet,
     root_module: &str,
     limits: &CompileLimits,
-) -> Result<(), Vec<Diagnostic>> {
-    let augmented = with_std(sources);
-    morrow_compiler::check_sources(&augmented, root_module, limits).map(|_| ())
+) -> Result<(), CompileError> {
+    let augmented = prepare_sources(sources)?;
+    morrow_compiler::check_sources(&augmented, root_module, limits)
+        .map(|_| ())
+        .map_err(|diags| CompileError::new(diags, augmented))
 }
 
 /// Analyze a `SourceSet` for editor features, returning partial facts even on errors.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "analysis")]
 pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions) -> Analysis {
-    let augmented = with_std(sources);
+    let augmented = match prepare_sources(sources) {
+        Ok(set) => set,
+        Err(err) => {
+            return Analysis {
+                diagnostics: err.into_diagnostics(),
+                modules: Vec::new(),
+            };
+        }
+    };
     morrow_compiler::analyze(&augmented, root_module, options)
 }
 
 /// Install the bundled `std.*` modules into `sources`, preserving existing `SourceId`s.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "stdlib")]
 pub fn install_std(sources: &mut SourceSet) -> Result<(), SourceError> {
     morrow_std::install(sources)
 }
 
 /// Format a single Morrow source file canonically.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "fmt")]
 pub fn format_source(source: &str) -> Result<String, Vec<Diagnostic>> {
     morrow_syntax::format_source(SourceId(0), source, &CompileLimits::default())
 }

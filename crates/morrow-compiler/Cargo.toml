@@ -5,12 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Module resolver, bidirectional typechecker, and MRBC bytecode emitter for Morrow"
+description = "Static resolver, typechecker, exhaustiveness checker, and MRBC bytecode emitter for Morrow"
+
+[features]
+default = []
+analysis = []
 
 [dependencies]
 morrow-bytecode.workspace = true
 morrow-core.workspace = true
 morrow-syntax.workspace = true
+
+[dev-dependencies]
+morrow-syntax = { workspace = true, features = ["fmt"] }
 
 [lints]
 workspace = true

@@ -687,7 +687,11 @@ pub fn run_case(case: &Case) -> Result<CaseReport, String> {
     let compiled = compile(&sources, ROOT_MODULE, &CompileLimits::default());
 
     let Some(call) = &case.call else {
-        return run_check_case(case, &sources, compiled);
+        return run_check_case(
+            case,
+            &sources,
+            compiled.map_err(morrow::CompileError::into_diagnostics),
+        );
     };
 
     let program = compiled.map_err(|d| format!("compile failed:{}", describe_diags(&d)))?;

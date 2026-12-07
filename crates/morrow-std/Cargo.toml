@@ -7,11 +7,15 @@ license.workspace = true
 repository.workspace = true
 description = "Pure deterministic standard library modules bundled as Morrow source"
 
+[features]
+default = []
+regex = []
+
 [dependencies]
 morrow-core.workspace = true
 
 [dev-dependencies]
-morrow.workspace = true
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex"] }
 
 [lints]
 workspace = true

@@ -98,3 +98,21 @@ pub const fn sha256_fuel(bytes: u64) -> u64 {
 pub const fn json_decode_base_fuel(bytes: u64) -> u64 {
     1u64.saturating_add(work_fuel(bytes))
 }
+
+/// Maximum UTF-8 byte length of a regex pattern accepted by `std.regex`.
+pub const REGEX_MAX_PATTERN_BYTES: usize = 1024;
+
+/// Maximum parenthesized group nesting depth accepted by `std.regex`.
+pub const REGEX_MAX_DEPTH: usize = 32;
+
+/// Deterministic linear-time fuel charge for Thompson NFA regex compile + scan.
+///
+/// Precharged before scanning: `O(pattern_bytes * (text_bytes + 1))` divided by 16
+/// NFA steps per fuel unit so typical patterns stay well within the default 100k budget
+/// while pathological patterns are still strictly bounded.
+pub const fn regex_fuel(pattern_bytes: u64, text_bytes: u64) -> u64 {
+    let states = pattern_bytes.saturating_mul(2).saturating_add(4);
+    let steps = states.saturating_mul(text_bytes.saturating_add(1));
+    let scan_fuel = steps.saturating_add(15) / 16;
+    pattern_bytes.saturating_add(scan_fuel).saturating_add(1)
+}

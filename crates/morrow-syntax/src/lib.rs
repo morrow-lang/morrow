@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod ast;
+#[cfg(feature = "fmt")]
 pub mod format;
 pub mod lexer;
 pub mod parser;
@@ -14,6 +15,7 @@ pub use ast::{
     Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl,
     TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
+#[cfg(feature = "fmt")]
 pub use format::format_source;
 pub use lexer::lex;
 pub use parser::parse;
