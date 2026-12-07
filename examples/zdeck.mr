@@ -10,12 +10,12 @@ pub enum Kind {
     File,
 }
 
-/// One row in the completion menu.
+/// One row in the completion menu. Higher `weight` sorts first.
 pub record Candidate {
     value: String,
     description: Option<String>,
     kind: Kind,
-    weight: Int,
+    weight: Int = 0,
 }
 
 /// The command line being completed.

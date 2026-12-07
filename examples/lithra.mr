@@ -48,5 +48,8 @@ pub record Package {
 /// Resolve dependency `name` against a semver requirement to an exact pinned version.
 pub extern fn resolve_dep(name: String, req: String) -> Result<String, String>
 
+/// The user's JSON overrides for recipe `name`, or an error if there are none.
+pub extern fn read_config(name: String) -> Result<String, String>
+
 /// Emit a build log line through the host.
 pub extern fn log(message: String)

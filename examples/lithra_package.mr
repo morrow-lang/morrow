@@ -1,6 +1,8 @@
 /// lithra recipe for ripgrep.
 ///
 ///     morrow check --lib lithra=examples/lithra.mr examples/lithra_package.mr
+///     morrow test --lib lithra=examples/lithra.mr examples/lithra_package.mr
+///     morrow schema --lib lithra=examples/lithra.mr examples/lithra_package.mr
 
 import lithra
 
@@ -11,11 +13,23 @@ const VERSION = "14.1.1"
 /// Placeholder digest; a real recipe pins the archive's SHA-256 here.
 const SOURCE_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
 
-fn check_target(target: lithra.Target) -> Result<Unit, String> {
-    match target.os {
-        lithra.Os::Linux => Ok(()),
-        lithra.Os::MacOs => if target.musl { Err("musl targets are Linux-only") } else { Ok(()) },
+/// Build options a user may override with JSON, e.g. `{"features": [], "jobs": 8}`.
+pub record Options {
+    features: List<String>,
+    jobs: Int,
+}
+
+fn defaults() -> Options {
+    Options(features: ["pcre2"], jobs: 4)
+}
+
+/// The user's overrides from the host, or the defaults if there are none or they are invalid.
+fn options() -> Options {
+    let Ok(text) = lithra.read_config(NAME) else {
+        return defaults()
     }
+    let parsed: Result<Options, String> = text.parse_json()
+    parsed.unwrap_or(defaults())
 }
 
 fn triple(target: lithra.Target) -> String {
@@ -23,42 +37,111 @@ fn triple(target: lithra.Target) -> String {
         lithra.Arch::X86_64 => "x86_64",
         lithra.Arch::Aarch64 => "aarch64",
     }
-    let rest = match target.os {
-        lithra.Os::Linux => if target.musl { "unknown-linux-musl" } else { "unknown-linux-gnu" },
-        lithra.Os::MacOs => "apple-darwin",
+    // Record patterns name only the fields they test; or-patterns share one arm.
+    let rest = match target {
+        lithra.Target(os: lithra.Os::MacOs, ..) => "apple-darwin",
+        lithra.Target(musl: true, ..) => "unknown-linux-musl",
+        lithra.Target(arch: lithra.Arch::X86_64 | lithra.Arch::Aarch64, ..) => "unknown-linux-gnu",
     }
     f"{arch}-{rest}"
 }
 
+fn cargo_flags(triple: String, opts: Options) -> List<String> {
+    let mut flags = ["--release", "--locked", f"--target={triple}", f"--jobs={opts.jobs}"]
+    if !opts.features.is_empty() {
+        flags.push("--features=" + opts.features.join(","))
+    }
+    flags
+}
+
+fn describe(step: lithra.Step) -> String {
+    match step {
+        lithra.Step::Cargo(args) => "cargo build " + args.join(" "),
+        lithra.Step::Configure(args) => "./configure " + args.join(" "),
+        lithra.Step::Make(args) => "make " + args.join(" "),
+        lithra.Step::Install(from, to) => f"install {from} -> {to}",
+    }
+}
+
 /// Entry point called by the lithra host for every build.
 pub fn package(target: lithra.Target) -> Result<lithra.Package, String> {
-    check_target(target)?
+    if let lithra.Target(os: lithra.Os::MacOs, musl: true, ..) = target {
+        return Err("musl targets are Linux-only")
+    }
     let pcre2 = lithra.resolve_dep("pcre2", ">=10.42")?
-    let triple = triple(target)
-    lithra.log(f"building {NAME} {VERSION} for {triple}")
-
-    let mut flags = ["--release", "--locked", f"--target={triple}"]
+    let triple = target |> triple
     let mut env: Map<String, String> = ["PCRE2_SYS_STATIC": "1"]
     if target.musl {
-        flags.push("--features=pcre2")
         env.insert("RUSTFLAGS", "-C target-feature=+crt-static")
     }
-
-    Ok(
-        lithra.Package(
-            name: NAME,
-            version: VERSION,
-            source: lithra.Source(
-                url: f"https://github.com/BurntSushi/ripgrep/archive/refs/tags/{VERSION}.tar.gz",
-                sha256: SOURCE_SHA256,
-            ),
-            deps: [f"pcre2@{pcre2}"],
-            env: env,
-            steps: [
-                lithra.Step::Cargo(flags),
-                lithra.Step::Install(f"target/{triple}/release/rg", "bin/rg"),
-                lithra.Step::Install("doc/rg.1", "share/man/man1/rg.1"),
-            ],
+    let steps = [
+        lithra.Step::Cargo(cargo_flags(triple, options())),
+        lithra.Step::Install(f"target/{triple}/release/rg", "bin/rg"),
+        lithra.Step::Install("doc/rg.1", "share/man/man1/rg.1"),
+    ]
+    for i, step in steps {
+        lithra.log(f"step {i + 1}/{steps.len()}: {describe(step)}")
+    }
+    let pkg = lithra.Package(
+        name: NAME,
+        version: VERSION,
+        source: lithra.Source(
+            url: f"https://github.com/BurntSushi/ripgrep/archive/refs/tags/{VERSION}.tar.gz",
+            sha256: SOURCE_SHA256,
         ),
+        deps: [f"pcre2@{pcre2}"],
+        env: env,
+        steps: steps,
     )
+    lithra.log(f"plan {pkg.digest()}")
+    Ok(pkg)
+}
+
+fn linux(musl: Bool) -> lithra.Target {
+    lithra.Target(arch: lithra.Arch::X86_64, os: lithra.Os::Linux, musl: musl)
+}
+
+test "musl builds are static and pin pcre2" {
+    mock lithra.resolve_dep = |name, req| Ok("10.44")
+    mock lithra.read_config = |name| Err("no overrides")
+    mock lithra.log = |message| {}
+    let Ok(pkg) = package(linux(true)) else {
+        assert(false)
+        return
+    }
+    assert_eq(pkg.deps, ["pcre2@10.44"])
+    assert_eq(pkg.env.get("RUSTFLAGS"), Some("-C target-feature=+crt-static"))
+    assert_eq(pkg.steps.len(), 3)
+}
+
+test "macOS musl is rejected before any host call" {
+    let target = lithra.Target(arch: lithra.Arch::Aarch64, os: lithra.Os::MacOs, musl: true)
+    assert_eq(package(target), Err("musl targets are Linux-only"))
+}
+
+test "a failing dependency stops the build" {
+    mock lithra.resolve_dep = |name, req| Err(f"no {name} matches {req}")
+    assert_eq(package(linux(false)), Err("no pcre2 matches >=10.42"))
+}
+
+test "user options come from JSON" {
+    mock lithra.read_config = |name| Ok(r#"{"features": [], "jobs": 16}"#)
+    assert_eq(options(), Options(features: [], jobs: 16))
+}
+
+test "invalid JSON falls back to the defaults" {
+    mock lithra.read_config = |name| Ok(r"{not json}")
+    assert_eq(options(), defaults())
+}
+
+test "every job count reaches cargo" {
+    for jobs in 1..=8 {
+        let flags = cargo_flags("x86_64-unknown-linux-gnu", Options(features: [], jobs: jobs))
+        assert(flags.contains(f"--jobs={jobs}"))
+    }
+}
+
+test "the build plan digest is stable" {
+    assert_eq(defaults().digest(), defaults().digest())
+    assert(defaults().digest() != Options(..defaults(), jobs: 1).digest())
 }

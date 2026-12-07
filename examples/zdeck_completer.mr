@@ -1,17 +1,18 @@
 /// zdeck completer plugin for `git`: subcommands, common flags, branches, and remotes.
 ///
 ///     morrow check --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+///     morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+///     morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr complete
 
 import zdeck
 
 const MAX_ROWS = 12
 
-fn candidate(value: String, description: String, kind: zdeck.Kind, weight: Int) -> zdeck.Candidate {
+fn candidate(value: String, description: String, kind: zdeck.Kind) -> zdeck.Candidate {
     zdeck.Candidate(
         value: value,
         description: if description.is_empty() { None } else { Some(description) },
         kind: kind,
-        weight: weight,
     )
 }
 
@@ -30,66 +31,104 @@ fn flags_for(sub: String) -> List<String> {
     match sub {
         "commit" => ["--all", "--amend", "--message", "--no-verify"],
         "push" => ["--force-with-lease", "--set-upstream", "--tags"],
-        "switch" => ["--create", "--detach"],
+        "switch" | "checkout" => ["--create", "--detach"],
         _ => [],
     }
 }
 
+/// Best rows first, at most `MAX_ROWS` of them.
+fn ranked(rows: List<zdeck.Candidate>) -> List<zdeck.Candidate> {
+    rows.sort_by_key(|c| -c.weight).slice(0, MAX_ROWS)
+}
+
+fn subcommand_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+    let about = subcommands()
+    let names = about.keys().filter(|name| name.starts_with(ctx.current))
+    names.map(|name| candidate(name, about.get(name).unwrap_or(""), zdeck.Kind::Subcommand))
+}
+
+fn flag_rows(sub: String, ctx: zdeck.Context) -> List<zdeck.Candidate> {
+    let flags = flags_for(sub).filter(|flag| flag.starts_with(ctx.current))
+    flags.map(|flag| candidate(flag, "", zdeck.Kind::Flag))
+}
+
+fn branch_row(branch: String, default_branch: String) -> zdeck.Candidate {
+    let base = candidate(branch, "", zdeck.Kind::Branch)
+    if branch == default_branch {
+        zdeck.Candidate(..base, description: Some("default branch"), weight: 1000)
+    } else {
+        zdeck.Candidate(..base, weight: 100 - branch.byte_len())
+    }
+}
+
+/// Branches matching the typed prefix (`**` also matches across `/`), default branch first.
 fn branch_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
     let default_branch = zdeck.env("GIT_DEFAULT_BRANCH").unwrap_or("main")
-    let mut out: List<zdeck.Candidate> = []
-    for branch in zdeck.git_branches(ctx.cwd) {
-        if out.len() >= MAX_ROWS {
-            break
-        }
-        if !branch.starts_with(ctx.current) {
-            continue
-        }
-        let note = if branch == default_branch { "default branch" } else { "" }
-        out.push(candidate(branch, note, zdeck.Kind::Branch, 100 - branch.byte_len()))
-    }
-    out
+    let pattern = ctx.current + "**"
+    let matching = zdeck.git_branches(ctx.cwd).filter(|branch| branch.matches_glob(pattern))
+    matching.map(|branch| branch_row(branch, default_branch)) |> ranked
 }
 
 fn remote_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
-    let mut out: List<zdeck.Candidate> = []
-    for remote in zdeck.git_remotes(ctx.cwd) {
-        if remote.starts_with(ctx.current) {
-            out.push(candidate(remote, "remote", zdeck.Kind::Branch, 50))
-        }
-    }
-    out
+    let remotes = zdeck.git_remotes(ctx.cwd).filter(|remote| remote.starts_with(ctx.current))
+    remotes.map(|remote| candidate(remote, "remote", zdeck.Kind::Branch))
 }
 
 /// Entry point called by the zdeck host for every completion request.
 pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
-    if ctx.words.is_empty() || ctx.words[0] != "git" {
+    let Some("git") = ctx.words.first() else {
         return []
     }
-    if ctx.words.len() < 2 {
-        let mut out: List<zdeck.Candidate> = []
-        for name, about in subcommands() {
-            if name.starts_with(ctx.current) {
-                out.push(candidate(name, about, zdeck.Kind::Subcommand, 10))
-            }
-        }
-        return out
+    let Some(sub) = ctx.words.get(1) else {
+        return ctx |> subcommand_rows
     }
-    let sub = ctx.words[1]
     if ctx.current.starts_with("-") {
-        let mut out: List<zdeck.Candidate> = []
-        for flag in flags_for(sub) {
-            if flag.starts_with(ctx.current) {
-                out.push(candidate(flag, "", zdeck.Kind::Flag, 5))
-            }
-        }
-        return out
+        return flag_rows(sub, ctx)
     }
     match sub {
-        "checkout" => branch_rows(ctx),
-        "switch" => branch_rows(ctx),
-        "push" => if ctx.words.len() == 2 { remote_rows(ctx) } else { branch_rows(ctx) },
+        "checkout" | "switch" => branch_rows(ctx),
+        "push" if ctx.words.len() == 2 => remote_rows(ctx),
+        "push" => branch_rows(ctx),
         "fetch" => remote_rows(ctx),
         _ => [],
     }
+}
+
+fn at(words: List<String>, current: String) -> zdeck.Context {
+    zdeck.Context(words: words, current: current, cwd: "/repo")
+}
+
+fn values(rows: List<zdeck.Candidate>) -> List<String> {
+    rows.map(|row| row.value)
+}
+
+test "subcommands complete from a prefix" {
+    assert_eq(complete(at(["git"], "s")) |> values, ["status", "switch"])
+}
+
+test "other commands get nothing" {
+    assert_eq(complete(at(["hg"], "")), [])
+}
+
+test "flags filter by prefix" {
+    assert_eq(complete(at(["git", "push"], "--s")) |> values, ["--set-upstream"])
+}
+
+test "branches rank the default branch first" {
+    mock zdeck.git_branches = |cwd| ["feature/login", "trunk", "fix-typo", "spike"]
+    mock zdeck.env = |name| if name == "GIT_DEFAULT_BRANCH" { Some("trunk") } else { None }
+    let rows = complete(at(["git", "switch"], ""))
+    assert_eq(rows |> values, ["trunk", "spike", "fix-typo", "feature/login"])
+    assert_eq(rows[0].description, Some("default branch"))
+}
+
+test "branch globs use the typed prefix" {
+    mock zdeck.git_branches = |cwd| ["fix-typo", "feature/login", "main"]
+    mock zdeck.env = |name| None
+    assert_eq(complete(at(["git", "checkout"], "f")) |> values, ["fix-typo", "feature/login"])
+}
+
+test "push completes remotes first" {
+    mock zdeck.git_remotes = |cwd| ["origin", "upstream"]
+    assert_eq(complete(at(["git", "push"], "u")) |> values, ["upstream"])
 }

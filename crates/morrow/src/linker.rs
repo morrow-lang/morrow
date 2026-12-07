@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
 use morrow_bytecode::Program;
 use morrow_core::{HostError, HostValue, Limits, Trap};
-use morrow_vm::{Host, HostCtx, Outcome, Vm};
+use morrow_vm::{Host, HostCtx, HostReply, Outcome, Step, Vm};
 
 type HostCallback<S> = Arc<
     dyn Fn(&mut HostCtx<'_>, &mut S, &[HostValue]) -> Result<HostValue, HostError> + Send + Sync,
@@ -28,7 +28,7 @@ impl fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
-/// Error returned by `Instance::call`.
+/// Error returned by `Instance::call` and the stepped `Instance` methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
     ExportNotFound(String),
@@ -46,9 +46,18 @@ impl fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
+/// How one `extern fn` is satisfied by the host.
+enum Binding<S> {
+    /// Answered synchronously by a Rust callback.
+    Callback(HostCallback<S>),
+    /// Answered later through `Instance::provide` during a stepped run.
+    Deferred,
+}
+
 /// Registry of Rust host functions bound to Morrow `extern fn` declarations.
 pub struct Linker<S> {
     bindings: BTreeMap<String, HostCallback<S>>,
+    deferred: BTreeSet<String>,
 }
 
 impl<S> Default for Linker<S> {
@@ -61,7 +70,12 @@ impl<S> Linker<S> {
     pub const fn new() -> Self {
         Self {
             bindings: BTreeMap::new(),
+            deferred: BTreeSet::new(),
         }
+    }
+
+    fn is_taken(&self, name: &str) -> bool {
+        self.bindings.contains_key(name) || self.deferred.contains(name)
     }
 
     pub fn bind<F>(
@@ -76,26 +90,42 @@ impl<S> Linker<S> {
             + 'static,
     {
         let name = qualified_name.into();
-        if self.bindings.contains_key(&name) {
+        if self.is_taken(&name) {
             return Err(LinkError::DuplicateBinding(name));
         }
         self.bindings.insert(name, Arc::new(func));
         Ok(self)
     }
 
-    /// Resolve every `extern fn` declared in `program` to its bound callback.
+    /// Mark `qualified_name` as deferred: during a stepped run every call to it suspends the
+    /// run with `Step::HostCall`, and the host answers later with `Instance::provide`.
+    ///
+    /// A blocking `Instance::call` that reaches a deferred extern traps with `HostError`.
+    pub fn defer(&mut self, qualified_name: impl Into<String>) -> Result<&mut Self, LinkError> {
+        let name = qualified_name.into();
+        if self.is_taken(&name) {
+            return Err(LinkError::DuplicateBinding(name));
+        }
+        self.deferred.insert(name);
+        Ok(self)
+    }
+
+    /// Resolve every `extern fn` declared in `program` to its callback or deferral.
     pub fn instantiate(&self, program: &Arc<Program>) -> Result<Instance<S>, LinkError> {
         let mut resolved = Vec::with_capacity(program.externs.len());
         for ext in &program.externs {
-            let cb = self
-                .bindings
-                .get(&ext.qualified_name)
-                .ok_or_else(|| LinkError::UnboundExtern(ext.qualified_name.clone()))?;
-            resolved.push(Arc::clone(cb));
+            let name = &ext.qualified_name;
+            if let Some(cb) = self.bindings.get(name) {
+                resolved.push(Binding::Callback(Arc::clone(cb)));
+            } else if self.deferred.contains(name) {
+                resolved.push(Binding::Deferred);
+            } else {
+                return Err(LinkError::UnboundExtern(name.clone()));
+            }
         }
         Ok(Instance {
             program: Arc::clone(program),
-            callbacks: resolved,
+            bindings: resolved,
         })
     }
 }
@@ -103,12 +133,32 @@ impl<S> Linker<S> {
 /// Immutable linked program ready to run on any `Vm`.
 pub struct Instance<S> {
     program: Arc<Program>,
-    callbacks: Vec<HostCallback<S>>,
+    bindings: Vec<Binding<S>>,
 }
 
 impl<S> Instance<S> {
     pub fn program(&self) -> &Program {
         &self.program
+    }
+
+    /// Shared handle to the linked program.
+    pub fn program_arc(&self) -> Arc<Program> {
+        Arc::clone(&self.program)
+    }
+
+    /// Qualified name of extern `extern_idx` (as reported in `PendingCall::extern_idx`).
+    pub fn extern_name(&self, extern_idx: u32) -> Option<&str> {
+        usize::try_from(extern_idx)
+            .ok()
+            .and_then(|idx| self.program.externs.get(idx))
+            .map(|ext| ext.qualified_name.as_str())
+    }
+
+    fn export_idx(&self, export_name: &str) -> Result<u32, CallError> {
+        self.program
+            .find_export(export_name)
+            .map(|(idx, _)| idx)
+            .ok_or_else(|| CallError::ExportNotFound(export_name.to_owned()))
     }
 
     /// Invoke an exported function on `vm` with host `state`, `args`, and `limits`.
@@ -120,22 +170,75 @@ impl<S> Instance<S> {
         args: &[HostValue],
         limits: Limits,
     ) -> Result<Outcome, CallError> {
-        let (export_idx, _) = self
-            .program
-            .find_export(export_name)
-            .ok_or_else(|| CallError::ExportNotFound(export_name.to_owned()))?;
-        let mut dispatch = InstanceHost {
-            callbacks: &self.callbacks,
-            state,
-        };
+        let export_idx = self.export_idx(export_name)?;
+        let mut dispatch = self.host(state);
         vm.call(&self.program, &mut dispatch, export_idx, args, limits)
             .map_err(CallError::Trap)
     }
+
+    /// Begin a stepped run of `export_name` on `vm` without executing any instruction.
+    pub fn start(
+        &self,
+        vm: &mut Vm,
+        export_name: &str,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> Result<(), CallError> {
+        let export_idx = self.export_idx(export_name)?;
+        vm.start(&self.program, export_idx, args, limits)
+            .map_err(CallError::Trap)
+    }
+
+    /// Run the active stepped run for at least one instruction and about `slice_fuel` fuel.
+    ///
+    /// Bound callbacks run synchronously with `state`; deferred externs suspend the run with
+    /// `Step::HostCall`, to be answered with [`Instance::provide`].
+    pub fn resume(&self, vm: &mut Vm, state: &mut S, slice_fuel: u64) -> Result<Step, CallError> {
+        let mut dispatch = self.host(state);
+        vm.resume(&self.program, &mut dispatch, slice_fuel)
+            .map_err(CallError::Trap)
+    }
+
+    /// Answer the pending deferred host call, charging `host_fuel` first.
+    pub fn provide(
+        &self,
+        vm: &mut Vm,
+        reply: Result<HostValue, HostError>,
+        host_fuel: u64,
+    ) -> Result<(), CallError> {
+        vm.provide(&self.program, reply, host_fuel)
+            .map_err(CallError::Trap)
+    }
+
+    /// Abandon the active run on `vm`, releasing everything it owns. A no-op when idle.
+    pub fn cancel(&self, vm: &mut Vm) {
+        vm.cancel();
+    }
+
+    /// Host adapter dispatching to this instance's bindings with `state`.
+    pub(crate) fn host<'a>(&'a self, state: &'a mut S) -> InstanceHost<'a, S> {
+        InstanceHost {
+            program: &self.program,
+            bindings: &self.bindings,
+            state,
+        }
+    }
 }
 
-struct InstanceHost<'a, S> {
-    callbacks: &'a [HostCallback<S>],
+pub(crate) struct InstanceHost<'a, S> {
+    program: &'a Program,
+    bindings: &'a [Binding<S>],
     state: &'a mut S,
+}
+
+impl<'a, S> InstanceHost<'a, S> {
+    fn binding(&self, extern_idx: u32) -> Result<&'a Binding<S>, HostError> {
+        let bindings: &'a [Binding<S>] = self.bindings;
+        usize::try_from(extern_idx)
+            .ok()
+            .and_then(|idx| bindings.get(idx))
+            .ok_or_else(|| HostError::new(format!("unbound extern index {extern_idx}")))
+    }
 }
 
 impl<S> Host for InstanceHost<'_, S> {
@@ -145,12 +248,29 @@ impl<S> Host for InstanceHost<'_, S> {
         args: &[HostValue],
         ctx: &mut HostCtx<'_>,
     ) -> Result<HostValue, HostError> {
-        let idx =
-            usize::try_from(extern_idx).map_err(|_| HostError::new("extern index out of range"))?;
-        let cb = self
-            .callbacks
-            .get(idx)
-            .ok_or_else(|| HostError::new(format!("unbound extern index {extern_idx}")))?;
-        cb(ctx, self.state, args)
+        match self.binding(extern_idx)? {
+            Binding::Callback(cb) => cb(ctx, self.state, args),
+            Binding::Deferred => {
+                let name = usize::try_from(extern_idx)
+                    .ok()
+                    .and_then(|idx| self.program.externs.get(idx))
+                    .map_or("<unknown>", |ext| ext.qualified_name.as_str());
+                Err(HostError::new(format!(
+                    "extern `{name}` is deferred; drive it with the stepped API"
+                )))
+            }
+        }
+    }
+
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        match self.binding(extern_idx)? {
+            Binding::Callback(cb) => cb(ctx, self.state, args).map(HostReply::Value),
+            Binding::Deferred => Ok(HostReply::Pending),
+        }
     }
 }

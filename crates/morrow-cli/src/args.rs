@@ -13,6 +13,10 @@ pub enum Sub {
     Compile,
     Run,
     Disasm,
+    Test,
+    Schema,
+    Reach,
+    Replay,
 }
 
 impl Sub {
@@ -23,6 +27,10 @@ impl Sub {
             "compile" => Some(Self::Compile),
             "run" => Some(Self::Run),
             "disasm" => Some(Self::Disasm),
+            "test" => Some(Self::Test),
+            "schema" => Some(Self::Schema),
+            "reach" => Some(Self::Reach),
+            "replay" => Some(Self::Replay),
             _ => None,
         }
     }
@@ -34,6 +42,10 @@ impl Sub {
             Self::Compile => "compile",
             Self::Run => "run",
             Self::Disasm => "disasm",
+            Self::Test => "test",
+            Self::Schema => "schema",
+            Self::Reach => "reach",
+            Self::Replay => "replay",
         }
     }
 
@@ -46,9 +58,21 @@ impl Sub {
             }
             Self::Run => {
                 "morrow run [--json] [--lib <name>=<path>]... [--fn <export>] [--fuel <N>] \
-                 [--memory <N>] [--depth <N>] <file.mr|file.mrb>"
+                 [--memory <N>] [--depth <N>] [--record <transcript.json>] <file.mr|file.mrb>"
             }
             Self::Disasm => "morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>",
+            Self::Test => {
+                "morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
+                 [--depth <N>] <file.mr>"
+            }
+            Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
+            Self::Reach => {
+                "morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]"
+            }
+            Self::Replay => {
+                "morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> \
+                 <transcript.json>"
+            }
         }
     }
 
@@ -59,12 +83,16 @@ impl Sub {
             Self::Compile => COMPILE_HELP,
             Self::Run => RUN_HELP,
             Self::Disasm => DISASM_HELP,
+            Self::Test => TEST_HELP,
+            Self::Schema => SCHEMA_HELP,
+            Self::Reach => REACH_HELP,
+            Self::Replay => REPLAY_HELP,
         }
     }
 }
 
 pub const MAIN_HELP: &str = "\
-morrow - check, format, compile, and run Morrow scripts
+morrow - check, format, compile, run, test, and replay Morrow scripts
 
 Usage:
   morrow <command> [options] <file>
@@ -72,8 +100,12 @@ Usage:
 Commands:
   check     Typecheck a script and report diagnostics
   fmt       Print, check, or rewrite canonical formatting
-  compile   Compile a script to MRBC v1 bytecode (.mrb)
+  compile   Compile a script to MRBC v2 bytecode (.mrb)
   run       Run an exported function of a .mr or .mrb file
+  test      Run the script's `test \"...\"` blocks in the sandbox
+  schema    Print the capability manifest: exports, externs, and types
+  reach     List the host functions each export may call
+  replay    Replay a recorded transcript and verify it matches exactly
   disasm    Print a deterministic disassembly of a .mr or .mrb file
 
 Options:
@@ -112,7 +144,7 @@ Without --check or --write the formatted source is printed to stdout.
 ";
 
 const COMPILE_HELP: &str = "\
-Compile a script to MRBC v1 bytecode.
+Compile a script to MRBC v2 bytecode.
 
 Usage:
   morrow compile [--json] [--lib <name>=<path>]... <file.mr> -o <out.mrb>
@@ -136,12 +168,14 @@ Options:
   --fuel <N>            Instruction fuel budget (default: 100000)
   --memory <N>          Logical memory budget in bytes (default: 1048576)
   --depth <N>           Maximum call depth (default: 64)
+  --record <path>       Write a replayable transcript of the run to <path>
   --json                Print the value or trap as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
   -h, --help            Print help
 
 Bytecode is detected by the `MRBC` magic or the .mrb extension. `morrow run`
 binds no host functions, so calling an `extern fn` traps with HostError.
+Replay a recorded run with `morrow replay <file> <transcript.json>`.
 ";
 
 const DISASM_HELP: &str = "\
@@ -153,6 +187,72 @@ Usage:
 Options:
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
   -h, --help            Print help
+";
+
+const TEST_HELP: &str = "\
+Run every `test \"...\"` block of a script in the sandbox.
+
+Usage:
+  morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>]
+              [--depth <N>] <file.mr>
+
+Options:
+  --fuel <N>            Fuel budget per test (default: 100000)
+  --memory <N>          Logical memory budget per test in bytes (default: 1048576)
+  --depth <N>           Maximum call depth (default: 64)
+  --json                Print the test report as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  -h, --help            Print help
+
+Each test runs on a fresh VM. A test's `mock` lambdas answer the host calls it
+makes; calling any other `extern fn` fails the test with HostError. Exit code 1
+if any test fails.
+";
+
+const SCHEMA_HELP: &str = "\
+Print the capability manifest of a .mr source or .mrb bytecode file.
+
+Usage:
+  morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>
+
+Options:
+  --json                Print the canonical JSON manifest on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  -h, --help            Print help
+
+The manifest lists every export with the host functions it may call, every
+extern signature, every record and enum, and the default limits. It is
+computed from bytecode alone; no code runs.
+";
+
+const REACH_HELP: &str = "\
+List the host functions an export may call, found statically from bytecode.
+
+Usage:
+  morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]
+
+Options:
+  --json                Print the result as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  -h, --help            Print help
+
+Without [export], every export is listed.
+";
+
+const REPLAY_HELP: &str = "\
+Replay a recorded transcript offline and verify it reproduces bit for bit.
+
+Usage:
+  morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>
+
+Options:
+  --json                Print the result as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  -h, --help            Print help
+
+The program must match the transcript's SHA-256. Every host call must match the
+recording in order, and the value or trap, fuel_used, and mem_peak must be
+identical. Exit code 1 on any divergence.
 ";
 
 /// A library module supplied with `--lib <name>=<path>`.
@@ -197,6 +297,38 @@ pub struct RunArgs {
     pub input: PathBuf,
     pub export: String,
     pub limits: Limits,
+    pub record: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub limits: Limits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub export: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub transcript: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +347,10 @@ pub enum Command {
     Compile(CompileArgs),
     Run(RunArgs),
     Disasm(DisasmArgs),
+    Test(TestArgs),
+    Schema(SchemaArgs),
+    Reach(ReachArgs),
+    Replay(ReplayArgs),
 }
 
 impl Command {
@@ -224,6 +360,10 @@ impl Command {
             Self::Check(a) => a.json,
             Self::Compile(a) => a.json,
             Self::Run(a) => a.json,
+            Self::Test(a) => a.json,
+            Self::Schema(a) => a.json,
+            Self::Reach(a) => a.json,
+            Self::Replay(a) => a.json,
             Self::Help(_) | Self::Version | Self::Fmt(_) | Self::Disasm(_) => false,
         }
     }
@@ -381,6 +521,10 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Compile => parse_compile(&mut tokens),
         Sub::Run => parse_run(&mut tokens),
         Sub::Disasm => parse_disasm(&mut tokens),
+        Sub::Test => parse_test(&mut tokens),
+        Sub::Schema => parse_schema(&mut tokens),
+        Sub::Reach => parse_reach(&mut tokens),
+        Sub::Replay => parse_replay(&mut tokens),
     }
 }
 
@@ -479,6 +623,7 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut input = None;
     let mut export = String::from("main");
     let mut limits = Limits::default();
+    let mut record = None;
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -488,15 +633,11 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
                 }
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fn" => export = t.value(&name, inline)?,
-                "--fuel" => {
-                    limits.fuel = parse_number(t.sub, &name, &t.value(&name, inline)?)?;
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
                 }
-                "--memory" => {
-                    limits.memory_bytes = parse_number(t.sub, &name, &t.value(&name, inline)?)?;
-                }
-                "--depth" => {
-                    limits.call_depth = parse_number(t.sub, &name, &t.value(&name, inline)?)?;
-                }
+                "--record" => record = Some(PathBuf::from(t.value(&name, inline)?)),
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Run))),
                 _ => return Err(t.unknown(&name)),
             },
@@ -510,6 +651,139 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
         input,
         export,
         limits,
+        record,
+    }))
+}
+
+fn set_limit(
+    sub: Option<Sub>,
+    limits: &mut Limits,
+    flag: &str,
+    value: &str,
+) -> Result<(), UsageError> {
+    match flag {
+        "--fuel" => limits.fuel = parse_number(sub, flag, value)?,
+        "--memory" => limits.memory_bytes = parse_number(sub, flag, value)?,
+        _ => limits.call_depth = parse_number(sub, flag, value)?,
+    }
+    Ok(())
+}
+
+fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut libs = Vec::new();
+    let mut input = None;
+    let mut limits = Limits::default();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Test))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => t.set_input(&mut input, value)?,
+        }
+    }
+    let input = t.require_input(input)?;
+    Ok(Command::Test(TestArgs {
+        json,
+        libs,
+        input,
+        limits,
+    }))
+}
+
+/// `--json`, `--lib` modules, and positional arguments of an inspection command.
+type Inspect = (bool, Vec<Lib>, Vec<String>);
+
+/// Shared `[--json] [--lib ..]... <positionals>` parser for the inspection commands.
+/// Returns `Ok(Err(help))` when help was requested.
+fn parse_inspect(t: &mut Tokens, help: Sub) -> Result<Result<Inspect, Command>, UsageError> {
+    let mut json = false;
+    let mut libs = Vec::new();
+    let mut positionals = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "-h" | "--help" => return Ok(Err(Command::Help(Some(help)))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => positionals.push(value),
+        }
+    }
+    Ok(Ok((json, libs, positionals)))
+}
+
+fn parse_schema(t: &mut Tokens) -> Result<Command, UsageError> {
+    let (json, libs, positionals) = match parse_inspect(t, Sub::Schema)? {
+        Ok(parsed) => parsed,
+        Err(help) => return Ok(help),
+    };
+    let mut input = None;
+    for value in positionals {
+        t.set_input(&mut input, value)?;
+    }
+    let input = t.require_input(input)?;
+    Ok(Command::Schema(SchemaArgs { json, libs, input }))
+}
+
+fn parse_reach(t: &mut Tokens) -> Result<Command, UsageError> {
+    let (json, libs, positionals) = match parse_inspect(t, Sub::Reach)? {
+        Ok(parsed) => parsed,
+        Err(help) => return Ok(help),
+    };
+    let mut items = positionals.into_iter();
+    let input = t.require_input(items.next().map(PathBuf::from))?;
+    let export = items.next();
+    if let Some(extra) = items.next() {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unexpected argument `{extra}`"),
+        ));
+    }
+    Ok(Command::Reach(ReachArgs {
+        json,
+        libs,
+        input,
+        export,
+    }))
+}
+
+fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
+    let (json, libs, positionals) = match parse_inspect(t, Sub::Replay)? {
+        Ok(parsed) => parsed,
+        Err(help) => return Ok(help),
+    };
+    let mut items = positionals.into_iter();
+    let input = t.require_input(items.next().map(PathBuf::from))?;
+    let transcript = items
+        .next()
+        .map(PathBuf::from)
+        .ok_or_else(|| UsageError::new(t.sub, "missing transcript file"))?;
+    if let Some(extra) = items.next() {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unexpected argument `{extra}`"),
+        ));
+    }
+    Ok(Command::Replay(ReplayArgs {
+        json,
+        libs,
+        input,
+        transcript,
     }))
 }
 
@@ -641,6 +915,42 @@ mod tests {
             parse(argv(&["help", "run"])).unwrap(),
             Command::Help(Some(Sub::Run))
         );
+    }
+
+    #[test]
+    fn parses_v02_subcommands() {
+        let cmd = parse(argv(&["test", "--fuel", "500", "--json", "a.mr"])).unwrap();
+        let Command::Test(test) = cmd else {
+            panic!("expected test, got {cmd:?}");
+        };
+        assert!(test.json);
+        assert_eq!(test.limits.fuel, 500);
+
+        let cmd = parse(argv(&["reach", "a.mr", "complete"])).unwrap();
+        let Command::Reach(reach) = cmd else {
+            panic!("expected reach, got {cmd:?}");
+        };
+        assert_eq!(reach.export.as_deref(), Some("complete"));
+        assert!(parse(argv(&["reach", "a.mr", "x", "y"])).is_err());
+
+        let cmd = parse(argv(&["replay", "--json", "a.mr", "t.json"])).unwrap();
+        let Command::Replay(replay) = cmd else {
+            panic!("expected replay, got {cmd:?}");
+        };
+        assert_eq!(replay.transcript, PathBuf::from("t.json"));
+        assert!(parse(argv(&["replay", "a.mr"])).is_err());
+
+        let cmd = parse(argv(&["run", "--record", "t.json", "a.mr"])).unwrap();
+        let Command::Run(run) = cmd else {
+            panic!("expected run, got {cmd:?}");
+        };
+        assert_eq!(run.record, Some(PathBuf::from("t.json")));
+
+        assert_eq!(
+            parse(argv(&["schema", "-h"])).unwrap(),
+            Command::Help(Some(Sub::Schema))
+        );
+        assert!(parse(argv(&["schema", "a.mr", "b.mr"])).is_err());
     }
 
     #[test]

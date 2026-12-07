@@ -1,16 +1,17 @@
 # Morrow examples
 
-These scripts show Morrow v0.1 on its own and inside two example hosts. Each one passes `morrow check` and `morrow fmt --check`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
+These scripts show Morrow v0.2 on its own and inside two example hosts. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
 
 Build the CLI first with `cargo build -p morrow-cli`; the binary is `target/debug/morrow`.
 
 ## Standalone script
 
-`hello.mr` uses records, enums, `match`, `for` loops, f-strings, lists, and maps. It needs no host functions, so the CLI can run it directly:
+`hello.mr` uses records with field defaults, enums, `match` with guards, `fold`/`filter`/`map`/`sort_by_key` with inline lambdas, the `|>` pipeline operator, f-strings, lists, and maps. It needs no host functions, so the CLI can run it directly:
 
 ```sh
 morrow run examples/hello.mr
 morrow run --json examples/hello.mr
+morrow test examples/hello.mr
 ```
 
 ## Host interfaces and plugins
@@ -22,10 +23,48 @@ A host application describes what it offers in an ordinary Morrow module: `pub r
 | zdeck, a shell completion engine | `zdeck.mr` | `zdeck_completer.mr` (completes `git` commands) | `complete(ctx)` |
 | lithra, a package builder | `lithra.mr` | `lithra_package.mr` (builds ripgrep) | `package(target)` |
 
+The zdeck completer filters branches with path-aware globs (`matches_glob`, where `*` stops at `/` and `**` crosses it), ranks them with `sort_by_key`, and builds rows with record updates such as `zdeck.Candidate(..base, weight: 1000)`. The lithra recipe reads JSON overrides with `parse_json()`, refuses unsupported targets with `if let` and record patterns, and logs a content hash of its build plan with `digest()`.
+
 ```sh
 morrow check --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 morrow check --lib lithra=examples/lithra.mr examples/lithra_package.mr
 morrow disasm --lib lithra=examples/lithra.mr examples/lithra_package.mr
 ```
 
-`morrow run` binds no host functions and calls only exports without parameters. To run the plugins, embed them from a host program; `crates/morrow/tests/end_to_end.rs` shows how with the Rust `Linker`.
+## Built-in tests
+
+Each plugin ends with `test "..."` blocks. A `mock` line inside a test answers one host function with a lambda, so the test runs entirely in the sandbox:
+
+```morrow
+test "push completes remotes first" {
+    mock zdeck.git_remotes = |cwd| ["origin", "upstream"]
+    assert_eq(complete(at(["git", "push"], "u")) |> values, ["upstream"])
+}
+```
+
+```sh
+morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+morrow test --json --lib lithra=examples/lithra.mr examples/lithra_package.mr
+```
+
+A test fails when it traps: a failed `assert`/`assert_eq`, a call to a host function the test did not mock, or running out of fuel or memory. Production builds (`morrow compile`, `morrow run`) leave test blocks out.
+
+## Inspecting what a plugin can do
+
+`morrow schema` prints the capability manifest: every export, the host functions it may call, every extern signature, and every type. `morrow reach` lists only the host functions. Both read the bytecode and run nothing, so a host can vet a plugin before loading it.
+
+```sh
+morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+morrow reach --lib lithra=examples/lithra.mr examples/lithra_package.mr package
+```
+
+## Recording and replaying runs
+
+`morrow run --record <file>` writes a transcript of the run: every host call with its arguments, reply, and extra fuel, plus the final value or trap and the exact fuel and memory counters. `morrow replay` runs the program again against the transcript, without the host, and fails on the first difference.
+
+```sh
+morrow run --record hello.json examples/hello.mr
+morrow replay examples/hello.mr hello.json
+```
+
+`morrow run` binds no host functions and calls only exports without parameters. To run the plugins with real host functions, embed them from a host program. `crates/morrow/tests/end_to_end.rs` shows how with the Rust `Linker`, and `crates/morrow/tests/v02_end_to_end.rs` adds stepped runs with deferred host calls, recorded transcripts, and the test runner.

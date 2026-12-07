@@ -1,6 +1,15 @@
-//! Public Rust embedding facade for Morrow v0.1.
+//! Public Rust embedding facade for Morrow.
+//!
+//! Beyond compiling and calling scripts, the facade offers the v0.2 host superpowers:
+//! stepped runs with deferred host calls ([`Instance::start`]), a static capability manifest
+//! ([`program_schema_json`]), flight-recorder transcripts with exact offline replay
+//! ([`record_run`], [`replay_transcript`]), and a sandboxed test runner ([`run_tests`]).
 
+mod json_read;
 pub mod linker;
+pub mod schema;
+pub mod testing;
+pub mod transcript;
 pub mod typed;
 
 use std::sync::Arc;
@@ -16,6 +25,12 @@ pub use morrow_core::{
     diagnostics_to_json, format_float_canonical, sha256,
 };
 pub use morrow_vm::{Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
+pub use schema::{export_reaches, export_reaches_json, program_schema_json, program_sha256};
+pub use testing::{TestCaseResult, TestReport, run_tests};
+pub use transcript::{
+    RecordedCall, RecordedOutcome, Recorder, ReplayError, ReplayReport, Transcript, record_run,
+    record_run_on, replay_transcript,
+};
 pub use typed::{FromValue, IntoValue, ValueConversionError};
 
 /// Compile a `SourceSet` starting at `root_module` into an immutable, verified `Program`.

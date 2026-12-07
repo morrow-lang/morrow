@@ -1,4 +1,4 @@
-//! `morrow`: check, format, compile, run, and disassemble Morrow scripts.
+//! `morrow`: check, format, compile, run, test, inspect, replay, and disassemble Morrow scripts.
 
 mod args;
 mod commands;
@@ -40,6 +40,10 @@ fn main() -> ExitCode {
         Command::Compile(a) => commands::compile(a),
         Command::Run(a) => commands::run(a),
         Command::Disasm(a) => commands::disasm(a),
+        Command::Test(a) => commands::test(a),
+        Command::Schema(a) => commands::schema(a),
+        Command::Reach(a) => commands::reach(a),
+        Command::Replay(a) => commands::replay(a),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
