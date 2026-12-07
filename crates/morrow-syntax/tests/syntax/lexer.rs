@@ -338,16 +338,14 @@ fn comments_newlines_and_eof() {
 
 #[test]
 fn unexpected_characters_are_e0011() {
+    // A single `|` is a valid token since v0.2 (lambdas and or-patterns).
     let src = "let x = 1 @# $ & 2 | 3 é";
     let (_, diags) = lex_all(src);
-    assert_eq!(
-        codes(&diags),
-        vec!["E0011", "E0011", "E0011", "E0011", "E0011"]
-    );
+    assert_eq!(codes(&diags), vec!["E0011", "E0011", "E0011", "E0011"]);
     assert_eq!(diags[0].span, span_of(src, "@#"));
     assert_eq!(diags[1].span, span_of(src, "$"));
     assert_eq!(diags[2].span, span_of(src, "&"));
-    assert_eq!(diags[4].span, span_of(src, "é"));
+    assert_eq!(diags[3].span, span_of(src, "é"));
 }
 
 #[test]

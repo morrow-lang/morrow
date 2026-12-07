@@ -1,4 +1,4 @@
-//! Canonical formatter (`morrow fmt`) for Morrow v0.1.
+//! Canonical formatter (`morrow fmt`) for Morrow v0.2.
 //!
 //! Layout rules:
 //!
@@ -13,8 +13,10 @@
 //!   unless the source spread them over several lines, contained a comment, or an
 //!   element needs several lines; multi-line lists put one element per line with a
 //!   trailing comma.
-//! - Numeric literals keep their source spelling; string literals are re-escaped
-//!   canonically.
+//! - Numeric literals and raw strings (`r"..."`, `r#"..."#`) keep their source
+//!   spelling; other string literals are re-escaped canonically.
+//! - A `|>` pipeline stays on one line unless the source broke a line between
+//!   stages; then every stage goes on its own line, indented, starting with `|>`.
 //! - Comments are preserved. A comment inside an expression that is printed on
 //!   one line moves to its own line after the enclosing statement.
 
@@ -26,8 +28,8 @@ use morrow_core::{CompileLimits, Diagnostic, Severity, SourceId, Span};
 
 use crate::ast::{
     AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, Item, LValue,
-    LValueStep, Module, Param, Pattern, PatternKind, RecordDecl, Stmt, StmtKind, StringPart,
-    TypeExpr, TypeExprKind, UnaryOp,
+    LValueStep, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
+    StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind, UnaryOp,
 };
 use crate::lexer::lex;
 use crate::parser::parse;
@@ -53,8 +55,12 @@ pub fn format_source(
     let mut lex_diags = Vec::new();
     let mut comments = Vec::new();
     let mut literals = Vec::new();
+    let mut raw_strings = Vec::new();
     for token in lex(source, text, &mut lex_diags) {
         match token.kind {
+            TokenKind::String(_) if is_raw_spelling(text, token.span) => {
+                raw_strings.push(token.span);
+            }
             TokenKind::Comment(text) => comments.push(Comment {
                 span: token.span,
                 text,
@@ -70,10 +76,25 @@ pub fn format_source(
         comments,
         next: 0,
         literals,
+        raw_strings,
         out: String::new(),
     };
     formatter.module(&module);
     Ok(formatter.out)
+}
+
+/// Whether the string token at `span` is spelled as a raw string (`r"..."`).
+fn is_raw_spelling(text: &str, span: Span) -> bool {
+    usize::try_from(span.start)
+        .ok()
+        .and_then(|start| text.get(start..))
+        .is_some_and(|rest| rest.starts_with('r'))
+}
+
+/// One element of a record update's parenthesized list.
+enum UpdatePart<'e> {
+    Base(&'e Expr),
+    Field(&'e (String, Expr, Span)),
 }
 
 struct Comment {
@@ -99,19 +120,26 @@ struct Seq {
     last_end: Option<u32>,
 }
 
-const PREC_UNARY: u8 = 8;
-const PREC_POSTFIX: u8 = 10;
+const PREC_LAMBDA: u8 = 0;
+const PREC_PIPE: u8 = 1;
+const PREC_UNARY: u8 = 9;
+const PREC_POSTFIX: u8 = 11;
 
 const fn binop_prec(op: BinOp) -> u8 {
     match op {
-        BinOp::Or => 1,
-        BinOp::And => 2,
-        BinOp::Eq | BinOp::NotEq => 3,
-        BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => 4,
-        BinOp::Range | BinOp::RangeInclusive => 5,
-        BinOp::Add | BinOp::Sub => 6,
-        BinOp::Mul | BinOp::Div | BinOp::Rem => 7,
+        BinOp::Or => 2,
+        BinOp::And => 3,
+        BinOp::Eq | BinOp::NotEq => 4,
+        BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => 5,
+        BinOp::Range | BinOp::RangeInclusive => 6,
+        BinOp::Add | BinOp::Sub => 7,
+        BinOp::Mul | BinOp::Div | BinOp::Rem => 8,
     }
+}
+
+/// Whether operators at precedence `p` are non-associative.
+const fn non_assoc(p: u8) -> bool {
+    matches!(p, 4..=6)
 }
 
 const fn binop_str(op: BinOp) -> &'static str {
@@ -147,6 +175,8 @@ const fn assign_str(op: AssignOp) -> &'static str {
 
 const fn prec(expr: &Expr) -> u8 {
     match &expr.kind {
+        ExprKind::Lambda { .. } => PREC_LAMBDA,
+        ExprKind::Pipe { .. } => PREC_PIPE,
         ExprKind::Binary { op, .. } => binop_prec(*op),
         ExprKind::Unary { .. } | ExprKind::Int(i64::MIN) => PREC_UNARY,
         _ => PREC_POSTFIX,
@@ -185,6 +215,37 @@ fn push_escaped(out: &mut String, s: &str, fstring: bool) {
     }
 }
 
+/// Left-nested pipeline `a |> f |> g` as its stages `[a, f, g]`.
+fn pipe_stages(expr: &Expr) -> Vec<&Expr> {
+    let mut stages = Vec::new();
+    let mut cur = expr;
+    while let ExprKind::Pipe { left, right } = &cur.kind {
+        stages.push(right.as_ref());
+        cur = left;
+    }
+    stages.push(cur);
+    stages.reverse();
+    stages
+}
+
+/// Condition (or `if let` value), then-block, and else branch of an `if` or `if let`.
+fn if_parts(expr: &Expr) -> Option<(&Expr, &Block, Option<&Expr>)> {
+    match &expr.kind {
+        ExprKind::If {
+            cond,
+            then_block,
+            else_expr,
+        } => Some((cond, then_block, else_expr.as_deref())),
+        ExprKind::IfLet {
+            value,
+            then_block,
+            else_expr,
+            ..
+        } => Some((value, then_block, else_expr.as_deref())),
+        _ => None,
+    }
+}
+
 fn quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len().saturating_add(2));
     out.push('"');
@@ -198,6 +259,7 @@ struct Formatter<'t> {
     comments: Vec<Comment>,
     next: usize,
     literals: Vec<Span>,
+    raw_strings: Vec<Span>,
     out: String,
 }
 
@@ -242,6 +304,24 @@ impl Formatter<'_> {
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, '_' | '.' | 'e' | 'E' | '+' | '-'));
         if valid { cleaned } else { fallback() }
+    }
+
+    /// Spelling of a string literal token at `span`: raw strings keep their source.
+    fn string_text(&self, span: Span, value: &str) -> String {
+        if is_raw_spelling(self.text, span) {
+            self.src(span.start, span.end).to_string()
+        } else {
+            quoted(value)
+        }
+    }
+
+    /// Spelling of the raw string literal inside `decl`, if it has one.
+    fn raw_string_in(&self, decl: Span) -> Option<String> {
+        let idx = self.raw_strings.partition_point(|s| s.end <= decl.end);
+        idx.checked_sub(1)
+            .and_then(|i| self.raw_strings.get(i))
+            .filter(|span| span.start >= decl.start)
+            .map(|span| self.src(span.start, span.end).to_string())
     }
 
     // ----- output primitives -------------------------------------------------
@@ -385,13 +465,34 @@ impl Formatter<'_> {
                 self.params(&d.params, d.span.start, header_end);
                 self.ret_ty(d.ret_ty.as_ref());
             }
-            Item::Test(d) => {
-                self.push("test ");
-                self.push(&quoted(&d.name));
-                self.push(" ");
-                self.block(&d.body, 0, false);
-            }
+            Item::Test(d) => self.test_decl(d),
         }
+    }
+
+    fn test_decl(&mut self, d: &TestDecl) {
+        self.push("test ");
+        self.push(&quoted(&d.name));
+        self.push(" ");
+        if d.mocks.is_empty() {
+            self.block(&d.body, 0, false);
+            return;
+        }
+        self.push("{\n");
+        let mut seq = Seq::default();
+        for mock in &d.mocks {
+            self.seq_start(&mut seq, mock.span.start, 1);
+            self.mock_decl(mock, 1);
+            self.seq_end(&mut seq, mock.span.end, 1);
+        }
+        self.block_lines(&d.body, 1, &mut seq);
+        self.push("}");
+    }
+
+    fn mock_decl(&mut self, mock: &MockDecl, indent: usize) {
+        self.push("mock ");
+        self.path(mock.module.as_deref(), None, &mock.name);
+        self.push(" = ");
+        self.lambda(&mock.params, &mock.body, indent);
     }
 
     fn visibility(&mut self, is_pub: bool) {
@@ -446,22 +547,27 @@ impl Formatter<'_> {
             self.type_expr(ty);
         }
         self.push(" = ");
-        let text = match &d.value {
+        let text = self.const_lit_text(&d.value, d.span);
+        self.push(&text);
+    }
+
+    /// Spelling of a constant literal that is the last literal inside `decl`.
+    fn const_lit_text(&self, value: &ConstLit, decl: Span) -> String {
+        match value {
             ConstLit::Unit => "()".to_string(),
             ConstLit::Bool(b) => b.to_string(),
-            ConstLit::String(s) => quoted(s),
+            ConstLit::String(s) => self.raw_string_in(decl).unwrap_or_else(|| quoted(s)),
             ConstLit::Int(v) => {
                 let sign = if *v < 0 { "-" } else { "" };
-                let body = self.const_number(d.span, || v.unsigned_abs().to_string());
+                let body = self.const_number(decl, || v.unsigned_abs().to_string());
                 format!("{sign}{body}")
             }
             ConstLit::Float(v) => {
                 let sign = if v.is_sign_negative() { "-" } else { "" };
-                let body = self.const_number(d.span, || format!("{:?}", v.abs()));
+                let body = self.const_number(decl, || format!("{:?}", v.abs()));
                 format!("{sign}{body}")
             }
-        };
-        self.push(&text);
+        }
     }
 
     /// Spelling of the last numeric literal token inside a `const` declaration.
@@ -489,6 +595,11 @@ impl Formatter<'_> {
             self.push(&field.name);
             self.push(": ");
             self.type_expr(&field.ty);
+            if let Some(default) = &field.default {
+                self.push(" = ");
+                let text = self.const_lit_text(default, field.span);
+                self.push(&text);
+            }
             self.push(",");
             self.seq_end(&mut seq, field.span.end, 1);
         }
@@ -584,22 +695,26 @@ impl Formatter<'_> {
             }
             return;
         }
-        let inner = indent.saturating_add(1);
         self.push("{\n");
         let mut seq = Seq::default();
-        for stmt in &block.stmts {
-            self.seq_start(&mut seq, stmt.span.start, inner);
-            self.stmt(stmt, inner);
-            self.seq_end(&mut seq, stmt.span.end, inner);
-        }
-        if let Some(tail) = &block.tail {
-            self.seq_start(&mut seq, tail.span.start, inner);
-            self.expr(tail, inner);
-            self.seq_end(&mut seq, tail.span.end, inner);
-        }
-        self.seq_comments(&mut seq, block.span.end, inner);
+        self.block_lines(block, indent.saturating_add(1), &mut seq);
         self.indent(indent);
         self.push("}");
+    }
+
+    /// Print a block's statements, tail, and trailing comments, one per line.
+    fn block_lines(&mut self, block: &Block, inner: usize, seq: &mut Seq) {
+        for stmt in &block.stmts {
+            self.seq_start(seq, stmt.span.start, inner);
+            self.stmt(stmt, inner);
+            self.seq_end(seq, stmt.span.end, inner);
+        }
+        if let Some(tail) = &block.tail {
+            self.seq_start(seq, tail.span.start, inner);
+            self.expr(tail, inner);
+            self.seq_end(seq, tail.span.end, inner);
+        }
+        self.seq_comments(seq, block.span.end, inner);
     }
 
     fn stmt(&mut self, stmt: &Stmt, indent: usize) {
@@ -738,16 +853,30 @@ impl Formatter<'_> {
                 self.is_multiline(receiver)
                     || self.list_multiline(method_span.end, expr.span.end, args.iter())
             }
-            ExprKind::If { .. } => !self.if_inline(expr),
+            ExprKind::If { .. } | ExprKind::IfLet { .. } => !self.if_inline(expr),
             ExprKind::Match { arms, .. } => {
                 !arms.is_empty() || self.has_comment_in(expr.span.start, expr.span.end)
             }
             ExprKind::Block(block) => !self.block_is_empty(block) && !self.block_inline(block),
-            ExprKind::RecordUpdate(_)
-            | ExprKind::Lambda { .. }
-            | ExprKind::Pipe { .. }
-            | ExprKind::IfLet { .. } => true,
+            ExprKind::RecordUpdate(update) => self.list_multiline(
+                expr.span.start,
+                expr.span.end,
+                core::iter::once(update.base.as_ref())
+                    .chain(update.fields.iter().map(|(_, value, _)| value)),
+            ),
+            ExprKind::Lambda { body, .. } => self.is_multiline(body),
+            ExprKind::Pipe { .. } => {
+                let stages = pipe_stages(expr);
+                self.pipe_split(&stages) || stages.iter().any(|stage| self.is_multiline(stage))
+            }
         }
+    }
+
+    /// Whether the source broke a line between any two pipeline stages.
+    fn pipe_split(&self, stages: &[&Expr]) -> bool {
+        stages
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if self.has_newline(a.span.end, b.span.start)))
     }
 
     fn list_multiline<'e>(
@@ -769,26 +898,20 @@ impl Formatter<'_> {
     fn if_inline(&self, expr: &Expr) -> bool {
         let mut cur = expr;
         loop {
-            match &cur.kind {
-                ExprKind::If {
-                    then_block,
-                    else_expr,
-                    cond,
-                } => {
-                    if self.is_multiline(cond)
-                        || !(self.block_is_empty(then_block) || self.block_inline(then_block))
-                    {
-                        return false;
-                    }
-                    match else_expr {
-                        Some(next) => cur = next,
-                        None => return true,
-                    }
-                }
-                ExprKind::Block(block) => {
-                    return self.block_is_empty(block) || self.block_inline(block);
-                }
-                _ => return !self.is_multiline(cur),
+            if let ExprKind::Block(block) = &cur.kind {
+                return self.block_is_empty(block) || self.block_inline(block);
+            }
+            let Some((cond, then_block, else_expr)) = if_parts(cur) else {
+                return !self.is_multiline(cur);
+            };
+            if self.is_multiline(cond)
+                || !(self.block_is_empty(then_block) || self.block_inline(then_block))
+            {
+                return false;
+            }
+            match else_expr {
+                Some(next) => cur = next,
+                None => return true,
             }
         }
     }
@@ -805,7 +928,10 @@ impl Formatter<'_> {
                 let text = self.number_text(expr.span, || format!("{v:?}"));
                 self.push(&text);
             }
-            ExprKind::String(s) => self.push(&quoted(s)),
+            ExprKind::String(s) => {
+                let text = self.string_text(expr.span, s);
+                self.push(&text);
+            }
             ExprKind::FString(parts) => self.fstring(parts, indent),
             ExprKind::Ident(name) => self.push(name),
             ExprKind::VariantPath {
@@ -866,12 +992,14 @@ impl Formatter<'_> {
             }
             ExprKind::Binary { op, left, right } => {
                 let p = binop_prec(*op);
-                let non_assoc = matches!(p, 3..=5);
-                let left_parens = prec(left) < p || (non_assoc && prec(left) == p);
+                let left_parens = prec(left) < p || (non_assoc(p) && prec(left) == p);
                 self.operand(left, left_parens, indent);
                 self.push(binop_str(*op));
                 self.operand(right, prec(right) <= p, indent);
             }
+            ExprKind::Lambda { params, body } => self.lambda(params, body, indent),
+            ExprKind::Pipe { .. } => self.pipe(expr, indent),
+            ExprKind::RecordUpdate(update) => self.record_update(expr, update, indent),
             _ => self.postfix_expr(expr, indent),
         }
     }
@@ -910,7 +1038,7 @@ impl Formatter<'_> {
                 self.postfix_target(target, indent);
                 self.push("?");
             }
-            ExprKind::If { .. } => {
+            ExprKind::If { .. } | ExprKind::IfLet { .. } => {
                 let inline = self.if_inline(expr);
                 self.if_chain(expr, indent, inline);
             }
@@ -927,6 +1055,10 @@ impl Formatter<'_> {
                 for arm in arms {
                     self.seq_start(&mut seq, arm.span.start, inner);
                     self.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.push(" if ");
+                        self.expr(guard, inner);
+                    }
                     self.push(" => ");
                     self.expr(&arm.body, inner);
                     self.push(",");
@@ -940,6 +1072,82 @@ impl Formatter<'_> {
             // Every other kind is printed by `expr`, which only delegates the kinds above.
             _ => {}
         }
+    }
+
+    fn lambda(&mut self, params: &[(String, Option<TypeExpr>, Span)], body: &Expr, indent: usize) {
+        self.push("|");
+        for (i, (name, ty, _)) in params.iter().enumerate() {
+            if i > 0 {
+                self.push(", ");
+            }
+            self.push(name);
+            if let Some(ty) = ty {
+                self.push(": ");
+                self.type_expr(ty);
+            }
+        }
+        self.push("| ");
+        self.expr(body, indent);
+    }
+
+    /// Print a pipeline, one stage per line when the source split it.
+    fn pipe(&mut self, expr: &Expr, indent: usize) {
+        let stages = pipe_stages(expr);
+        let split = self.pipe_split(&stages);
+        let Some((first, rest)) = stages.split_first() else {
+            return;
+        };
+        self.operand(first, prec(first) < PREC_PIPE, indent);
+        let inner = indent.saturating_add(1);
+        for stage in rest {
+            if split {
+                self.out.push('\n');
+                while let Some((_, text)) = self.next_comment_before(stage.span.start) {
+                    self.next = self.next.saturating_add(1);
+                    self.indent(inner);
+                    self.push(&text);
+                    self.out.push('\n');
+                }
+                self.indent(inner);
+                self.push("|> ");
+                self.operand(stage, prec(stage) <= PREC_PIPE, inner);
+            } else {
+                self.push(" |> ");
+                self.operand(stage, prec(stage) <= PREC_PIPE, indent);
+            }
+        }
+    }
+
+    fn record_update(&mut self, expr: &Expr, update: &RecordUpdateExpr, indent: usize) {
+        self.path(update.module.as_deref(), None, &update.name);
+        let mut parts = alloc::vec![UpdatePart::Base(&update.base)];
+        parts.extend(update.fields.iter().map(UpdatePart::Field));
+        let multi = self.is_multiline(expr);
+        self.delimited(
+            ListLayout {
+                open: "(",
+                close: ")",
+                multi,
+                end: expr.span.end,
+                indent,
+            },
+            &parts,
+            |part| match part {
+                UpdatePart::Base(base) => base.span,
+                UpdatePart::Field((_, _, span)) => *span,
+            },
+            |f, part, ind| match part {
+                UpdatePart::Base(base) => {
+                    f.push("..");
+                    f.expr(base, ind);
+                }
+                UpdatePart::Field((field, value, _)) => {
+                    f.push(field);
+                    f.push(": ");
+                    f.expr(value, ind);
+                }
+            },
+        );
     }
 
     fn operand(&mut self, expr: &Expr, parens: bool, indent: usize) {
@@ -1036,16 +1244,16 @@ impl Formatter<'_> {
     }
 
     fn if_chain(&mut self, expr: &Expr, indent: usize, inline: bool) {
-        let ExprKind::If {
-            cond,
-            then_block,
-            else_expr,
-        } = &expr.kind
-        else {
+        let Some((cond, then_block, else_expr)) = if_parts(expr) else {
             self.expr(expr, indent);
             return;
         };
         self.push("if ");
+        if let ExprKind::IfLet { pattern, .. } = &expr.kind {
+            self.push("let ");
+            self.pattern(pattern);
+            self.push(" = ");
+        }
         self.expr(cond, indent);
         self.push(" ");
         self.block(then_block, indent, inline);
@@ -1087,8 +1295,40 @@ impl Formatter<'_> {
 
     fn pattern(&mut self, pattern: &Pattern) {
         match &pattern.kind {
-            PatternKind::Wildcard | PatternKind::Record { .. } | PatternKind::Or(_) => {
-                self.push("_");
+            PatternKind::Wildcard => self.push("_"),
+            PatternKind::Or(alternatives) => {
+                for (i, alternative) in alternatives.iter().enumerate() {
+                    if i > 0 {
+                        self.push(" | ");
+                    }
+                    self.pattern(alternative);
+                }
+            }
+            PatternKind::Record {
+                module,
+                name,
+                fields,
+                has_rest,
+            } => {
+                self.path(module.as_deref(), None, name);
+                self.push("(");
+                for (i, (field, sub, _)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        self.push(", ");
+                    }
+                    self.push(field);
+                    if !matches!(&sub.kind, PatternKind::Binding(n) if n == field) {
+                        self.push(": ");
+                        self.pattern(sub);
+                    }
+                }
+                if *has_rest {
+                    if !fields.is_empty() {
+                        self.push(", ");
+                    }
+                    self.push("..");
+                }
+                self.push(")");
             }
             PatternKind::Binding(name) => self.push(name),
             PatternKind::Bool(b) => self.push(if *b { "true" } else { "false" }),
@@ -1096,7 +1336,10 @@ impl Formatter<'_> {
                 let text = self.number_text(pattern.span, || v.to_string());
                 self.push(&text);
             }
-            PatternKind::String(s) => self.push(&quoted(s)),
+            PatternKind::String(s) => {
+                let text = self.string_text(pattern.span, s);
+                self.push(&text);
+            }
             PatternKind::Variant {
                 module,
                 enum_name,

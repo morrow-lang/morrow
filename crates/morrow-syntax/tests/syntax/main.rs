@@ -12,3 +12,5 @@ mod lexer;
 mod parser;
 #[cfg(test)]
 mod robustness;
+#[cfg(test)]
+mod v02;

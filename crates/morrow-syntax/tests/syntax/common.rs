@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 
 use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 use morrow_syntax::{
-    BinOp, Block, Expr, ExprKind, Item, Module, Pattern, PatternKind, Stmt, StmtKind, StringPart,
-    Token, TokenKind, TypeExpr, TypeExprKind, UnaryOp, format_source, lex, parse,
+    BinOp, Block, ConstLit, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Pattern, PatternKind,
+    Stmt, StmtKind, StringPart, Token, TokenKind, TypeExpr, TypeExprKind, UnaryOp, format_source,
+    lex, parse,
 };
 
 pub const SRC: SourceId = SourceId(7);
@@ -148,7 +149,27 @@ pub fn type_sexpr(ty: &TypeExpr) -> String {
 
 pub fn pattern_sexpr(p: &Pattern) -> String {
     match &p.kind {
-        PatternKind::Wildcard | PatternKind::Record { .. } | PatternKind::Or(_) => "_".to_string(),
+        PatternKind::Wildcard => "_".to_string(),
+        PatternKind::Or(alternatives) => format!("(or {})", join(alternatives, pattern_sexpr)),
+        PatternKind::Record {
+            module,
+            name,
+            fields,
+            has_rest,
+        } => {
+            let mut parts: Vec<String> = fields
+                .iter()
+                .map(|(f, p, _)| format!("{f}: {}", pattern_sexpr(p)))
+                .collect();
+            if *has_rest {
+                parts.push("..".to_string());
+            }
+            format!(
+                "(record {} {})",
+                qualified(module.as_ref(), name),
+                parts.join(" ")
+            )
+        }
         PatternKind::Binding(name) => format!("${name}"),
         PatternKind::Bool(b) => b.to_string(),
         PatternKind::Int(v) => v.to_string(),
@@ -230,7 +251,16 @@ pub fn stmt_sexpr(s: &Stmt) -> String {
         StmtKind::Return(None) => "return".to_string(),
         StmtKind::Return(Some(e)) => format!("return {}", sexpr(e)),
         StmtKind::Expr(e) => sexpr(e),
-        StmtKind::LetElse { .. } => "let-else".to_string(),
+        StmtKind::LetElse {
+            pattern,
+            value,
+            else_block,
+        } => format!(
+            "let {} = {} else {}",
+            pattern_sexpr(pattern),
+            sexpr(value),
+            block_sexpr(else_block)
+        ),
     }
 }
 
@@ -319,21 +349,91 @@ pub fn sexpr(e: &Expr) -> String {
                 block_sexpr(then_block)
             )
         }
-        ExprKind::Match { scrutinee, arms } => format!(
-            "(match {} {})",
-            sexpr(scrutinee),
-            join(arms, |a| format!(
-                "[{} => {}]",
-                pattern_sexpr(&a.pattern),
-                sexpr(&a.body)
-            ))
-        ),
+        ExprKind::Match { scrutinee, arms } => {
+            format!("(match {} {})", sexpr(scrutinee), join(arms, arm_sexpr))
+        }
         ExprKind::Block(b) => block_sexpr(b),
         ExprKind::RecordUpdate(_)
         | ExprKind::Lambda { .. }
         | ExprKind::Pipe { .. }
-        | ExprKind::IfLet { .. } => "v0.2-expr".to_string(),
+        | ExprKind::IfLet { .. } => v02_sexpr(e),
     }
+}
+
+fn arm_sexpr(a: &MatchArm) -> String {
+    let guard = a
+        .guard
+        .as_ref()
+        .map_or_else(String::new, |g| format!(" if {}", sexpr(g)));
+    format!(
+        "[{}{guard} => {}]",
+        pattern_sexpr(&a.pattern),
+        sexpr(&a.body)
+    )
+}
+
+/// S-expressions for the expression kinds added in v0.2.
+fn v02_sexpr(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::RecordUpdate(u) => {
+            let mut parts = vec![format!("..{}", sexpr(&u.base))];
+            parts.extend(
+                u.fields
+                    .iter()
+                    .map(|(f, v, _)| format!("{f}: {}", sexpr(v))),
+            );
+            format!(
+                "(update {} {})",
+                qualified(u.module.as_ref(), &u.name),
+                parts.join(" ")
+            )
+        }
+        ExprKind::Lambda { params, body } => {
+            format!("(lambda ({}) {})", lambda_params(params), sexpr(body))
+        }
+        ExprKind::Pipe { left, right } => format!("(|> {} {})", sexpr(left), sexpr(right)),
+        ExprKind::IfLet {
+            pattern,
+            value,
+            then_block,
+            else_expr,
+        } => {
+            let else_part = else_expr
+                .as_ref()
+                .map_or_else(String::new, |e| format!(" {}", sexpr(e)));
+            format!(
+                "(if-let {} {} {}{else_part})",
+                pattern_sexpr(pattern),
+                sexpr(value),
+                block_sexpr(then_block)
+            )
+        }
+        _ => sexpr(e),
+    }
+}
+
+fn lambda_params(params: &[(String, Option<TypeExpr>, Span)]) -> String {
+    params
+        .iter()
+        .map(|(name, ty, _)| {
+            ty.as_ref()
+                .map_or_else(|| name.clone(), |t| format!("{name}: {}", type_sexpr(t)))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn mock_sexpr(m: &MockDecl) -> String {
+    format!(
+        "mock {} = (lambda ({}) {})",
+        qualified(m.module.as_ref(), &m.name),
+        lambda_params(&m.params),
+        sexpr(&m.body)
+    )
+}
+
+fn const_lit_sexpr(value: &ConstLit) -> String {
+    format!("{value:?}")
 }
 
 fn params_sexpr(params: &[morrow_syntax::Param]) -> String {
@@ -372,7 +472,14 @@ pub fn module_sexpr(module: &Module) -> String {
                 d.name,
                 d.fields
                     .iter()
-                    .map(|f| format!("{}: {}", f.name, type_sexpr(&f.ty)))
+                    .map(|f| format!(
+                        "{}: {}{}",
+                        f.name,
+                        type_sexpr(&f.ty),
+                        f.default
+                            .as_ref()
+                            .map_or_else(String::new, |d| format!(" = {}", const_lit_sexpr(d)))
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -401,7 +508,15 @@ pub fn module_sexpr(module: &Module) -> String {
                 params_sexpr(&d.params),
                 ret_sexpr(d.ret_ty.as_ref())
             ),
-            Item::Test(d) => format!("test {:?}", d.name),
+            Item::Test(d) => {
+                let mocks: Vec<String> = d.mocks.iter().map(mock_sexpr).collect();
+                format!(
+                    "test {:?} [{}] {}",
+                    d.name,
+                    mocks.join("; "),
+                    block_sexpr(&d.body)
+                )
+            }
         })
         .collect();
     items.join("\n").replace("; => ", "; ").replace("{=> ", "{")

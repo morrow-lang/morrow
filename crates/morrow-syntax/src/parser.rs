@@ -1,4 +1,4 @@
-//! Recursive-descent parser for Morrow v0.1.
+//! Recursive-descent parser for Morrow v0.2.
 //!
 //! The parser is bounded: source size, syntax nesting depth, and diagnostic count
 //! all come from [`CompileLimits`], so hostile input cannot overflow the stack.
@@ -14,6 +14,10 @@
 //! - `E0032`: chained non-associative operator.
 //! - `E0034`: invalid `const` value.
 //!
+//! Contextual keywords: `test` starts a top-level test item only when followed
+//! by a string literal, and `mock` starts a mock declaration only at the start
+//! of a test block and when followed by an identifier.
+//!
 //! Module-qualified calls: when `m` names a module imported with `import m`,
 //! `m.f(args)` parses as [`ExprKind::Call`] whose callee is
 //! `ExprKind::Field { target: Ident(m), field: f }`. Otherwise `x.f(args)` parses
@@ -27,8 +31,9 @@ use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
 
 use crate::ast::{
     AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, ExternFnDecl, FieldDecl,
-    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, Module, Param, Pattern, PatternKind,
-    RecordDecl, Stmt, StmtKind, StringPart, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
+    FnDecl, ImportDecl, Item, LValue, LValueStep, MatchArm, MockDecl, Module, Param, Pattern,
+    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr,
+    TypeExprKind, UnaryOp, VariantDecl,
 };
 use crate::lexer::lex_with_base;
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -125,6 +130,7 @@ impl Level {
             (Self::Compare, T::Gt) => BinOp::Gt,
             (Self::Compare, T::GtEq) => BinOp::GtEq,
             (Self::Range, T::DotDot) => BinOp::Range,
+            (Self::Range, T::DotDotEq) => BinOp::RangeInclusive,
             (Self::Additive, T::Plus) => BinOp::Add,
             (Self::Additive, T::Minus) => BinOp::Sub,
             (Self::Multiplicative, T::Star) => BinOp::Mul,
@@ -154,6 +160,9 @@ const fn suppresses_newline(kind: &T) -> bool {
             | T::AmpAmp
             | T::PipePipe
             | T::DotDot
+            | T::DotDotEq
+            | T::Pipe
+            | T::PipeGt
             | T::Comma
             | T::Eq
             | T::Arrow
@@ -185,6 +194,9 @@ const fn assign_op(kind: &T) -> Option<AssignOp> {
         _ => None,
     }
 }
+
+/// Lambda parameter: name, optional type annotation, and span.
+type LambdaParam = (String, Option<TypeExpr>, Span);
 
 /// Human-readable description of a token for diagnostics.
 fn describe(kind: &T) -> String {
@@ -372,7 +384,7 @@ impl<'d> Parser<'d> {
         if next == self.pos
             || self.prev_suppresses
             || self.in_delim()
-            || matches!(self.kind_at(next), T::Dot | T::Else)
+            || matches!(self.kind_at(next), T::Dot | T::Else | T::PipeGt)
         {
             next
         } else {
@@ -522,7 +534,9 @@ impl<'d> Parser<'d> {
         let mut i = start;
         loop {
             let kind = self.kind_at(i);
-            if matches!(kind, T::Eof) || (i >= min && braces == 0 && is_item_start(kind)) {
+            if matches!(kind, T::Eof)
+                || (i >= min && braces == 0 && (is_item_start(kind) || self.is_test_start(i)))
+            {
                 break;
             }
             match kind {
@@ -570,6 +584,12 @@ impl<'d> Parser<'d> {
 
     // ----- items -------------------------------------------------------------
 
+    /// Whether token `i` starts a contextual `test "name"` item.
+    fn is_test_start(&self, i: usize) -> bool {
+        matches!(self.kind_at(i), T::Ident(name) if name == "test")
+            && matches!(self.kind_at(i.saturating_add(1)), T::String(_))
+    }
+
     fn parse_items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         loop {
@@ -602,6 +622,9 @@ impl<'d> Parser<'d> {
             T::Record => self.parse_record(start, is_pub).map(Item::Record),
             T::Enum => self.parse_enum(start, is_pub).map(Item::Enum),
             T::Fn => self.parse_fn(start, is_pub).map(Item::Fn),
+            T::Ident(_) if !is_pub && self.is_test_start(self.effective()) => {
+                self.parse_test(start).map(Item::Test)
+            }
             T::Extern => {
                 self.bump();
                 self.expect(&T::Fn, "`fn` after `extern`")?;
@@ -616,7 +639,7 @@ impl<'d> Parser<'d> {
             }
             _ => {
                 self.error_expected(
-                    "an item (`import`, `const`, `record`, `enum`, `fn`, or `extern fn`)",
+                    "an item (`import`, `const`, `record`, `enum`, `fn`, `extern fn`, or `test`)",
                 );
                 None
             }
@@ -708,10 +731,15 @@ impl<'d> Parser<'d> {
             let (name, name_span) = p.expect_ident("field name")?;
             p.expect(&T::Colon, "`:`")?;
             let ty = p.parse_type()?;
+            let default = if p.eat(&T::Eq) {
+                Some(p.parse_const_lit()?)
+            } else {
+                None
+            };
             Some(FieldDecl {
                 name,
                 ty,
-                default: None,
+                default,
                 span: p.span_from(name_span),
             })
         })?;
@@ -793,6 +821,69 @@ impl<'d> Parser<'d> {
             body,
             span: self.span_from(start),
         })
+    }
+
+    /// Parse `test "name" { mock ... stmts }`; the current token is `test`.
+    fn parse_test(&mut self, start: Span) -> Option<TestDecl> {
+        self.bump();
+        let name = match self.bump().kind {
+            T::String(name) => name,
+            _ => String::new(),
+        };
+        self.guarded(|p| {
+            p.skip_newlines_before_brace();
+            let open = p.expect(&T::LBrace, "`{` after test name")?;
+            p.grow(open.span)?;
+            p.with_mode(Mode::Block, |p| {
+                let mocks = p.parse_mocks()?;
+                let body = p.block_body(open.span)?;
+                Some(TestDecl {
+                    name,
+                    mocks,
+                    body,
+                    span: p.span_from(start),
+                })
+            })
+        })
+    }
+
+    /// Parse the leading `mock [module.]name = |params| body` declarations of a test.
+    fn parse_mocks(&mut self) -> Option<Vec<MockDecl>> {
+        let mut mocks = Vec::new();
+        loop {
+            self.skip_separators();
+            let at = self.effective();
+            let is_mock = matches!(self.kind_at(at), T::Ident(word) if word == "mock")
+                && matches!(self.kind_at(at.saturating_add(1)), T::Ident(_));
+            if !is_mock {
+                return Some(mocks);
+            }
+            let start = self.bump().span;
+            let (first, _) = self.expect_ident("mocked function name")?;
+            let (module, name) = if self.eat(&T::Dot) {
+                let (name, _) = self.expect_ident("function name after `.`")?;
+                (Some(first), name)
+            } else {
+                (None, first)
+            };
+            self.expect(&T::Eq, "`=`")?;
+            if !matches!(self.peek(), T::Pipe | T::PipePipe) {
+                self.error_expected("a lambda (`|params| body`) after `mock ... =`");
+                return None;
+            }
+            let (params, body) = self.parse_lambda_parts()?;
+            mocks.push(MockDecl {
+                module,
+                name,
+                params,
+                body,
+                span: self.span_from(start),
+            });
+            if !matches!(self.kind_at(self.pos), T::Newline | T::Semi) && !self.at(&T::RBrace) {
+                self.error_expected("newline or `;` after mock");
+                return None;
+            }
+        }
     }
 
     /// Parse `NAME ( params ) [-> Type]`.
@@ -1003,10 +1094,29 @@ impl<'d> Parser<'d> {
         })
     }
 
+    /// Parse `let [mut] name [: Type] = expr` or `let pattern = expr else { ... }`.
     fn parse_let(&mut self) -> Option<StmtKind> {
         self.bump();
         let mutable = self.eat(&T::Mut);
-        let (name, _) = self.expect_ident("binding name")?;
+        let at = self.effective();
+        let simple = mutable
+            || matches!(
+                (self.kind_at(at), self.kind_at(at.saturating_add(1))),
+                (T::Ident(name), T::Colon | T::Eq) if name != "None"
+            );
+        if !simple {
+            let pattern = self.parse_pattern()?;
+            self.expect(&T::Eq, "`=`")?;
+            let value = self.parse_expr()?;
+            self.expect(&T::Else, "`else` after refutable `let` pattern")?;
+            let else_block = self.parse_block()?;
+            return Some(StmtKind::LetElse {
+                pattern: Box::new(pattern),
+                value: Box::new(value),
+                else_block: Box::new(else_block),
+            });
+        }
+        let (name, name_span) = self.expect_ident("binding name")?;
         let ty = if self.eat(&T::Colon) {
             Some(self.parse_type()?)
         } else {
@@ -1014,6 +1124,23 @@ impl<'d> Parser<'d> {
         };
         self.expect(&T::Eq, "`=`")?;
         let value = self.parse_expr()?;
+        if !mutable && ty.is_none() && self.at(&T::Else) {
+            self.bump();
+            let else_block = self.parse_block()?;
+            let kind = if name == "_" {
+                PatternKind::Wildcard
+            } else {
+                PatternKind::Binding(name)
+            };
+            return Some(StmtKind::LetElse {
+                pattern: Box::new(Pattern {
+                    kind,
+                    span: name_span,
+                }),
+                value: Box::new(value),
+                else_block: Box::new(else_block),
+            });
+        }
         Some(StmtKind::Let {
             mutable,
             name,
@@ -1093,8 +1220,26 @@ impl<'d> Parser<'d> {
         self.guarded(|p| {
             let span = p.peek_span();
             p.grow(span)?;
-            p.parse_level(Level::Or)
+            p.parse_pipe()
         })
+    }
+
+    /// Parse `a |> f(b) |> g`, the lowest-precedence, left-associative operator.
+    fn parse_pipe(&mut self) -> Option<Expr> {
+        let mut left = self.parse_level(Level::Or)?;
+        while self.at(&T::PipeGt) {
+            let op_token = self.bump();
+            self.grow(op_token.span)?;
+            let right = self.parse_level(Level::Or)?;
+            left = Expr {
+                span: left.span.merge(right.span),
+                kind: ExprKind::Pipe {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            };
+        }
+        Some(left)
     }
 
     fn parse_operand(&mut self, level: Level) -> Option<Expr> {
@@ -1177,6 +1322,13 @@ impl<'d> Parser<'d> {
             && matches!(self.kind_at(colon), T::Colon)
     }
 
+    /// Whether the upcoming `(` starts a record update (`Name(..base, ...)`).
+    fn at_record_update(&self) -> bool {
+        let open = self.effective();
+        let dots = self.skip_newlines_from(open.saturating_add(1));
+        matches!(self.kind_at(open), T::LParen) && matches!(self.kind_at(dots), T::DotDot)
+    }
+
     fn parse_postfix(&mut self) -> Option<Expr> {
         self.guarded(|p| {
             let mut expr = p.parse_primary()?;
@@ -1228,6 +1380,17 @@ impl<'d> Parser<'d> {
 
     /// `callee(args)` or `Name(field: value, ...)`.
     fn parse_call(&mut self, callee: Expr) -> Option<Expr> {
+        if self.at_record_update() {
+            if let ExprKind::Ident(name) = callee.kind {
+                return self.parse_record_update(None, name, callee.span);
+            }
+            self.error(
+                "E0030",
+                callee.span,
+                "record update requires `Name(..base, ...)` or `module.Name(..base, ...)`",
+            );
+            return None;
+        }
         if self.at_record_init() {
             if let ExprKind::Ident(name) = callee.kind {
                 return self.parse_record_init(None, name, callee.span);
@@ -1278,6 +1441,42 @@ impl<'d> Parser<'d> {
         })
     }
 
+    /// Parse `(..base, field: value, ...)` after a record name.
+    fn parse_record_update(
+        &mut self,
+        module: Option<String>,
+        name: String,
+        start: Span,
+    ) -> Option<Expr> {
+        self.bump();
+        let (base, fields) = self.with_mode(Mode::Delim, |p| {
+            p.expect(&T::DotDot, "`..`")?;
+            let base = p.parse_expr()?;
+            let fields = if p.eat(&T::Comma) {
+                p.comma_list(&T::RParen, "`)`", |p| {
+                    let (field, field_span) = p.expect_ident("field name")?;
+                    p.expect(&T::Colon, "`:`")?;
+                    let value = p.parse_expr()?;
+                    Some((field, value, p.span_from(field_span)))
+                })?
+                .0
+            } else {
+                p.expect(&T::RParen, "`,` or `)`")?;
+                Vec::new()
+            };
+            Some((base, fields))
+        })?;
+        Some(Expr {
+            span: self.span_from(start),
+            kind: ExprKind::RecordUpdate(Box::new(RecordUpdateExpr {
+                module,
+                name,
+                base: Box::new(base),
+                fields,
+            })),
+        })
+    }
+
     /// `.field`, `.method(args)`, `module.func(args)`, or `module.Name(field: ...)`.
     fn parse_dot(&mut self, target: Expr) -> Option<Expr> {
         self.bump();
@@ -1296,6 +1495,17 @@ impl<'d> Parser<'d> {
             ExprKind::Ident(m) => Some(m.clone()),
             _ => None,
         };
+        if self.at_record_update() {
+            let Some(module) = module else {
+                self.error(
+                    "E0030",
+                    target.span,
+                    "record update requires `Name(..base, ...)` or `module.Name(..base, ...)`",
+                );
+                return None;
+            };
+            return self.parse_record_update(Some(module), name, target.span);
+        }
         if self.at_record_init() {
             let Some(module) = module else {
                 self.error(
@@ -1398,6 +1608,7 @@ impl<'d> Parser<'d> {
             }
             T::If => return self.parse_if(),
             T::Match => return self.parse_match(),
+            T::Pipe | T::PipePipe => return self.parse_lambda(),
             _ => {
                 self.error_expected("an expression");
                 return None;
@@ -1405,6 +1616,43 @@ impl<'d> Parser<'d> {
         };
         self.bump();
         Some(Expr { kind, span })
+    }
+
+    /// Parse `|params| body` or `|| body`.
+    fn parse_lambda(&mut self) -> Option<Expr> {
+        let start = self.peek_span();
+        let (params, body) = self.parse_lambda_parts()?;
+        Some(Expr {
+            span: self.span_from(start),
+            kind: ExprKind::Lambda {
+                params,
+                body: Box::new(body),
+            },
+        })
+    }
+
+    /// Parse lambda parameters and body; the current token is `|` or `||`.
+    fn parse_lambda_parts(&mut self) -> Option<(Vec<LambdaParam>, Expr)> {
+        self.guarded(|p| {
+            let open = p.bump();
+            p.grow(open.span)?;
+            let params = if matches!(open.kind, T::PipePipe) {
+                Vec::new()
+            } else {
+                p.comma_list(&T::Pipe, "`|`", |p| {
+                    let (name, name_span) = p.expect_ident("lambda parameter name")?;
+                    let ty = if p.eat(&T::Colon) {
+                        Some(p.parse_type()?)
+                    } else {
+                        None
+                    };
+                    Some((name, ty, p.span_from(name_span)))
+                })?
+                .0
+            };
+            let body = p.parse_expr()?;
+            Some((params, body))
+        })
     }
 
     fn parse_ident_expr(&mut self, name: String, span: Span) -> Option<Expr> {
@@ -1505,6 +1753,13 @@ impl<'d> Parser<'d> {
         self.guarded(|p| {
             let if_token = p.bump();
             p.grow(if_token.span)?;
+            let let_parts = if p.eat(&T::Let) {
+                let pattern = p.parse_pattern()?;
+                p.expect(&T::Eq, "`=`")?;
+                Some(pattern)
+            } else {
+                None
+            };
             let cond = p.parse_expr()?;
             let then_block = p.parse_block()?;
             let else_expr = if p.eat(&T::Else) {
@@ -1520,13 +1775,22 @@ impl<'d> Parser<'d> {
             } else {
                 None
             };
-            Some(Expr {
-                span: p.span_from(if_token.span),
-                kind: ExprKind::If {
+            let kind = match let_parts {
+                Some(pattern) => ExprKind::IfLet {
+                    pattern: Box::new(pattern),
+                    value: Box::new(cond),
+                    then_block: Box::new(then_block),
+                    else_expr,
+                },
+                None => ExprKind::If {
                     cond: Box::new(cond),
                     then_block,
                     else_expr,
                 },
+            };
+            Some(Expr {
+                span: p.span_from(if_token.span),
+                kind,
             })
         })
     }
@@ -1561,12 +1825,17 @@ impl<'d> Parser<'d> {
                 return None;
             }
             let pattern = self.parse_pattern()?;
+            let guard = if self.eat(&T::If) {
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
             self.expect(&T::FatArrow, "`=>`")?;
             let body = self.parse_expr()?;
             arms.push(MatchArm {
                 span: pattern.span.merge(body.span),
                 pattern,
-                guard: None,
+                guard,
                 body,
             });
             if !self.eat(&T::Comma)
@@ -1644,7 +1913,27 @@ impl<'d> Parser<'d> {
 
     // ----- patterns ----------------------------------------------------------
 
+    /// Parse a pattern, including `a | b | c` alternatives.
     fn parse_pattern(&mut self) -> Option<Pattern> {
+        self.guarded(|p| {
+            let start = p.peek_span();
+            p.grow(start)?;
+            let first = p.parse_single_pattern()?;
+            if !p.at(&T::Pipe) {
+                return Some(first);
+            }
+            let mut alternatives = alloc::vec![first];
+            while p.eat(&T::Pipe) {
+                alternatives.push(p.parse_single_pattern()?);
+            }
+            Some(Pattern {
+                kind: PatternKind::Or(alternatives),
+                span: p.span_from(start),
+            })
+        })
+    }
+
+    fn parse_single_pattern(&mut self) -> Option<Pattern> {
         self.guarded(|p| {
             let start = p.peek_span();
             p.grow(start)?;
@@ -1691,14 +1980,20 @@ impl<'d> Parser<'d> {
     }
 
     fn parse_ident_pattern(&mut self, name: String, span: Span) -> Option<PatternKind> {
+        let is_prelude = matches!(name.as_str(), "Some" | "Ok" | "Err" | "None");
         let (module, enum_name, variant_name) = if self.eat(&T::ColonColon) {
             let (variant, _) = self.expect_ident("variant name after `::`")?;
             (None, Some(name), variant)
         } else if self.eat(&T::Dot) {
-            let (enum_name, _) = self.expect_ident("enum name after `.`")?;
-            self.expect(&T::ColonColon, "`::`")?;
+            let (item, _) = self.expect_ident("enum or record name after `.`")?;
+            if self.at(&T::LParen) {
+                return self.parse_record_pattern(Some(name), item);
+            }
+            self.expect(&T::ColonColon, "`::` or `(`")?;
             let (variant, _) = self.expect_ident("variant name after `::`")?;
-            (Some(name), Some(enum_name), variant)
+            (Some(name), Some(item), variant)
+        } else if self.at(&T::LParen) && !is_prelude {
+            return self.parse_record_pattern(None, name);
         } else if self.at(&T::LParen) || name == "None" {
             (None, None, name)
         } else if name == "_" {
@@ -1723,6 +2018,42 @@ impl<'d> Parser<'d> {
             enum_name,
             variant_name,
             args,
+        })
+    }
+
+    /// Parse `(field: pat, shorthand, ..)` after a record name in a pattern.
+    fn parse_record_pattern(
+        &mut self,
+        module: Option<String>,
+        name: String,
+    ) -> Option<PatternKind> {
+        self.bump();
+        let mut has_rest = false;
+        let (fields, _) = self.comma_list(&T::RParen, "`)`", |p| {
+            if has_rest {
+                p.error_expected("`)` after `..` in record pattern");
+                return None;
+            }
+            if p.eat(&T::DotDot) {
+                has_rest = true;
+                return Some(None);
+            }
+            let (field, field_span) = p.expect_ident("field name or `..`")?;
+            let pattern = if p.eat(&T::Colon) {
+                p.parse_pattern()?
+            } else {
+                Pattern {
+                    kind: PatternKind::Binding(field.clone()),
+                    span: field_span,
+                }
+            };
+            Some(Some((field, pattern, p.span_from(field_span))))
+        })?;
+        Some(PatternKind::Record {
+            module,
+            name,
+            fields: fields.into_iter().flatten().collect(),
+            has_rest,
         })
     }
 }

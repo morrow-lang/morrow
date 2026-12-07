@@ -1,4 +1,4 @@
-//! UTF-8 lexer for Morrow v0.1 source text.
+//! UTF-8 lexer for Morrow v0.2 source text.
 //!
 //! The lexer never panics: every malformed construct produces a diagnostic and
 //! a best-effort token so the parser can keep going.
@@ -9,7 +9,7 @@
 //! - `E0011`: unexpected character.
 //! - `E0012`: non-finite float literal.
 //! - `E0013`: integer literal out of range.
-//! - `E0014`: unterminated string literal.
+//! - `E0014`: unterminated string literal (including raw `r"..."` strings).
 //! - `E0015`: invalid escape sequence.
 //! - `E0016`: malformed `f"..."` interpolation.
 //! - `E0017`: malformed numeric literal.
@@ -230,6 +230,10 @@ impl Lexer<'_, '_> {
         let word = self.slice(start, self.pos);
         if word == "f" && self.peek() == Some('"') {
             self.fstring(start);
+            return;
+        }
+        if word == "r" && self.raw_string_hashes().is_some() {
+            self.raw_string(start);
             return;
         }
         if let Some(kind) = keyword(word) {
@@ -485,6 +489,44 @@ impl Lexer<'_, '_> {
         self.push(TokenKind::String(value), start);
     }
 
+    /// Number of `#`s between the `r` prefix and the opening `"` of a raw string.
+    ///
+    /// Returns `None` when the upcoming text does not open a raw string.
+    fn raw_string_hashes(&self) -> Option<usize> {
+        let rest = self.text.get(self.pos..)?;
+        let hashes = rest.bytes().take_while(|b| *b == b'#').count();
+        (rest.as_bytes().get(hashes) == Some(&b'"')).then_some(hashes)
+    }
+
+    /// Lex an `r"..."` or `r#"..."#` raw string; the `r` prefix has already been consumed.
+    ///
+    /// Raw strings process no escape sequences and may span several lines.
+    fn raw_string(&mut self, start: usize) {
+        let hashes = self.raw_string_hashes().unwrap_or(0);
+        self.pos = self.pos.saturating_add(hashes).saturating_add(1);
+        let content_start = self.pos;
+        let mut closer = String::from("\"");
+        for _ in 0..hashes {
+            closer.push('#');
+        }
+        let found = self
+            .text
+            .get(content_start..)
+            .and_then(|rest| rest.find(&closer));
+        let value = if let Some(len) = found {
+            let content_end = content_start.saturating_add(len);
+            let value = self.slice(content_start, content_end).to_string();
+            self.pos = content_end.saturating_add(closer.len());
+            value
+        } else {
+            let value = self.slice(content_start, self.text.len()).to_string();
+            self.pos = self.text.len();
+            self.error("E0014", start, self.pos, "unterminated raw string literal");
+            value
+        };
+        self.push(TokenKind::String(value), start);
+    }
+
     /// Lex an `f"..."` string; the `f` prefix has already been consumed.
     fn fstring(&mut self, start: usize) {
         self.bump();
@@ -613,6 +655,10 @@ impl Lexer<'_, '_> {
             ('?', _) => (TokenKind::Question, false),
             (':', Some(':')) => (TokenKind::ColonColon, true),
             (':', _) => (TokenKind::Colon, false),
+            ('.', Some('.')) if self.peek_at(1) == Some('=') => {
+                self.bump();
+                (TokenKind::DotDotEq, true)
+            }
             ('.', Some('.')) => (TokenKind::DotDot, true),
             ('.', _) => (TokenKind::Dot, false),
             ('-', Some('>')) => (TokenKind::Arrow, true),
@@ -637,12 +683,14 @@ impl Lexer<'_, '_> {
             ('>', _) => (TokenKind::Gt, false),
             ('&', Some('&')) => (TokenKind::AmpAmp, true),
             ('|', Some('|')) => (TokenKind::PipePipe, true),
-            ('&' | '|', _) => {
+            ('|', Some('>')) => (TokenKind::PipeGt, true),
+            ('|', _) => (TokenKind::Pipe, false),
+            ('&', _) => {
                 self.error(
                     "E0011",
                     start,
                     self.pos,
-                    format!("unexpected character `{c}`; did you mean `{c}{c}`?"),
+                    "unexpected character `&`; did you mean `&&`?",
                 );
                 return;
             }

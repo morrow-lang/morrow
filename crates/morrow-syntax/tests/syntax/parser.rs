@@ -507,12 +507,14 @@ fn if_and_match_expressions() {
             "Kind::Branch",
             "(Step::Pair $a (Kind::Tag $t))",
             "(git.Kind::Remote $r _)",
-            "Unit",
+            "(record Unit )",
         ]
     );
+    // Since v0.2, `Name(...)` without `::` is a record pattern unless `Name` is a
+    // prelude constructor.
     assert!(matches!(
         &arms[14].pattern.kind,
-        PatternKind::Variant { enum_name: None, args, .. } if args.is_empty()
+        PatternKind::Record { name, fields, has_rest: false, .. } if name == "Unit" && fields.is_empty()
     ));
     assert_eq!(expr_sexpr("match x {}"), "(match x )");
 }

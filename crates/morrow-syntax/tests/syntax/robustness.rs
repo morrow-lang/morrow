@@ -5,7 +5,7 @@ use morrow_core::CompileLimits;
 use morrow_syntax::{format_source, lex, parse};
 
 use crate::common::{SRC, module_sexpr};
-use crate::corpus::{LITHRA, ZDECK, ZDECK_HOST};
+use crate::corpus::{LITHRA, V02, ZDECK, ZDECK_HOST};
 
 /// Small xorshift generator so the test is reproducible without dependencies.
 struct Rng(u64);
@@ -61,7 +61,31 @@ const PIECES: [&str; 32] = [
     "_",
 ];
 
+/// Extra mutation pieces for the v0.2 syntax.
+const V02_PIECES: [&str; 16] = [
+    "|",
+    "||",
+    "|>",
+    "..=",
+    "..",
+    "r\"",
+    "r#\"",
+    "\"#",
+    "if let ",
+    "let ",
+    " else ",
+    " if ",
+    "mock ",
+    "test \"t\" ",
+    "= 1",
+    "\n|> f",
+];
+
 fn mutate(rng: &mut Rng, src: &str) -> String {
+    mutate_with(rng, src, &PIECES)
+}
+
+fn mutate_with(rng: &mut Rng, src: &str, pieces: &[&str]) -> String {
     let mut chars: Vec<char> = src.chars().collect();
     let edits = rng.below(4).checked_add(1).unwrap();
     for _ in 0..edits {
@@ -72,7 +96,7 @@ fn mutate(rng: &mut Rng, src: &str) -> String {
                 chars.drain(at..at.checked_add(len).unwrap());
             }
             1 => {
-                let piece = PIECES[rng.below(PIECES.len())];
+                let piece = pieces[rng.below(pieces.len())];
                 for (i, c) in piece.chars().enumerate() {
                     chars.insert(at.checked_add(i).unwrap(), c);
                 }
@@ -93,40 +117,62 @@ fn mutate(rng: &mut Rng, src: &str) -> String {
 #[test]
 fn mutated_sources_never_panic_and_format_idempotently() {
     let corpus = [ZDECK_HOST, ZDECK, LITHRA];
-    let limits = CompileLimits::default();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut formatted = 0_u32;
     for round in 0..1500_usize {
         let base = corpus[round.checked_rem(corpus.len()).unwrap()];
         let src = mutate(&mut rng, base);
-        let mut diags = Vec::new();
-        let _ = lex(SRC, &src, &mut diags);
-        let mut diags = Vec::new();
-        let _ = parse(SRC, &src, &limits, &mut diags);
-        assert!(diags.len() <= limits.max_diagnostics);
-        for d in &diags {
-            assert!(d.span.start <= d.span.end, "bad span {d:?}");
-            assert!(
-                usize::try_from(d.span.end).unwrap() <= src.len(),
-                "span past end {d:?}"
-            );
-        }
-        if let Ok(out) = format_source(SRC, &src, &limits) {
+        if check_mutant(&src) {
             formatted = formatted.checked_add(1).unwrap();
-            let again = format_source(SRC, &out, &limits).unwrap_or_else(|d| {
-                panic!("output does not reparse: {d:?}\n--- input\n{src}\n--- output\n{out}")
-            });
-            assert_eq!(again, out, "not idempotent\n--- input\n{src}");
-            let mut d1 = Vec::new();
-            let mut d2 = Vec::new();
-            assert_eq!(
-                module_sexpr(&parse(SRC, &src, &limits, &mut d1)),
-                module_sexpr(&parse(SRC, &out, &limits, &mut d2)),
-                "formatting changed the AST\n--- input\n{src}\n--- output\n{out}"
-            );
         }
     }
     assert!(formatted > 50, "too few mutants formatted: {formatted}");
+}
+
+#[test]
+fn mutated_v02_sources_never_panic_and_format_idempotently() {
+    let pieces: Vec<&str> = PIECES.iter().chain(V02_PIECES.iter()).copied().collect();
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut formatted = 0_u32;
+    for _ in 0..1500_usize {
+        let src = mutate_with(&mut rng, V02, &pieces);
+        if check_mutant(&src) {
+            formatted = formatted.checked_add(1).unwrap();
+        }
+    }
+    assert!(formatted > 50, "too few mutants formatted: {formatted}");
+}
+
+/// Check one mutant; returns whether it formatted successfully.
+fn check_mutant(src: &str) -> bool {
+    let limits = CompileLimits::default();
+    let mut diags = Vec::new();
+    let _ = lex(SRC, src, &mut diags);
+    let mut diags = Vec::new();
+    let _ = parse(SRC, src, &limits, &mut diags);
+    assert!(diags.len() <= limits.max_diagnostics);
+    for d in &diags {
+        assert!(d.span.start <= d.span.end, "bad span {d:?}");
+        assert!(
+            usize::try_from(d.span.end).unwrap() <= src.len(),
+            "span past end {d:?}"
+        );
+    }
+    let Ok(out) = format_source(SRC, src, &limits) else {
+        return false;
+    };
+    let again = format_source(SRC, &out, &limits).unwrap_or_else(|d| {
+        panic!("output does not reparse: {d:?}\n--- input\n{src}\n--- output\n{out}")
+    });
+    assert_eq!(again, out, "not idempotent\n--- input\n{src}");
+    let mut d1 = Vec::new();
+    let mut d2 = Vec::new();
+    assert_eq!(
+        module_sexpr(&parse(SRC, src, &limits, &mut d1)),
+        module_sexpr(&parse(SRC, &out, &limits, &mut d2)),
+        "formatting changed the AST\n--- input\n{src}\n--- output\n{out}"
+    );
+    true
 }
 
 #[test]

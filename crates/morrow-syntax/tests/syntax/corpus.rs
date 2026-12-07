@@ -164,3 +164,83 @@ pub fn ranges(n: Int) -> Int {
     sum
 }
 "#;
+
+/// Module exercising every v0.2 construct, in canonical form.
+// The `r#"..."#` raw string inside needs two hashes on the outer literal; this
+// lint reports a false positive for it.
+#[allow(clippy::needless_raw_string_hashes)]
+pub const V02: &str = r##"import git
+
+/// Build options with defaults.
+pub record Options {
+    name: String = "build",
+    jobs: Int = 4,
+    ratio: Float = -0.5,
+    verbose: Bool = false,
+    pattern: String = r"^\d+$",
+    unit: Unit = (),
+    tags: List<String>,
+}
+
+pub fn total(xs: List<Int>) -> Int {
+    xs |> filter(|x| x > 0) |> fold(0, |acc, x| acc + x)
+}
+
+pub fn describe(o: Options) -> String {
+    let Options(name, jobs: j, ..) = o else {
+        return "?"
+    }
+    let quick = Options(..o, jobs: 1)
+    let label = o.tags
+        |> map(|t: String| t.to_upper())
+        // keep the first few
+        |> take(3)
+        |> join(", ")
+    if let Some(first) = o.tags.first() {
+        first
+    } else if let Ok(n) = parse(name) {
+        f"{n}"
+    } else {
+        label
+    }
+}
+
+fn classify(n: Int) -> String {
+    match n {
+        0 | 1 => "small",
+        x if x < 0 => "negative",
+        _ => "large",
+    }
+}
+
+fn shape(p: git.Point) -> Int {
+    match p {
+        git.Point(x: 0, y: 0) => 0,
+        Point(x, ..) if x > 10 => x,
+        Some(1 | 2) => 3,
+        _ => 1,
+    }
+}
+
+fn loops() {
+    for i in 0..=10 {
+        log(i)
+    }
+    let f = || 42
+    let g = |a, b| {
+        let c = a + b
+        c * 2
+    }
+}
+
+test "total sums positives" {
+    mock git.current_branch = || Ok("main")
+    mock now = |tz: String| 0
+    assert_eq(total([1, -2, 3]), 4)
+}
+
+test "raw strings keep their spelling" {
+    let s = r#"say "hi""#
+    assert(s.len() > 0)
+}
+"##;
