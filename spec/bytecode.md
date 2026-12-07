@@ -80,50 +80,57 @@ For `MakeVariant`, `operand = (type_id << 8) | variant_idx` (`type_id: u16`, `va
 | `0x64` | `MapTake` | `0` | `map, key -> map', val` | COW swap entry value with `Unit`, push `map'` then `val` (`KeyNotFound`). |
 | `0x65` | `MapRemove` | `0` | `map, key -> map', opt` | COW remove `key`; pushes updated `map'` then `Option<V>`. |
 | `0x66` | `MapEntryAt` | `0` | `map, idx -> key, val` | Retain key and value at sorted index `idx`, release `map` (`IndexOutOfBounds`). |
+| `0x70` | `AssertEq` | `0` | `a, b ->` | Structural deep equality; traps `AssertionFailed` (12) if `a != b`. |
+| `0x71` | `JsonDecode` | `type_ref_idx` | `str -> Result<T, String>` | Strict RFC 8259 decode into `type_refs[idx]`. |
+| `0x72` | `JsonEncode` | `type_ref_idx` | `val -> str` | Canonical compact JSON encode of `type_refs[idx]`. |
 
 `>` compiles as `Le` + `Not`; `>=` compiles as `Lt` + `Not`; `!=` compiles as `Eq` + `Not`. Because floats are finite-only, these identities are exact for `Int`, `Float`, and `String`.
 
-## 3. Builtin ID Table (Version 1)
+## 3. Builtin ID Table (Version 2)
 
 | ID | Name | Arity | ID | Name | Arity |
 | --- | --- | --- | --- | --- | --- |
-| `0` | `IntToString` | 1 | `22` | `StringTrim` | 1 |
-| `1` | `IntToFloat` | 1 | `23` | `StringToAsciiLower` | 1 |
-| `2` | `IntAbs` | 1 | `24` | `StringToAsciiUpper` | 1 |
-| `3` | `IntMin` | 2 | `25` | `StringReplace` | 3 |
-| `4` | `IntMax` | 2 | `26` | `StringParseInt` | 1 |
-| `5` | `FloatToString` | 1 | `27` | `StringParseFloat` | 1 |
-| `6` | `FloatToInt` | 1 | `28` | `ListIsEmpty` | 1 |
-| `7` | `FloatAbs` | 1 | `29` | `ListGetOpt` | 2 |
-| `8` | `FloatFloor` | 1 | `30` | `ListSlice` | 3 |
-| `9` | `FloatCeil` | 1 | `31` | `ListConcat` | 2 |
-| `10` | `FloatRound` | 1 | `32` | `ListContains` | 2 |
-| `11` | `FloatTrunc` | 1 | `33` | `ListReverse` | 1 |
-| `12` | `FloatSqrt` | 1 | `34` | `ListJoin` | 2 |
-| `13` | `BoolToString` | 1 | `35` | `MapIsEmpty` | 1 |
-| `14` | `StringByteLen` | 1 | `36` | `MapGetOpt` | 2 |
-| `15` | `StringCharLen` | 1 | `37` | `MapContainsKey` | 2 |
-| `16` | `StringIsEmpty` | 1 | `38` | `MapKeys` | 1 |
-| `17` | `StringStartsWith` | 2 | `39` | `MapValues` | 1 |
-| `18` | `StringEndsWith` | 2 | `40` | `OptionIsSome` | 1 |
-| `19` | `StringContains` | 2 | `41` | `OptionIsNone` | 1 |
-| `20` | `StringSlice` | 3 | `42` | `OptionUnwrapOr` | 2 |
-| `21` | `StringSplit` | 2 | `43` | `ResultIsOk` | 1 |
-| | | | `44` | `ResultIsErr` | 1 |
-| | | | `45` | `ResultUnwrapOr` | 2 |
+| `0` | `IntToString` | 1 | `28` | `ListIsEmpty` | 1 |
+| `1` | `IntToFloat` | 1 | `29` | `ListGetOpt` | 2 |
+| `2` | `IntAbs` | 1 | `30` | `ListSlice` | 3 |
+| `3` | `IntMin` | 2 | `31` | `ListConcat` | 2 |
+| `4` | `IntMax` | 2 | `32` | `ListContains` | 2 |
+| `5` | `FloatToString` | 1 | `33` | `ListReverse` | 1 |
+| `6` | `FloatToInt` | 1 | `34` | `ListJoin` | 2 |
+| `7` | `FloatAbs` | 1 | `35` | `MapIsEmpty` | 1 |
+| `8` | `FloatFloor` | 1 | `36` | `MapGetOpt` | 2 |
+| `9` | `FloatCeil` | 1 | `37` | `MapContainsKey` | 2 |
+| `10` | `FloatRound` | 1 | `38` | `MapKeys` | 1 |
+| `11` | `FloatTrunc` | 1 | `39` | `MapValues` | 1 |
+| `12` | `FloatSqrt` | 1 | `40` | `OptionIsSome` | 1 |
+| `13` | `BoolToString` | 1 | `41` | `OptionIsNone` | 1 |
+| `14` | `StringByteLen` | 1 | `42` | `OptionUnwrapOr` | 2 |
+| `15` | `StringCharLen` | 1 | `43` | `ResultIsOk` | 1 |
+| `16` | `StringIsEmpty` | 1 | `44` | `ResultIsErr` | 1 |
+| `17` | `StringStartsWith` | 2 | `45` | `ResultUnwrapOr` | 2 |
+| `18` | `StringEndsWith` | 2 | `46` | `ListSort` | 1 |
+| `19` | `StringContains` | 2 | `47` | `ListSortByKeys` | 2 |
+| `20` | `StringSlice` | 3 | `48` | `ListFirst` | 1 |
+| `21` | `StringSplit` | 2 | `49` | `ListLast` | 1 |
+| `22` | `StringTrim` | 1 | `50` | `StringStripPrefix` | 2 |
+| `23` | `StringToAsciiLower` | 1 | `51` | `StringStripSuffix` | 2 |
+| `24` | `StringToAsciiUpper` | 1 | `52` | `StringFind` | 2 |
+| `25` | `StringReplace` | 3 | `53` | `StringLines` | 1 |
+| `26` | `StringParseInt` | 1 | `54` | `StringMatchesGlob` | 2 |
+| `27` | `StringParseFloat` | 1 | `55` | `StringSha256` | 1 |
 
-## 4. `MRBC` Binary Image Format (Version 1)
+## 4. `MRBC` Binary Image Format (Version 2)
 
 Little-endian binary layout:
 
 - **Header (20 bytes):**
   - Magic: `[b'M', b'R', b'B', b'C']`
-  - `format_version: u16` (`1`)
+  - `format_version: u16` (`2`)
   - `fuel_schedule_version: u16` (`1`)
-  - `builtin_table_version: u16` (`1`)
+  - `builtin_table_version: u16` (`2`)
   - `flags: u16` (`0`)
   - `total_len: u32` (must equal exact input byte slice length; max 4 MiB)
-  - `section_count: u32` (`7`)
+  - `section_count: u32` (`9`)
 - **Sections (fixed order):**
   1. `STRINGS`: `u32` count, followed by `(u32 byte_len, UTF-8 bytes)` entries.
   2. `CONSTS`: `u32` count, followed by tagged entries (`0 = Int(i64)`, `1 = Float(f64 bits, finite & non-negative zero)`, `2 = String(u32 str_idx)`).
@@ -132,6 +139,8 @@ Little-endian binary layout:
   5. `FUNCS`: `u32` count of `(name, is_export, param_types, return_type, local_count, max_stack, code_start, code_len)`.
   6. `CODE`: `u32` word count, followed by `u32` instructions.
   7. `DEBUG`: `u32` source name count + names, followed by `u32` entry count of `(func_idx, pc, source_id, byte_start, byte_end, line, col)`.
+  8. `TYPEREFS`: `u32` count of `TypeRef` descriptors referenced by `JsonDecode` / `JsonEncode`.
+  9. `TESTS`: `u32` count of `(name, func_idx, mocks: [(extern_idx, mock_func_idx)])` (empty in production builds).
 
 ## 5. Canonical Lowering & Load-Time Verification
 

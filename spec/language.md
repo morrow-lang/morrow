@@ -9,8 +9,8 @@
 - **Reserved words (deferred past v0.1):** `async`, `await`, `trait`, `impl`, `type`, `comptime`, `defer`, `loop`, `struct`, `self`, `Self`.
 - **Statement termination:** Statements terminate at a newline or `;`. A newline is suppressed (does not terminate a statement) when:
   1. Inside `(...)` or `[...]`.
-  2. Immediately following a binary operator, `,`, `=`, `->`, `=>`, `+=`, `-=`, `*=`, `/=`, `%=`, or `:`.
-  3. Immediately preceding `.` or `else`.
+  2. Immediately following a binary operator, `|>`, `|`, `..=`, `,`, `=`, `->`, `=>`, `+=`, `-=`, `*=`, `/=`, `%=`, or `:`.
+  3. Immediately preceding `.`, `|>`, or `else`.
 - **Blocks:** Curly braces `{ ... }` delimit blocks and declarations. Whitespace is otherwise insignificant, allowing one-line hooks (`pub fn ok(s: String) -> Bool { s.starts_with("g") }`) and lossless reformatting.
 
 ## 2. Literals
@@ -22,10 +22,11 @@
 | Int | `0`, `42`, `1_000_000` | Signed 64-bit (`i64`). `-9223372036854775808` is valid via unary negation of literal magnitude. |
 | Float | `0.0`, `3.14`, `1.5e-4`, `1_000.25` | Finite binary64 (`f64`). Non-finite literals are a compile error. |
 | String | `"hello\n"` | Literal UTF-8 string. Never interpolates `{}`. Escapes: `\\`, `\"`, `\n`, `\r`, `\t`, `\0`, `\u{HEX}`. |
-| Interpolated string | `f"hi {name}, n={x + 1}"` | `{expr}` formats `Int`, `Float`, `Bool`, or `String`. `{{` and `}}` emit literal braces. Nested strings or blocks inside `{...}` are forbidden in v0.1. |
+| Raw string | `r"no\escapes"`, `r#"multi\n"line""#` | Raw UTF-8 string; no escape processing, newlines permitted. |
+| Interpolated string | `f"hi {name}, n={x + 1}"` | `{expr}` formats `Int`, `Float`, `Bool`, or `String`. `{{` and `}}` emit literal braces. Nested strings or blocks inside `{...}` are forbidden. |
 | List | `[]`, `[1, 2, 3]` | Trailing comma allowed. |
 | Map | `[:]`, `["a": 1, "b": 2]` | Trailing comma allowed. Duplicate keys: later entry wins. |
-| Record | `Point(x: 1, y: 2)` or `mod.Point(x: 1, y: 2)` | Named fields required; order independent, evaluated left-to-right, stored in declaration order. |
+| Record | `Point(x: 1, y: 2)`, `Point(..base, x: 5)` | Named fields required; omitted fields with defaults take their default; `..base` copies and overrides fields. |
 | Enum variant | `Kind::Branch`, `Step::Cargo(flags)`, `mod.Kind::Branch` | Positional payloads. Prelude constructors `Some(x)`, `None`, `Ok(x)`, `Err(e)` require no prefix. |
 
 ## 3. Top-Level Items
@@ -34,16 +35,18 @@ Nothing executes at module load time. Every module consists of top-level items:
 
 ```ebnf
 Module       = Item* ;
-Item         = ImportDecl | ConstDecl | RecordDecl | EnumDecl | FnDecl | ExternFnDecl ;
+Item         = ImportDecl | ConstDecl | RecordDecl | EnumDecl | FnDecl | ExternFnDecl | TestDecl ;
 
 ImportDecl   = "import" IDENT ;
 ConstDecl    = ["pub"] "const" IDENT [":" TypeExpr] "=" ConstLiteral ;
 RecordDecl   = ["pub"] "record" IDENT "{" FieldDecl* "}" ;
-FieldDecl    = IDENT ":" TypeExpr [","] ;
+FieldDecl    = IDENT ":" TypeExpr ["=" ConstLiteral] [","] ;
 EnumDecl     = ["pub"] "enum" IDENT "{" VariantDecl* "}" ;
 VariantDecl  = IDENT ["(" TypeExpr ("," TypeExpr)* [","] ")"] [","] ;
 FnDecl       = ["pub"] "fn" IDENT "(" ParamList ")" ["->" TypeExpr] Block ;
 ExternFnDecl = ["pub"] "extern" "fn" IDENT "(" ParamList ")" ["->" TypeExpr] ;
+TestDecl     = "test" STRING "{" MockDecl* Stmt* [Expr] "}" ;
+MockDecl     = "mock" [IDENT "."] IDENT "=" Lambda ;
 
 ParamList    = [Param ("," Param)* [","]] ;
 Param        = IDENT ":" TypeExpr ;
@@ -70,9 +73,10 @@ TypeExpr = "Unit" | "Bool" | "Int" | "Float" | "String"
 
 ```ebnf
 Block     = "{" Stmt* [Expr] "}" ;
-Stmt      = LetStmt | AssignStmt | ForStmt | WhileStmt | BreakStmt | ContinueStmt | ReturnStmt | ExprStmt ;
+Stmt         = LetStmt | LetElseStmt | AssignStmt | ForStmt | WhileStmt | BreakStmt | ContinueStmt | ReturnStmt | ExprStmt ;
 
 LetStmt      = "let" ["mut"] (IDENT | "_") [":" TypeExpr] "=" Expr ;
+LetElseStmt  = "let" Pattern "=" Expr "else" Block ;
 AssignStmt   = LValue ("=" | "+=" | "-=" | "*=" | "/=" | "%=") Expr ;
 LValue       = IDENT ("." IDENT | "[" Expr "]")* ;
 ForStmt      = "for" IDENT ["," IDENT] "in" Expr Block ;
@@ -83,8 +87,8 @@ ReturnStmt   = "return" [Expr] ;
 ExprStmt     = Expr ;
 ```
 
-- `for x in list` iterates elements of a `List<T>` snapshot.
-- `for i in lo..hi` iterates `Int` values `lo <= i < hi` (evaluating `lo` and `hi` once).
+- `for x in list` iterates elements of a `List<T>` snapshot; `for i, x in list` also binds the 0-based `Int` index.
+- `for i in lo..hi` iterates `lo <= i < hi`; `for i in lo..=hi` iterates `lo <= i <= hi` (without overflowing at `i64::MAX`).
 - `for k, v in map` iterates entries of a `Map<K, V>` snapshot in sorted key order.
 - An `ExprStmt` must evaluate to `Unit`; discarding a non-`Unit` value requires `let _ = expr`.
 - The final expression of a `Block` (with no trailing `;` if it is the tail expression) yields the block's value; otherwise the block yields `()`.
@@ -98,21 +102,23 @@ From highest to lowest precedence:
 3. Unary prefix: `-x`, `!x`.
 4. Multiplicative (left-assoc): `*`, `/`, `%`.
 5. Additive (left-assoc): `+`, `-`.
-6. Range (non-assoc, valid in `for` header): `a..b`.
+6. Range (non-assoc, valid in `for` header): `a..b`, `a..=b`.
 7. Comparison (non-assoc): `<`, `<=`, `>`, `>=`.
 8. Equality (non-assoc): `==`, `!=`.
 9. Logical AND (left-assoc, short-circuit): `&&`.
 10. Logical OR (left-assoc, short-circuit): `||`.
+11. Pipeline (left-assoc): `|>` (`a |> f(b)` desugars to `f(a, b)`; `a |> mod.f` to `mod.f(a)`).
 
-### `if` and `match`
+### `if`, `if let`, and `match`
 
-- `if cond { a } else if cond2 { b } else { c }` is an expression. `cond` must be `Bool`. An `if` without `else` must have a `Unit` body and has type `Unit`.
-- `match scrutinee { pat => expr, ... }` is an expression. Arms are separated by `,` or newline. Pattern forms:
-  - `_` (wildcard)
-  - `ident` (binding)
-  - `Bool`, `Int` (with optional leading `-`), or `String` literal
+- `if cond { a } else if cond2 { b } else { c }` and `if let pat = expr { a } [else { b }]` are expressions. `cond` must be `Bool`. An `if` without `else` must have a `Unit` body and has type `Unit`.
+- `match scrutinee { pat [if guard] => expr, ... }` is an expression. Arms are separated by `,` or newline. Guarded arms do not contribute to exhaustiveness. Pattern forms:
+  - `_` (wildcard), `ident` (binding), `Bool`/`Int`/`String` literals
   - `None`, `Some(pat)`, `Ok(pat)`, `Err(pat)`
   - `[mod.]Enum::Variant` or `[mod.]Enum::Variant(pat, ...)` (nested sub-patterns allowed)
+  - `[mod.]Record(field: pat, shorthand, ..)` (record patterns; `..` omits remaining fields)
+  - `pat1 | pat2` (binding-free or-patterns)
+- Inline lambdas (`|x| expr`, `|acc, x| expr`, `|| expr`) are accepted in higher-order `List`, `Option`, and `Result` methods and in `mock` declarations.
 
 ## 7. Canonical Formatting (`morrow fmt`)
 

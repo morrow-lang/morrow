@@ -103,6 +103,16 @@ Traps are terminal and uncatchable in v0.1. Every `Trap` carries:
   - `9 = HostError`
   - `10 = HostTypeMismatch`
   - `11 = BadBytecode`
+  - `12 = AssertionFailed`
 - `message: String`
 - `frames: Vec<TrapFrame>` (innermost to outermost, capped at 32 frames, plus `omitted_frames: u32`)
 - `stats: RunStats { fuel_used, mem_peak }`
+
+## 6. Stepped Execution & Deferred Host Calls
+
+`Vm::start`, `Vm::resume(program, host, slice_fuel)`, `Vm::provide(program, reply, host_fuel)`, and `Vm::cancel` expose the VM as an explicit state machine:
+
+- `Step::Done(Outcome)` — run completed cleanly; arena live count is `0`.
+- `Step::Yielded` — soft fuel slice reached between instructions; run remains suspended and can be resumed or cancelled.
+- `Step::HostCall(PendingCall)` — an `extern fn` returned `HostReply::Pending`; the host supplies the answer asynchronously via `Vm::provide` or cancels the run via `Vm::cancel`.
+- **Slicing invariance:** Executing any program with any positive `slice_fuel` (down to `1`) and any mix of synchronous and deferred host replies yields bit-for-bit identical output, trap, `fuel_used`, and `mem_peak`.

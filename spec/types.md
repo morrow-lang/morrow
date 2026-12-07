@@ -41,11 +41,13 @@ Receiver types dispatch statically to fixed `BuiltinId` entries (see [bytecode.m
 - **`Int`:** `.to_string() -> String`, `.to_float() -> Float`, `.abs() -> Int`, `.min(Int) -> Int`, `.max(Int) -> Int`
 - **`Float`:** `.to_string() -> String`, `.to_int() -> Int`, `.abs() -> Float`, `.floor() -> Float`, `.ceil() -> Float`, `.round() -> Float`, `.trunc() -> Float`, `.sqrt() -> Float`
 - **`Bool`:** `.to_string() -> String`
-- **`String`:** `.byte_len() -> Int`, `.char_len() -> Int`, `.is_empty() -> Bool`, `.starts_with(String) -> Bool`, `.ends_with(String) -> Bool`, `.contains(String) -> Bool`, `.slice(Int, Int) -> Option<String>`, `.split(String) -> List<String>`, `.trim() -> String`, `.to_ascii_lower() -> String`, `.to_ascii_upper() -> String`, `.replace(String, String) -> String`, `.parse_int() -> Option<Int>`, `.parse_float() -> Option<Float>`
-- **`List<T>`:** `.len() -> Int`, `.is_empty() -> Bool`, `.get(Int) -> Option<T>`, `.slice(Int, Int) -> List<T>`, `.concat(List<T>) -> List<T>`, `.contains(T) -> Bool`, `.reverse() -> List<T>`, `.join(String) -> String` (only when `T = String`), plus mutating methods on mutable lvalues: `.push(T) -> Unit`, `.pop() -> Option<T>`, `.set(Int, T) -> Unit`
+- **`String`:** `.byte_len() -> Int`, `.char_len() -> Int`, `.is_empty() -> Bool`, `.starts_with(String) -> Bool`, `.ends_with(String) -> Bool`, `.contains(String) -> Bool`, `.strip_prefix(String) -> Option<String>`, `.strip_suffix(String) -> Option<String>`, `.find(String) -> Option<Int>`, `.lines() -> List<String>`, `.matches_glob(String) -> Bool`, `.sha256() -> String`, `.parse_json() -> Result<T, String>`, `.slice(Int, Int) -> Option<String>`, `.split(String) -> List<String>`, `.trim() -> String`, `.to_ascii_lower() -> String`, `.to_ascii_upper() -> String`, `.replace(String, String) -> String`, `.parse_int() -> Option<Int>`, `.parse_float() -> Option<Float>`
+- **`List<T>`:** `.len() -> Int`, `.is_empty() -> Bool`, `.first() -> Option<T>`, `.last() -> Option<T>`, `.get(Int) -> Option<T>`, `.slice(Int, Int) -> List<T>`, `.concat(List<T>) -> List<T>`, `.contains(T) -> Bool`, `.reverse() -> List<T>`, `.sort() -> List<T>` (`Int`/`Float`/`String`), `.join(String) -> String` (`T = String`), higher-order inline combinators (`.map`, `.filter`, `.fold`, `.any`, `.all`, `.find`, `.flat_map`, `.sort_by_key`, `.group_by`), plus mutating methods on mutable lvalues: `.push(T) -> Unit`, `.pop() -> Option<T>`, `.set(Int, T) -> Unit`
 - **`Map<K, V>`:** `.len() -> Int`, `.is_empty() -> Bool`, `.get(K) -> Option<V>`, `.contains_key(K) -> Bool`, `.keys() -> List<K>`, `.values() -> List<V>`, plus mutating methods on mutable lvalues: `.insert(K, V) -> Unit`, `.remove(K) -> Option<V>`
-- **`Option<T>`:** `.is_some() -> Bool`, `.is_none() -> Bool`, `.unwrap_or(T) -> T`
-- **`Result<T, E>`:** `.is_ok() -> Bool`, `.is_err() -> Bool`, `.unwrap_or(T) -> T`
+- **`Option<T>`:** `.is_some() -> Bool`, `.is_none() -> Bool`, `.unwrap_or(T) -> T`, `.map(|x| ...) -> Option<U>`, `.and_then(|x| ...) -> Option<U>`, `.ok_or(E) -> Result<T, E>`
+- **`Result<T, E>`:** `.is_ok() -> Bool`, `.is_err() -> Bool`, `.unwrap_or(T) -> T`, `.map(|x| ...) -> Result<U, E>`, `.map_err(|e| ...) -> Result<T, F>`, `.and_then(|x| ...) -> Result<U, E>`
+- **Any JSON-encodable `T`:** `.to_json() -> String`, `.digest() -> String` (canonical SHA-256 of `.to_json()`)
+- **Prelude assertions:** `assert(cond: Bool) -> Unit`, `assert_eq(a: T, b: T) -> Unit` (trap `AssertionFailed` on failure)
 
 ## 3. Bidirectional Local Type Inference
 
