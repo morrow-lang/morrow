@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow: Prove, Pause, Replay | Embeddable Sandboxed Language</title>
-  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, and Swift. 210 KiB VM, 30 ns cold start, built-in LSP and stdlib.">
+  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, and Swift. 221 KiB VM, 20 ns sandbox start, 16 pure stdlib modules, and a live browser playground.">
   <meta property="og:title" content="Morrow: Prove, Pause, Replay">
   <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for Rust, C, C++, Zig, Go, Python, and Swift hosts.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -24,10 +24,11 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.3.0</span>
+        <span class="version-pill">v0.4.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/" class="active" aria-current="page">Home</a>
+        <a href="/playground.html" class="nav-hot">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>
@@ -52,22 +53,26 @@
             Morrow compiles statically typed scripts to 32-bit bytecode and runs them on a zero-dependency <code>#![no_std]</code> virtual machine. Embed it in Rust, C, C++, Zig, Go, Python, and Swift with exact fuel limits, preemptible slices, and bit-for-bit replay.
           </p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="#install">Download v0.3.0</a>
+            <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
             <a class="btn btn-secondary" href="/docs.html">Read the Docs</a>
-            <a class="btn btn-secondary" href="/config.html">Use it for Config</a>
+            <a class="btn btn-secondary" href="#install">Download v0.4.0</a>
           </div>
+          <a class="release-strip" href="#new">
+            <span class="release-tag">v0.4.0</span>
+            <span>0-import WASM browser runtime &middot; 16 pure stdlib modules incl. JSON, YAML, TOML, KDL &middot; <code>morrow config</code> &middot; real benchmarks vs Lua &amp; Rhai</span>
+          </a>
           <div class="hero-metrics">
             <div class="metric-box">
               <div class="metric-val"><span>221</span> KiB</div>
-              <div class="metric-label">VM-only binary delta (25% smaller than liblua)</div>
+              <div class="metric-label">VM-only binary delta (7.2&times; smaller than Rhai, 25% smaller than liblua)</div>
             </div>
             <div class="metric-box">
               <div class="metric-val"><span>0.02</span> &mu;s</div>
-              <div class="metric-label">Fresh sandbox creation (357&times; faster than Lua 5.5)</div>
+              <div class="metric-label">Fresh sandbox (358&times; faster than Lua 5.5, 3,539&times; faster than Rhai)</div>
             </div>
             <div class="metric-box">
               <div class="metric-val"><span>0</span> crates</div>
-              <div class="metric-label">External dependencies across all 12 Rust crates</div>
+              <div class="metric-label">External dependencies across all 13 Rust crates</div>
             </div>
           </div>
         </div>
@@ -124,34 +129,49 @@ $ morrow replay app.mr trace.json</div>
       </div>
     </section>
 
+    <section class="section" id="why">
+      <div class="container">
+        <div class="section-header">
+          <h2>Why Morrow over Lua and Rhai?</h2>
+          <p>Six failure modes that show up once scripts run inside a real product. Pick one to compare the same task in Lua 5.5, Rhai 1.27, and Morrow 0.4, with an honest note on when the others are the better fit.</p>
+        </div>
+        <div class="vs-pills" id="vs-pills" role="tablist" aria-label="Comparison scenarios"></div>
+        <div class="vs-grid" id="vs-grid"></div>
+        <div class="vs-foot">
+          <p class="vs-note" id="vs-tradeoff"></p>
+          <a class="btn btn-primary btn-sm" id="vs-try" href="/playground.html">Try this live in Playground &rarr;</a>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="new">
       <div class="container">
         <div class="section-header">
-          <h2>New in v0.3.0</h2>
-          <p>Typed Rust bindings generated from interface files, three new pure standard library modules, and plugin metadata the host can read without running anything.</p>
+          <h2>New in v0.4.0</h2>
+          <p>The real compiler and VM now run in the browser, the standard library doubled to 16 pure modules, and <code>morrow config</code> turns typed Morrow into YAML, TOML, KDL, or JSON with a canonical digest.</p>
         </div>
         <div class="new-grid">
           <article class="card">
-            <span class="card-tag tag-amber">Host bindings</span>
-            <h3><code>morrow bindgen --lang rust</code></h3>
-            <p>Generate Rust structs, enums, an <code>Externs</code> trait, linker registration, and load-time verifiers straight from a <code>.mr</code> host interface. Interface drift fails when the plugin loads, not mid-call.</p>
-            <a class="card-link" href="/docs.html#bindgen">Bindgen guide &rarr;</a>
+            <span class="card-tag tag-amber">Browser runtime</span>
+            <h3>Zero-import WebAssembly</h3>
+            <p>One <code>morrow_wasm</code> module (about 379 KiB gzipped) bundles the compiler, all 16 std modules, and the stepped VM. <code>WebAssembly.Module.imports()</code> is empty, so it cannot reach the network, files, or clock.</p>
+            <a class="card-link" href="/playground.html">Open the playground &rarr;</a>
           </article>
           <article class="card">
-            <span class="card-tag tag-cyan">Standard library</span>
-            <h3><code>std.regex</code>, <code>std.ini</code>, <code>std.toml</code></h3>
-            <p>Linear-time regex on a fuel-metered Thompson NFA, so no pattern can backtrack forever. INI and Git config parsing, and TOML with a <code>to_json()</code> bridge into typed <code>parse_json()</code>.</p>
-            <a class="card-link" href="/docs.html#std-regex">Stdlib reference &rarr;</a>
+            <span class="card-tag tag-cyan">Config language</span>
+            <h3><code>morrow config eval | diff | schema</code></h3>
+            <p>Evaluate a pure export to JSON, YAML, TOML, or KDL, compare two configs with RFC 6901 JSON Pointers, and emit a Draft 2020-12 JSON Schema. Exports that can reach an <code>extern fn</code> are refused before anything runs.</p>
+            <a class="card-link" href="/playground.html#config">Try Config Studio &rarr;</a>
           </article>
           <article class="card">
-            <span class="card-tag tag-green">Plugin metadata</span>
-            <h3><code>pub const</code> in bytecode</h3>
-            <p><code>pub const COMMANDS: List&lt;String&gt; = ["git", "gh"]</code> is stored in the compiled image. Hosts build routing tables from <code>Program::pub_consts</code> or <code>morrow schema --json</code> without executing a plugin.</p>
-            <a class="card-link" href="/config.html#routing">See the example &rarr;</a>
+            <span class="card-tag tag-green">Benchmarks</span>
+            <h3>Rhai 1.27 joins the suite</h3>
+            <p>Five engines, six workloads, every output verified against an independent oracle. Morrow is faster than Rhai on all six, faster than Lua 5.5 on startup and JSON, and slower than Lua on warm loops and cold plugin calls.</p>
+            <a class="card-link" href="#benchmarks">See the numbers &rarr;</a>
           </article>
         </div>
         <div class="callout">
-          <strong>Morrow as a configuration language.</strong> Typed records with defaults, <code>..base</code> overrides, embedded tests, and <code>.digest()</code> cache keys make Morrow a good fit for service configs, build recipes, and CI matrices. <a class="card-link" href="/config.html">Read the config guide &rarr;</a>
+          <strong>Morrow as a configuration language.</strong> Typed records with defaults, <code>..base</code> overrides, units from <code>std.duration</code> and <code>std.size</code>, CIDRs from <code>std.net</code>, embedded tests, and a canonical SHA-256 per output. <a class="card-link" href="/config.html">Read the config guide &rarr;</a>
         </div>
       </div>
     </section>
@@ -159,35 +179,49 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="benchmarks">
       <div class="container">
         <div class="section-header">
-          <h2>Measured against Lua 5.5, LuaJIT, and Native Rust</h2>
-          <p>Real in-process benchmarks on AMD Ryzen 7 PRO 7840U (single pinned core, 2,000 warmed runs, identical outputs verified against an independent oracle).</p>
+          <h2>Measured against Lua 5.5, LuaJIT, Rhai, and native Rust</h2>
+          <p>Real in-process benchmarks on an AMD Ryzen 7 PRO 7840U (one pinned core, warmed runs, every output checked against an independent Python oracle). Every number below comes from <code>benchmarks/results.json</code>, including the ones Morrow loses.</p>
         </div>
         <div class="bench-shell">
           <div class="bench-summary">
             <div class="bench-callout">
-              <strong>357&times; faster</strong>
-              <span>Fresh sandbox init vs Lua 5.5.1 (0.02 &mu;s vs 7.15 &mu;s)</span>
+              <strong>358&times; faster</strong>
+              <span>Fresh sandbox vs Lua 5.5.1 (0.02 &mu;s vs 7.17 &mu;s), and 3,539&times; faster than Rhai 1.27 (70.79 &mu;s)</span>
             </div>
             <div class="bench-callout">
-              <strong>26.6&times; faster</strong>
-              <span>JSON parse + transform + SHA-256 vs Lua 5.5 (3.0&times; faster than LuaJIT)</span>
+              <strong>26.7&times; faster</strong>
+              <span>JSON parse + transform + SHA-256 vs Lua 5.5 (3.0&times; vs LuaJIT, 2.5&times; vs Rhai)</span>
             </div>
             <div class="bench-callout">
-              <strong>25% smaller</strong>
-              <span>VM-only stripped delta (221 KiB) vs liblua.so.5.5 (294 KiB)</span>
+              <strong>7.2&times; smaller</strong>
+              <span>VM-only delta (221 KiB) vs Rhai (1,585 KiB); 25% smaller than liblua.so.5.5 (294 KiB)</span>
             </div>
+          </div>
+          <div class="prod-callout">
+            <span class="prod-tag">In production</span>
+            <span><strong>6.7 &mu;s p50</strong> per warm stepped completion in <strong>zdeck</strong>, a shell completion engine that runs Morrow plugins on every keystroke, sliced so typing can cancel any request mid-run.</span>
           </div>
 
           <div class="bench-toolbar">
             <div class="tabs" role="tablist">
               <button class="tab-btn active" data-bench-tab="startup" type="button">Sandbox Startup</button>
+              <button class="tab-btn" data-bench-tab="cold" type="button">Cold Plugin Call</button>
               <button class="tab-btn" data-bench-tab="json" type="button">JSON + SHA-256</button>
               <button class="tab-btn" data-bench-tab="footprint" type="button">Binary Footprint</button>
               <button class="tab-btn" data-bench-tab="completer" type="button">50-Branch Plugin</button>
-              <button class="tab-btn" data-bench-tab="compute" type="button">Pure Compute (Honest)</button>
+              <button class="tab-btn" data-bench-tab="compute" type="button">Sieve (Honest)</button>
+              <button class="tab-btn" data-bench-tab="fib" type="button">fib(22) (Honest)</button>
             </div>
+            <label class="bench-toggle"><input type="checkbox" id="bench-log"> Log scale</label>
           </div>
 
+          <div class="bench-legend">
+            <span><i class="bar-morrow"></i>Morrow</span>
+            <span><i class="bar-lua"></i>Lua 5.5</span>
+            <span><i class="bar-luajit"></i>LuaJIT</span>
+            <span><i class="bar-rhai"></i>Rhai</span>
+            <span><i class="bar-rust"></i>Native Rust</span>
+          </div>
           <div class="bench-bars" id="bench-bars"></div>
           <p class="bench-note" id="bench-note"></p>
         </div>
@@ -227,40 +261,37 @@ $ morrow replay app.mr trace.json</div>
         <div class="two-col">
           <div class="card">
             <span class="card-tag tag-amber">Pure Standard Library</span>
-            <h3>Eight zero-I/O <code>std.*</code> modules</h3>
-            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only on demand and dead-function pruned, adding zero bytes to VM-only hosts.</p>
-            <div class="std-list">
-              <div class="std-item">
-                <code>import std.math</code>
-                <p>Overflow-safe <code>checked_add/sub/mul/div</code>, <code>clamp</code>, <code>pow</code>, <code>gcd</code>, <code>lcm</code>, <code>isqrt</code>, <code>PI</code>, <code>E</code>, <code>TAU</code>.</p>
+            <h3>Sixteen zero-I/O <code>std.*</code> modules</h3>
+            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled on demand and dead-function pruned, so VM-only hosts pay nothing. Pick modules with granular Cargo features such as <code>std-json</code>, <code>std-yaml</code>, <code>std-kdl</code>, <code>std-units</code>, and <code>std-net</code>, or enable <code>stdlib</code> for all 16.</p>
+            <div class="std-group">
+              <h4>Data &amp; Formats</h4>
+              <div class="std-grid">
+                <div class="std-mod"><code>std.data</code><span>Shared event model, JSON Pointers, typed lookups</span></div>
+                <div class="std-mod"><code>std.json</code> <span class="badge-new">0.4</span><span>Validate, pretty, pointer get, merge patch</span></div>
+                <div class="std-mod"><code>std.yaml</code> <span class="badge-new">0.4</span><span>YAML to JSON and back, multi-document</span></div>
+                <div class="std-mod"><code>std.toml</code><span>Parse, <code>to_json()</code>, and a TOML writer</span></div>
+                <div class="std-mod"><code>std.kdl</code> <span class="badge-new">0.4</span><span>KDL parse, emit, and JSON bridges</span></div>
+                <div class="std-mod"><code>std.ini</code><span>INI and <code>.git/config</code> parsing</span></div>
               </div>
-              <div class="std-item">
-                <code>import std.text</code>
-                <p><code>split_once</code>, <code>rsplit_once</code>, <code>pad_left/right</code>, <code>indent</code>, <code>dedent</code>, <code>truncate</code>, <code>levenshtein</code>.</p>
+            </div>
+            <div class="std-group">
+              <h4>Config &amp; Infra</h4>
+              <div class="std-grid">
+                <div class="std-mod"><code>std.duration</code> <span class="badge-new">0.4</span><span><code>"30s"</code>, <code>"1h30m"</code> to milliseconds and back</span></div>
+                <div class="std-mod"><code>std.size</code> <span class="badge-new">0.4</span><span><code>"512MiB"</code> to bytes, IEC and SI output</span></div>
+                <div class="std-mod"><code>std.net</code> <span class="badge-new">0.4</span><span>IPv4/IPv6, CIDR contains and overlaps</span></div>
+                <div class="std-mod"><code>std.url</code> <span class="badge-new">0.4</span><span>Parse, join, percent-encode, query pairs</span></div>
+                <div class="std-mod"><code>std.semver</code><span>SemVer 2.0, Cargo-style <code>^</code> and <code>~</code> ranges</span></div>
+                <div class="std-mod"><code>std.regex</code><span>Linear-time NFA, fuel charged up front</span></div>
               </div>
-              <div class="std-item">
-                <code>import std.path</code>
-                <p>Lexical <code>/</code> paths: <code>join</code>, <code>normalize</code>, <code>basename</code>, <code>dirname</code>, <code>stem</code>, <code>extension</code>, <code>components</code>.</p>
-              </div>
-              <div class="std-item">
-                <code>import std.encoding</code>
-                <p>Lowercase hex and RFC 4648 Base64 encoding/decoding with offset-bearing <code>DecodeError</code>s.</p>
-              </div>
-              <div class="std-item">
-                <code>import std.semver</code>
-                <p>SemVer 2.0 <code>parse</code>, <code>compare</code>, Cargo-style <code>satisfies</code> (<code>^</code>, <code>~</code>, <code>&gt;=</code>), and version bumps.</p>
-              </div>
-              <div class="std-item">
-                <code>import std.regex</code> <span class="badge-new">0.3</span>
-                <p>Linear-time <code>is_match</code> and <code>find</code> on a Thompson NFA, with fuel charged up front. Bad patterns return <code>Err</code>.</p>
-              </div>
-              <div class="std-item">
-                <code>import std.ini</code> <span class="badge-new">0.3</span>
-                <p>Plain INI <code>parse</code> and <code>parse_git</code> for <code>.git/config</code> files with quoted subsections.</p>
-              </div>
-              <div class="std-item">
-                <code>import std.toml</code> <span class="badge-new">0.3</span>
-                <p>Flat <code>Document</code> parser plus <code>to_json()</code>, so <code>Cargo.toml</code> decodes into your own records.</p>
+            </div>
+            <div class="std-group">
+              <h4>Core</h4>
+              <div class="std-grid">
+                <div class="std-mod"><code>std.math</code><span>Checked arithmetic, clamp, pow, gcd, isqrt</span></div>
+                <div class="std-mod"><code>std.text</code><span>split_once, pad, indent, dedent, levenshtein</span></div>
+                <div class="std-mod"><code>std.path</code><span>Lexical join, normalize, basename, extension</span></div>
+                <div class="std-mod"><code>std.encoding</code><span>Hex and Base64 with offset-bearing errors</span></div>
               </div>
             </div>
           </div>
@@ -296,14 +327,14 @@ $ morrow replay app.mr trace.json</div>
       <div class="container">
         <div class="section-header">
           <h2>How Morrow compares</h2>
-          <p>Pick the right tool for your host. Use LuaJIT for heavy numeric kernels or Wasm for polyglot guests; choose Morrow for fast, tiny, statically audited plugins and configs.</p>
+          <p>Pick the right tool for your host. Use LuaJIT for heavy numeric kernels, Rhai for dynamic scripting tightly bound to Rust types, or Wasm for polyglot guests. Choose Morrow for fast, tiny, statically audited plugins and configs.</p>
         </div>
         <div class="table-wrap">
           <table class="cmp">
             <thead>
               <tr>
                 <th>Capability</th>
-                <th class="col-morrow">Morrow 0.3</th>
+                <th class="col-morrow">Morrow 0.4</th>
                 <th>Lua / Luau</th>
                 <th>Starlark</th>
                 <th>Rhai</th>
@@ -352,6 +383,14 @@ $ morrow replay app.mr trace.json</div>
                 <td class="partial">Imports only</td>
               </tr>
               <tr>
+                <td>Runs in the browser with 0 imports</td>
+                <td class="col-morrow"><span class="yes">Yes (WASM)</span></td>
+                <td class="partial">Via Emscripten</td>
+                <td class="partial">Via ports</td>
+                <td class="partial">WASM build</td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
                 <td>Built-in test, mock, replay &amp; LSP</td>
                 <td class="col-morrow"><span class="yes">Yes</span></td>
                 <td><span class="no">No</span></td>
@@ -361,10 +400,10 @@ $ morrow replay app.mr trace.json</div>
               </tr>
               <tr>
                 <td>Incremental stripped VM footprint</td>
-                <td class="col-morrow">210 KiB</td>
-                <td>~294 KiB</td>
+                <td class="col-morrow">221 KiB</td>
+                <td>294 KiB (liblua 5.5)</td>
                 <td>~1-3 MiB</td>
-                <td>~400-800 KiB</td>
+                <td>1,585 KiB (measured)</td>
                 <td>~5-15 MiB</td>
               </tr>
             </tbody>
@@ -376,7 +415,7 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="install">
       <div class="container">
         <div class="section-header">
-          <h2>Get Morrow v0.3.0</h2>
+          <h2>Get Morrow v0.4.0</h2>
           <p>Prebuilt archives ship the single-binary CLI (including compiler, stdlib, and LSP), static and shared FFI libraries, C99/C++20 headers, and <code>std/*.mr</code>.</p>
         </div>
 
@@ -394,29 +433,29 @@ $ morrow replay app.mr trace.json</div>
         </div>
 
         <div class="release-links">
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-x86_64-unknown-linux-gnu.tar.gz">
             <strong>Linux x86_64</strong>
-            <span>morrow-0.3.0-x86_64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.4.0-x86_64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-aarch64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-aarch64-unknown-linux-gnu.tar.gz">
             <strong>Linux ARM64</strong>
-            <span>morrow-0.3.0-aarch64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.4.0-aarch64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-aarch64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-aarch64-apple-darwin.tar.gz">
             <strong>macOS Apple Silicon</strong>
-            <span>morrow-0.3.0-aarch64-apple-darwin.tar.gz</span>
+            <span>morrow-0.4.0-aarch64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-x86_64-apple-darwin.tar.gz">
             <strong>macOS Intel</strong>
-            <span>morrow-0.3.0-x86_64-apple-darwin.tar.gz</span>
+            <span>morrow-0.4.0-x86_64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.3.0/morrow-0.3.0-x86_64-pc-windows-gnu.zip">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.4.0/morrow-0.4.0-x86_64-pc-windows-gnu.zip">
             <strong>Windows x64</strong>
-            <span>morrow-0.3.0-x86_64-pc-windows-gnu.zip</span>
+            <span>morrow-0.4.0-x86_64-pc-windows-gnu.zip</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0">
             <strong>VS Code Extension</strong>
-            <span>.vsix on the v0.3.0 release page</span>
+            <span>.vsix on the v0.4.0 release page</span>
           </a>
         </div>
       </div>
@@ -425,9 +464,10 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.3.0 &middot; MIT License &middot; 113 conformance cases &middot; 2,000-seed DST verified</div>
+      <div>Morrow v0.4.0 &middot; MIT License &middot; shared conformance suite &middot; 2,000-seed DST verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
+        <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>

@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morrow Playground: the real compiler and VM in your browser</title>
+  <meta name="description" content="Break, pause, and audit Morrow scripts live. The real Morrow 0.4 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, fuel slicing, capability audits, and embedded tests.">
+  <meta property="og:title" content="Morrow Playground">
+  <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org/playground.html">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
+        <span>Morrow</span>
+        <span class="version-pill">v0.4.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/playground.html" class="active" aria-current="page">Playground</a>
+        <a href="/config.html">Config Guide</a>
+        <a href="/docs.html">Docs</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero pg-hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          Live WASM sandbox
+        </div>
+        <h1>Break it, pause it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
+        <p class="hero-lead">
+          This page runs the real Morrow 0.4 compiler, standard library, and VM in a Web Worker. The WebAssembly module has zero imports, so it cannot touch the network, files, or clock. Every result below is computed on your machine.
+        </p>
+
+        <div class="wasm-bar" aria-live="polite">
+          <div class="ws-pills" id="wasm-status">
+            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
+          </div>
+          <div class="ws-bench">
+            <button class="btn btn-primary btn-sm" id="wasm-bench" type="button" disabled>Benchmark 1,000 Sandboxes</button>
+            <span class="ws-bench-out" id="wasm-bench-out">Creates 1,000 fresh VMs and runs a function in each.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <div class="container">
+        <div class="lab-tabs" role="tablist" aria-label="Playground labs">
+          <button class="lab-tab active" id="break-it-tab" data-lab="break-it" role="tab" aria-selected="true" type="button">
+            <span class="num">01</span><strong>Break It</strong><span class="desc">vs Lua &amp; Rhai</span>
+          </button>
+          <button class="lab-tab" id="config-tab" data-lab="config" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">02</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
+          </button>
+          <button class="lab-tab" id="stepper-tab" data-lab="stepper" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">03</span><strong>Fuel Stepper</strong><span class="desc">slices &amp; loop trap</span>
+          </button>
+          <button class="lab-tab" id="capabilities-tab" data-lab="capabilities" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">04</span><strong>Capability Audit</strong><span class="desc">reach &amp; host pause</span>
+          </button>
+          <button class="lab-tab" id="tests-tab" data-lab="tests" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">05</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
+          </button>
+        </div>
+
+        <p class="pg-blurb" id="pg-blurb"></p>
+
+        <div class="pg-split">
+          <div class="code-window pg-editor-win">
+            <div class="window-bar">
+              <span class="pg-file"><span class="pg-file-dot"></span><span id="pg-file">complete.mr</span></span>
+              <div class="pg-tools">
+                <span class="pg-toolbar-msg" id="pg-toolbar-msg" aria-live="polite"></span>
+                <button class="copy-btn" id="pg-format" type="button">Format</button>
+                <button class="copy-btn" id="pg-reset" type="button">Reset</button>
+                <button class="copy-btn" id="pg-copy" type="button">Copy</button>
+              </div>
+            </div>
+            <div class="pg-editor">
+              <pre class="pg-gutter" id="pg-gutter" aria-hidden="true"></pre>
+              <div class="pg-stack">
+                <pre class="pg-hl" id="pg-hl" aria-hidden="true"></pre>
+                <textarea class="pg-input" id="pg-input" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Morrow source editor"></textarea>
+              </div>
+            </div>
+            <details class="pg-libs" id="pg-libs">
+              <summary id="pg-libs-summary">Host interface</summary>
+              <pre class="code-body" id="pg-libs-code"></pre>
+            </details>
+          </div>
+
+          <div class="pg-side">
+            <!-- 01 Break It -->
+            <div class="code-window pg-panel" data-lab-panel="break-it">
+              <div class="window-bar">
+                <span class="pg-panel-title">Live <code>morrow check</code> as you type</span>
+                <button class="btn btn-primary btn-sm" id="bi-fix" type="button" disabled>Apply Quick Fix</button>
+              </div>
+              <div class="pg-panel-body">
+                <div class="pg-summary" id="bi-summary"><span class="pg-badge">Waiting for WASM</span></div>
+                <ul class="diag-list" id="bi-diags"></ul>
+              </div>
+              <div class="terminal-out">
+                <span class="terminal-label">Rendered diagnostics</span>
+                <pre id="bi-rendered"></pre>
+              </div>
+            </div>
+
+            <!-- 02 Config Studio -->
+            <div class="code-window pg-panel" data-lab-panel="config" hidden>
+              <div class="window-bar">
+                <div class="tabs" role="tablist" aria-label="Output format">
+                  <button class="tab-btn active" data-cfg-fmt="yaml" type="button">YAML</button>
+                  <button class="tab-btn" data-cfg-fmt="toml" type="button">TOML</button>
+                  <button class="tab-btn" data-cfg-fmt="kdl" type="button">KDL</button>
+                  <button class="tab-btn" data-cfg-fmt="json" type="button">JSON</button>
+                  <button class="tab-btn" data-cfg-fmt="schema" type="button">JSON Schema</button>
+                </div>
+                <button class="copy-btn" id="cfg-copy" type="button">Copy</button>
+              </div>
+              <div class="pg-panel-body">
+                <div class="pg-summary" id="cfg-status"><span class="pg-badge">Waiting for WASM</span></div>
+                <div class="stat-row">
+                  <div class="stat sha"><span>Canonical SHA-256</span><code id="cfg-sha">...</code></div>
+                  <div class="stat"><span>Fuel</span><strong id="cfg-fuel">0</strong></div>
+                  <div class="stat"><span>Peak memory</span><strong id="cfg-mem">0 B</strong></div>
+                  <div class="stat"><span>Eval time</span><strong id="cfg-time">0 ms</strong></div>
+                </div>
+              </div>
+              <pre class="pg-pre pg-out" id="cfg-out"></pre>
+              <div class="pg-panel-body pg-diff-head">
+                <div>
+                  <strong>Semantic diff</strong> <span class="pg-meta">RFC 6901 JSON Pointers</span>
+                  <div class="pg-meta" id="cfg-base-label">Baseline: preset</div>
+                </div>
+                <div class="pg-actions">
+                  <button class="mini-btn" data-cfg-tweak="replicas=5" type="button">replicas: 3 &rarr; 5</button>
+                  <button class="mini-btn" data-cfg-tweak="port=9090" type="button">port: 8080 &rarr; 9090</button>
+                  <button class="mini-btn strong" id="cfg-baseline" type="button">Set Baseline &amp; Show Diff</button>
+                </div>
+              </div>
+              <div class="terminal-out">
+                <span class="terminal-label">config_diff baseline current</span>
+                <pre id="cfg-diff"></pre>
+              </div>
+            </div>
+
+            <!-- 03 Fuel Stepper -->
+            <div class="code-window pg-panel" data-lab-panel="stepper" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title">Stepped VM: <code>start</code> / <code>step</code> / <code>cancel</code></span>
+                <span class="pg-badge" id="st-state">Idle</span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="st-controls">
+                  <label>Fuel budget <input type="number" id="st-fuel" value="2000" min="1" step="100"></label>
+                  <label>Slice
+                    <select id="st-slice">
+                      <option value="25">25 fuel</option>
+                      <option value="100" selected>100 fuel</option>
+                      <option value="500">500 fuel</option>
+                    </select>
+                  </label>
+                  <label>Memory cap
+                    <select id="st-mem">
+                      <option value="2048">2 KiB</option>
+                      <option value="4096" selected>4 KiB</option>
+                      <option value="65536">64 KiB</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="pg-actions">
+                  <button class="btn btn-secondary btn-sm" id="st-start" type="button">Start</button>
+                  <button class="btn btn-secondary btn-sm" id="st-step" type="button" disabled>Step Slice</button>
+                  <button class="btn btn-primary btn-sm" id="st-run" type="button" disabled>Run to End</button>
+                  <button class="btn btn-secondary btn-sm" id="st-cancel" type="button" disabled>Cancel</button>
+                  <button class="btn btn-danger btn-sm" id="st-loop" type="button">Inject while true {}</button>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Fuel</span><span id="st-fuel-text">0 / 2,000 fuel</span></div>
+                  <div class="meter-track"><div class="meter-fill fuel" id="st-fuel-bar"></div></div>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Peak memory</span><span id="st-mem-text">0 B peak</span></div>
+                  <div class="meter-track"><div class="meter-fill mem" id="st-mem-bar"></div></div>
+                </div>
+                <div class="pg-meta">Slices run: <strong id="st-slices">0</strong></div>
+              </div>
+              <ol class="step-log" id="st-log"></ol>
+              <pre class="pg-pre is-error" id="st-trap" hidden></pre>
+            </div>
+
+            <!-- 04 Capability Audit -->
+            <div class="code-window pg-panel" data-lab-panel="capabilities" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title">Static <code>morrow reach</code></span>
+                <button class="btn btn-secondary btn-sm cap-toggle" id="cap-toggle" type="button">Add host.net_fetch call</button>
+              </div>
+              <div class="pg-panel-body">
+                <div class="pg-summary" id="cap-meta"><span class="pg-badge">Waiting for WASM</span></div>
+                <div class="cap-list" id="cap-exports"></div>
+              </div>
+              <div class="pg-panel-body cap-run">
+                <strong>Run stepped, every host call deferred</strong>
+                <div class="cap-run-row">
+                  <label>Export <select id="cap-export"></select></label>
+                  <label class="grow">Args (JSON) <input type="text" id="cap-args" value='["/repo"]' spellcheck="false"></label>
+                  <button class="btn btn-primary btn-sm" id="cap-run" type="button">Run Stepped</button>
+                </div>
+                <div class="cap-ask" id="cap-ask" hidden>
+                  <div class="cap-ask-title"><span class="pg-badge warn">Step::HostCall</span> <span id="cap-ask-title"></span></div>
+                  <label>Reply (JSON)
+                    <textarea id="cap-reply" rows="2" spellcheck="false"></textarea>
+                  </label>
+                  <div class="pg-actions">
+                    <button class="btn btn-primary btn-sm" id="cap-allow" type="button">Allow (reply with JSON)</button>
+                    <button class="btn btn-danger btn-sm" id="cap-deny" type="button">Deny (return HostError)</button>
+                  </div>
+                </div>
+              </div>
+              <ol class="step-log" id="cap-log"></ol>
+            </div>
+
+            <!-- 05 Tests -->
+            <div class="code-window pg-panel" data-lab-panel="tests" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title"><code>morrow test</code> in the browser</span>
+                <button class="btn btn-primary btn-sm" id="ts-run" type="button">Run Embedded Tests</button>
+              </div>
+              <div class="pg-panel-body">
+                <div class="pg-summary" id="ts-summary"><span class="pg-badge">Waiting for WASM</span></div>
+                <div id="ts-results"></div>
+                <p class="pg-meta">Each <code>mock</code> replaces a host <code>extern fn</code> for one test only. Break an assertion in the editor and run again to see the trap.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Break It: the same plugin in Lua and Rhai -->
+        <div class="pg-extra" data-lab-extra="break-it">
+          <div class="section-header">
+            <h2>The same plugin in Lua 5.5 and Rhai 1.27</h2>
+            <p>Both load the typo without complaint. The bug waits until a user reaches that line in production.</p>
+          </div>
+          <div class="vs-grid">
+            <article class="vs-card">
+              <header><span class="vs-engine lua">Lua 5.5</span><span class="vs-badge bad">Crashes at runtime</span></header>
+              <pre class="code-body">-- completer.lua
+function complete(ctx)
+  local count = 0
+  local rows = {}
+  for _, branch in ipairs(host.git_branches(ctx.cwd)) do
+    if branch:sub(1, #ctx.currnt) == ctx.currnt then
+      count = count + 1
+      rows[#rows + 1] = { value = branch, weight = 100 - count }
+    end
+  end
+  return rows
+end</pre>
+              <div class="vs-out"><span class="tok-dim">first completion request, in production:</span>
+<span class="tok-err">completer.lua:5: attempt to get length of a nil value (field 'currnt')</span></div>
+              <p>The usual defensive fix, <code>ctx.currnt or ""</code>, is worse: the error disappears and every branch matches, silently.</p>
+            </article>
+            <article class="vs-card">
+              <header><span class="vs-engine rhai">Rhai 1.27</span><span class="vs-badge bad">Fails only on that path</span></header>
+              <pre class="code-body">// completer.rhai
+fn complete(ctx) {
+    let count = 0;
+    let rows = [];
+    for branch in git_branches(ctx.cwd) {
+        if branch.starts_with(ctx.currnt) {
+            count += 1;
+            rows.push(#{ value: branch, weight: 100 - count });
+        }
+    }
+    rows
+}</pre>
+              <div class="vs-out"><span class="tok-dim">compiles fine; at runtime ctx.currnt is () (unit):</span>
+<span class="tok-err">EvalAltResult::ErrorFunctionNotFound  starts_with(string, ())</span>
+<span class="tok-dim">with fail_on_invalid_map_property(true):</span>
+<span class="tok-err">EvalAltResult::ErrorPropertyNotFound  currnt</span></div>
+              <p>Rhai scripts are dynamically typed, so a map key typo is only found when that branch executes.</p>
+            </article>
+            <article class="vs-card good">
+              <header><span class="vs-engine morrow">Morrow 0.4</span><span class="vs-badge good">Rejected before load</span></header>
+              <pre class="code-body">$ morrow check complete.mr</pre>
+              <div class="vs-out"><span class="tok-err">error[E0203]</span>: record `zdeck.Context` has no field `currnt`
+  = help: did you mean `current`?
+<span class="tok-err">error[E0210]</span>: cannot assign to immutable binding `count`
+  = <span class="tok-ok">fix (machine_applicable)</span>: make `count` mutable</div>
+              <p>Host types come from the interface file, so typos, missing fields, and mutation bugs fail the build. <code>morrow fix</code>, the LSP, and AI agents can apply the same fixes.</p>
+            </article>
+          </div>
+          <p class="vs-note"><strong>Fair trade-off:</strong> Lua and Rhai accept loose tables and maps, which is quick for glue code you own end to end. Morrow asks you to declare host types up front, and in return every plugin is checked against them before it runs.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.4.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/playground.html">Playground</a>
+        <a href="/config.html">Config Guide</a>
+        <a href="/docs.html">Docs</a>
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/playground.js"></script>
+</body>
+</html>
