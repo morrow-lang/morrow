@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "morrow-lang",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "."
+  },
+  "routes": [
+    {
+      "pattern": "morrow-lang.org",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.morrow-lang.org",
+      "custom_domain": true
+    }
+  ]
+}

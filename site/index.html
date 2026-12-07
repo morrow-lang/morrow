@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Morrow: Prove, Pause, Replay | Embeddable Sandboxed Language</title>
+  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, and Swift. 210 KiB VM, 30 ns cold start, built-in LSP and stdlib.">
+  <meta property="og:title" content="Morrow: Prove, Pause, Replay">
+  <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for Rust, C, C++, Zig, Go, Python, and Swift hosts.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
+        <span>Morrow</span>
+        <span class="version-pill">v0.2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#pillars">Guarantees</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#embedding">Embed</a>
+        <a href="#tooling">Stdlib &amp; LSP</a>
+        <a href="#install">Download</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            Prove &middot; Pause &middot; Replay
+          </div>
+          <h1>A tiny sandboxed language <span class="hero-accent">you can prove before you run.</span></h1>
+          <p class="hero-lead">
+            Morrow compiles statically typed scripts to 32-bit bytecode and runs them on a zero-dependency <code>#![no_std]</code> virtual machine. Embed it in Rust, C, C++, Zig, Go, Python, and Swift with exact fuel limits, preemptible slices, and bit-for-bit replay.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#install">Download v0.2.0</a>
+            <a class="btn btn-secondary" href="https://github.com/morrow-lang/morrow/blob/main/spec/README.md" target="_blank" rel="noopener">Read the Spec</a>
+            <a class="btn btn-secondary" href="#benchmarks">See Benchmarks</a>
+          </div>
+          <div class="hero-metrics">
+            <div class="metric-box">
+              <div class="metric-val"><span>210</span> KiB</div>
+              <div class="metric-label">VM-only binary delta (28% smaller than liblua)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val"><span>0.03</span> &mu;s</div>
+              <div class="metric-label">Fresh sandbox creation (240&times; faster than Lua 5.5)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val"><span>0</span> crates</div>
+              <div class="metric-label">External dependencies across all 12 Rust crates</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window" aria-label="Interactive Morrow code examples">
+          <div class="window-bar">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-hero-tab="completer" type="button">Plugin + Test</button>
+              <button class="tab-btn" data-hero-tab="config" type="button">JSON + SHA-256</button>
+              <button class="tab-btn" data-hero-tab="errors" type="button">Errors + Fix</button>
+              <button class="tab-btn" data-hero-tab="audit" type="button">Reach + Replay</button>
+            </div>
+            <button class="copy-btn" id="copy-hero" type="button">Copy</button>
+          </div>
+          <pre class="code-body" id="hero-code"></pre>
+          <div class="terminal-out">
+            <span class="terminal-label" id="hero-out-label"></span>
+            <pre style="margin:0;font:inherit;white-space:pre-wrap" id="hero-out"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="pillars">
+      <div class="container">
+        <div class="section-header">
+          <h2>Three guarantees built into the VM</h2>
+          <p>Morrow skips ambient I/O, tracing GC pauses, and untyped runtime surprises so hosts stay fast, safe, and auditable.</p>
+        </div>
+        <div class="pillars-grid">
+          <article class="card">
+            <span class="card-tag tag-amber">01 / Prove</span>
+            <h3>Static types &amp; capability audit</h3>
+            <p>Catch missing fields, non-exhaustive matches, and bad host calls before running. Every compiled <code>.mrb</code> carries a schema and static call graph so the host knows which <code>extern fn</code>s an export can invoke.</p>
+            <div class="mini-cmd">$ morrow reach plugin.mr
+complete: zdeck.env, zdeck.git_branches</div>
+          </article>
+          <article class="card">
+            <span class="card-tag tag-cyan">02 / Pause</span>
+            <h3>Preemptible slices &amp; deferred calls</h3>
+            <p>Run scripts in fixed fuel slices (<code>start</code> / <code>resume</code> / <code>cancel</code>) so keystrokes or timeouts cancel mid-flight. Deferred host calls let Go, Python, Swift, C++, and Zig hosts respond without re-entrant C trampolines.</p>
+            <div class="mini-cmd">Step::HostCall(call) =&gt; {
+  inst.provide(&amp;mut vm, reply, 0)?;
+}</div>
+          </article>
+          <article class="card">
+            <span class="card-tag tag-green">03 / Replay</span>
+            <h3>Bit-for-bit deterministic traces</h3>
+            <p>No wall clock, no OS randomness, finite normalized floats, and sorted maps. Record any production call into JSON and replay it offline to reproduce the exact value, trap, fuel count, and peak memory.</p>
+            <div class="mini-cmd">$ morrow run --record trace.json app.mr
+$ morrow replay app.mr trace.json</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <div class="section-header">
+          <h2>Measured against Lua 5.5, LuaJIT, and Native Rust</h2>
+          <p>Real in-process benchmarks on AMD Ryzen 7 PRO 7840U (single pinned core, 2,000 warmed runs, identical outputs verified against an independent oracle).</p>
+        </div>
+        <div class="bench-shell">
+          <div class="bench-summary">
+            <div class="bench-callout">
+              <strong>240&times; faster</strong>
+              <span>Fresh sandbox init vs Lua 5.5.1 (0.03 &mu;s vs 7.18 &mu;s)</span>
+            </div>
+            <div class="bench-callout">
+              <strong>25&times; faster</strong>
+              <span>JSON parse + transform + SHA-256 vs Lua 5.5 (2.7&times; faster than LuaJIT)</span>
+            </div>
+            <div class="bench-callout">
+              <strong>28% smaller</strong>
+              <span>VM-only stripped delta (210 KiB) vs liblua.so.5.5 (294 KiB)</span>
+            </div>
+          </div>
+
+          <div class="bench-toolbar">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-bench-tab="startup" type="button">Sandbox Startup</button>
+              <button class="tab-btn" data-bench-tab="json" type="button">JSON + SHA-256</button>
+              <button class="tab-btn" data-bench-tab="footprint" type="button">Binary Footprint</button>
+              <button class="tab-btn" data-bench-tab="completer" type="button">50-Branch Plugin</button>
+              <button class="tab-btn" data-bench-tab="compute" type="button">Pure Compute (Honest)</button>
+            </div>
+          </div>
+
+          <div class="bench-bars" id="bench-bars"></div>
+          <p class="bench-note" id="bench-note"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="embedding">
+      <div class="container">
+        <div class="section-header">
+          <h2>Embed in seven languages over one C99 ABI</h2>
+          <p>Native <code>#![no_std]</code> Rust core plus tested bindings for C99, C++20, Zig 0.16, Go 1.27, Python 3, and Swift. All host bindings support deferred host calls with zero C callback lifetime bugs.</p>
+        </div>
+        <div class="code-window">
+          <div class="window-bar">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-embed-tab="rust" type="button">Rust</button>
+              <button class="tab-btn" data-embed-tab="cpp" type="button">C++20</button>
+              <button class="tab-btn" data-embed-tab="zig" type="button">Zig</button>
+              <button class="tab-btn" data-embed-tab="go" type="button">Go</button>
+              <button class="tab-btn" data-embed-tab="python" type="button">Python</button>
+              <button class="tab-btn" data-embed-tab="swift" type="button">Swift</button>
+              <button class="tab-btn" data-embed-tab="c" type="button">C99</button>
+            </div>
+            <button class="copy-btn" id="copy-embed" type="button">Copy</button>
+          </div>
+          <pre class="code-body" id="embed-code"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tooling">
+      <div class="container">
+        <div class="section-header">
+          <h2>Batteries included, zero bloat</h2>
+          <p>Errors are values (<code>Result&lt;T, E&gt;</code> and <code>Option&lt;T&gt;</code>), diagnostics carry machine-applicable fixes for both humans and AI agents, and the CLI bundles a full Language Server.</p>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <span class="card-tag tag-amber">Pure Standard Library</span>
+            <h3>Five zero-I/O <code>std.*</code> modules</h3>
+            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only on demand and dead-function pruned, adding zero bytes to VM-only hosts.</p>
+            <div class="std-list">
+              <div class="std-item">
+                <code>import std.math</code>
+                <p>Overflow-safe <code>checked_add/sub/mul/div</code>, <code>clamp</code>, <code>pow</code>, <code>gcd</code>, <code>lcm</code>, <code>isqrt</code>, <code>PI</code>, <code>E</code>, <code>TAU</code>.</p>
+              </div>
+              <div class="std-item">
+                <code>import std.text</code>
+                <p><code>split_once</code>, <code>rsplit_once</code>, <code>pad_left/right</code>, <code>indent</code>, <code>dedent</code>, <code>truncate</code>, <code>levenshtein</code>.</p>
+              </div>
+              <div class="std-item">
+                <code>import std.path</code>
+                <p>Lexical <code>/</code> paths: <code>join</code>, <code>normalize</code>, <code>basename</code>, <code>dirname</code>, <code>stem</code>, <code>extension</code>, <code>components</code>.</p>
+              </div>
+              <div class="std-item">
+                <code>import std.encoding</code>
+                <p>Lowercase hex and RFC 4648 Base64 encoding/decoding with offset-bearing <code>DecodeError</code>s.</p>
+              </div>
+              <div class="std-item">
+                <code>import std.semver</code>
+                <p>SemVer 2.0 <code>parse</code>, <code>compare</code>, Cargo-style <code>satisfies</code> (<code>^</code>, <code>~</code>, <code>&gt;=</code>), and version bumps.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <span class="card-tag tag-cyan">LSP &amp; Editor Support</span>
+            <h3>Built-in <code>morrow lsp</code> + VS Code &amp; Zed</h3>
+            <p>One zero-dependency language server ships inside the 1.33 MiB CLI binary, powering VS Code, Zed, Neovim, and Helix via <code>morrow.toml</code>.</p>
+            <div class="std-list">
+              <div class="std-item">
+                <code>Live sandboxed tests</code>
+                <p>Embedded <code>test "..."</code> blocks run in-process on edit and save, showing <code>&#10003; passed &middot; 412 fuel</code> CodeLens and inline trap diagnostics.</p>
+              </div>
+              <div class="std-item">
+                <code>Static capability hover &amp; lenses</code>
+                <p>Hover any function to inspect its signature, <code>///</code> docs, and transitive <code>may call:</code> host externs (or <code>pure</code>).</p>
+              </div>
+              <div class="std-item">
+                <code>Quick fixes &amp; morrow fix</code>
+                <p>One diagnostic engine feeds <code>morrow check --json</code>, <code>morrow fix</code>, <code>morrow explain</code>, and LSP quick-fix code actions.</p>
+              </div>
+              <div class="std-item">
+                <code>Tree-sitter + VS Code + Zed</code>
+                <p>Full Tree-sitter grammar (zero errors across every std, example, and conformance file), packaged <code>.vsix</code>, and Zed extension.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare">
+      <div class="container">
+        <div class="section-header">
+          <h2>How Morrow compares</h2>
+          <p>Pick the right tool for your host. Use LuaJIT for heavy numeric kernels or Wasm for polyglot guests; choose Morrow for fast, tiny, statically audited plugins and configs.</p>
+        </div>
+        <div class="table-wrap">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-morrow">Morrow 0.2</th>
+                <th>Lua / Luau</th>
+                <th>Starlark</th>
+                <th>Rhai</th>
+                <th>Wasmtime</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Static types &amp; exhaustive match</td>
+                <td class="col-morrow"><span class="yes">Yes</span></td>
+                <td class="partial">Optional (Luau)</td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td class="partial">Guest compiler</td>
+              </tr>
+              <tr>
+                <td>Deterministic by default</td>
+                <td class="col-morrow"><span class="yes">Yes</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="yes">Yes</span></td>
+                <td><span class="no">No</span></td>
+                <td class="partial">With care</td>
+              </tr>
+              <tr>
+                <td>Exact fuel &amp; logical memory caps</td>
+                <td class="col-morrow"><span class="yes">Yes</span></td>
+                <td class="partial">Partial</td>
+                <td class="partial">Partial</td>
+                <td class="partial">Ops limit</td>
+                <td><span class="yes">Yes</span></td>
+              </tr>
+              <tr>
+                <td>Resumable slices &amp; mid-run cancel</td>
+                <td class="col-morrow"><span class="yes">Yes</span></td>
+                <td class="partial">Coroutines</td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td class="partial">Epoch / async</td>
+              </tr>
+              <tr>
+                <td>Static host capability audit</td>
+                <td class="col-morrow"><span class="yes">Yes (reach)</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td class="partial">Imports only</td>
+              </tr>
+              <tr>
+                <td>Built-in test, mock, replay &amp; LSP</td>
+                <td class="col-morrow"><span class="yes">Yes</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+                <td><span class="no">No</span></td>
+              </tr>
+              <tr>
+                <td>Incremental stripped VM footprint</td>
+                <td class="col-morrow">210 KiB</td>
+                <td>~294 KiB</td>
+                <td>~1-3 MiB</td>
+                <td>~400-800 KiB</td>
+                <td>~5-15 MiB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-header">
+          <h2>Get Morrow v0.2.0</h2>
+          <p>Prebuilt archives ship the single-binary CLI (including compiler, stdlib, and LSP), static and shared FFI libraries, C99/C++20 headers, and <code>std/*.mr</code>.</p>
+        </div>
+
+        <div class="install-box">
+          <div class="window-bar">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-install-tab="linux_x64" type="button">Linux x86_64</button>
+              <button class="tab-btn" data-install-tab="macos_arm" type="button">macOS Apple Silicon</button>
+              <button class="tab-btn" data-install-tab="windows" type="button">Windows x64</button>
+              <button class="tab-btn" data-install-tab="cargo" type="button">Build from source</button>
+            </div>
+            <button class="copy-btn" id="copy-install" type="button">Copy</button>
+          </div>
+          <pre class="code-body" id="install-code"></pre>
+        </div>
+
+        <div class="release-links">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-x86_64-unknown-linux-gnu.tar.gz">
+            <strong>Linux x86_64</strong>
+            <span>morrow-0.2.0-x86_64-unknown-linux-gnu.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-aarch64-unknown-linux-gnu.tar.gz">
+            <strong>Linux ARM64</strong>
+            <span>morrow-0.2.0-aarch64-unknown-linux-gnu.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-aarch64-apple-darwin.tar.gz">
+            <strong>macOS Apple Silicon</strong>
+            <span>morrow-0.2.0-aarch64-apple-darwin.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-x86_64-apple-darwin.tar.gz">
+            <strong>macOS Intel</strong>
+            <span>morrow-0.2.0-x86_64-apple-darwin.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-0.2.0-x86_64-pc-windows-gnu.zip">
+            <strong>Windows x64</strong>
+            <span>morrow-0.2.0-x86_64-pc-windows-gnu.zip</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.2.0/morrow-vscode-0.2.0.vsix">
+            <strong>VS Code Extension</strong>
+            <span>morrow-vscode-0.2.0.vsix (311 KiB)</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.2.0 &middot; MIT License &middot; 113 conformance cases &middot; 2,000-seed DST verified</div>
+      <div class="footer-links">
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/morrow-lang/morrow/tree/main/spec" target="_blank" rel="noopener">Spec</a>
+        <a href="https://github.com/morrow-lang/morrow/tree/main/benchmarks" target="_blank" rel="noopener">Benchmarks</a>
+        <a href="https://github.com/morrow-lang/morrow/tree/main/editors" target="_blank" rel="noopener">Editors</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
