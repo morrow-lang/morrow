@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and run the Morrow vs Lua 5.5 vs LuaJIT vs native Rust benchmark suite.
+# Build and run the Morrow vs Lua 5.5 vs LuaJIT vs Rhai vs native Rust benchmark suite.
 #
 #   benchmarks/run.sh            # build, run, verify, write results.json + README table
 #
@@ -7,6 +7,7 @@
 #   BENCH_CPU=<n>   pin every engine to CPU <n> with taskset (default 2; "none" disables)
 #   LUA_CFLAGS / LUA_LIBS        override the Lua 5.5 build flags  (default -I/usr/include -llua)
 #   LUAJIT_CFLAGS / LUAJIT_LIBS  override the LuaJIT build flags   (default -I/usr/include/luajit-2.1 -lluajit-5.1)
+#   LUA_SO / LUAJIT_SO         override the shared libraries measured for footprint
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,9 +28,9 @@ done
 raw="$here/target/raw"
 mkdir -p "$here/bin" "$raw"
 
-echo "==> building Rust engines (Morrow, native) with the release profile"
-cargo build --quiet --release --bins
-cp target/release/bench_morrow target/release/bench_rust bin/
+echo "==> building Rust-based engines (Morrow, Rhai, native) with the release profile"
+cargo build --quiet --release --bin bench_morrow --bin bench_rhai --bin bench_rust
+cp target/release/bench_morrow target/release/bench_rhai target/release/bench_rust bin/
 
 echo "==> building Lua harnesses"
 cc -std=c11 -O2 -Wall -Wextra -Werror $LUA_CFLAGS -o bin/bench_lua55 c/bench_lua.c $LUA_LIBS
@@ -40,9 +41,12 @@ for probe in baseline vm full; do
   CARGO_TARGET_DIR="$here/target/footprint" \
     cargo build --quiet --profile size --manifest-path "footprint/$probe/Cargo.toml"
 done
+CARGO_TARGET_DIR="$here/target/footprint" cargo build --quiet --profile size --bin footprint_rhai
 probe_dir="$here/target/footprint/size"
 "$probe_dir/footprint-full" scripts/fib.mr "$raw/fib.mrb" >"$raw/footprint-full.out"
 "$probe_dir/footprint-vm" "$raw/fib.mrb" >"$raw/footprint-vm.out"
+"$probe_dir/footprint_rhai" scripts/fib.rhai >"$raw/footprint-rhai.out"
+grep -qx 'Int(17711)' "$raw/footprint-rhai.out" || { echo "footprint-rhai failed" >&2; exit 1; }
 grep -qx 'Int(17711)' "$raw/footprint-full.out" || { echo "footprint-full failed" >&2; exit 1; }
 grep -qx 'Int(17711)' "$raw/footprint-vm.out" || { echo "footprint-vm failed" >&2; exit 1; }
 
@@ -51,7 +55,7 @@ if [[ "$BENCH_CPU" != "none" ]] && command -v taskset >/dev/null; then
   pin=(taskset -c "$BENCH_CPU")
 fi
 
-for engine in morrow lua55 luajit rust; do
+for engine in morrow lua55 luajit rhai rust; do
   echo "==> running $engine ${pin[*]:+(pinned: ${pin[*]})}"
   case "$engine" in
     lua55 | luajit) "${pin[@]}" "bin/bench_$engine" scripts >"$raw/$engine.json" ;;
@@ -61,7 +65,7 @@ done
 
 export RAW_DIR="$raw" PROBE_DIR="$probe_dir" LUA_SO LUAJIT_SO BENCH_PIN="${pin[*]:-}"
 python3 -I - <<'PY'
-import datetime, hashlib, json, os, platform, re, subprocess
+import datetime, hashlib, json, os, platform, re, subprocess, tomllib
 
 raw = os.environ["RAW_DIR"]
 here = os.getcwd()
@@ -117,16 +121,25 @@ expected = {
 }
 
 # ---- Merge and verify ------------------------------------------------------------------
+with open("Cargo.lock", "rb") as f:
+    versions = {p["name"]: p["version"] for p in tomllib.load(f)["package"]}
 engines = {}
 workloads = {name: {"expected_output": out, "results": {}} for name, out in expected.items()}
 failures = []
-for engine in ["morrow", "lua55", "luajit", "rust"]:
+variants = {
+    "morrow": {"morrow", "morrow_stepped"}, "lua55": {"lua55"}, "luajit": {"luajit"},
+    "rhai": {"rhai"}, "rust": {"rust"},
+}
+for engine, allowed in variants.items():
     with open(os.path.join(raw, f"{engine}.json")) as f:
         report = json.load(f)
     engines[engine] = report["engine_version"]
     for s in report["samples"]:
         w = workloads[s["workload"]]
         variant = s["variant"]
+        if variant not in allowed or variant in w["results"]:
+            failures.append(f"{s['workload']}/{variant}: unexpected or duplicate sample from {engine}")
+            continue
         if s["output"] == "n/a":
             w["results"][variant] = {"applicable": False}
             continue
@@ -138,9 +151,16 @@ for engine in ["morrow", "lua55", "luajit", "rust"]:
         w["results"][variant]["verified"] = s["output"] == w["expected_output"]
 
 for name, w in workloads.items():
-    verified = [v for v in w["results"].values() if v.get("applicable")]
-    if name != "cold_vm_new" and len(verified) < 4:
-        failures.append(f"{name}: only {len(verified)} engines reported")
+    required = set(variants)
+    if name == "cold_vm_new":
+        required.remove("rust")
+    if name == "warm_completer_50":
+        required.add("morrow_stepped")
+    for variant in sorted(required):
+        if not w["results"].get(variant, {}).get("verified"):
+            failures.append(f"{name}/{variant}: no verified sample")
+engines["morrow"] = f"Morrow {versions['morrow']} (path dependency)"
+engines["rhai"] = f"Rhai {versions['rhai']} (default features, AST interpreter)"
 if failures:
     raise SystemExit("VERIFICATION FAILED:\n  " + "\n  ".join(failures))
 
@@ -152,10 +172,11 @@ footprint = {
     "rust_baseline_binary": base,
     "morrow_vm_only_delta": size(os.path.join(probe, "footprint-vm")) - base,
     "morrow_full_delta": size(os.path.join(probe, "footprint-full")) - base,
+    "rhai_full_delta": size(os.path.join(probe, "footprint_rhai")) - base,
     "liblua_5_5_so": size(os.environ["LUA_SO"]),
     "libluajit_5_1_so": size(os.environ["LUAJIT_SO"]),
-    "notes": "Morrow deltas: stripped `size` profile (opt-level z, fat LTO, panic=abort) "
-             "binary minus an identical host binary without Morrow. Lua sizes: `stat` of the "
+    "notes": "Morrow and Rhai deltas: stripped `size` profile (opt-level z, fat LTO, panic=abort) "
+             "binary minus the Rust host baseline. Lua sizes: `stat` of the "
              "distribution's stripped shared libraries (whole runtime incl. parser and all stdlibs).",
 }
 
@@ -194,28 +215,30 @@ with open(os.path.join(here, "results.json"), "w") as f:
     f.write("\n")
 
 # ---- Markdown table into README.md -------------------------------------------------------
-cols = [("morrow", "Morrow 0.2"), ("morrow_stepped", "Morrow stepped"), ("lua55", "Lua 5.5.1"),
-        ("luajit", "LuaJIT 2.1"), ("rust", "Native Rust")]
+cols = [("morrow", f"Morrow {versions['morrow']}"), ("morrow_stepped", "Morrow stepped"), ("lua55", "Lua 5.5.1"),
+        ("luajit", "LuaJIT 2.1"), ("rhai", f"Rhai {versions['rhai']}"), ("rust", "Native Rust")]
 def cell(r):
     if r is None:
         return "–"
     if not r["applicable"]:
         return "n/a"
     return f"{r['p50_us']:.2f} / {r['p95_us']:.2f}"
-lines = ["| Workload (p50 / p95 µs) | " + " | ".join(c[1] for c in cols) + " | Morrow ÷ Lua 5.5 (p50) |",
-         "| --- | " + " | ".join("---:" for _ in cols) + " | ---: |"]
+lines = ["| Workload (p50 / p95 µs) | " + " | ".join(c[1] for c in cols) + " | Morrow ÷ Lua 5.5 (p50) | Morrow ÷ Rhai (p50) |",
+         "| --- | " + " | ".join("---:" for _ in cols) + " | ---: | ---: |"]
 for name, w in workloads.items():
     r = w["results"]
-    ratio = "–"
-    if r.get("morrow", {}).get("applicable") and r.get("lua55", {}).get("applicable"):
-        x = r['morrow']['p50_us'] / r['lua55']['p50_us']
-        ratio = f"{x:.2f}×" if x >= 0.1 else f"{x:.3f}×"
-    lines.append(f"| `{name}` | " + " | ".join(cell(r.get(k)) for k, _ in cols) + f" | {ratio} |")
+    ratios = []
+    for engine in ("lua55", "rhai"):
+        x = r["morrow"]["p50_us"] / r[engine]["p50_us"]
+        ratios.append(f"{x:.2f}×" if x >= 0.1 else f"{x:.2g}×")
+    lines.append(f"| `{name}` | " + " | ".join(cell(r.get(k)) for k, _ in cols) +
+                 " | " + " | ".join(ratios) + " |")
 kb = lambda n: f"{n / 1024:.0f} KiB ({n:,} B)"
 lines += ["",
           "| Footprint | Bytes |", "| --- | ---: |",
           f"| Morrow VM only (`default-features = false`), binary delta | {kb(footprint['morrow_vm_only_delta'])} |",
           f"| Morrow full (compiler + std), binary delta | {kb(footprint['morrow_full_delta'])} |",
+          f"| Rhai (default features), binary delta | {kb(footprint['rhai_full_delta'])} |",
           f"| `liblua.so.5.5` (stripped shared library) | {kb(footprint['liblua_5_5_so'])} |",
           f"| `libluajit-5.1.so` (stripped shared library) | {kb(footprint['libluajit_5_1_so'])} |",
           "",

@@ -1,4 +1,4 @@
-//! Morrow v0.2 engine: each workload script is compiled once at startup and encoded to
+//! Morrow engine: each workload script is compiled once at startup and encoded to
 //! MRBC bytecode, exactly as a host would ship precompiled plugins. Compilation is never
 //! timed; cold rows time `load_program` (decode + validate) onwards.
 
@@ -208,7 +208,7 @@ fn main() {
 
     print_report(
         "morrow",
-        "Morrow 0.2.0 (path dependency, this commit)",
+        "Morrow (workspace path dependency)",
         &samples,
     );
 }

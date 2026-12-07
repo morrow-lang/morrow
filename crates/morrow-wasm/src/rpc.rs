@@ -1,0 +1,486 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use morrow::{
+    Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost, Outcome, PendingCall,
+    Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap, Vm, compile_single,
+    encode, install_std, program_schema_json, replay_transcript,
+};
+use morrow_core::{json::JsonWriter, sha256::sha256_hex};
+
+use crate::{
+    ABI_VERSION, compiler,
+    json::{self, Json, Response},
+    value,
+};
+
+thread_local! {
+    static STORE: RefCell<Store> = const { RefCell::new(Store::new()) };
+}
+
+struct Compiled {
+    program: Arc<Program>,
+    sources: SourceSet,
+}
+
+struct Session {
+    compiled: Rc<Compiled>,
+    vm: Vm,
+    limits: Limits,
+    defer_all: bool,
+    pending: Option<u32>,
+}
+
+struct Handles<T> {
+    last: u32,
+    entries: BTreeMap<u32, T>,
+}
+
+impl<T> Handles<T> {
+    const fn new() -> Self {
+        Self {
+            last: 0,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    fn insert(&mut self, value: T) -> Result<u32, String> {
+        self.last = self.last.checked_add(1).ok_or("too many handles issued")?;
+        self.entries.insert(self.last, value);
+        Ok(self.last)
+    }
+}
+
+struct Store {
+    programs: Handles<Rc<Compiled>>,
+    sessions: Handles<Session>,
+}
+
+impl Store {
+    const fn new() -> Self {
+        Self {
+            programs: Handles::new(),
+            sessions: Handles::new(),
+        }
+    }
+
+    fn session(&mut self, id: u32) -> Result<&mut Session, String> {
+        self.sessions
+            .entries
+            .get_mut(&id)
+            .ok_or_else(|| format!("unknown session {id}"))
+    }
+
+    fn program(&self, id: u32) -> Result<&Rc<Compiled>, String> {
+        self.programs
+            .entries
+            .get(&id)
+            .ok_or_else(|| format!("unknown program handle {id}"))
+    }
+
+    fn execute(&mut self, request: &Request<'_>) -> Result<String, String> {
+        match request.text("op")? {
+            "version" => version(),
+            "format" => Ok(compiler::format(request.text("source")?)),
+            "check" => self.compile(request, CompileOp::Check),
+            "compile" => self.compile(request, CompileOp::Store),
+            "run_tests" => self.compile(request, CompileOp::Tests),
+            "apply_fixes" => request.sources()?.apply_fixes(),
+            "start" => self.start(request),
+            "step" => self.step(request),
+            "provide" => self.provide(request),
+            "cancel" => {
+                let id = request.id("session")?;
+                let mut session = self
+                    .sessions
+                    .entries
+                    .remove(&id)
+                    .ok_or_else(|| format!("unknown session {id}"))?;
+                session.vm.cancel();
+                Ok(Response::new(true).finish())
+            }
+            "drop" => {
+                let id = request.id("handle")?;
+                self.programs
+                    .entries
+                    .remove(&id)
+                    .ok_or_else(|| format!("unknown program handle {id}"))?;
+                Ok(Response::new(true).finish())
+            }
+            "replay" => replay(self.program(request.id("handle")?)?, request),
+            "bench_sandboxes" => bench_sandboxes(request),
+            op => Err(format!("unknown operation `{op}`")),
+        }
+    }
+
+    fn compile(&mut self, request: &Request<'_>, op: CompileOp) -> Result<String, String> {
+        let limits = if matches!(op, CompileOp::Tests) {
+            request.limits()?
+        } else {
+            Limits::default()
+        };
+        let (program, sources) = match request.sources()?.compile(matches!(op, CompileOp::Tests)) {
+            Ok(compiled) => compiled,
+            Err(response) => return Ok(response),
+        };
+
+        let mut response = Response::new(true);
+        match op {
+            CompileOp::Check => {
+                response.raw("diagnostics", "[]");
+                response.text("rendered", "");
+                response.raw("schema_json", &program_schema_json(&program));
+            }
+            CompileOp::Store => {
+                let bytes = encode(&program);
+                let schema = program_schema_json(&program);
+                let id = self
+                    .programs
+                    .insert(Rc::new(Compiled { program, sources }))?;
+                response.number("handle", id);
+                response.text("sha256", &sha256_hex(&bytes));
+                response.number("bytecode_bytes", count(bytes.len()));
+                response.raw("schema", &schema);
+            }
+            CompileOp::Tests => return Ok(run_tests(&program, limits)),
+        }
+        Ok(response.finish())
+    }
+
+    fn start(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let compiled = Rc::clone(self.program(request.id("handle")?)?);
+        let export = request.text("export")?;
+        let (index, function) = compiled
+            .program
+            .find_export(export)
+            .ok_or_else(|| format!("unknown export `{export}`"))?;
+        let args = request.optional_json("args_json")?;
+        let args = match args.as_ref() {
+            Some(args) => args.as_array().ok_or("args_json must be an array")?,
+            None => &[],
+        };
+        let args = value::decode_arguments(args, &function.sig.params, &compiled.program.types)?;
+        let limits = request.limits()?;
+        let defer_all = request.flag("defer_all", true)?;
+        let mut vm = Vm::new();
+        if let Err(trap) = vm.start(&compiled.program, index, &args, limits) {
+            return Ok(trap_response(&trap, &compiled.sources).finish());
+        }
+        let id = self.sessions.insert(Session {
+            compiled,
+            vm,
+            limits,
+            defer_all,
+            pending: None,
+        })?;
+        let mut response = Response::new(true);
+        response.number("session", id);
+        Ok(response.finish())
+    }
+
+    fn step(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let id = request.id("session")?;
+        let slice = request.number("slice_fuel", Some(1000u64))?;
+        let session = self.session(id)?;
+        if session.pending.is_some() {
+            return Err("session is waiting for a host reply".to_owned());
+        }
+        let program = &session.compiled.program;
+        let mut host = BrowserHost {
+            defer_all: session.defer_all,
+        };
+        let step = session.vm.resume(program, &mut host, slice);
+        let (response, finished) = match step {
+            Ok(Step::Yielded) => {
+                let mut response = state("yielded", session.vm.stats());
+                response.number(
+                    "fuel_remaining",
+                    session
+                        .limits
+                        .fuel
+                        .saturating_sub(session.vm.stats().fuel_used),
+                );
+                (response, false)
+            }
+            Ok(Step::HostCall(call)) => (session.host_call(&call)?, false),
+            Ok(Step::Done(outcome)) => (done_response(&outcome), true),
+            Err(trap) => (trap_response(&trap, &session.compiled.sources), true),
+        };
+        if finished {
+            self.sessions.entries.remove(&id);
+        }
+        Ok(response.finish())
+    }
+
+    fn provide(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let id = request.id("session")?;
+        let extra_fuel = request.number("extra_fuel", Some(0u64))?;
+        let session = self.session(id)?;
+        let index = session
+            .pending
+            .ok_or("session is not waiting for a host reply")?;
+        let program = &session.compiled.program;
+        let ext = usize::try_from(index)
+            .ok()
+            .and_then(|i| program.externs.get(i))
+            .ok_or("invalid pending extern index")?;
+        let reply = match request.0.get("error") {
+            Some(Json::String(message)) => Err(HostError::new(message)),
+            Some(Json::Null) | None => {
+                let json = request
+                    .optional_json("value_json")?
+                    .ok_or("missing value_json")?;
+                Ok(value::decode(&json, &ext.sig.ret, &program.types)?)
+            }
+            Some(_) => return Err("error must be a string or null".to_owned()),
+        };
+
+        session.pending = None;
+        match session.vm.provide(program, reply, extra_fuel) {
+            Ok(()) => Ok(Response::new(true).finish()),
+            Err(trap) => {
+                let response = trap_response(&trap, &session.compiled.sources).finish();
+                self.sessions.entries.remove(&id);
+                Ok(response)
+            }
+        }
+    }
+}
+
+impl Session {
+    fn host_call(&mut self, call: &PendingCall) -> Result<Response, String> {
+        let ext = usize::try_from(call.extern_idx)
+            .ok()
+            .and_then(|i| self.compiled.program.externs.get(i))
+            .ok_or("invalid pending extern index")?;
+        self.pending = Some(call.extern_idx);
+        let mut response = state("host_call", self.vm.stats());
+        response.text("extern_name", &ext.qualified_name);
+        let w = response.field("args_json");
+        w.push_char('[');
+        for (i, arg) in call.args.iter().enumerate() {
+            if i != 0 {
+                w.push_char(',');
+            }
+            arg.write_json(w);
+        }
+        w.push_char(']');
+        Ok(response)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CompileOp {
+    Check,
+    Store,
+    Tests,
+}
+
+struct BrowserHost {
+    defer_all: bool,
+}
+
+impl Host for BrowserHost {
+    fn call(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostValue, HostError> {
+        NoopHost.call(extern_idx, args, ctx)
+    }
+
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        if self.defer_all {
+            Ok(HostReply::Pending)
+        } else {
+            self.call(extern_idx, args, ctx).map(HostReply::Value)
+        }
+    }
+}
+
+struct Request<'a>(&'a Json);
+
+impl<'a> Request<'a> {
+    fn text(&self, key: &str) -> Result<&'a str, String> {
+        self.0
+            .get(key)
+            .and_then(Json::as_str)
+            .ok_or_else(|| format!("`{key}` must be a string"))
+    }
+
+    fn number<T: std::str::FromStr>(&self, key: &str, default: Option<T>) -> Result<T, String> {
+        let value = match self.0.get(key) {
+            Some(Json::Number(number)) => number.parse().ok(),
+            None => default,
+            Some(_) => None,
+        };
+        value.ok_or_else(|| format!("`{key}` must be an unsigned integer in range"))
+    }
+
+    fn id(&self, key: &str) -> Result<u32, String> {
+        self.number(key, None)
+    }
+
+    fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
+        match self.0.get(key) {
+            Some(Json::Bool(value)) => Ok(*value),
+            None => Ok(default),
+            Some(_) => Err(format!("`{key}` must be a boolean")),
+        }
+    }
+
+    fn optional_json(&self, key: &str) -> Result<Option<Json>, String> {
+        match self.0.get(key) {
+            Some(Json::String(text)) => json::parse(text).map(Some),
+            other => Ok(other.cloned()),
+        }
+    }
+
+    fn limits(&self) -> Result<Limits, String> {
+        let defaults = Limits::default();
+        Ok(Limits {
+            fuel: self.number("fuel", Some(defaults.fuel))?,
+            memory_bytes: self.number("memory", Some(defaults.memory_bytes))?,
+            call_depth: self.number("depth", Some(defaults.call_depth))?,
+        })
+    }
+
+    fn sources(&self) -> Result<compiler::Sources<'a>, String> {
+        let root = self.text("root")?;
+        let modules = self
+            .0
+            .get("sources")
+            .and_then(Json::as_object)
+            .ok_or("`sources` must be an object")?;
+        Ok(compiler::Sources { root, modules })
+    }
+}
+
+/// Process a browser request over the current thread's program and session handles.
+pub fn dispatch(request: &str) -> String {
+    let result = json::parse(request)
+        .and_then(|json| STORE.with_borrow_mut(|store| store.execute(&Request(&json))));
+    result.unwrap_or_else(|message| compiler::error(&message))
+}
+
+fn version() -> Result<String, String> {
+    let mut sources = SourceSet::new();
+    install_std(&mut sources).map_err(|err| err.to_string())?;
+    let mut response = Response::new(true);
+    response.text("version", env!("CARGO_PKG_VERSION"));
+    response.number("abi", ABI_VERSION);
+    let w = response.field("std_modules");
+    w.push_char('[');
+    for (i, file) in sources.files().iter().enumerate() {
+        if i != 0 {
+            w.push_char(',');
+        }
+        w.push_str(&file.name);
+    }
+    w.push_char(']');
+    Ok(response.finish())
+}
+
+fn state(name: &str, stats: RunStats) -> Response {
+    let mut response = Response::new(true);
+    response.text("state", name);
+    response.number("fuel_used", stats.fuel_used);
+    response.number("mem_peak", stats.mem_peak);
+    response
+}
+
+fn done_response(outcome: &Outcome) -> Response {
+    let mut response = state("done", outcome.stats);
+    response.text("value_canonical", &outcome.value.format_canonical());
+    outcome.value.write_json(response.field("value_json"));
+    response
+}
+
+fn trap_response(trap: &Trap, sources: &SourceSet) -> Response {
+    let mut response = state("trap", trap.stats);
+    response.raw("trap", &trap.to_json());
+    response.text(
+        "rendered",
+        &trap.render(Some(sources), RenderOptions::plain()),
+    );
+    response
+}
+
+fn run_tests(program: &Program, limits: Limits) -> String {
+    let report = morrow::run_tests(program, limits);
+    let mut response = Response::new(true);
+    response.number("passed", count(report.passed));
+    response.number("failed", count(report.failed));
+    let w = response.field("tests");
+    w.push_char('[');
+    for (i, test) in report.results.iter().enumerate() {
+        if i != 0 {
+            w.push_char(',');
+        }
+        let mut entry = Response::new(test.passed);
+        entry.text("name", &test.name);
+        entry.number("fuel_used", test.stats.fuel_used);
+        entry.number("mem_peak", test.stats.mem_peak);
+        match &test.trap {
+            Some(trap) => entry.raw("error", &trap.to_json()),
+            None => entry.raw("error", "null"),
+        }
+        w.push_raw(&entry.finish());
+    }
+    w.push_char(']');
+    response.finish()
+}
+
+fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> {
+    let text = match request.0.get("transcript_json") {
+        Some(Json::String(text)) => text.clone(),
+        Some(json @ Json::Object(_)) => {
+            let mut w = JsonWriter::new();
+            json.write(&mut w);
+            w.into_string()
+        }
+        _ => return Err("transcript_json must be a JSON string or object".to_owned()),
+    };
+    let transcript = Transcript::from_json(&text)?;
+    let report =
+        replay_transcript(&compiled.program, &transcript).map_err(|err| err.to_string())?;
+    let mut response = match &report.outcome {
+        Ok(outcome) => done_response(outcome),
+        Err(trap) => trap_response(trap, &compiled.sources),
+    };
+    response.raw("verified", "true");
+    response.number("calls_replayed", count(report.calls_replayed));
+    Ok(response.finish())
+}
+
+fn bench_sandboxes(request: &Request<'_>) -> Result<String, String> {
+    let runs = request.number("count", Some(1000u32))?.min(10_000);
+    let program =
+        compile_single("bench", "pub fn tiny() -> Int { 42 }").map_err(|err| err.to_string())?;
+    let (index, _) = program
+        .find_export("tiny")
+        .ok_or("benchmark export is missing")?;
+    let mut total_fuel = 0u64;
+    for _ in 0..runs {
+        let outcome = Vm::new()
+            .call(&program, &mut NoopHost, index, &[], Limits::default())
+            .map_err(|err| err.to_string())?;
+        total_fuel = total_fuel.saturating_add(outcome.stats.fuel_used);
+    }
+    let mut response = Response::new(true);
+    response.number("count", runs);
+    response.number("total_fuel", total_fuel);
+    Ok(response.finish())
+}
+
+fn count(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}

@@ -12,6 +12,7 @@ members = [
   "crates/morrow-ffi",
   "crates/morrow-cli",
   "crates/morrow-conformance",
+  "crates/morrow-wasm",
 ]
 default-members = [
   "crates/morrow",
