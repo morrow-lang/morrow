@@ -93,6 +93,48 @@ impl TrapKind {
             _ => None,
         }
     }
+
+    /// Actionable human and AI remediation hint for this trap kind.
+    pub const fn help(self) -> &'static str {
+        match self {
+            Self::OutOfFuel => {
+                "script exceeded its instruction budget; reduce loop work or raise Limits.fuel"
+            }
+            Self::OutOfMemory => {
+                "script exceeded its logical memory cap; shrink intermediate lists/strings or raise Limits.memory_bytes"
+            }
+            Self::CallDepthExceeded => {
+                "call stack exceeded Limits.call_depth; check for unbounded recursion"
+            }
+            Self::IntegerOverflow => {
+                "checked 64-bit integer arithmetic overflowed; use `std.math.checked_add`/`checked_sub`/`checked_mul` for fallible math"
+            }
+            Self::DivisionByZero => {
+                "check the divisor is non-zero before `/` or `%`, or use `std.math.checked_div`"
+            }
+            Self::FloatNotFinite => {
+                "Morrow rejects NaN and infinity; guard division by `0.0` and negative `sqrt()` inputs"
+            }
+            Self::IndexOutOfBounds => {
+                "use `.get(index)` for bounds-checked `Option` access instead of `list[index]`"
+            }
+            Self::KeyNotFound => {
+                "use `.get(key)` for fallible `Option` lookup instead of `map[key]`"
+            }
+            Self::HostError => {
+                "the host function returned a fatal error; prefer returning `Result<T, E>` for recoverable host failures"
+            }
+            Self::HostTypeMismatch => {
+                "a host function returned a value whose runtime type did not match its `extern fn` signature"
+            }
+            Self::BadBytecode => {
+                "bytecode image failed verification or invariant checks; recompile from source with `morrow compile`"
+            }
+            Self::AssertionFailed => {
+                "an `assert`, `assert_eq`, or `.expect(...)` check failed; inspect the frame above"
+            }
+        }
+    }
 }
 
 impl fmt::Display for TrapKind {
@@ -131,6 +173,8 @@ impl Trap {
         w.push_u32(self.kind.code());
         w.push_raw(",\"message\":");
         w.push_str(&self.message);
+        w.push_raw(",\"help\":");
+        w.push_str(self.kind.help());
         w.push_raw(",\"fuel_used\":");
         w.push_u64(self.stats.fuel_used);
         w.push_raw(",\"mem_peak\":");
@@ -158,7 +202,7 @@ impl Trap {
         }
         w.push_raw("],\"omitted_frames\":");
         w.push_u32(self.omitted_frames);
-        w.push_char('}');
+        w.push_raw(",\"schema_version\":1}");
         w.into_string()
     }
 }

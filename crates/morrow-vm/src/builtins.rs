@@ -773,7 +773,10 @@ fn dispatch(
         | BuiltinId::StringFind
         | BuiltinId::StringLines
         | BuiltinId::StringMatchesGlob
-        | BuiltinId::StringSha256 => v02_builtin(id, program, heap, args),
+        | BuiltinId::StringSha256
+        | BuiltinId::StringBytes
+        | BuiltinId::StringChars
+        | BuiltinId::ListToUtf8 => v02_builtin(id, program, heap, args),
     }
 }
 
@@ -1212,6 +1215,9 @@ fn v02_builtin(
             let hex = sha256_hex(str_arg(heap, program, args, 0)?.as_bytes());
             heap.alloc_string(hex).map(Out::fresh)
         }
+        BuiltinId::StringBytes => string_bytes(program, heap, args),
+        BuiltinId::StringChars => string_chars(program, heap, args),
+        BuiltinId::ListToUtf8 => list_to_utf8(heap, args),
         _ => Err(TrapKind::BadBytecode),
     }
 }
@@ -1525,4 +1531,56 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
         core::mem::swap(&mut cur, &mut next);
     }
     cur.last().copied().unwrap_or(false)
+}
+
+fn string_bytes(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let len = str_len(heap, program, arg(args, 0)?)?;
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
+    let bytes: Vec<Value> = str_arg(heap, program, args, 0)?
+        .as_bytes()
+        .iter()
+        .map(|&b| Value::Int(i64::from(b)))
+        .collect();
+    alloc_owning(heap, HeapObj::List(bytes)).map(Out::fresh)
+}
+
+fn string_chars(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let len = str_len(heap, program, arg(args, 0)?)?;
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    let chars: Vec<char> = str_arg(heap, program, args, 0)?.chars().collect();
+    let mut items = Vec::with_capacity(chars.len());
+    for ch in chars {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        match new_string(heap, s) {
+            Ok(val) => items.push(val),
+            Err(kind) => {
+                release_all(heap, &items);
+                return Err(kind);
+            }
+        }
+    }
+    alloc_owning(heap, HeapObj::List(items)).map(Out::fresh)
+}
+
+fn list_to_utf8(heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let items = list_items(heap, arg(args, 0)?)?;
+    let len = items.len();
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    let mut raw = Vec::with_capacity(len);
+    for &v in list_items(heap, arg(args, 0)?)? {
+        let Value::Int(n) = v else {
+            return Err(TrapKind::BadBytecode);
+        };
+        let Ok(byte) = u8::try_from(n) else {
+            return Ok(Out::fresh(none()));
+        };
+        raw.push(byte);
+    }
+    let Ok(text) = String::from_utf8(raw) else {
+        return Ok(Out::fresh(none()));
+    };
+    let s_val = new_string(heap, &text)?;
+    some_owned(heap, s_val).map(Out::fresh)
 }

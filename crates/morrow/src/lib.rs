@@ -19,10 +19,12 @@ pub use morrow_bytecode::{DecodeError, Program, TestDesc, decode, disassemble, e
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
 pub use morrow_core::{
-    CompileLimits, Diagnostic, ExternSig, FieldDef, FnSig, HostError, HostValue, Limits, LineCol,
-    MapKey, MapKeyType, RunStats, Severity, SourceError, SourceFile, SourceId, SourceSet, Span,
-    Trap, TrapFrame, TrapKind, TypeDef, TypeId, TypeRef, TypeTable, VariantDef, canonicalize_float,
-    diagnostics_to_json, format_float_canonical, sha256,
+    Applicability, CompileLimits, DiagLabel, Diagnostic, ExternSig, FieldDef, Fix, FnSig,
+    HostError, HostValue, Limits, LineCol, MapKey, MapKeyType, RenderOptions, RunStats, Severity,
+    SourceError, SourceFile, SourceId, SourceSet, Span, TextEdit, Trap, TrapFrame, TrapKind,
+    TypeDef, TypeId, TypeRef, TypeTable, VariantDef, canonicalize_float, diagnostics_to_json,
+    format_float_canonical, render_diagnostic, render_diagnostics, render_trap, sha256,
+    sort_diagnostics,
 };
 pub use morrow_vm::{Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{export_reaches, export_reaches_json, program_schema_json, program_sha256};

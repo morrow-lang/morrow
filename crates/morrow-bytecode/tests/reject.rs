@@ -407,8 +407,8 @@ fn rejects_out_of_range_operands() {
             "CALL_HOST 0 is out of range",
         ),
         (
-            &[(Op::Load, 0), (Op::Builtin, 56), (Op::Ret, 0)],
-            "unknown builtin 56",
+            &[(Op::Load, 0), (Op::Builtin, 59), (Op::Ret, 0)],
+            "unknown builtin 59",
         ),
         (&[(Op::Trap, 0)], "unknown trap code 0"),
         (&[(Op::Trap, 13)], "unknown trap code 13"),

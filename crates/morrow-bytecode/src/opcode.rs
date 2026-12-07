@@ -390,6 +390,9 @@ pub enum BuiltinId {
     StringLines = 53,
     StringMatchesGlob = 54,
     StringSha256 = 55,
+    StringBytes = 56,
+    StringChars = 57,
+    ListToUtf8 = 58,
 }
 
 impl BuiltinId {
@@ -451,6 +454,9 @@ impl BuiltinId {
             Self::StringLines => 53,
             Self::StringMatchesGlob => 54,
             Self::StringSha256 => 55,
+            Self::StringBytes => 56,
+            Self::StringChars => 57,
+            Self::ListToUtf8 => 58,
         }
     }
 
@@ -512,6 +518,9 @@ impl BuiltinId {
             53 => Some(Self::StringLines),
             54 => Some(Self::StringMatchesGlob),
             55 => Some(Self::StringSha256),
+            56 => Some(Self::StringBytes),
+            57 => Some(Self::StringChars),
+            58 => Some(Self::ListToUtf8),
             _ => None,
         }
     }
@@ -552,7 +561,10 @@ impl BuiltinId {
             | Self::ListFirst
             | Self::ListLast
             | Self::StringLines
-            | Self::StringSha256 => 1,
+            | Self::StringSha256
+            | Self::StringBytes
+            | Self::StringChars
+            | Self::ListToUtf8 => 1,
             Self::IntMin
             | Self::IntMax
             | Self::StringStartsWith
@@ -634,6 +646,9 @@ impl BuiltinId {
             Self::StringLines => "String.lines",
             Self::StringMatchesGlob => "String.matches_glob",
             Self::StringSha256 => "String.sha256",
+            Self::StringBytes => "String.bytes",
+            Self::StringChars => "String.chars",
+            Self::ListToUtf8 => "List.to_utf8",
         }
     }
 }

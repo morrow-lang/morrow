@@ -109,7 +109,10 @@ fn check_clean_script() {
 
     let out = morrow(&["check", "--json", &hello]);
     assert_exit(&out, 0);
-    assert_eq!(stdout(&out), "{\"ok\":true,\"diagnostics\":[]}\n");
+    assert_eq!(
+        stdout(&out),
+        "{\"ok\":true,\"diagnostics\":[],\"schema_version\":1}\n"
+    );
 }
 
 #[test]
@@ -169,7 +172,10 @@ fn check_lithra_package_with_lib() {
         &example("lithra_package.mr"),
     ]);
     assert_exit(&out, 0);
-    assert_eq!(stdout(&out), "{\"ok\":true,\"diagnostics\":[]}\n");
+    assert_eq!(
+        stdout(&out),
+        "{\"ok\":true,\"diagnostics\":[],\"schema_version\":1}\n"
+    );
 }
 
 #[test]
