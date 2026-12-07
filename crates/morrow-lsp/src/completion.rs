@@ -11,7 +11,9 @@ use crate::json::JsonValue;
 use crate::server::{RpcError, Server, Snapshot};
 
 /// Bundled standard library modules offered after `import std.` even before they are installed.
-const STD_MODULES: &[&str] = &["encoding", "math", "path", "semver", "text"];
+const STD_MODULES: &[&str] = &[
+    "encoding", "ini", "math", "path", "regex", "semver", "text", "toml",
+];
 
 const STRING_METHODS: &[&str] = &[
     "byte_len",

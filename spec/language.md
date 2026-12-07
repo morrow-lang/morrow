@@ -52,7 +52,7 @@ ParamList    = [Param ("," Param)* [","]] ;
 Param        = IDENT ":" TypeExpr ;
 ```
 
-- `ConstLiteral` permits `Unit`, `Bool`, `Int` (including negated), `Float` (including negated), and plain `String` literals.
+- `ConstLiteral` permits `Unit`, `Bool`, `Int` (including negated), `Float` (including negated), plain `String`, and `List<String>` string-list literals (root `pub const` declarations are also persisted in `MRBC v3` metadata).
 - Omitting `-> TypeExpr` on `fn` or `extern fn` means `-> Unit`.
 - Visibility: items are private to their module unless marked `pub`. Root module `pub fn` items are host-callable exports.
 - Modules are supplied in memory via `SourceSet` (sans-I/O). `import foo` binds qualified access `foo.item` and `foo.Enum::Variant`. Import cycles are a compile error.

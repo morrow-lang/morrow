@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use morrow::{
     CompileLimits, CompileOptions, ExternSig, Host, HostCtx, HostError, HostValue, Limits, Outcome,
-    Program, SourceSet, Transcript, Trap, TypeDef, Vm,
+    Program, PublicConstValue, SourceSet, Transcript, Trap, TypeDef, Vm,
 };
 use morrow_core::json::JsonWriter;
 use morrow_project::Manifest;
@@ -354,6 +354,39 @@ fn may_call_text(names: &[String]) -> String {
     }
 }
 
+fn format_pub_const(program: &Program, value: &PublicConstValue) -> String {
+    match value {
+        PublicConstValue::Unit => String::from("()"),
+        PublicConstValue::Bool(b) => b.to_string(),
+        PublicConstValue::Int(n) => n.to_string(),
+        PublicConstValue::Float(f) => f.to_string(),
+        PublicConstValue::String(idx) => json_str(program.string(*idx).unwrap_or_default()),
+        PublicConstValue::StringList(indices) => {
+            let items: Vec<String> = indices
+                .iter()
+                .map(|idx| json_str(program.string(*idx).unwrap_or_default()))
+                .collect();
+            format!("[{}]", items.join(", "))
+        }
+    }
+}
+
+fn push_consts_text(out: &mut String, program: &Program) {
+    if program.pub_consts.is_empty() {
+        return;
+    }
+    out.push_str("\nconsts:\n");
+    for item in &program.pub_consts {
+        let _ = writeln!(
+            out,
+            "  pub const {}: {} = {}",
+            item.name,
+            item.value.type_name(),
+            format_pub_const(program, &item.value)
+        );
+    }
+}
+
 pub fn schema(args: &SchemaArgs) -> Result<(), Failure> {
     let loaded = load_program(&args.input, &args.libs, args.json)?;
     let program = &*loaded.program;
@@ -380,6 +413,7 @@ pub fn schema(args: &SchemaArgs) -> Result<(), Failure> {
     if !program.funcs.iter().any(|f| f.is_export) {
         out.push_str("  (none)\n");
     }
+    push_consts_text(&mut out, program);
     out.push_str("\nexterns:\n");
     if program.externs.is_empty() {
         out.push_str("  (none)\n");

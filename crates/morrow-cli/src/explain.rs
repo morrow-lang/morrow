@@ -167,7 +167,7 @@ rejected instead of silently comparing a `Bool` with `c`. Combine the tests with
         code: "E0034",
         title: "constant value is not a literal",
         explanation: "`const` values are evaluated without running code, so they must be a \
-Unit, Bool, Int, Float, or plain String literal. Compute derived values in a function.",
+Unit, Bool, Int, Float, plain String, or List<String> literal. Compute derived values in a function.",
         broken: "const SIZES = [1, 2, 3]",
         fixed: "const SIZE = 3",
         verify: Verify::Both,

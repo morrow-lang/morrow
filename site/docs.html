@@ -238,7 +238,7 @@ depth = 64                   # call frames
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
               <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code></td><td>List the host functions each export may call.</td></tr>
               <tr><td><code>replay</code></td><td><code>morrow replay [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript and verify it matches bit for bit.</td></tr>
-              <tr><td><code>bindgen</code> <span class="badge-new">0.3</span></td><td><code>morrow bindgen --lang rust &lt;interface.mr&gt;</code></td><td>Generate typed Rust bindings from a host interface file. See <a href="#bindgen">bindgen</a>.</td></tr>
+              <tr><td><code>bindgen</code> <span class="badge-new">0.3</span></td><td><code>morrow bindgen --lang rust --interface &lt;iface.mr&gt;</code></td><td>Generate typed Rust bindings and contract verifiers from a host interface. See <a href="#bindgen">bindgen</a>.</td></tr>
               <tr><td><code>lsp</code></td><td><code>morrow lsp [--stdio]</code></td><td>Run the language server over stdin and stdout. Editors start it.</td></tr>
             </tbody>
           </table>
@@ -745,16 +745,19 @@ fn supported(raw: String) -&gt; Result&lt;Bool, String&gt; {
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
             <tbody>
+              <tr><td><code>validate</code></td><td><code>(pattern: String) -&gt; Result&lt;Unit, String&gt;</code></td><td>Check pattern syntax without scanning text.</td></tr>
               <tr><td><code>is_match</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;Bool, String&gt;</code></td><td>Whether the pattern matches anywhere in <code>text</code>.</td></tr>
-              <tr><td><code>find</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;Option&lt;Match&gt;, String&gt;</code></td><td>Leftmost match.</td></tr>
-              <tr><td><code>Match</code></td><td><code>record { start: Int, end: Int, text: String }</code></td><td>Byte offsets into <code>text</code>.</td></tr>
+              <tr><td><code>find</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;Option&lt;Match&gt;, String&gt;</code></td><td>Leftmost-longest match.</td></tr>
+              <tr><td><code>find_from</code></td><td><code>(pattern: String, text: String, from: Int) -&gt; Result&lt;Option&lt;Match&gt;, String&gt;</code></td><td>Leftmost-longest match starting at or after UTF-8 byte offset <code>from</code>.</td></tr>
+              <tr><td><code>find_all</code></td><td><code>(pattern: String, text: String) -&gt; Result&lt;List&lt;Match&gt;, String&gt;</code></td><td>Every non-overlapping leftmost-longest match in order.</td></tr>
+              <tr><td><code>Match</code></td><td><code>record { start: Int, end: Int, text: String }</code></td><td>Half-open UTF-8 byte offsets and matched slice.</td></tr>
             </tbody>
           </table>
         </div>
         <ul>
           <li>An invalid pattern is an <code>Err</code>, not a trap. Patterns are limited to 1,024 bytes and 32 levels of group nesting.</li>
           <li>Fuel cost: <code>p + ceil((2p + 4) &times; (t + 1) / 16) + 1</code> for a pattern of <code>p</code> bytes and a text of <code>t</code> bytes.</li>
-          <li>Backreferences and lookaround are not supported; they cannot run in linear time.</li>
+          <li>Backreferences, lookaround, and counted repetition <code>{m,n}</code> are rejected; they cannot run in linear time.</li>
           <li>Rust hosts can drop regex support entirely with the <code>regex</code> Cargo feature.</li>
         </ul>
         <pre data-lang="morrow">
@@ -766,26 +769,32 @@ fn is_release_tag(tag: String) -&gt; Bool {
 </pre>
 
         <h3 id="std-ini">std.ini <span class="badge-new">0.3</span></h3>
-        <p>INI parsing into <code>Map&lt;String, Map&lt;String, String&gt;&gt;</code>: section name, then key, then value.</p>
+        <p>Line-oriented INI and Git config parsing. Both parsers return every setting in file order (duplicates included) so callers choose first-wins, last-wins, or multi-value semantics.</p>
         <div class="table-scroll">
           <table class="ref">
-            <thead><tr><th>Function</th><th>Signature</th><th>Notes</th></tr></thead>
+            <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Map&lt;String, Map&lt;String, String&gt;&gt;, String&gt;</code></td><td>Plain INI with <code>[section]</code> headers, <code>key = value</code>, and <code>;</code> or <code>#</code> comments.</td></tr>
-              <tr><td><code>parse_git</code></td><td><code>(text: String) -&gt; Result&lt;Map&lt;String, Map&lt;String, String&gt;&gt;, String&gt;</code></td><td>Git config rules: <code>[remote "origin"]</code> becomes section <code>remote.origin</code>.</td></tr>
+              <tr><td><code>Entry</code></td><td><code>record { section, subsection: Option&lt;String&gt;, key, value, line: Int }</code></td><td>One <code>key = value</code> setting in file order.</td></tr>
+              <tr><td><code>ParseError</code></td><td><code>record { line: Int, message: String }</code></td><td>1-based line number and message.</td></tr>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Entry&gt;, ParseError&gt;</code></td><td>Plain INI with <code>[section]</code> headers, <code>key = value</code>, and <code>;</code> or <code>#</code> comments.</td></tr>
+              <tr><td><code>parse_git</code></td><td><code>(text: String) -&gt; Result&lt;List&lt;Entry&gt;, ParseError&gt;</code></td><td>Git config rules: <code>[remote "origin"]</code> sets <code>section = "remote"</code> and <code>subsection = Some("origin")</code>, handles quotes, escapes, bare flags, and continuations.</td></tr>
+              <tr><td><code>get_last</code>, <code>get_last_sub</code></td><td><code>(entries, section, [sub,] key) -&gt; Option&lt;String&gt;</code></td><td>Last value for a key (with optional subsection).</td></tr>
+              <tr><td><code>get_all</code>, <code>sections</code>, <code>keys</code></td><td><code>(entries, ...) -&gt; List&lt;String&gt;</code></td><td>All values for a key, unique section names, or unique keys in a section.</td></tr>
             </tbody>
           </table>
         </div>
 
         <h3 id="std-toml">std.toml <span class="badge-new">0.3</span></h3>
-        <p>TOML parsing into a flat <code>Document</code>, plus a bridge to JSON so you can decode into your own records with <code>parse_json()</code>.</p>
+        <p>Practical TOML 1.0 subset (used by <code>Cargo.toml</code> and <code>morrow.toml</code>) parsed into a flat <code>Document</code>, plus <code>to_json</code> so you can decode directly into typed Morrow records with <code>parse_json()</code>.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>Document</code></td><td><code>record</code></td><td>Every value keyed by its full dotted path.</td></tr>
-              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Document, String&gt;</code></td><td>Errors name the line.</td></tr>
-              <tr><td><code>to_json</code></td><td><code>(doc: Document) -&gt; String</code></td><td>Nested JSON object, ready for <code>parse_json()</code>.</td></tr>
+              <tr><td><code>Document</code>, <code>Value</code>, <code>ParseError</code></td><td><code>record</code> / <code>enum</code></td><td>Dotted-path scalar and array maps, scalar enum (<code>Str</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code>), and line-bearing errors.</td></tr>
+              <tr><td><code>parse</code></td><td><code>(text: String) -&gt; Result&lt;Document, ParseError&gt;</code></td><td>Parse into flat dotted paths (arrays of tables use 0-based segments like <code>bin.0.name</code>).</td></tr>
+              <tr><td><code>get</code>, <code>get_string</code>, <code>get_int</code>, <code>get_float</code>, <code>get_bool</code>, <code>get_strings</code></td><td><code>(doc: Document, path: String) -&gt; Option&lt;...&gt;</code></td><td>Typed lookups by dotted path.</td></tr>
+              <tr><td><code>children</code></td><td><code>(doc: Document, prefix: String) -&gt; List&lt;String&gt;</code></td><td>Sorted direct child keys under a table prefix (e.g. dependency names).</td></tr>
+              <tr><td><code>to_json</code></td><td><code>(text: String) -&gt; Result&lt;String, ParseError&gt;</code></td><td>Parse TOML and emit compact JSON ready for typed <code>parse_json()</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -802,8 +811,8 @@ record CargoManifest {
 }
 
 pub fn crate_version(text: String) -&gt; Result&lt;String, String&gt; {
-    let doc = toml.parse(text)?
-    let parsed: Result&lt;CargoManifest, String&gt; = toml.to_json(doc).parse_json()
+    let json = toml.to_json(text).map_err(|e| f"line {e.line}: {e.message}")?
+    let parsed: Result&lt;CargoManifest, String&gt; = json.parse_json()
     Ok(parsed.context("Cargo.toml")?.package.version)
 }
 </pre>
@@ -937,7 +946,7 @@ morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0" }
 # Or: compile at runtime with std and regex, without formatter or LSP analysis
 # morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false, features = ["stdlib", "regex"] }
 
-# Or: run precompiled .mrb only (about 210 KiB added to a stripped binary)
+# Or: run precompiled .mrb only (about 221 KiB added to a stripped binary)
 # morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.3.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
@@ -977,17 +986,20 @@ match instance.call(&amp;mut vm, &amp;mut (), "complete", &amp;[ctx], Limits::de
         <p>To ship bytecode instead of source, run <code>morrow compile plugin.mr -o plugin.mrb</code> and load it with <code>morrow::load_program(&amp;bytes)</code>, which validates the image before returning it. <code>IntoValue</code> and <code>FromValue</code> convert between Rust types and <code>HostValue</code>.</p>
 
         <h3 id="bindgen">morrow bindgen <span class="badge-new">0.3</span></h3>
-        <p>Writing <code>HostValue</code> conversions by hand is repetitive and drifts from the interface file. <code>morrow bindgen --lang rust</code> reads a host interface module and generates:</p>
+        <p>Writing <code>HostValue</code> conversions by hand is repetitive and drifts from the interface file. <code>morrow bindgen --lang rust</code> reads a host interface module (and optional plugin export contract) and generates zero-dependency Rust code:</p>
         <ul>
-          <li>Rust structs and enums for every <code>pub record</code> and <code>pub enum</code>, with conversions to and from <code>HostValue</code>.</li>
-          <li>An <code>Externs</code> trait with one typed method per <code>pub extern fn</code>.</li>
-          <li>A function that registers your <code>Externs</code> implementation on a <code>Linker</code>.</li>
-          <li>Verifiers that check a loaded <code>Program</code> declares the same structural types and externs, so interface drift fails at load time instead of mid-call.</li>
+          <li>Rust structs and enums for every <code>pub record</code> and <code>pub enum</code>, with <code>IntoValue</code> and <code>FromValue</code> conversions.</li>
+          <li>An <code>Externs</code> trait with one typed method per <code>pub extern fn</code>, plus <code>linker</code> (blocking) and <code>deferred_linker</code> + <code>ExternCall</code> + <code>decode_pending_call</code> (stepped).</li>
+          <li>A structural <code>verify(&amp;Program)</code> check and <code>instantiate</code> helper so interface drift fails at load time instead of mid-call.</li>
+          <li>With <code>--exports</code>, typed blocking (<code>complete</code>) and stepped (<code>start_complete</code>, <code>decode_complete_return</code>) invokers for every contract export.</li>
         </ul>
         <pre data-lang="sh">
-morrow bindgen --lang rust examples/zdeck.mr &gt; src/zdeck_bindings.rs
+morrow bindgen --lang rust \
+  --interface examples/zdeck.mr \
+  --exports examples/zdeck_completer.mr \
+  --out src/zdeck_bindings.rs
 </pre>
-        <p>Regenerate whenever the interface file changes. Rust is the only target in v0.3.0.</p>
+        <p>Regenerate whenever the interface file changes. Rust is the first target in v0.3.0.</p>
 
         <h3 id="c">C99</h3>
         <p>Include <code>c/include/morrow.h</code> and link <code>libmorrow_ffi.a</code> (or the shared library). Every handle is opaque and has a matching <code>_free</code> function; freeing <code>NULL</code> is a no-op. Passing <code>NULL</code> limits means the defaults.</p>

@@ -7,17 +7,18 @@
 </p>
 
 <p align="center">
+  <a href="https://morrow-lang.org">Website</a> ·
+  <a href="https://morrow-lang.org/docs.html">Docs</a> ·
+  <a href="https://morrow-lang.org/config.html">Config Guide</a> ·
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#errors-as-values-and-diagnostics">Errors</a> ·
   <a href="#standard-library">Stdlib</a> ·
-  <a href="#lsp-and-editor-support">LSP & Editors</a> ·
   <a href="#measured-numbers">Benchmarks</a> ·
   <a href="#embedding">Embedding</a>
 </p>
 
 Most apps that embed plugins, programmable config, or agent-written rules hit an awkward trade-off. Dynamic languages like Lua or Rhai wait until runtime to catch missing fields or bad host calls. WebAssembly offers strong sandboxing, yet pulls in a multi-megabyte runtime and adds ABI friction for strings, records, and enums. Starlark is deterministic, though still untyped and tied to Python semantics.
 
-Morrow takes another path. It compiles a small, statically typed language to 32-bit bytecode and runs it on a zero-dependency `#![no_std]` virtual machine. Embedding the VM adds **~210 KiB** to a stripped Rust binary. It initializes in **20 nanoseconds** and executes a real plugin call in **9 microseconds**.
+Morrow takes another path. It compiles a small, statically typed language to 32-bit bytecode and runs it on a zero-dependency `#![no_std]` virtual machine. Embedding the VM adds **221 KiB** to a stripped Rust binary. It initializes in **20 nanoseconds**, runs a real typed JSON + SHA-256 recipe in **1.86 microseconds** (26.6x faster than Lua 5.5 and 3.0x faster than LuaJIT), and cold-starts a plugin call in **25.4 microseconds** (1.5x faster than LuaJIT).
 
 ## Prove, Pause, Replay
 
@@ -118,22 +119,26 @@ morrow run --record run.json examples/hello.mr
 morrow replay examples/hello.mr run.json
 # => replay ok: `main` reproduced ... with 0 host call(s), fuel_used=504 mem_peak=1194
 
-# 6. Explain an error code or apply safe automatic fixes
+# 6. Explain an error code, apply safe fixes, or generate typed Rust host bindings
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
+morrow bindgen --lang rust --interface examples/zdeck.mr --exports examples/zdeck_completer.mr --out src/zdeck_bindings.rs
 ```
 
-Projects can also place a `morrow.toml` manifest at the repo root to declare `[modules]` roots, `[libs]` host interfaces, and default `[limits]` across both the CLI and LSP.
+Projects can also place a `morrow.toml` manifest at the repo root to declare `[modules]` roots, `[libs]` host interfaces, and default `[limits]` across both the CLI and LSP. Root `pub const` values (`Unit`, `Bool`, `Int`, `Float`, `String`, and `List<String>`) are persisted in `MRBC v3` bytecode so hosts can read routing tables via `Program::pub_consts` or `morrow schema --json` without running any script code.
 
 ## Standard library
 
-Morrow bundles five pure, deterministic standard library modules under [`std/`](std/) (`crates/morrow-std`). They are written in pure Morrow with zero `extern fn`s and compiled only on demand. Dead-function pruning strips unused helpers from bytecode, and VM-only hosts carry zero `std` bytes.
+Morrow bundles eight pure, deterministic standard library modules under [`std/`](std/) (`crates/morrow-std`). They are compiled only on demand, dead-function pruning strips unused helpers from bytecode, and VM-only hosts carry zero `std` bytes.
 
 - **`std.math`**: `PI`, `E`, `TAU`, `sign`, `clamp_int`, `clamp_float`, `pow`, `gcd`, `lcm`, `isqrt`, `div_floor`, `mod_floor`, and overflow-safe `checked_add`/`sub`/`mul`/`div`.
 - **`std.text`**: `split_once`, `rsplit_once`, `repeat`, `pad_left`, `pad_right`, `is_ascii`, `is_ascii_digit`, `is_ascii_alpha`, `is_ascii_alnum`, `indent`, `dedent`, `truncate`, `levenshtein`.
 - **`std.path`**: lexical `/`-separated `join`, `normalize`, `basename`, `dirname`, `stem`, `extension`, `with_extension`, `components`, `is_absolute`.
 - **`std.encoding`**: lowercase hex (`hex_encode`, `hex_decode`, `hex_encode_str`, `hex_decode_str`) and RFC 4648 base64 (`base64_encode`, `base64_decode`, `base64_encode_str`, `base64_decode_str`) with offset-bearing `DecodeError`s.
 - **`std.semver`**: SemVer 2.0 `parse`, `to_string`, `compare`, Cargo-style `satisfies` (`^`, `~`, `>=`, comma ranges), and `bump_major`/`minor`/`patch`.
+- **`std.regex`**: linear-time Thompson NFA regular expressions (`validate`, `is_match`, `find`, `find_from`, `find_all`) with upfront fuel metering and zero catastrophic backtracking.
+- **`std.ini`**: pure INI and `.git/config` parser (`parse`, `parse_git`, `get_last`, `get_last_sub`, `get_all`, `sections`, `keys`).
+- **`std.toml`**: pure TOML 1.0 subset parser (`parse`, `get_*`, `children`) plus `to_json(text)` bridging directly into typed `parse_json()`.
 
 Import any module with dotted paths and optional aliases: `import std.path` or `import std.math as m`.
 
@@ -154,34 +159,31 @@ Editor integrations live in [`editors/`](editors/README.md):
 
 ## Measured numbers
 
-Measurements below were taken on Linux `x86_64` with `rustc 1.100.1`. Binary sizes use `--profile size` (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`). Latencies use `--release` over 2,000 warmed iterations.
+Measurements below come from [`benchmarks/run.sh`](benchmarks/run.sh) on Linux `x86_64`, comparing Morrow `v0.3.0`, Lua `5.5.1`, LuaJIT `2.1`, and native Rust on identical workloads verified against an independent Python oracle.
 
 ### Footprint
 
 | Artifact | Size | Notes |
 | --- | ---: | --- |
-| Rust host delta: VM only (`default-features = false`) | **~210 KiB** | Bytecode decoder/validator, stepped VM, JSON, SHA-256, glob |
-| `libmorrow_ffi.so` (VM only, incl. Rust `std`) | **647 KiB** | Stripped C99 shared library |
-| Standalone `morrow` CLI (incl. compiler, stdlib, LSP, Rust `std`) | **1.33 MiB** | Complete single-binary toolchain |
+| Rust host delta: VM only (`default-features = false`) | **221 KiB** | Bytecode decoder/validator, stepped VM, JSON, SHA-256, glob (smaller than `liblua.so.5.5` at 294 KiB and `libluajit` at 606 KiB) |
+| Granular Cargo features | `compiler`, `stdlib`, `fmt`, `analysis`, `regex` | Pay only for what your host embeds |
 | Third-party dependencies across all 12 Rust crates | **0** | Pure `core` + `alloc` in core crates |
 
-### Latency (release build)
+### Latency (head-to-head median, `benchmarks/run.sh`)
 
-| Operation | p50 | p95 | Workload |
-| --- | ---: | ---: | --- |
-| `Vm::new()` | **0.02 us** | 0.02 us | Empty VM instance |
-| Decode + validate `.mrb` bytecode | **16.2 us** | 19.8 us | `zdeck_completer.mrb` (10.1 KiB) |
-| Cold load + link + call | **28.5 us** | 35.8 us | `zdeck` `complete("git switch")` |
-| Warm call (blocking) | **9.1 us** | 9.3 us | `zdeck` `complete` (588 fuel, 1,506 B peak) |
-| Warm stepped call (`slice = 200`, deferred host) | **9.2 us** | 9.5 us | Same call, +0.11 us overhead |
-| Warm call with typed JSON + SHA-256 `digest()` | **11.6 us** | 11.9 us | `lithra_package.mr` (562 fuel, 1,891 B peak) |
-| Run 6 embedded `test` blocks with `mock`s | **37.1 us** | 44.7 us | `zdeck_completer.mr` |
-| Compile 2 modules from source + validate | **522.8 us** | 595.9 us | `zdeck.mr` + `zdeck_completer.mr` |
+| Workload | Morrow v0.3 | Lua 5.5.1 | LuaJIT 2.1 | Native Rust |
+| --- | ---: | ---: | ---: | ---: |
+| `cold_vm_new` (fresh sandbox state) | **0.02 us** | 7.15 us (357x slower) | 26.50 us (1,325x slower) | 0.01 us |
+| `cold_plugin_call` (load + link + run) | **25.38 us** | 23.80 us | 37.78 us (1.5x slower) | 0.67 us |
+| `warm_json_digest` (JSON + SHA-256) | **1.86 us** | 49.42 us (26.6x slower) | 5.57 us (3.0x slower) | 0.72 us |
+| `warm_completer_50` (blocking / stepped 200-fuel) | **20.43 us** / **20.99 us** | 8.62 us | 4.90 us | 1.65 us |
+| `warm_sieve_2000` (2,000-prime loop) | **296.0 us** (3.2x faster than v0.2) | 38.08 us | 1.38 us | 1.24 us |
+| `warm_fib_22` (recursive calls) | **2,355 us** (2.0x faster than v0.2) | 749.8 us | 48.29 us | 37.98 us |
 
 ### Verification
 
-- **113 shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
-- **Deterministic simulation testing (DST):** `mise run soak` completes 2,000 seeds in **4.2 seconds** with zero failures. It covers 8,696 differential AST-oracle runs, 4,696 fuel/memory fault injections, and 2,000 bytecode mutations. It also checks 4,000 stepped programs across 2.73M single-instruction slices and 3,510 mid-run cancellations.
+- **113+ shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
+- **Deterministic simulation testing (DST):** `mise run soak` completes 2,000 seeds in **~4 seconds** with zero failures across differential AST-oracle runs, fuel/memory fault injections, bytecode mutations, stepped single-instruction slices, and mid-run cancellations.
 - **Cross-language FFI suite:** C99 (`-Wall -Wextra -Wpedantic -Werror`), C++20 (`g++` & `clang++`, `-fno-exceptions -fno-rtti`), Zig 0.16 (`zig build test`), Go 1.27 (`go test -race`), Python 3 (`ctypes` + `asyncio`), and Swift (`swift test`).
 
 ## How Morrow compares
@@ -193,23 +195,37 @@ Measurements below were taken on Linux `x86_64` with `rustc 1.100.1`. Binary siz
 | Exact fuel + logical memory caps | Yes | Partial | Partial | Ops limit | Partial | Fuel + linear mem |
 | Resumable slices + mid-run cancel | Yes | Coroutines | No | No | Async | Epoch / async |
 | Static capability audit (`reach`) | Yes | No | No | No | No | Import list only |
-| Built-in `test`, `mock`, replay, LSP | Yes | No | No | No | No | No |
-| Incremental stripped binary size | **~210 KiB** (VM) | ~250 KiB (Lua) | ~1-3 MiB | ~400-800 KiB | ~1-2 MiB | ~5-15 MiB |
+| Built-in `test`, `mock`, replay, LSP, bindgen | Yes | No | No | No | No | No |
+| Incremental stripped binary size | **221 KiB** (VM) | 294 KiB (Lua) | ~1-3 MiB | ~400-800 KiB | ~1-2 MiB | ~5-15 MiB |
 | Multi-language bindings | Rust, C, C++, Zig, Go, Python, Swift | C API | Go / Rust | Rust only | Rust only | Many |
 
 Choose Lua for a mature ecosystem or JIT throughput in tight numeric loops. Choose Wasm when plugins must be written in Rust, C, or Go. Choose Morrow for a tiny, statically checked sandbox where startup speed, static capability checks, resumable slices, and exact replay matter.
 
 ## Embedding
 
-### Rust (blocking or stepped)
+### Rust (blocking, stepped, or generated bindings)
+
+Use `morrow bindgen --lang rust --interface zdeck.mr --exports completer.mr --out src/bindings.rs` to generate typed structs, enums, `Externs`, linkers, and load-time contract verifiers, or embed directly with the `morrow` crate (choosing features like `default-features = false, features = ["compiler", "stdlib", "regex"]`):
 
 ```rust
-use morrow::{CompileLimits, IntoValue, Limits, Linker, SourceSet, Step, Vm, compile};
+use morrow::{
+    CompileOptions, IntoValue, Limits, Linker, RenderOptions, SourceSet, Step, Vm,
+    compile_with_sources,
+};
 
 let mut sources = SourceSet::new();
 sources.add("zdeck", include_str!("examples/zdeck.mr")).unwrap();
 sources.add("main", include_str!("examples/zdeck_completer.mr")).unwrap();
-let program = compile(&sources, "main", &CompileLimits::default()).unwrap();
+let (program, full_sources) = match compile_with_sources(&sources, "main", &CompileOptions::default()) {
+    Ok(ok) => ok,
+    Err(err) => {
+        eprintln!("{}", err.render(RenderOptions::colored()));
+        return;
+    }
+};
+
+// Inspect static pub const routing metadata without running the plugin:
+let commands = program.pub_const_strings("COMMANDS");
 
 // Option A: synchronous callback bindings
 let mut linker: Linker<()> = Linker::new();
@@ -252,7 +268,7 @@ loop {
 - **Python:** Zero-dependency `ctypes` package in [`python/`](python/README.md) with synchronous and `asyncio` deferred host call support.
 - **Swift:** SwiftPM package in [`swift/`](swift/README.md) with `async throws` host calls and strict concurrency support.
 
-## Honest v0.2 scope
+## Honest v0.3 scope
 
 Morrow stays small and predictable by leaving several features out on purpose:
 
@@ -263,9 +279,10 @@ Morrow stays small and predictable by leaving several features out on purpose:
 
 ## Repository layout
 
-- [`spec/`](spec/README.md): language grammar, type system, `MRBC` v2 bytecode format, VM/limits contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 13 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
-- [`std/`](std/): pure deterministic standard library (`std.math`, `std.text`, `std.path`, `std.encoding`, `std.semver`).
+- [`spec/`](spec/README.md): language grammar, type system, `MRBC` v2/v3 bytecode format, VM/limits contract, and C99 ABI spec.
+- [`decisions/`](decisions/): 16 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`std/`](std/): pure deterministic standard library (`std.math`, `std.text`, `std.path`, `std.encoding`, `std.semver`, `std.regex`, `std.ini`, `std.toml`).
+- [`site/`](site/): static website, documentation portal, and config guide published at [morrow-lang.org](https://morrow-lang.org).
 - [`crates/`](crates/): 12-crate zero-dependency Rust workspace (core, bytecode, syntax, compiler, VM, std, project, embedding facade, LSP, C99 FFI, CLI, conformance).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md): host language bindings.
 - [`editors/`](editors/README.md): Tree-sitter grammar, VS Code extension, Zed extension, Neovim and Helix configs.

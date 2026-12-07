@@ -410,7 +410,7 @@ test "schema and reachability manifests" {
     const schema = try program.schemaJson();
     defer schema.deinit();
     const json = schema.bytes();
-    try testing.expect(std.mem.startsWith(u8, json, "{\"exports\":[{\"may_call\":[],\"name\":\"spin\""));
+    try testing.expect(std.mem.startsWith(u8, json, "{\"consts\":[],\"exports\":[{\"may_call\":[],\"name\":\"spin\""));
     try testing.expect(std.mem.indexOf(u8, json, "\"schema_version\":1") != null);
     try testing.expect(std.mem.indexOf(u8, json, "{\"name\":\"host.lookup\",\"params\":[\"String\"],\"returns\":\"Int\"}") != null);
 }

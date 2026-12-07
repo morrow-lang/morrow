@@ -350,7 +350,7 @@ test "branches filter by the typed prefix" {
 }
 </pre>
                 <div class="terminal-out">
-                  <span class="terminal-label cmd">$ morrow schema --json --lib zdeck=zdeck.mr git_plugin.mr | jq .pub_consts (abridged)</span>
+                  <span class="terminal-label cmd">$ morrow schema --json --lib zdeck=zdeck.mr git_plugin.mr | jq .consts</span>
                   <pre data-lang="text" data-bare>
 [
   { "name": "COMMANDS", "type": "List&lt;String&gt;", "value": ["git", "gh"] },
@@ -394,19 +394,16 @@ pub record CargoManifest {
 
 /// `text` is the contents of Cargo.toml.
 pub fn crate_version(text: String) -&gt; Result&lt;String, String&gt; {
-    let doc = toml.parse(text)?
-    let parsed: Result&lt;CargoManifest, String&gt; = toml.to_json(doc).parse_json()
+    let json = toml.to_json(text).map_err(|e| f"line {e.line}: {e.message}")?
+    let parsed: Result&lt;CargoManifest, String&gt; = json.parse_json()
     let manifest = parsed.context("Cargo.toml")?
     Ok(manifest.package.version)
 }
 
 /// `text` is the contents of .git/config.
 pub fn origin_url(text: String) -&gt; Result&lt;String, String&gt; {
-    let cfg = ini.parse_git(text)?
-    let Some(remote) = cfg.get("remote.origin") else {
-        return Err("no remote named origin")
-    }
-    remote.get("url").ok_or("origin has no url")
+    let entries = ini.parse_git(text).map_err(|e| f"line {e.line}: {e.message}")?
+    ini.get_last_sub(entries, "remote", Some("origin"), "url").ok_or("no remote named origin")
 }
 
 test "reads the crate version from Cargo.toml" {
@@ -443,8 +440,8 @@ test result: ok. 2 passed; 0 failed</pre>
                 </div>
               </div>
               <ul class="showcase-points">
-                <li><code>std.toml</code> parses into a flat <code>Document</code>. <code>toml.to_json(doc)</code> bridges it into the typed <code>parse_json()</code> you already use, so <code>CargoManifest</code> picks only the keys it needs.</li>
-                <li><code>ini.parse_git</code> understands Git's quoted subsections: <code>[remote "origin"]</code> becomes the section <code>remote.origin</code>.</li>
+                <li><code>std.toml</code> parses into a flat <code>Document</code>, and <code>toml.to_json(text)</code> bridges directly into typed <code>parse_json()</code> so <code>CargoManifest</code> picks only the keys it needs.</li>
+                <li><code>ini.parse_git</code> preserves every entry in file order and understands Git's quoted subsections, so <code>ini.get_last_sub(entries, "remote", Some("origin"), "url")</code> reads <code>[remote "origin"]</code> cleanly.</li>
                 <li>Both parsers are written in pure Morrow, so they run under the same fuel and memory limits as your own code.</li>
               </ul>
             </div>
