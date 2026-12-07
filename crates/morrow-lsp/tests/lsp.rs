@@ -1,0 +1,719 @@
+//! End-to-end protocol tests: drive `run_with_io` with framed JSON-RPC message sequences.
+
+// Test-only code: assertions, panics, and direct indexing are intended.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::assert_is_empty,
+    clippy::too_many_lines
+)]
+
+use std::io::Cursor;
+
+use morrow_lsp::json::JsonValue;
+use morrow_lsp::rpc::{Frame, read_message, write_message};
+use morrow_lsp::run_with_io;
+
+/// Builds a client message sequence, runs the server over it, and collects its output.
+#[derive(Default)]
+struct Session {
+    input: Vec<u8>,
+    next_id: i64,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn send(&mut self, message: &JsonValue) {
+        write_message(&mut self.input, &message.to_json()).unwrap();
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
+        self.input.extend_from_slice(bytes);
+    }
+
+    /// Queue a request and return its id.
+    fn request(&mut self, method: &str, params: &str) -> i64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        let text =
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#);
+        self.send(&JsonValue::parse(&text).unwrap());
+        id
+    }
+
+    fn notify(&mut self, method: &str, params: &str) {
+        let text = format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#);
+        self.send(&JsonValue::parse(&text).unwrap());
+    }
+
+    fn initialize(&mut self, options: &str, encodings: &str) -> i64 {
+        let id = self.request(
+            "initialize",
+            &format!(
+                r#"{{"processId":null,"rootUri":null,"capabilities":{{"general":{{"positionEncodings":{encodings}}}}},"initializationOptions":{options}}}"#
+            ),
+        );
+        self.notify("initialized", "{}");
+        id
+    }
+
+    fn open(&mut self, uri: &str, text: &str) {
+        let text = JsonValue::from(text).to_json();
+        self.notify(
+            "textDocument/didOpen",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","languageId":"morrow","version":1,"text":{text}}}}}"#
+            ),
+        );
+    }
+
+    fn change(&mut self, uri: &str, version: u32, text: &str) {
+        let text = JsonValue::from(text).to_json();
+        self.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","version":{version}}},"contentChanges":[{{"text":{text}}}]}}"#
+            ),
+        );
+    }
+
+    /// Queue a positional request at `line`/`character` of `uri`.
+    fn at(&mut self, method: &str, uri: &str, line: u32, character: u32, extra: &str) -> i64 {
+        self.request(
+            method,
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}{extra}}}"#
+            ),
+        )
+    }
+
+    fn finish(mut self) -> Output {
+        self.request("shutdown", "null");
+        self.notify("exit", "null");
+        let mut out = Vec::new();
+        run_with_io(Cursor::new(self.input), &mut out).unwrap();
+        Output::parse(&out)
+    }
+}
+
+/// Every message the server wrote, in order.
+struct Output {
+    messages: Vec<JsonValue>,
+}
+
+impl Output {
+    fn parse(bytes: &[u8]) -> Self {
+        let mut reader = Cursor::new(bytes);
+        let mut messages = Vec::new();
+        loop {
+            match read_message(&mut reader).unwrap() {
+                Frame::Message(text) => messages.push(JsonValue::parse(&text).unwrap()),
+                Frame::Eof => break,
+                Frame::Invalid(err) => panic!("server wrote an invalid frame: {err}"),
+            }
+        }
+        Self { messages }
+    }
+
+    fn response(&self, id: i64) -> &JsonValue {
+        self.messages
+            .iter()
+            .find(|m| m.get("id").and_then(JsonValue::as_i64) == Some(id))
+            .unwrap_or_else(|| panic!("no response for request {id}"))
+    }
+
+    fn result(&self, id: i64) -> &JsonValue {
+        let response = self.response(id);
+        assert!(
+            response.get("error").is_none(),
+            "request {id} failed: {response}"
+        );
+        response.get("result").unwrap()
+    }
+
+    fn error_code(&self, id: i64) -> Option<i64> {
+        self.response(id)
+            .path(&["error", "code"])
+            .and_then(JsonValue::as_i64)
+    }
+
+    /// Every `publishDiagnostics` diagnostic list for `uri`, in publication order.
+    fn diagnostics(&self, uri: &str) -> Vec<&[JsonValue]> {
+        self.messages
+            .iter()
+            .filter(|m| {
+                m.get("method").and_then(JsonValue::as_str)
+                    == Some("textDocument/publishDiagnostics")
+                    && m.path(&["params", "uri"]).and_then(JsonValue::as_str) == Some(uri)
+            })
+            .map(|m| {
+                m.path(&["params", "diagnostics"])
+                    .and_then(JsonValue::as_array)
+                    .unwrap()
+            })
+            .collect()
+    }
+}
+
+fn arr(value: &JsonValue) -> &[JsonValue] {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {value}"))
+}
+
+fn s<'a>(value: &'a JsonValue, path: &[&str]) -> &'a str {
+    value
+        .path(path)
+        .and_then(JsonValue::as_str)
+        .unwrap_or_else(|| panic!("no string at {path:?} in {value}"))
+}
+
+fn n(value: &JsonValue, path: &[&str]) -> i64 {
+    value
+        .path(path)
+        .and_then(JsonValue::as_i64)
+        .unwrap_or_else(|| panic!("no number at {path:?} in {value}"))
+}
+
+/// `(line, character)` of a range's start.
+fn start(range: &JsonValue) -> (i64, i64) {
+    (
+        n(range, &["start", "line"]),
+        n(range, &["start", "character"]),
+    )
+}
+
+fn labels(items: &[JsonValue]) -> Vec<&str> {
+    items.iter().map(|i| s(i, &["label"])).collect()
+}
+
+const URI: &str = "untitled:Untitled-1";
+
+#[test]
+fn lifecycle_initialize_shutdown_exit() {
+    let mut session = Session::new();
+    let early = session.request("textDocument/hover", "{}");
+    let init = session.initialize(
+        r#"{"inlayHints":{"enable":true},"tests":{"runOnSave":true}}"#,
+        r#"["utf-16"]"#,
+    );
+    let unknown = session.request("morrow/unknown", "{}");
+    let out = session.finish();
+
+    assert_eq!(out.error_code(early), Some(-32002));
+    let caps = out.result(init).get("capabilities").unwrap();
+    assert_eq!(s(caps, &["positionEncoding"]), "utf-16");
+    assert_eq!(n(caps, &["textDocumentSync", "change"]), 1);
+    for provider in [
+        "hoverProvider",
+        "definitionProvider",
+        "referencesProvider",
+        "documentSymbolProvider",
+        "inlayHintProvider",
+        "documentFormattingProvider",
+    ] {
+        assert_eq!(
+            caps.get(provider),
+            Some(&JsonValue::Bool(true)),
+            "{provider}"
+        );
+    }
+    assert!(caps.path(&["renameProvider", "prepareProvider"]).is_some());
+    assert!(
+        caps.path(&["completionProvider", "triggerCharacters"])
+            .is_some()
+    );
+    assert_eq!(s(out.result(init), &["serverInfo", "name"]), "morrow-lsp");
+    assert_eq!(out.error_code(unknown), Some(-32601));
+    // `shutdown` answers `null`, and `exit` ends the loop.
+    let shutdown = out
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.get("id").is_some())
+        .unwrap();
+    assert_eq!(shutdown.get("result"), Some(&JsonValue::Null));
+}
+
+#[test]
+fn requests_after_shutdown_and_malformed_input_are_rejected() {
+    let mut session = Session::new();
+    session.initialize("null", "[]");
+    session.raw(b"Content-Length: 9\r\n\r\nnot json!");
+    let shutdown = session.request("shutdown", "null");
+    let late = session.request("textDocument/hover", "{}");
+    session.notify("exit", "null");
+    // Anything after `exit` is never read.
+    session.request("shutdown", "null");
+    let mut out = Vec::new();
+    run_with_io(Cursor::new(session.input), &mut out).unwrap();
+    let out = Output::parse(&out);
+
+    assert!(
+        out.messages.iter().any(|m| {
+            m.get("id") == Some(&JsonValue::Null) && n(m, &["error", "code"]) == -32700
+        })
+    );
+    assert_eq!(out.result(shutdown), &JsonValue::Null);
+    assert_eq!(out.error_code(late), Some(-32600));
+    assert!(
+        out.messages
+            .iter()
+            .all(|m| m.get("id").and_then(JsonValue::as_i64) != Some(late + 1))
+    );
+}
+
+#[test]
+fn input_ending_without_exit_stops_cleanly() {
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.raw(b"Content-Length: 50\r\n\r\n{\"trunc");
+    let mut out = Vec::new();
+    run_with_io(Cursor::new(session.input), &mut out).unwrap();
+    assert_eq!(Output::parse(&out).messages.len(), 1);
+}
+
+#[test]
+fn immutable_assignment_has_preferred_quick_fix() {
+    let text = "pub fn main() -> Int {\n    let x = 1\n    x = 2\n    x\n}\n";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, text);
+    let actions = session.request(
+        "textDocument/codeAction",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{URI}"}},"range":{{"start":{{"line":2,"character":4}},"end":{{"line":2,"character":4}}}},"context":{{"diagnostics":[]}}}}"#
+        ),
+    );
+    let out = session.finish();
+
+    let published = out.diagnostics(URI);
+    let diags = published.last().unwrap();
+    let e0210 = diags
+        .iter()
+        .find(|d| s(d, &["code"]) == "E0210")
+        .unwrap_or_else(|| panic!("no E0210 in {diags:?}"));
+    assert_eq!(n(e0210, &["severity"]), 1);
+    assert_eq!(s(e0210, &["source"]), "morrow");
+    assert_eq!(start(e0210.get("range").unwrap()), (2, 4));
+    let related = arr(e0210.get("relatedInformation").unwrap());
+    assert_eq!(s(&related[0], &["location", "uri"]), URI);
+    assert_eq!(
+        start(related[0].path(&["location", "range"]).unwrap()),
+        (1, 4)
+    );
+
+    let actions = arr(out.result(actions));
+    let fix = actions
+        .iter()
+        .find(|a| s(a, &["title"]).contains("mutable"))
+        .unwrap_or_else(|| panic!("no fix in {actions:?}"));
+    assert_eq!(s(fix, &["kind"]), "quickfix");
+    assert_eq!(fix.get("isPreferred"), Some(&JsonValue::Bool(true)));
+    let edits = arr(fix.path(&["edit", "changes", URI]).unwrap());
+    assert_eq!(edits.len(), 1);
+    assert_eq!(s(&edits[0], &["newText"]), "let mut");
+    let range = edits[0].get("range").unwrap();
+    assert_eq!(start(range), (1, 4));
+    assert_eq!(n(range, &["end", "character"]), 7);
+}
+
+const SCRIPT: &str = "/// Reads an environment variable.\n\
+extern fn env(name: String) -> Option<String>\n\
+\n\
+/// Picks the default branch.\n\
+pub fn default_branch() -> String {\n    env(\"GIT_DEFAULT_BRANCH\").unwrap_or(\"main\")\n}\n\
+\n\
+pub fn add(a: Int, b: Int) -> Int {\n    a + b\n}\n\
+\n\
+test \"default branch falls back\" {\n    mock env = |name| None\n    assert_eq(default_branch(), \"main\")\n}\n";
+
+#[test]
+fn clean_script_has_hover_capabilities_and_live_test_lenses() {
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(
+        URI,
+        "pub fn main() -> Int {\n    let x = 1\n    x = 2\n    x\n}\n",
+    );
+    session.change(URI, 2, SCRIPT);
+    let hover = session.at("textDocument/hover", URI, 4, 8, "");
+    let hover_extern = session.at("textDocument/hover", URI, 5, 5, "");
+    let lenses = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let out = session.finish();
+
+    let published = out.diagnostics(URI);
+    assert_eq!(published.len(), 2);
+    assert!(!published[0].is_empty());
+    assert!(published[1].is_empty(), "{:?}", published[1]);
+
+    let hover = out.result(hover);
+    let value = s(hover, &["contents", "value"]);
+    assert_eq!(s(hover, &["contents", "kind"]), "markdown");
+    assert!(
+        value.contains("```morrow\nfn default_branch() -> String\n```"),
+        "{value}"
+    );
+    assert!(value.contains("Picks the default branch."), "{value}");
+    assert!(value.contains("*May call:* `env`"), "{value}");
+    assert_eq!(start(hover.get("range").unwrap()), (4, 7));
+
+    let value = s(out.result(hover_extern), &["contents", "value"]);
+    assert!(value.contains("extern fn env(name: String)"), "{value}");
+    assert!(value.contains("Reads an environment variable."), "{value}");
+
+    let lenses = arr(out.result(lenses));
+    let titles: Vec<&str> = lenses.iter().map(|l| s(l, &["command", "title"])).collect();
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.starts_with("✓ passed · ") && t.ends_with(" fuel")),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"may call: env"), "{titles:?}");
+    assert!(titles.contains(&"pure"), "{titles:?}");
+    let test_lens = lenses
+        .iter()
+        .find(|l| s(l, &["command", "command"]) == "morrow.runTests")
+        .unwrap();
+    assert_eq!(start(test_lens.get("range").unwrap()), (12, 0));
+    let args = arr(test_lens.path(&["command", "arguments"]).unwrap());
+    assert_eq!(args[1].as_str(), Some("default branch falls back"));
+}
+
+#[test]
+fn failing_test_publishes_live_diagnostic_and_lens() {
+    let text = "pub fn add(a: Int, b: Int) -> Int {\n    a + b\n}\n\n\
+test \"adds\" {\n    assert_eq(add(1, 1), 2)\n}\n\n\
+test \"broken\" {\n    assert_eq(add(1, 1), 3)\n}\n";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, text);
+    let lenses = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let out = session.finish();
+
+    let published = out.diagnostics(URI);
+    let diags = published.last().unwrap();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let failure = &diags[0];
+    assert_eq!(s(failure, &["code"]), "AssertionFailed");
+    assert_eq!(s(failure, &["source"]), "morrow test");
+    assert_eq!(n(failure, &["severity"]), 1);
+    assert!(
+        s(failure, &["message"]).starts_with("test \"broken\" failed: AssertionFailed"),
+        "{failure}"
+    );
+    assert!(s(failure, &["message"]).contains("\nhelp: "), "{failure}");
+    assert_eq!(start(failure.get("range").unwrap()), (8, 0));
+    assert_eq!(n(failure, &["range", "end", "character"]), 13);
+
+    let titles: Vec<&str> = arr(out.result(lenses))
+        .iter()
+        .map(|l| s(l, &["command", "title"]))
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("✓ passed")),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"✗ failed: AssertionFailed"), "{titles:?}");
+}
+
+#[test]
+fn disabled_test_runs_and_inlay_hints_follow_configuration() {
+    let text =
+        "pub fn main() -> Int {\n    let n = 1\n    n\n}\n\ntest \"t\" {\n    assert(true)\n}\n";
+    let mut session = Session::new();
+    session.initialize(
+        r#"{"inlayHints":{"enable":false},"tests":{"runOnSave":false}}"#,
+        "[]",
+    );
+    session.open(URI, text);
+    let lens_off = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let hints_off = session.request(
+        "textDocument/inlayHint",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    session.notify(
+        "workspace/didChangeConfiguration",
+        r#"{"settings":{"morrow":{"inlayHints":{"enable":true},"tests":{"runOnSave":true}}}}"#,
+    );
+    let lens_on = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let hints_on = session.request(
+        "textDocument/inlayHint",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let out = session.finish();
+
+    let title = |id| {
+        arr(out.result(id))
+            .iter()
+            .find(|l| s(l, &["command", "command"]) == "morrow.runTests")
+            .map(|l| s(l, &["command", "title"]).to_owned())
+            .unwrap()
+    };
+    assert_eq!(title(lens_off), "$(beaker) Run test");
+    assert!(title(lens_on).starts_with("✓ passed"));
+    assert!(arr(out.result(hints_off)).is_empty());
+    assert_eq!(arr(out.result(hints_on)).len(), 1);
+}
+
+const NAV: &str = "enum Color {\n    Red,\n    Green,\n}\n\n\
+record Point {\n    x: Int,\n    y: Int,\n}\n\n\
+fn helper(value: Int) -> Int {\n    value * 2\n}\n\n\
+pub fn main() -> Int {\n    let p = Point(x: 1, y: 2)\n    let total: Int = helper(p.x) + helper(p.y)\n    let c = Color::Red\n    total\n}\n";
+
+#[test]
+fn navigation_rename_symbols_hints_and_formatting() {
+    let uri = "file:///tmp/morrow-lsp-test/nav.mr";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(uri, NAV);
+    let def = session.at("textDocument/definition", uri, 16, 22, "");
+    let refs = session.at(
+        "textDocument/references",
+        uri,
+        10,
+        4,
+        r#","context":{"includeDeclaration":true}"#,
+    );
+    let refs_no_decl = session.at(
+        "textDocument/references",
+        uri,
+        16,
+        22,
+        r#","context":{"includeDeclaration":false}"#,
+    );
+    let prepare = session.at("textDocument/prepareRename", uri, 16, 22, "");
+    let rename = session.at("textDocument/rename", uri, 16, 22, r#","newName":"double""#);
+    let bad_rename = session.at("textDocument/rename", uri, 16, 22, r#","newName":"fn""#);
+    let field_def = session.at("textDocument/definition", uri, 16, 30, "");
+    let symbols = session.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    let hints = session.request(
+        "textDocument/inlayHint",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":20,"character":0}}}}}}"#
+        ),
+    );
+    let fmt_clean = session.request(
+        "textDocument/formatting",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}"#
+        ),
+    );
+    session.change(uri, 2, "pub fn main()->Int{\n1\n}");
+    let fmt_messy = session.request(
+        "textDocument/formatting",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{"tabSize":4,"insertSpaces":true}}}}"#
+        ),
+    );
+    session.change(uri, 3, "pub fn main( {");
+    let fmt_broken = session.request(
+        "textDocument/formatting",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"options":{{}}}}"#),
+    );
+    let out = session.finish();
+
+    let def = out.result(def);
+    assert_eq!(s(def, &["uri"]), uri);
+    assert_eq!(start(def.get("range").unwrap()), (10, 3));
+
+    let refs = arr(out.result(refs));
+    let starts: Vec<(i64, i64)> = refs
+        .iter()
+        .map(|r| start(r.get("range").unwrap()))
+        .collect();
+    assert_eq!(starts, [(10, 3), (16, 21), (16, 35)]);
+    assert_eq!(arr(out.result(refs_no_decl)).len(), 2);
+
+    let prepare = out.result(prepare);
+    assert_eq!(s(prepare, &["placeholder"]), "helper");
+    assert_eq!(start(prepare.get("range").unwrap()), (16, 21));
+
+    let edits = arr(out.result(rename).path(&["changes", uri]).unwrap());
+    assert_eq!(edits.len(), 3);
+    assert!(edits.iter().all(|e| s(e, &["newText"]) == "double"));
+    assert_eq!(out.error_code(bad_rename), Some(-32602));
+
+    let field = out.result(field_def);
+    assert_eq!(start(field.get("range").unwrap()), (6, 4));
+
+    let symbols = arr(out.result(symbols));
+    let names: Vec<&str> = symbols.iter().map(|s_| s(s_, &["name"])).collect();
+    assert_eq!(names, ["Color", "Point", "helper", "main"]);
+    let variants: Vec<&str> = arr(symbols[0].get("children").unwrap())
+        .iter()
+        .map(|c| s(c, &["name"]))
+        .collect();
+    assert_eq!(variants, ["Red", "Green"]);
+    assert_eq!(n(&symbols[0], &["kind"]), 10);
+    let fields: Vec<&str> = arr(symbols[1].get("children").unwrap())
+        .iter()
+        .map(|c| s(c, &["name"]))
+        .collect();
+    assert_eq!(fields, ["x", "y"]);
+
+    // `total` is annotated, so only `p` and `c` get hints.
+    let hints = arr(out.result(hints));
+    let labels: Vec<&str> = hints.iter().map(|h| s(h, &["label"])).collect();
+    assert_eq!(labels, [": Point", ": Color"]);
+    assert_eq!(n(&hints[0], &["position", "line"]), 15);
+    assert_eq!(n(&hints[0], &["position", "character"]), 9);
+
+    assert!(arr(out.result(fmt_clean)).is_empty());
+    let messy = arr(out.result(fmt_messy));
+    assert_eq!(messy.len(), 1);
+    assert_eq!(
+        s(&messy[0], &["newText"]),
+        "pub fn main() -> Int {\n    1\n}\n"
+    );
+    assert_eq!(start(messy[0].get("range").unwrap()), (0, 0));
+    assert!(arr(out.result(fmt_broken)).is_empty());
+}
+
+#[test]
+fn completion_offers_methods_fields_variants_modules_and_keywords() {
+    let dot = "record Point {\n    x: Int,\n    y: Int,\n}\n\npub fn main(s: String) -> Bool {\n    let p = Point(x: 1, y: 2)\n    s.\n}\n";
+    let field = "record Point {\n    x: Int,\n    y: Int,\n}\n\npub fn main() -> Int {\n    let p = Point(x: 1, y: 2)\n    p.\n}\n";
+    let variant = "enum Color {\n    Red,\n    Green,\n}\n\npub fn main() -> Int {\n    let c = Color::\n    1\n}\n";
+    let import = "import std.\n\npub fn main() -> Int {\n    1\n}\n";
+    let general = "fn helper() -> Int {\n    1\n}\n\npub fn main(count: Int) -> Int {\n    let total = count\n    \n}\n";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open("untitled:dot", dot);
+    session.open("untitled:field", field);
+    session.open("untitled:variant", variant);
+    session.open("untitled:import", import);
+    session.open("untitled:general", general);
+    let c_dot = session.at("textDocument/completion", "untitled:dot", 7, 6, "");
+    let c_field = session.at("textDocument/completion", "untitled:field", 7, 6, "");
+    let c_variant = session.at("textDocument/completion", "untitled:variant", 6, 19, "");
+    let c_import = session.at("textDocument/completion", "untitled:import", 0, 11, "");
+    let c_import_root = session.at("textDocument/completion", "untitled:import", 0, 7, "");
+    let c_general = session.at("textDocument/completion", "untitled:general", 6, 4, "");
+    let out = session.finish();
+
+    let items = |id| arr(out.result(id).get("items").unwrap()).to_vec();
+
+    let dot = items(c_dot);
+    let dot = labels(&dot);
+    for method in ["starts_with", "trim", "split", "char_len"] {
+        assert!(dot.contains(&method), "{method} missing from {dot:?}");
+    }
+    assert!(!dot.contains(&"push"));
+
+    let field = items(c_field);
+    assert_eq!(labels(&field), ["x", "y"]);
+    assert_eq!(n(&field[0], &["kind"]), 5);
+
+    let variant = items(c_variant);
+    assert_eq!(labels(&variant), ["Red", "Green"]);
+
+    let import = items(c_import);
+    let import = labels(&import);
+    for module in ["math", "text", "path", "encoding", "semver"] {
+        assert!(import.contains(&module), "{module} missing from {import:?}");
+    }
+    let root = items(c_import_root);
+    assert!(labels(&root).contains(&"std"));
+
+    let general = items(c_general);
+    let general = labels(&general);
+    for name in [
+        "total", "count", "helper", "main", "let", "match", "Some", "Int",
+    ] {
+        assert!(general.contains(&name), "{name} missing from {general:?}");
+    }
+}
+
+#[test]
+fn utf16_and_utf8_positions_account_for_multibyte_text() {
+    let text = "pub fn main() -> Int {\n    let s = \"😀é\"; let n = 1\n    n\n}\n";
+    // `n` follows `😀` (2 UTF-16 units, 4 bytes) and `é` (1 unit, 2 bytes).
+    let mut utf16 = Session::new();
+    utf16.initialize("{}", r#"["utf-16"]"#);
+    utf16.open(URI, text);
+    let hover16 = utf16.at("textDocument/hover", URI, 1, 23, "");
+    let hints16 = utf16.request(
+        "textDocument/inlayHint",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let refs16 = utf16.at(
+        "textDocument/references",
+        URI,
+        2,
+        4,
+        r#","context":{"includeDeclaration":true}"#,
+    );
+    let out16 = utf16.finish();
+
+    let mut utf8 = Session::new();
+    let init8 = utf8.initialize("{}", r#"["utf-8","utf-16"]"#);
+    utf8.open(URI, text);
+    let hover8 = utf8.at("textDocument/hover", URI, 1, 26, "");
+    let out8 = utf8.finish();
+
+    let hover = out16.result(hover16);
+    assert!(
+        s(hover, &["contents", "value"]).contains("n: Int"),
+        "{hover}"
+    );
+    assert_eq!(start(hover.get("range").unwrap()), (1, 23));
+    assert_eq!(n(hover, &["range", "end", "character"]), 24);
+    let hints = arr(out16.result(hints16));
+    let labels: Vec<&str> = hints.iter().map(|h| s(h, &["label"])).collect();
+    assert_eq!(labels, [": String", ": Int"]);
+    assert_eq!(n(&hints[1], &["position", "character"]), 24);
+    let refs = arr(out16.result(refs16));
+    assert_eq!(start(refs[0].get("range").unwrap()), (1, 23));
+
+    assert_eq!(
+        s(out8.result(init8), &["capabilities", "positionEncoding"]),
+        "utf-8"
+    );
+    let hover = out8.result(hover8);
+    assert!(
+        s(hover, &["contents", "value"]).contains("n: Int"),
+        "{hover}"
+    );
+    assert_eq!(start(hover.get("range").unwrap()), (1, 26));
+}
+
+#[test]
+fn closing_a_document_clears_its_diagnostics() {
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, "pub fn main() -> Int {\n    true\n}\n");
+    session.notify(
+        "textDocument/didClose",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let hover = session.at("textDocument/hover", URI, 0, 8, "");
+    let out = session.finish();
+    let published = out.diagnostics(URI);
+    assert_eq!(published.len(), 2);
+    assert!(!published[0].is_empty());
+    assert!(published[1].is_empty());
+    assert_eq!(out.result(hover), &JsonValue::Null);
+}
