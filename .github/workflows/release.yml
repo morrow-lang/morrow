@@ -42,8 +42,14 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Build CLI and FFI
+        shell: bash
         run: |
-          cargo build --profile size --target ${{ matrix.target }} -p morrow-cli -p morrow-ffi
+          REMAP="--remap-path-prefix=${GITHUB_WORKSPACE}=/morrow"
+          if [ -n "${HOME:-}" ]; then REMAP="${REMAP} --remap-path-prefix=${HOME}=/home"; fi
+          if [ -n "${USERPROFILE:-}" ]; then REMAP="${REMAP} --remap-path-prefix=${USERPROFILE}=/home"; fi
+          if [ -n "${CARGO_HOME:-}" ]; then REMAP="${REMAP} --remap-path-prefix=${CARGO_HOME}=/cargo"; fi
+          RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${REMAP}" \
+            cargo build --locked --profile size --target ${{ matrix.target }} -p morrow-cli -p morrow-ffi
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -53,7 +59,7 @@ jobs:
           VER="${TAG#v}"
           NAME="morrow-${VER}-${{ matrix.target }}"
           STAGE="dist/${NAME}"
-          mkdir -p "${STAGE}/bin" "${STAGE}/lib" "${STAGE}/include" "${STAGE}/share/morrow/std"
+          mkdir -p "${STAGE}/bin" "${STAGE}/lib" "${STAGE}/include" "${STAGE}/std"
           cp "target/${{ matrix.target }}/size/morrow" "${STAGE}/bin/"
           cp "target/${{ matrix.target }}/size/libmorrow_ffi.a" "${STAGE}/lib/"
           if [ -f "target/${{ matrix.target }}/size/libmorrow_ffi.so" ]; then
@@ -61,12 +67,18 @@ jobs:
           fi
           if [ -f "target/${{ matrix.target }}/size/libmorrow_ffi.dylib" ]; then
             cp "target/${{ matrix.target }}/size/libmorrow_ffi.dylib" "${STAGE}/lib/"
+            install_name_tool -id "@rpath/libmorrow_ffi.dylib" "${STAGE}/lib/libmorrow_ffi.dylib"
+            codesign --force --sign - "${STAGE}/lib/libmorrow_ffi.dylib"
           fi
           cp c/include/morrow.h "${STAGE}/include/"
           cp cpp/include/morrow.hpp "${STAGE}/include/"
-          if [ -d std ]; then cp std/*.mr "${STAGE}/share/morrow/std/" || true; fi
+          cp crates/morrow-std/std/*.mr "${STAGE}/std/"
           cp LICENSE README.md "${STAGE}/"
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            COPYFILE_DISABLE=1 tar --no-xattrs -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          else
+            tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          fi
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -76,13 +88,13 @@ jobs:
           $ver = $tag.TrimStart("v")
           $name = "morrow-$ver-${{ matrix.target }}"
           $stage = "dist/$name"
-          New-Item -ItemType Directory -Force "$stage/bin","$stage/lib","$stage/include","$stage/share/morrow/std" | Out-Null
+          New-Item -ItemType Directory -Force "$stage/bin","$stage/lib","$stage/include","$stage/std" | Out-Null
           Copy-Item "target/${{ matrix.target }}/size/morrow.exe" "$stage/bin/"
           Copy-Item "target/${{ matrix.target }}/size/morrow_ffi.lib" "$stage/lib/" -ErrorAction SilentlyContinue
           Copy-Item "target/${{ matrix.target }}/size/morrow_ffi.dll" "$stage/lib/" -ErrorAction SilentlyContinue
           Copy-Item "c/include/morrow.h" "$stage/include/"
           Copy-Item "cpp/include/morrow.hpp" "$stage/include/"
-          if (Test-Path std) { Copy-Item "std/*.mr" "$stage/share/morrow/std/" -ErrorAction SilentlyContinue }
+          Copy-Item "crates/morrow-std/std/*.mr" "$stage/std/"
           Copy-Item LICENSE,README.md "$stage/"
           Compress-Archive -Path "$stage" -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
