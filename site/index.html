@@ -49,32 +49,32 @@
             <span class="eyebrow-dot"></span>
             Prove &middot; Pause &middot; Replay
           </div>
-          <h1>A tiny sandboxed language <span class="hero-accent">you can prove before you run.</span></h1>
+          <h1>A tiny sandboxed language <span class="hero-accent">you can check before you run.</span></h1>
           <p class="hero-lead">
-            Morrow compiles statically typed scripts to 32-bit bytecode and runs them on a zero-dependency <code>#![no_std]</code> virtual machine. Embed it in 10 host ecosystems (Rust, C, C++, Zig, Go, Python, Swift, C#, Java, and JS/TS) or run standalone capability-gated scripts with exact fuel limits, preemptible slices, and bit-for-bit replay.
+            Embed Morrow in your app for user plugins, customer rules, or typed configs. Every script runs inside a strict instruction and memory budget, cannot touch files or the network unless you allow it, and replays identically offline. Works in 10 host languages and standalone shell scripts.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
             <a class="btn btn-secondary" href="/scenarios.html">6 Real-World Scenarios</a>
             <a class="btn btn-secondary" href="/docs.html">Read the Docs</a>
-            <a class="btn btn-secondary" href="#install">Download v0.6.0</a>
+            <a class="btn btn-secondary" href="#install">Install v0.6.0</a>
           </div>
           <a class="release-strip" href="#new">
             <span class="release-tag">v0.6.0</span>
-            <span>FastPlan superinstructions (beats Lua 5.5 on cold calls) &middot; Standalone scripts &middot; 10 host ecosystems &middot; Universal replay</span>
+            <span>Beats Lua 5.5 on cold plugin calls &middot; 20.6 simulated years of soak testing (0 failures) &middot; Homebrew, Arch, and Nix</span>
           </a>
           <div class="hero-metrics">
             <div class="metric-box">
               <div class="metric-val"><span>255</span> KiB</div>
-              <div class="metric-label">VM-only binary delta (6.2&times; smaller than Rhai, 13% smaller than liblua)</div>
+              <div class="metric-label">Added to your binary for the VM (6.2&times; smaller than Rhai, 13% smaller than liblua)</div>
             </div>
             <div class="metric-box">
               <div class="metric-val"><span>0.02</span> &mu;s</div>
-              <div class="metric-label">Fresh sandbox (347&times; faster than Lua 5.5, 3,513&times; faster than Rhai)</div>
+              <div class="metric-label">Fresh sandbox startup (347&times; faster than Lua 5.5, 3,513&times; faster than Rhai)</div>
             </div>
             <div class="metric-box">
-              <div class="metric-val"><span>0</span> crates</div>
-              <div class="metric-label">External dependencies across all 13 Rust crates</div>
+              <div class="metric-val"><span>20.6</span> yrs</div>
+              <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
             </div>
           </div>
         </div>
@@ -101,29 +101,29 @@
     <section class="section" id="pillars">
       <div class="container">
         <div class="section-header">
-          <h2>Three guarantees built into the VM</h2>
-          <p>Morrow skips ambient I/O, tracing GC pauses, and untyped runtime surprises so hosts stay fast, safe, and auditable.</p>
+          <h2>Three guarantees built into the runtime</h2>
+          <p>Morrow has no ambient file or network access, no garbage-collector pauses, and no untyped runtime surprises. Your app stays fast, safe, and easy to debug.</p>
         </div>
         <div class="pillars-grid">
           <article class="card">
             <span class="card-tag tag-amber">01 / Prove</span>
-            <h3>Static types &amp; capability audit</h3>
-            <p>Catch missing fields, non-exhaustive matches, and bad host calls before running. Every compiled <code>.mrb</code> carries a schema and static call graph so the host knows which <code>extern fn</code>s an export can invoke.</p>
+            <h3>Check types and permissions first</h3>
+            <p>Catch misspelled fields, missing match arms, and wrong argument types before loading. Every compiled <code>.mrb</code> file lists the exact host functions each export can call, so you can inspect permissions before running a single instruction.</p>
             <div class="mini-cmd">$ morrow reach plugin.mr
 complete: zdeck.env, zdeck.git_branches</div>
           </article>
           <article class="card">
             <span class="card-tag tag-cyan">02 / Pause</span>
-            <h3>Preemptible slices &amp; deferred calls</h3>
-            <p>Run scripts in fixed fuel slices (<code>start</code> / <code>resume</code> / <code>cancel</code>) so keystrokes or timeouts cancel mid-flight. Deferred host calls let Go, Python, Swift, C#, Java, JS/TS, C++, and Zig hosts respond without re-entrant C trampolines.</p>
+            <h3>Run in slices and cancel anytime</h3>
+            <p>Step through a script a few instructions at a time (<code>start</code> / <code>resume</code> / <code>cancel</code>) so a new keystroke or timeout stops work mid-run. When a script calls your app, the VM pauses cleanly so Go, Python, Swift, C#, Java, and JS hosts answer without tricky C callbacks.</p>
             <div class="mini-cmd">Step::HostCall(call) =&gt; {
   inst.provide(&amp;mut vm, reply, 0)?;
 }</div>
           </article>
           <article class="card">
             <span class="card-tag tag-green">03 / Replay</span>
-            <h3>Bit-for-bit deterministic traces</h3>
-            <p>No wall clock, no OS randomness, finite normalized floats, and sorted maps. Record any production call into JSON and replay it offline to reproduce the exact value, trap, fuel count, and peak memory.</p>
+            <h3>Reproduce production bugs offline</h3>
+            <p>Scripts cannot read the wall clock or OS randomness, floats stay finite, and maps stay sorted. Save any production call to a JSON trace and replay it on your laptop to reproduce the exact value, error, instruction count, and memory peak.</p>
             <div class="mini-cmd">$ morrow run --record trace.json app.mr
 $ morrow replay app.mr trace.json</div>
           </article>
@@ -134,45 +134,45 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="scenarios">
       <div class="container">
         <div class="section-header">
-          <h2>Where Morrow wins in real products</h2>
-          <p>Six production scenarios where static checks, instant startup, zero GC pauses, and bit-for-bit replay beat Lua, Rhai, containers, and ad-hoc templates. Every scenario has a runnable WASM demo.</p>
+          <h2>Where Morrow fits best</h2>
+          <p>Six real-world use cases where instant startup, static checks, zero garbage-collector pauses, and exact replay beat Lua, Rhai, containers, and text templates. Each one runs live in your browser.</p>
         </div>
         <div class="wins-grid">
           <a class="wins-card" href="/scenarios.html#plugins">
             <span class="wins-stat">17.77 &mu;s cold call &middot; beats Lua 5.5</span>
             <h3>CLI &amp; Editor Plugins</h3>
-            <p>Cancel plugins on every keystroke with 200-fuel slices, lower p95 tail latency than Lua 5.5, and embedded host-mock tests.</p>
+            <p>Stop plugins mid-keystroke with 200-instruction slices, lower p95 latency than Lua 5.5, and built-in host-mock tests.</p>
             <span class="card-link">Run plugin demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#saas">
             <span class="wins-stat">0.02 &mu;s fresh VM &middot; exact caps</span>
-            <h3>Multi-Tenant SaaS Rules</h3>
-            <p>Run untrusted webhook and billing rules per request without container cold starts, with exhaustive range patterns and replayable support traces.</p>
+            <h3>Customer SaaS Rules</h3>
+            <p>Run untrusted webhook and billing rules per request without containers, with range match checks and replayable traces.</p>
             <span class="card-link">Run webhook demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#config">
             <span class="wins-stat">1.86 &mu;s JSON + SHA-256</span>
             <h3>Typed Config &amp; Infra</h3>
-            <p>Replace brittle YAML templates with typed records, unit parsers, CIDR checks, semantic diffs, and one SHA-256 across 4 output formats.</p>
+            <p>Replace brittle YAML templates with typed records, duration and byte-size parsers, CIDR checks, and one hash across 4 formats.</p>
             <span class="card-link">Run YAML config demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#games">
             <span class="wins-stat">0 GC pauses &middot; C++ / C# / Zig</span>
             <h3>Game Modding &amp; Simulation</h3>
-            <p>Cap mod work per frame with deterministic finite floats, hex tile IDs, sorted maps, and Unity NativeAOT / Godot / C++20 support.</p>
+            <p>Cap mod work per frame with finite floats, hex IDs, sorted maps, and Unity NativeAOT, Godot, or C++20 bindings.</p>
             <span class="card-link">Run game sim demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#agents">
             <span class="wins-stat">--plan audit &middot; linear regex</span>
             <h3>AI Agent Sandboxing</h3>
-            <p>Prove statically which tools agent code can reach before running instruction zero, and return machine-applicable JSON fixes.</p>
-            <span class="card-link">Run capability audit demo &rarr;</span>
+            <p>List every host tool agent-written code can reach before running it, and hand back structured fixes when a check fails.</p>
+            <span class="card-link">Run permission demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#polyglot">
-            <span class="wins-stat">10 host ecosystems &middot; 0-import WASM</span>
-            <h3>Portable Polyglot Rules</h3>
-            <p>Compile business rules once to <code>.mrb</code> and run them identically on Rust, Go, Java, Python, Swift, C#, C++, Zig, and browsers.</p>
-            <span class="card-link">Run pricing rule demo &rarr;</span>
+            <span class="wins-stat">10 host languages &middot; 0-import WASM</span>
+            <h3>Shared Cross-Platform Rules</h3>
+            <p>Compile business rules once and run them identically on Rust, Go, Java, Python, Swift, C#, C++, Zig, and browsers.</p>
+            <span class="card-link">Run pricing demo &rarr;</span>
           </a>
         </div>
       </div>
@@ -247,8 +247,12 @@ $ morrow replay app.mr trace.json</div>
             </div>
           </div>
           <div class="prod-callout">
+            <span class="prod-tag">Battle-tested</span>
+            <span><strong>20.6 simulated years (0 failures):</strong> 520,000 deterministic simulation seeds ran <strong>7.51 million</strong> sandboxed VM executions (1,000 runs/day for 20.57 years), <strong>681 million</strong> single-instruction slices, <strong>1.15 million</strong> fuel and memory fault injections, <strong>520,000</strong> corrupted bytecode images, and <strong>900,000+</strong> mid-run cancellations. <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json" target="_blank" rel="noopener">Inspect soak_report.json &rarr;</a></span>
+          </div>
+          <div class="prod-callout">
             <span class="prod-tag">In production</span>
-            <span><strong>6.7 &mu;s p50</strong> per warm stepped completion in <strong>zdeck</strong>, a shell completion engine that runs Morrow plugins on every keystroke, sliced so typing can cancel any request mid-run.</span>
+            <span><strong>6.7 &mu;s median</strong> per warm completion in <strong>zdeck</strong>, a shell interface that runs Morrow plugins on every keystroke and cancels them mid-run as you type.</span>
           </div>
 
           <div class="bench-toolbar">
@@ -467,17 +471,20 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="install">
       <div class="container">
         <div class="section-header">
-          <h2>Get Morrow v0.6.0</h2>
-          <p>Prebuilt archives ship the single-binary CLI (including compiler, stdlib, and LSP), static and shared FFI libraries, C99/C++20 headers, and <code>std/*.mr</code>.</p>
+          <h2>Install Morrow v0.6.0</h2>
+          <p>Install through Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive. Each package includes the <code>morrow</code> CLI (compiler, stdlib, and LSP), C/C++ headers, FFI libraries, and <code>std/*.mr</code>.</p>
         </div>
 
         <div class="install-box">
           <div class="window-bar">
             <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-install-tab="linux_x64" type="button">Linux x86_64</button>
-              <button class="tab-btn" data-install-tab="macos_arm" type="button">macOS Apple Silicon</button>
-              <button class="tab-btn" data-install-tab="windows" type="button">Windows x64</button>
-              <button class="tab-btn" data-install-tab="cargo" type="button">Build from source</button>
+              <button class="tab-btn active" data-install-tab="homebrew" type="button">Homebrew</button>
+              <button class="tab-btn" data-install-tab="arch" type="button">Arch / Omarchy</button>
+              <button class="tab-btn" data-install-tab="nix" type="button">Nix</button>
+              <button class="tab-btn" data-install-tab="linux_x64" type="button">Linux x86_64</button>
+              <button class="tab-btn" data-install-tab="macos_arm" type="button">macOS ARM64</button>
+              <button class="tab-btn" data-install-tab="windows" type="button">Windows</button>
+              <button class="tab-btn" data-install-tab="cargo" type="button">From source</button>
             </div>
             <button class="copy-btn" id="copy-install" type="button">Copy</button>
           </div>
@@ -516,7 +523,7 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.6.0 &middot; MIT License &middot; 121 conformance cases &middot; 2,000-seed DST verified</div>
+      <div>Morrow v0.6.0 &middot; MIT License &middot; 121 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

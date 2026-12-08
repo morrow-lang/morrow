@@ -174,43 +174,43 @@ morrow replay examples/hello.mr trace.json`,
     startup: {
       workload: "cold_vm_new",
       subs: { morrow: "Vm::new()", lua55: "luaL_newstate + safe libs", luajit: "luaL_newstate + safe + jit", rhai: "Engine::new()" },
-      note: "Fresh sandbox creation (lower is better). A Morrow Vm::new() allocates nothing until the first call, so a fresh sandbox per request is 347x faster than Lua 5.5 and 3,513x faster than Rhai.",
+      note: "Time to create a fresh sandbox (lower is better). Morrow allocates nothing until the first call, so starting a new sandbox takes 0.02 us (347x faster than Lua 5.5 and 3,513x faster than Rhai).",
     },
     cold: {
       workload: "cold_plugin_call",
       subs: { rust: "reference baseline", morrow: "load + link + Vm::new + call", lua55: "new state + load chunk + call", luajit: "new state + load chunk + call", rhai: "new Engine + call shared AST" },
-      note: "One completion request in a brand-new sandbox, including load, link, and call. Morrow (17.77 us) beats Lua 5.5 (21.38 us, 1.20x faster), LuaJIT (37.68 us, 2.12x faster), and Rhai (186.08 us, 10.5x faster).",
+      note: "One plugin call inside a brand-new sandbox, including load, link, and run. Morrow finishes in 17.77 us, beating Lua 5.5 (21.38 us), LuaJIT (37.68 us), and Rhai (186.08 us).",
     },
     json: {
       workload: "warm_json_digest",
       subs: { rust: "reference baseline", morrow: "parse_json + digest()", rhai: "built-in JSON + Rust SHA-256", luajit: "pure Lua JSON + bit SHA-256", lua55: "pure Lua JSON + SHA-256" },
-      note: "Parse a JSON config, transform fields, serialize canonically, and compute a SHA-256 digest. Every engine produced the identical 64-hex digest. Morrow is 26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, and 2.6x faster than Rhai.",
+      note: "Parse a JSON config, update fields, format it canonically, and compute a SHA-256 hash. Every engine produced the same 64-hex hash. Morrow runs 26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, and 2.6x faster than Rhai.",
     },
     completer: {
       workload: "warm_completer_50",
       subs: { rust: "reference baseline", luajit: "warm JIT trace", lua55: "warm interpreter", morrow: "warm blocking call", morrow_stepped: "slice=200 + deferred host", rhai: "warm AST interpreter" },
-      note: "Filter 50 git branches with a glob, rank the default branch first, sort, and keep the top 12. Morrow runs in 11.98 us p50 (7.3x faster than Rhai) and achieves a 12.15 us p95 that beats Lua 5.5's 12.69 us p95 with zero GC pauses. Preemptible stepped slicing costs only 0.53 us.",
+      note: "Filter 50 git branches, rank the default branch first, sort, and keep the top 12. Morrow finishes in 11.98 us median (7.3x faster than Rhai). Because Morrow has no garbage-collector pauses, its 12.15 us p95 beats Lua 5.5 (12.69 us). Pausing every 200 instructions adds 0.53 us.",
     },
     compute: {
       workload: "warm_sieve_2000",
-      subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "fuel-metered VM", rhai: "AST interpreter" },
-      note: "Pure compute: a sieve of Eratosthenes to 2,000 (303 primes). Honest result: LuaJIT is 17.2x and Lua 5.5 is 2.7x faster than Morrow, which meters fuel and memory on every instruction. Morrow is 14.2x faster than Rhai. Pick LuaJIT for hot numeric kernels.",
+      subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
+      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 17.2x faster and Lua 5.5 is 2.7x faster because Morrow meters instructions and memory on every step. Morrow is 14.2x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
     },
     fib: {
       workload: "warm_fib_22",
-      subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "fuel-metered VM", rhai: "AST interpreter" },
-      note: "Recursive fib(22), a function-call stress test. Lua 5.5 is 1.6x faster than Morrow; Morrow is 16.8x faster than Rhai.",
+      subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
+      note: "Recursive fib(22), a function-call stress test. Lua 5.5 is 1.6x faster than Morrow, and Morrow is 16.8x faster than Rhai.",
     },
     footprint: {
       unit: "KiB",
       rows: [
-        { key: "morrow_vm_only_delta", name: "Morrow VM only", sub: "delta added to a Rust binary", cls: "bar-morrow" },
+        { key: "morrow_vm_only_delta", name: "Morrow VM only", sub: "added to a Rust binary", cls: "bar-morrow" },
         { key: "liblua_5_5_so", name: "liblua.so.5.5", sub: "stripped shared library", cls: "bar-lua" },
         { key: "libluajit_5_1_so", name: "libluajit-5.1.so", sub: "stripped shared library", cls: "bar-luajit" },
         { key: "morrow_full_delta", name: "Morrow full", sub: "VM + compiler + 16 std modules", cls: "bar-stepped" },
         { key: "rhai_full_delta", name: "Rhai 1.27.0", sub: "default features, binary delta", cls: "bar-rhai" },
       ],
-      note: "Stripped binary footprint (lower is better), size profile with fat LTO. The Morrow VM-only build (255 KiB) includes bytecode validation, pre-decoded FastPlan dispatch, the stepped VM, typed JSON, SHA-256, and glob matching. It is 13% smaller than liblua.so.5.5 (294 KiB) and 6.2x smaller than Rhai (1,585 KiB).",
+      note: "Stripped binary size (lower is better), built with the size profile and fat LTO. The Morrow VM-only build adds 255 KiB and includes bytecode validation, stepped execution, typed JSON, SHA-256, and glob matching. That is 13% smaller than liblua.so.5.5 (294 KiB) and 6.2x smaller than Rhai (1,585 KiB).",
     },
   };
 
@@ -811,6 +811,20 @@ morrow_vm_start(vm, instance, str_of("main"), NULL, 0, NULL, &trap);`
   };
 
   const INSTALL_SNIPPETS = {
+    homebrew: `# macOS (Apple Silicon & Intel) and Linux (ARM64 & x86_64)
+brew install niklas-heer/tap/morrow
+morrow --version`,
+    arch: `# Add the signed [nheer] pacman repo once (Arch Linux and Omarchy)
+curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh | bash
+
+# Install Morrow (CLI, LSP, C/C++ headers, libmorrow_ffi, and std/*.mr)
+omarchy pkg add morrow       # on Omarchy
+sudo pacman -Syu nheer/morrow # on Arch Linux`,
+    nix: `# Run directly without installing
+nix run github:morrow-lang/morrow -- run -e '1 + 2'
+
+# Or install into your profile
+nix profile install github:morrow-lang/morrow`,
     linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
 ./morrow-0.6.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
     macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz | tar -xz
@@ -1006,7 +1020,7 @@ cd morrow && cargo build --release -p morrow-cli
   renderEmbed("rust");
 
   // Install tabs
-  let activeInstall = "linux_x64";
+  let activeInstall = "homebrew";
   const installCode = document.getElementById("install-code");
   function renderInstall(key) {
     activeInstall = key;
@@ -1019,5 +1033,5 @@ cd morrow && cargo build --release -p morrow-cli
     btn.addEventListener("click", () => renderInstall(btn.dataset.installTab));
   });
   wireCopy(document.getElementById("copy-install"), () => INSTALL_SNIPPETS[activeInstall]);
-  renderInstall("linux_x64");
+  renderInstall("homebrew");
 })();
