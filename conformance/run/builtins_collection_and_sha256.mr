@@ -1,0 +1,26 @@
+// expect: value = "ok"
+
+pub fn main() -> String {
+    let uniq = [3, 1, 2, 1, 3, 4, 2].unique()
+    assert_eq(uniq, [3, 1, 2, 4])
+
+    let empty_uniq: List<Int> = []
+    assert_eq(empty_uniq.unique(), [])
+
+    assert_eq([1, 2, 3, 4, 5].chunk(2), [[1, 2], [3, 4], [5]])
+    assert_eq([1, 2, 3].chunk(0), [])
+    assert_eq([1, 2, 3].chunk(-1), [])
+
+    let merged = ["a": 1, "b": 2].merge(["b": 20, "c": 3])
+    assert_eq(merged, ["a": 1, "b": 20, "c": 3])
+
+    // "abc" = [97, 98, 99]
+    assert_eq(
+        [97, 98, 99].sha256(),
+        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    )
+    assert_eq([0, 256].sha256(), None)
+    assert_eq([-1].sha256(), None)
+
+    "ok"
+}

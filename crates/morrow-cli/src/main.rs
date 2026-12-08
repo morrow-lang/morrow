@@ -8,6 +8,7 @@ mod commands;
 mod config_cmd;
 mod explain;
 mod fix;
+mod repl;
 mod report;
 mod sys;
 
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         Command::Explain(a) => explain::explain(a),
         Command::Bindgen(a) => bindgen::bindgen(a),
         Command::Config(a) => config_cmd::config(a),
+        Command::Repl(a) => repl::repl(a),
         Command::Lsp => commands::lsp(),
     };
     match result {

@@ -1392,6 +1392,16 @@ fn builtin_method(recv: Val, method: &str, args: &[Val]) -> R<Val> {
             "contains_key" => Ok(Val::Bool(m.contains_key(&to_key(arg(args, 0)?.clone())?))),
             "keys" => Ok(Val::List(m.keys().map(key_to_val).collect())),
             "values" => Ok(Val::List(m.into_values().collect())),
+            "merge" => match arg(args, 0)? {
+                Val::Map(other) => {
+                    let mut out = m;
+                    for (k, v) in other {
+                        out.insert(k.clone(), v.clone());
+                    }
+                    Ok(Val::Map(out))
+                }
+                _ => unsupported("merge argument"),
+            },
             _ => unsupported(format!("Map.{method}")),
         },
         Val::Variant {
@@ -1509,6 +1519,43 @@ fn list_method(mut items: Vec<Val>, method: &str, args: &[Val]) -> R<Val> {
                 parts.push(str_of(item)?);
             }
             Ok(Val::Str(parts.join(sep)))
+        }
+        "sha256" => {
+            let mut raw = Vec::with_capacity(items.len());
+            for item in &items {
+                let n = int_of(item)?;
+                let Ok(b) = u8::try_from(n) else {
+                    return Ok(Val::none());
+                };
+                raw.push(b);
+            }
+            Ok(Val::some(Val::Str(morrow_core::sha256::sha256_hex(&raw))))
+        }
+        "unique" => {
+            let mut out = Vec::new();
+            for item in items {
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            Ok(Val::List(out))
+        }
+        "chunk" => {
+            let size = int_of(arg(args, 0)?)?;
+            if size <= 0 || items.is_empty() {
+                return Ok(Val::List(Vec::new()));
+            }
+            let step = usize::try_from(size).unwrap_or(usize::MAX);
+            let mut out = Vec::new();
+            let mut idx = 0usize;
+            while idx < items.len() {
+                let end = idx.saturating_add(step).min(items.len());
+                if let Some(slice) = items.get(idx..end) {
+                    out.push(Val::List(slice.to_vec()));
+                }
+                idx = end;
+            }
+            Ok(Val::List(out))
         }
         _ => unsupported(format!("List.{method}")),
     }

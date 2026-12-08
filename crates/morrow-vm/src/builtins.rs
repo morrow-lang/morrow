@@ -777,6 +777,10 @@ fn dispatch(
         | BuiltinId::StringBytes
         | BuiltinId::StringChars
         | BuiltinId::ListToUtf8
+        | BuiltinId::ListSha256
+        | BuiltinId::ListUnique
+        | BuiltinId::ListChunk
+        | BuiltinId::MapMerge
         | BuiltinId::RegexIsMatch
         | BuiltinId::RegexFind => v02_builtin(id, program, heap, args),
     }
@@ -1220,6 +1224,10 @@ fn v02_builtin(
         BuiltinId::StringBytes => string_bytes(program, heap, args),
         BuiltinId::StringChars => string_chars(program, heap, args),
         BuiltinId::ListToUtf8 => list_to_utf8(heap, args),
+        BuiltinId::ListSha256 => list_sha256(heap, args),
+        BuiltinId::ListUnique => list_unique(program, heap, args),
+        BuiltinId::ListChunk => list_chunk(heap, args),
+        BuiltinId::MapMerge => map_merge(program, heap, args),
         #[cfg(feature = "regex")]
         BuiltinId::RegexIsMatch | BuiltinId::RegexFind => regex_builtin(id, program, heap, args),
         _ => Err(TrapKind::BadBytecode),
@@ -1763,4 +1771,153 @@ fn list_to_utf8(heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
     };
     let s_val = new_string(heap, &text)?;
     some_owned(heap, s_val).map(Out::fresh)
+}
+
+fn list_sha256(heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let items = list_items(heap, arg(args, 0)?)?;
+    let len = items.len();
+    heap.meter.charge_fuel(sha256_fuel(len_u64(len)))?;
+    let mut raw = Vec::with_capacity(len);
+    for &v in list_items(heap, arg(args, 0)?)? {
+        let Value::Int(n) = v else {
+            return Err(TrapKind::BadBytecode);
+        };
+        let Ok(byte) = u8::try_from(n) else {
+            return Ok(Out::fresh(none()));
+        };
+        raw.push(byte);
+    }
+    ensure_alloc(heap, string_logical_bytes(64))?;
+    let hex = sha256_hex(&raw);
+    let s_val = heap.alloc_string(hex)?;
+    some_owned(heap, s_val).map(Out::fresh)
+}
+
+fn list_unique(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let list = arg(args, 0)?;
+    let len = list_items(heap, list)?.len();
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    let mut out: Vec<Value> = Vec::new();
+    for i in 0..len {
+        let elem = *list_items(heap, list)?
+            .get(i)
+            .ok_or(TrapKind::BadBytecode)?;
+        let mut seen = false;
+        for &prev in &out {
+            if values_equal(heap, program, prev, elem)? {
+                seen = true;
+                break;
+            }
+        }
+        if !seen {
+            out.push(elem);
+        }
+    }
+    ensure_alloc(heap, list_logical_bytes(len_u64(out.len())))?;
+    alloc_list_retaining(heap, out).map(Out::fresh)
+}
+
+fn list_chunk(heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let list = arg(args, 0)?;
+    let size = int_arg(args, 1)?;
+    let len = list_items(heap, list)?.len();
+    heap.meter.charge_fuel(work_fuel(len_u64(len)))?;
+    if size <= 0 || len == 0 {
+        return alloc_owning(heap, HeapObj::List(Vec::new())).map(Out::fresh);
+    }
+    let step = usize::try_from(size).unwrap_or(usize::MAX);
+    let chunk_count = len.div_ceil(step);
+    let mut chunks: Vec<Value> = Vec::with_capacity(chunk_count);
+    let mut idx = 0usize;
+    while idx < len {
+        let end = idx.saturating_add(step).min(len);
+        let slice = list_items(heap, list)?
+            .get(idx..end)
+            .ok_or(TrapKind::BadBytecode)?
+            .to_vec();
+        match alloc_list_retaining(heap, slice) {
+            Ok(val) => chunks.push(val),
+            Err(kind) => {
+                release_all(heap, &chunks);
+                return Err(kind);
+            }
+        }
+        idx = end;
+    }
+    alloc_owning(heap, HeapObj::List(chunks)).map(Out::fresh)
+}
+
+fn map_merge(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
+    let left_val = arg(args, 0)?;
+    let right_val = arg(args, 1)?;
+    let left_len = map_entries(heap, left_val)?.len();
+    let right_len = map_entries(heap, right_val)?.len();
+    heap.meter
+        .charge_fuel(work_fuel(len_u64(left_len.saturating_add(right_len))))?;
+
+    let mut merged: Vec<(Value, Value)> = Vec::with_capacity(left_len.saturating_add(right_len));
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < left_len && j < right_len {
+        let (lk, lv) = *map_entries(heap, left_val)?
+            .get(i)
+            .ok_or(TrapKind::BadBytecode)?;
+        let (rk, rv) = *map_entries(heap, right_val)?
+            .get(j)
+            .ok_or(TrapKind::BadBytecode)?;
+        match key_cmp(heap, program, lk, rk)? {
+            Ordering::Less => {
+                merged.push((lk, lv));
+                i = i.saturating_add(1);
+            }
+            Ordering::Greater => {
+                merged.push((rk, rv));
+                j = j.saturating_add(1);
+            }
+            Ordering::Equal => {
+                merged.push((rk, rv));
+                i = i.saturating_add(1);
+                j = j.saturating_add(1);
+            }
+        }
+    }
+    while i < left_len {
+        let entry = *map_entries(heap, left_val)?
+            .get(i)
+            .ok_or(TrapKind::BadBytecode)?;
+        merged.push(entry);
+        i = i.saturating_add(1);
+    }
+    while j < right_len {
+        let entry = *map_entries(heap, right_val)?
+            .get(j)
+            .ok_or(TrapKind::BadBytecode)?;
+        merged.push(entry);
+        j = j.saturating_add(1);
+    }
+
+    ensure_alloc(
+        heap,
+        morrow_core::costs::map_logical_bytes(len_u64(merged.len())),
+    )?;
+    let mut retained = 0usize;
+    for &(k, v) in &merged {
+        if let Err(kind) = heap.retain(k) {
+            for &(rk, rv) in merged.iter().take(retained) {
+                heap.release(rk);
+                heap.release(rv);
+            }
+            return Err(kind);
+        }
+        if let Err(kind) = heap.retain(v) {
+            heap.release(k);
+            for &(rk, rv) in merged.iter().take(retained) {
+                heap.release(rk);
+                heap.release(rv);
+            }
+            return Err(kind);
+        }
+        retained = retained.saturating_add(1);
+    }
+    alloc_owning(heap, HeapObj::Map(merged)).map(Out::fresh)
 }

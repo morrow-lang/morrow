@@ -406,6 +406,10 @@ pub enum BuiltinId {
     ListToUtf8 = 58,
     RegexIsMatch = 59,
     RegexFind = 60,
+    ListSha256 = 61,
+    ListUnique = 62,
+    ListChunk = 63,
+    MapMerge = 64,
 }
 
 impl BuiltinId {
@@ -472,6 +476,10 @@ impl BuiltinId {
             Self::ListToUtf8 => 58,
             Self::RegexIsMatch => 59,
             Self::RegexFind => 60,
+            Self::ListSha256 => 61,
+            Self::ListUnique => 62,
+            Self::ListChunk => 63,
+            Self::MapMerge => 64,
         }
     }
 
@@ -538,6 +546,10 @@ impl BuiltinId {
             58 => Some(Self::ListToUtf8),
             59 => Some(Self::RegexIsMatch),
             60 => Some(Self::RegexFind),
+            61 => Some(Self::ListSha256),
+            62 => Some(Self::ListUnique),
+            63 => Some(Self::ListChunk),
+            64 => Some(Self::MapMerge),
             _ => None,
         }
     }
@@ -581,7 +593,9 @@ impl BuiltinId {
             | Self::StringSha256
             | Self::StringBytes
             | Self::StringChars
-            | Self::ListToUtf8 => 1,
+            | Self::ListToUtf8
+            | Self::ListSha256
+            | Self::ListUnique => 1,
             Self::IntMin
             | Self::IntMax
             | Self::StringStartsWith
@@ -601,7 +615,9 @@ impl BuiltinId {
             | Self::StringStripSuffix
             | Self::StringFind
             | Self::StringMatchesGlob
-            | Self::RegexIsMatch => 2,
+            | Self::RegexIsMatch
+            | Self::ListChunk
+            | Self::MapMerge => 2,
             Self::StringSlice | Self::StringReplace | Self::ListSlice | Self::RegexFind => 3,
         }
     }
@@ -609,7 +625,12 @@ impl BuiltinId {
     /// Lowest builtin table version that contains this builtin.
     pub const fn min_table_version(self) -> u16 {
         match self {
-            Self::RegexIsMatch | Self::RegexFind => BUILTIN_TABLE_V3,
+            Self::RegexIsMatch
+            | Self::RegexFind
+            | Self::ListSha256
+            | Self::ListUnique
+            | Self::ListChunk
+            | Self::MapMerge => BUILTIN_TABLE_V3,
             _ => BUILTIN_TABLE_V2,
         }
     }
@@ -677,6 +698,10 @@ impl BuiltinId {
             Self::ListToUtf8 => "List.to_utf8",
             Self::RegexIsMatch => "Regex.is_match",
             Self::RegexFind => "Regex.find",
+            Self::ListSha256 => "List.sha256",
+            Self::ListUnique => "List.unique",
+            Self::ListChunk => "List.chunk",
+            Self::MapMerge => "Map.merge",
         }
     }
 }

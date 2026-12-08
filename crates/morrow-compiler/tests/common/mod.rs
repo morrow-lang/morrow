@@ -1228,6 +1228,70 @@ fn builtin(id: BuiltinId, args: Vec<V>) -> Result<V, String> {
             }
             other => panic!("{other:?}"),
         },
+        B::ListSha256 => match next() {
+            V::List(items) => {
+                let bytes: Option<Vec<u8>> = items
+                    .iter()
+                    .map(|v| match v {
+                        V::Int(n) => u8::try_from(*n).ok(),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                match bytes {
+                    Some(b) => V::Var(0, 1, vec![V::Str(morrow_core::sha256::sha256_hex(&b))]),
+                    None => V::Var(0, 0, vec![]),
+                }
+            }
+            other => panic!("{other:?}"),
+        },
+        B::ListUnique => match next() {
+            V::List(items) => {
+                let mut out: Vec<V> = Vec::new();
+                for item in items {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                V::List(out)
+            }
+            other => panic!("{other:?}"),
+        },
+        B::ListChunk => match (next(), next()) {
+            (V::List(items), V::Int(size)) => {
+                if size <= 0 {
+                    V::List(Vec::new())
+                } else {
+                    let step = usize::try_from(size).unwrap_or(usize::MAX);
+                    let mut out = Vec::new();
+                    let mut idx = 0;
+                    while idx < items.len() {
+                        let end = idx.saturating_add(step).min(items.len());
+                        out.push(V::List(items[idx..end].to_vec()));
+                        idx = end;
+                    }
+                    V::List(out)
+                }
+            }
+            other => panic!("{other:?}"),
+        },
+        B::MapMerge => match (next(), next()) {
+            (V::Map(mut a), V::Map(b)) => {
+                for (k, v) in b {
+                    if let Some(entry) = a.iter_mut().find(|(ek, _)| ek == &k) {
+                        entry.1 = v;
+                    } else {
+                        a.push((k, v));
+                    }
+                }
+                a.sort_by(|(k1, _), (k2, _)| match (k1, k2) {
+                    (V::Int(x), V::Int(y)) => x.cmp(y),
+                    (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                V::Map(a)
+            }
+            other => panic!("{other:?}"),
+        },
         other => panic!("builtin {other:?} not implemented in the test interpreter"),
     })
 }

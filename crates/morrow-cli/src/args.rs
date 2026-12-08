@@ -21,6 +21,7 @@ pub enum Sub {
     Explain,
     Bindgen,
     Config,
+    Repl,
     Lsp,
 }
 
@@ -40,6 +41,7 @@ impl Sub {
             "explain" => Some(Self::Explain),
             "bindgen" => Some(Self::Bindgen),
             "config" => Some(Self::Config),
+            "repl" => Some(Self::Repl),
             "lsp" => Some(Self::Lsp),
             _ => None,
         }
@@ -60,6 +62,7 @@ impl Sub {
             Self::Explain => "explain",
             Self::Bindgen => "bindgen",
             Self::Config => "config",
+            Self::Repl => "repl",
             Self::Lsp => "lsp",
         }
     }
@@ -99,6 +102,9 @@ impl Sub {
             Self::Config => {
                 "morrow config eval|diff|schema [options] <file.mr> (see `morrow config --help`)"
             }
+            Self::Repl => {
+                "morrow repl [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>]"
+            }
             Self::Lsp => "morrow lsp [--stdio]",
         }
     }
@@ -118,6 +124,7 @@ impl Sub {
             Self::Explain => EXPLAIN_HELP,
             Self::Bindgen => BINDGEN_HELP,
             Self::Config => CONFIG_HELP,
+            Self::Repl => REPL_HELP,
             Self::Lsp => LSP_HELP,
         }
     }
@@ -143,6 +150,7 @@ Commands:
   explain   Explain an error code with a broken and a fixed example
   bindgen   Generate typed Rust host bindings and a contract verifier
   config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
+  repl      Start an interactive type-checked Morrow shell
   lsp       Run the Morrow language server over stdio
 
 Options:
@@ -454,6 +462,22 @@ export from which any `extern fn` is reachable. An export returning
 TOML and KDL need a record or map at the top level; TOML omits `None` fields.
 ";
 
+const REPL_HELP: &str = "\
+Start an interactive type-checked Morrow REPL.
+
+Usage:
+  morrow repl [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>]
+
+Options:
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --fuel <N>            Instruction fuel budget per evaluation (default: 100000)
+  --memory <N>          Logical memory budget in bytes (default: 1048576)
+  --depth <N>           Maximum call depth (default: 64)
+  -h, --help            Print help
+
+Inside the REPL, type :help for meta-commands (:type, :fuel, :reach, :load, :reset, :quit).
+";
+
 const LSP_HELP: &str = "\
 Run the Morrow language server (LSP) over stdin and stdout.
 
@@ -757,6 +781,12 @@ pub struct DisasmArgs {
     pub input: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplArgs {
+    pub libs: Vec<Lib>,
+    pub limits: LimitArgs,
+}
+
 /// Fully parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -775,6 +805,7 @@ pub enum Command {
     Explain(ExplainArgs),
     Bindgen(BindgenArgs),
     Config(ConfigArgs),
+    Repl(ReplArgs),
     Lsp,
 }
 
@@ -798,6 +829,7 @@ impl Command {
             | Self::Disasm(_)
             | Self::Explain(_)
             | Self::Bindgen(_)
+            | Self::Repl(_)
             | Self::Lsp => false,
         }
     }
@@ -993,6 +1025,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Explain => parse_explain(&mut tokens),
         Sub::Bindgen => parse_bindgen(&mut tokens),
         Sub::Config => parse_config(&mut tokens),
+        Sub::Repl => parse_repl(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
     }
 }
@@ -1670,6 +1703,31 @@ fn parse_interface(sub: Option<Sub>, spec: &str) -> Result<Lib, UsageError> {
         name: stem.to_owned(),
         path,
     })
+}
+
+fn parse_repl(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut libs = Vec::new();
+    let mut limits = LimitArgs::default();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Repl))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                return Err(UsageError::new(
+                    t.sub,
+                    format!("unexpected argument `{value}`"),
+                ));
+            }
+        }
+    }
+    Ok(Command::Repl(ReplArgs { libs, limits }))
 }
 
 fn parse_lsp(t: &mut Tokens) -> Result<Command, UsageError> {
