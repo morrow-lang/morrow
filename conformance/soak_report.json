@@ -1,0 +1,38 @@
+{
+  "version": "0.6.0",
+  "seed_start": 0,
+  "seeds_per_workload": 520000,
+  "threads": 16,
+  "elapsed_seconds": 248.57,
+  "total_failures": 0,
+  "total_distinct_vm_runs": 7511449,
+  "usage_model_runs_per_day": 1000,
+  "simulated_years": 20.57,
+  "workload1": {
+    "seeds": 520000,
+    "oracle_agreed": 519993,
+    "oracle_skipped": 7,
+    "fault_injections": 1153004,
+    "vm_runs": 2193004,
+    "total_fuel": 111940888,
+    "max_mem_peak": 12583907,
+    "failures": 0
+  },
+  "workload2": {
+    "mutated_images": 520000,
+    "decode_rejected": 410192,
+    "decoded": 109808,
+    "exports_run": 118445,
+    "failures": 0
+  },
+  "workload3": {
+    "seeds": 520000,
+    "programs": 1040000,
+    "single_step_slices": 681313647,
+    "random_slices": 67656860,
+    "host_calls_provided": 1733641,
+    "cancelled_mid_run": 900760,
+    "cancelled_pending": 44815,
+    "failures": 0
+  }
+}
