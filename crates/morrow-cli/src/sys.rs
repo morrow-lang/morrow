@@ -792,71 +792,69 @@ fn scoped_path(
     }
 }
 
-/// The canonical form of `path`: its longest existing ancestor canonicalized (following
-/// symlinks), plus the remaining components, which must all be plain names.
+/// The canonical form of `path`: walks left-to-right from the root, canonicalizing
+/// each existing prefix (following symlinks), rejecting `..` over missing directories,
+/// and preserving plain trailing components.
 fn resolve(path: &Path) -> Option<PathBuf> {
-    // Join with `current_dir` rather than `std::path::absolute`: on Windows,
-    // `std::path::absolute` calls `GetFullPathNameW`, which lexically collapses
-    // `missing/../x` to `x` before we can reject traversal through missing dirs.
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    // Windows `fs::canonicalize` collapses `missing/..` without checking whether
-    // `missing` exists, and on verbatim `\\?\` paths Rust emits `..` as
-    // `Component::Normal("..")` (and leaves `/` inside normal segments). Reject
-    // any `..` whose preceding directory does not exist.
-    let mut prefix = PathBuf::new();
+    let mut resolved = PathBuf::new();
+    let mut still_existing = true;
     for comp in absolute.components() {
         match comp {
+            Component::Prefix(_) | Component::RootDir => {
+                resolved.push(comp);
+            }
+            Component::CurDir => {}
             Component::ParentDir => {
-                if !prefix.exists() {
+                if !still_existing || fs::symlink_metadata(&resolved).is_err() {
                     return None;
                 }
-                prefix.push(comp);
+                resolved = fs::canonicalize(&resolved).ok()?;
+                let _ = resolved.pop();
             }
             Component::Normal(part) => {
-                if part == ".." {
-                    if !prefix.exists() {
-                        return None;
-                    }
-                    prefix.push(part);
-                } else if let Some(text) = part.to_str()
-                    && (text.contains('/') || text.contains('\\'))
+                if let Some(text) = part.to_str()
+                    && (text == ".." || text.contains('/') || text.contains('\\'))
                 {
                     for seg in text.split(['/', '\\']) {
                         if seg.is_empty() || seg == "." {
                             continue;
                         }
-                        if seg == ".." && !prefix.exists() {
-                            return None;
+                        if seg == ".." {
+                            if !still_existing || fs::symlink_metadata(&resolved).is_err() {
+                                return None;
+                            }
+                            resolved = fs::canonicalize(&resolved).ok()?;
+                            let _ = resolved.pop();
+                        } else {
+                            resolved.push(seg);
+                            if still_existing {
+                                if let Ok(canon) = fs::canonicalize(&resolved) {
+                                    resolved = canon;
+                                } else {
+                                    still_existing = false;
+                                }
+                            }
                         }
-                        prefix.push(seg);
                     }
                 } else {
-                    prefix.push(part);
+                    resolved.push(part);
+                    if still_existing {
+                        if let Ok(canon) = fs::canonicalize(&resolved) {
+                            resolved = canon;
+                        } else {
+                            still_existing = false;
+                        }
+                    }
                 }
             }
-            _ => prefix.push(comp),
         }
     }
-    let mut existing = absolute.as_path();
-    let mut tail = Vec::new();
-    loop {
-        if let Ok(canonical) = fs::canonicalize(existing) {
-            let mut out = canonical;
-            for part in tail.iter().rev() {
-                out.push(part);
-            }
-            return Some(out);
-        }
-        match existing.components().next_back() {
-            Some(Component::Normal(part)) => tail.push(part.to_os_string()),
-            _ => return None,
-        }
-        existing = existing.parent()?;
-    }
+    Some(resolved)
 }
 
 fn path_kind_value(path: &Path) -> HostValue {
@@ -1102,7 +1100,8 @@ mod tests {
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
         let missing = base.join("morrow-sys-missing").join("a.txt");
         assert_eq!(resolve(&missing), Some(missing.clone()));
-        assert_eq!(resolve(&base.join("morrow-sys-missing/../x")), None);
+        let traversal = base.join("morrow-sys-missing/../x");
+        assert_eq!(resolve(&traversal), None, "traversal={traversal:?}");
     }
 
     #[test]

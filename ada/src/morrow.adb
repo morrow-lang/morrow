@@ -9,8 +9,6 @@ package body Morrow is
    use type Interfaces.C.size_t;
    use type Morrow_C.C_Bool;
    use type Morrow_C.Morrow_Status;
-   use type Morrow_C.Morrow_Trap_Kind;
-   use type Morrow_C.Morrow_Step_Kind;
    use type Morrow_C.Morrow_Value_Kind;
    use type Morrow_C.Sources_Ptr;
    use type Morrow_C.Program_Ptr;
@@ -19,7 +17,6 @@ package body Morrow is
    use type Morrow_C.Instance_Ptr;
    use type Morrow_C.Vm_Ptr;
    use type Morrow_C.Trap_Ptr;
-   use type Morrow_C.Buffer_Ptr;
    use type System.Address;
 
    type C_Value_Ptr_Array is array (Positive range <>) of aliased Morrow_C.Value_Ptr

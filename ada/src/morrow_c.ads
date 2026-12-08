@@ -65,30 +65,31 @@ package Morrow_C is
    MORROW_VAL_VARIANT : constant Morrow_Value_Kind := 8;
 
    --  Plain C structs (`morrow_str`, `morrow_bytes`, `morrow_limits`, `morrow_stats`).
+   --  `C_Pass_By_Copy` matches C's pass/return-by-value ABI on x86_64/ARM64.
    type Morrow_Str is record
       Ptr : System.Address := System.Null_Address;
       Len : Interfaces.C.size_t := 0;
    end record
-     with Convention => C;
+     with Convention => C_Pass_By_Copy;
 
    type Morrow_Bytes is record
       Ptr : System.Address := System.Null_Address;
       Len : Interfaces.C.size_t := 0;
    end record
-     with Convention => C;
+     with Convention => C_Pass_By_Copy;
 
    type Morrow_Limits is record
       Fuel         : Interfaces.Unsigned_64 := 100_000;
       Memory_Bytes : Interfaces.Unsigned_64 := 1_048_576;
       Call_Depth   : Interfaces.Unsigned_32 := 64;
    end record
-     with Convention => C;
+     with Convention => C_Pass_By_Copy;
 
    type Morrow_Stats is record
       Fuel_Used : Interfaces.Unsigned_64 := 0;
       Mem_Peak  : Interfaces.Unsigned_64 := 0;
    end record
-     with Convention => C;
+     with Convention => C_Pass_By_Copy;
 
    --  Opaque handle pointers.
    type Sources_Ptr is new System.Address;
