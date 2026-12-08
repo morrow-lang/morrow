@@ -1136,16 +1136,43 @@ cd morrow && cargo build --release -p morrow-cli
     renderScenario(SCENARIOS[0].id);
   }
 
-  // Embedding tabs
+  // Embedding language picker. EMBED_FILES gives each host the file name shown in the
+  // code window bar and the docs.html anchor of its full embedding guide.
+  const EMBED_FILES = {
+    rust: ["host.rs", "rust"],
+    c: ["host.c", "c"],
+    cpp: ["host.cpp", "cpp"],
+    zig: ["host.zig", "zig"],
+    odin: ["host.odin", "odin"],
+    d: ["host.d", "d"],
+    nim: ["host.nim", "nim"],
+    ada: ["host.adb", "ada"],
+    go: ["host.go", "go"],
+    swift: ["host.swift", "swift"],
+    csharp: ["Host.cs", "csharp"],
+    java: ["Host.java", "java"],
+    crystal: ["host.cr", "crystal"],
+    python: ["host.py", "python"],
+    ruby: ["host.rb", "ruby"],
+    julia: ["host.jl", "julia"],
+    js: ["host.ts", "javascript"]
+  };
   let activeEmbed = "rust";
   const embedCode = document.getElementById("embed-code");
+  const embedFile = document.getElementById("embed-file");
+  const embedDocs = document.getElementById("embed-docs");
   function renderEmbed(key) {
-    activeEmbed = key;
     const item = EMBED_SNIPPETS[key];
     if (!item || !embedCode) return;
+    activeEmbed = key;
     embedCode.innerHTML = item.code || highlightCode(item.raw, item.lang || key);
+    const [file, anchor] = EMBED_FILES[key] || [key, "embedding"];
+    if (embedFile) embedFile.textContent = file;
+    if (embedDocs) embedDocs.href = `/docs.html#${anchor}`;
     document.querySelectorAll("[data-embed-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.embedTab === key);
+      const on = b.dataset.embedTab === key;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
     });
   }
   document.querySelectorAll("[data-embed-tab]").forEach((btn) => {

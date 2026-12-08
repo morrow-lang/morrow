@@ -26,7 +26,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html" class="nav-hot">Playground</a>
@@ -35,11 +35,17 @@
         <a href="/changelog.html" class="active" aria-current="page">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <main>
     <section class="page-hero">
@@ -52,50 +58,79 @@
         <p class="hero-lead">
           Every major step from the first 32-bit bytecode VM to 17 host languages, 26 pure standard library modules, and 20.6 simulated years of soak testing. Full tag archives and checksums live on <a class="card-link" href="https://github.com/morrow-lang/morrow/releases" target="_blank" rel="noopener">GitHub Releases</a>.
         </p>
+        <nav class="cl-jump" aria-label="Jump to release">
+          <span class="cl-jump-label">Jump to</span>
+          <a href="#next">Next</a>
+          <a href="#v0.6.0">v0.6.0</a>
+          <a href="#v0.5.0">v0.5.0</a>
+          <a href="#v0.4.0">v0.4.0</a>
+          <a href="#v0.3.1">v0.3.1</a>
+          <a href="#v0.3.0">v0.3.0</a>
+          <a href="#v0.2.0">v0.2.0</a>
+        </nav>
       </div>
     </section>
 
-    <section class="section" style="padding-top:32px">
+    <section class="section section-tight">
       <div class="container">
-        <div class="changelog-list">
+        <div class="timeline">
 
-          <article class="changelog-entry" id="next">
-            <div class="changelog-meta">
-              <span class="card-tag tag-amber">Next / main</span>
-              <time datetime="2026-12-08">2026-12-08</time>
+          <article class="cl-entry is-next" id="next">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <span class="cl-version">Next</span>
+                <time datetime="2026-12-08">2026-12-08</time>
+                <span class="cl-status next">On main</span>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Faster VM, 26 stdlib modules, 17 host languages, REPL, and 20.6-year soak</h2>
-              <p>Major performance, ergonomics, standard library, and ecosystem push on <code>main</code> after v0.6.0, keeping the bytecode wire format backwards-compatible.</p>
-              <div class="changelog-groups">
-                <div>
-                  <h3>Performance &amp; VM</h3>
+              <p class="cl-summary">Major performance, ergonomics, standard library, and ecosystem push on <code>main</code> after v0.6.0, keeping the bytecode wire format backwards-compatible.</p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge perf">Performance</span>
                   <ul>
                     <li>Added pre-decoded <code>FastPlan</code> superinstructions on <code>Instance</code> instantiation (zero <code>unsafe</code>, zero wire format breakage). Cold plugin calls dropped from 27.51 &mu;s to <strong>17.77 &mu;s</strong>, beating Lua 5.5 (21.38 &mu;s).</li>
                     <li>Warm 50-branch completion dropped to <strong>11.98 &mu;s</strong> median and <strong>12.15 &mu;s</strong> p95, beating Lua 5.5's 12.69 &mu;s p95 with zero GC pauses. Sieve runs 3.2&times; faster and <code>fib(22)</code> runs 2.1&times; faster.</li>
-                    <li>Added four additive builtins: <code>List.sha256()</code>, <code>List.unique()</code>, <code>List.chunk(size)</code>, and <code>Map.merge(other)</code>.</li>
                   </ul>
                 </div>
-                <div>
-                  <h3>Language, REPL &amp; Standard Library (16 &rarr; 26 modules)</h3>
+                <div class="cl-group">
+                  <span class="cl-badge lang">Language</span>
                   <ul>
+                    <li>Added four additive builtins: <code>List.sha256()</code>, <code>List.unique()</code>, <code>List.chunk(size)</code>, and <code>Map.merge(other)</code>.</li>
                     <li>Added hex (<code>0xFF</code>), binary (<code>0b1010</code>), and octal (<code>0o755</code>) integer literals plus integer range patterns in <code>match</code> (<code>200..300</code>, <code>500..=599</code>, negative and hex endpoints).</li>
-                    <li>Added interactive <code>morrow repl</code> with inferred types, persistent bindings and declarations, and <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code> commands.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge stdlib">Stdlib</span>
+                  <ul>
                     <li>Added 10 new pure <code>std.*</code> modules: <code>std.time</code> (RFC 3339 &amp; calendar math), <code>std.cron</code>, <code>std.csv</code>, <code>std.rand</code> (seeded PRNG), <code>std.crypto</code> (SHA-256, HMAC-SHA256, constant-time compare, UUID), <code>std.args</code>, <code>std.bits</code>, <code>std.template</code>, <code>std.glob</code>, and <code>std.diff</code>.</li>
                   </ul>
                 </div>
-                <div>
-                  <h3>17 Host Ecosystems &amp; Package Managers</h3>
+                <div class="cl-group">
+                  <span class="cl-badge host">Host Bindings</span>
                   <ul>
                     <li>Added zero-dependency C ABI v1 bindings for <strong>Odin</strong>, <strong>Crystal</strong>, <strong>Ruby</strong>, <strong>Julia</strong>, <strong>Ada</strong>, <strong>D</strong>, and <strong>Nim</strong>, all using deferred host calls and built-in flight recording.</li>
                     <li>Exposed C ABI v1 flight recorder replay (<code>set_recording</code>, <code>take_transcript_json</code>, <code>replay_json</code>) across every native binding.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tooling</span>
+                  <ul>
+                    <li>Added interactive <code>morrow repl</code> with inferred types, persistent bindings and declarations, and <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code> commands.</li>
+                    <li>Added bundled offline AI agent skills via <code>morrow skills list|show|install</code> (<code>morrow-language</code>, <code>morrow-embedding</code>, and <code>morrow-config</code>) with <code>--check</code> drift verification and compile-checked examples.</li>
                     <li>Added distribution via Homebrew (<code>niklas-heer/tap/morrow</code>), Arch Linux / Omarchy (<code>[nheer]</code>), and Nix (<code>flake.nix</code>).</li>
                   </ul>
                 </div>
-                <div>
-                  <h3>Deterministic Testing &amp; Website</h3>
+                <div class="cl-group">
+                  <span class="cl-badge testing">Testing</span>
                   <ul>
                     <li>Ran a 520,000-seed deterministic simulation soak (<strong>7.51M VM runs</strong>, <strong>20.57 simulated years</strong> at 1,000 runs/day, <strong>681M</strong> single-instruction slices, <strong>0 failures</strong>) and added nightly CI (<code>sim-soak.yml</code>) that opens GitHub issues automatically on any failure.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge site">Website</span>
+                  <ul>
                     <li>Added <a class="card-link" href="/scenarios.html">six live browser scenarios</a>, universal syntax highlighting across all 24 languages, and this changelog.</li>
                   </ul>
                 </div>
@@ -103,95 +138,184 @@
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.6.0">
-            <div class="changelog-meta">
-              <a class="card-tag tag-cyan" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry is-latest" id="v0.6.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Standalone scripts, C#, Java 22+ FFM, JS/TS WASM, and C ABI replay</h2>
-              <ul>
-                <li><strong>Standalone scripting:</strong> Added <code>#!/usr/bin/env morrow</code> shebangs, <code>morrow run -e</code> one-liners, opt-in <code>sys</code> permissions (<code>--allow-read</code>, <code>--allow-write</code>, <code>--allow-env</code>, <code>--allow-exec</code>, <code>--allow-stdin</code>, <code>--allow-clock</code>), static <code>--plan</code> inspection, and <code>0600</code> recorded transcripts.</li>
-                <li><strong>Three new bindings:</strong> Shipped zero-dependency C# (<code>net8.0;netstandard2.1</code> + NativeAOT), Java 22+ / Kotlin (Foreign Function &amp; Memory API, no JNI), and <code>@morrow-lang/morrow</code> JS/TS over zero-import WASM.</li>
-                <li><strong>C ABI v1 flight recorder:</strong> Added <code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code> to <code>morrow.h</code>.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tooling</span>
+                  <ul>
+                    <li><strong>Standalone scripting:</strong> Added <code>#!/usr/bin/env morrow</code> shebangs, <code>morrow run -e</code> one-liners, opt-in <code>sys</code> permissions (<code>--allow-read</code>, <code>--allow-write</code>, <code>--allow-env</code>, <code>--allow-exec</code>, <code>--allow-stdin</code>, <code>--allow-clock</code>), static <code>--plan</code> inspection, and <code>0600</code> recorded transcripts.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Host Bindings</span>
+                  <ul>
+                    <li><strong>Three new bindings:</strong> Shipped zero-dependency C# (<code>net8.0;netstandard2.1</code> + NativeAOT), Java 22+ / Kotlin (Foreign Function &amp; Memory API, no JNI), and <code>@morrow-lang/morrow</code> JS/TS over zero-import WASM.</li>
+                    <li><strong>C ABI v1 flight recorder:</strong> Added <code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code> to <code>morrow.h</code>.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.5.0">
-            <div class="changelog-meta">
-              <a class="card-tag tag-green" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry" id="v0.5.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Record defaults and single-file plugin contracts</h2>
-              <ul>
-                <li>Added default values on record fields, including empty lists (<code>[]</code>), empty maps (<code>[:]</code>), <code>None</code>, and nested record constructors.</li>
-                <li>Added <code>expect pub fn</code> and <code>expect pub const</code> so one interface file declares both host externs and required guest exports/metadata for <code>morrow bindgen</code>.</li>
-                <li>Added <code>Capability::short_name()</code> and <code>Capability::from_short_name()</code> to generated Rust host bindings.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Language</span>
+                  <ul>
+                    <li>Added default values on record fields, including empty lists (<code>[]</code>), empty maps (<code>[:]</code>), <code>None</code>, and nested record constructors.</li>
+                    <li>Added <code>expect pub fn</code> and <code>expect pub const</code> so one interface file declares both host externs and required guest exports/metadata for <code>morrow bindgen</code>.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Host Bindings</span>
+                  <ul>
+                    <li>Added <code>Capability::short_name()</code> and <code>Capability::from_short_name()</code> to generated Rust host bindings.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.4.0">
-            <div class="changelog-meta">
-              <a class="card-tag tag-amber" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry" id="v0.4.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Config language tooling, 16 stdlib modules, and browser WASM</h2>
-              <ul>
-                <li>Added <code>morrow config eval</code> (JSON, YAML, TOML, KDL), <code>--stamp</code> canonical SHA-256 comments, <code>--check</code> drift verification, <code>morrow config diff</code>, and <code>morrow config schema</code>.</li>
-                <li>Expanded the standard library to 16 pure modules with <code>std.data</code>, <code>std.json</code>, <code>std.yaml</code>, <code>std.kdl</code>, <code>std.duration</code>, <code>std.size</code>, <code>std.net</code>, and <code>std.url</code>, selectable via granular Cargo features.</li>
-                <li>Added <code>morrow-wasm</code> (zero-import browser WebAssembly ABI), live <a class="card-link" href="/playground.html">Playground</a>, and <a class="card-link" href="/config.html">Config Studio</a>.</li>
-                <li>Added Rust <code>eval_pure&lt;T&gt;</code> and <code>CacheEnvelope</code> bytecode caching APIs.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tooling</span>
+                  <ul>
+                    <li>Added <code>morrow config eval</code> (JSON, YAML, TOML, KDL), <code>--stamp</code> canonical SHA-256 comments, <code>--check</code> drift verification, <code>morrow config diff</code>, and <code>morrow config schema</code>.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge stdlib">Stdlib</span>
+                  <ul>
+                    <li>Expanded the standard library to 16 pure modules with <code>std.data</code>, <code>std.json</code>, <code>std.yaml</code>, <code>std.kdl</code>, <code>std.duration</code>, <code>std.size</code>, <code>std.net</code>, and <code>std.url</code>, selectable via granular Cargo features.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Host Bindings</span>
+                  <ul>
+                    <li>Added <code>morrow-wasm</code> (zero-import browser WebAssembly ABI), live <a class="card-link" href="/playground.html">Playground</a>, and <a class="card-link" href="/config.html">Config Studio</a>.</li>
+                    <li>Added Rust <code>eval_pure&lt;T&gt;</code> and <code>CacheEnvelope</code> bytecode caching APIs.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.3.1">
-            <div class="changelog-meta">
-              <a class="card-tag tag-cyan" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.1" target="_blank" rel="noopener">v0.3.1</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry" id="v0.3.1">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.1" target="_blank" rel="noopener">v0.3.1</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.1" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Benchmarks, bindgen polish, and std.regex</h2>
-              <ul>
-                <li>Published the reproducible benchmark suite comparing Morrow against Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust with an independent Python oracle.</li>
-                <li>Added linear-time Thompson NFA regular expressions (<code>std.regex</code>) with upfront fuel charging and zero catastrophic backtracking.</li>
-                <li>Stabilized <code>morrow bindgen</code> modes (<code>both</code>, <code>stepped</code>, <code>blocking</code>) and optional <code>--serde</code> derives.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge perf">Performance</span>
+                  <ul>
+                    <li>Published the reproducible benchmark suite comparing Morrow against Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust with an independent Python oracle.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge stdlib">Stdlib</span>
+                  <ul>
+                    <li>Added linear-time Thompson NFA regular expressions (<code>std.regex</code>) with upfront fuel charging and zero catastrophic backtracking.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tooling</span>
+                  <ul>
+                    <li>Stabilized <code>morrow bindgen</code> modes (<code>both</code>, <code>stepped</code>, <code>blocking</code>) and optional <code>--serde</code> derives.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.3.0">
-            <div class="changelog-meta">
-              <a class="card-tag tag-green" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry" id="v0.3.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>MRBC v3 bytecode, built-in LSP, and editor integrations</h2>
-              <ul>
-                <li>Added <code>MRBC v3</code> bytecode storing root <code>pub const</code> values so hosts read plugin metadata without executing code.</li>
-                <li>Shipped built-in zero-dependency <code>morrow lsp</code> with live in-process test execution, static capability hover, quick fixes, rename, completions, and formatting.</li>
-                <li>Added Tree-sitter grammar, VS Code extension (<code>.vsix</code>), Zed extension, and Neovim/Helix setup guides.</li>
-                <li>Added <code>morrow.toml</code> project manifests, <code>morrow fix</code>, and <code>morrow explain</code>.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Language</span>
+                  <ul>
+                    <li>Added <code>MRBC v3</code> bytecode storing root <code>pub const</code> values so hosts read plugin metadata without executing code.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tooling</span>
+                  <ul>
+                    <li>Shipped built-in zero-dependency <code>morrow lsp</code> with live in-process test execution, static capability hover, quick fixes, rename, completions, and formatting.</li>
+                    <li>Added Tree-sitter grammar, VS Code extension (<code>.vsix</code>), Zed extension, and Neovim/Helix setup guides.</li>
+                    <li>Added <code>morrow.toml</code> project manifests, <code>morrow fix</code>, and <code>morrow explain</code>.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 
-          <article class="changelog-entry" id="v0.2.0">
-            <div class="changelog-meta">
-              <a class="card-tag tag-amber" href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a>
-              <time datetime="2026-12-07">2026-12-07</time>
+          <article class="cl-entry" id="v0.2.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a>
+                <time datetime="2026-12-07">2026-12-07</time>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
             </div>
-            <div class="changelog-body">
+            <div class="cl-body">
               <h2>Core VM, stepped slices, replay, and first 7 host bindings</h2>
-              <ul>
-                <li>Built the zero-dependency <code>#![no_std]</code> compiler, typechecker, canonical formatter, and 32-bit stack VM with exact instruction and memory caps.</li>
-                <li>Added static capability reachability (<code>morrow reach</code>), resumable execution slices with deferred host calls, embedded <code>test</code> blocks with <code>mock</code>, and deterministic JSON replay.</li>
-                <li>Shipped native Rust embedding plus C99, C++20, Zig, Go, Python, and Swift host bindings, backed by the shared conformance suite and deterministic simulation tests.</li>
-              </ul>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Language</span>
+                  <ul>
+                    <li>Built the zero-dependency <code>#![no_std]</code> compiler, typechecker, canonical formatter, and 32-bit stack VM with exact instruction and memory caps.</li>
+                    <li>Added static capability reachability (<code>morrow reach</code>), resumable execution slices with deferred host calls, embedded <code>test</code> blocks with <code>mock</code>, and deterministic JSON replay.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Host Bindings</span>
+                  <ul>
+                    <li>Shipped native Rust embedding plus C99, C++20, Zig, Go, Python, and Swift host bindings, backed by the shared conformance suite and deterministic simulation tests.</li>
+                  </ul>
+                </div>
+              </div>
             </div>
           </article>
 

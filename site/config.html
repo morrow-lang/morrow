@@ -27,7 +27,7 @@
     #config-studio .studio-actions { margin-bottom: 12px; }
     #config-studio select { color: var(--text); background: var(--bg-code); border: 1px solid var(--border); border-radius: 6px; padding: 6px; font: inherit; max-width: 100%; }
     #config-studio .btn:disabled { opacity: 0.5; cursor: default; }
-    #config-studio .studio-panes { gap: 12px; }
+    #config-studio .studio-panes { gap: 16px; }
     #config-studio .studio-panes .code-window { min-width: 0; }
     #config-studio .studio-editor,
     #config-studio .studio-output {
@@ -41,6 +41,7 @@
     #config-studio .studio-output:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
     #config-studio .studio-stats { margin: 12px 0 0; font-size: 0.82rem; color: var(--text-muted); overflow-wrap: anywhere; }
     #config-studio .studio-stats code { color: var(--amber); }
+    #config-studio .studio-stats .version-pill { border-radius: 10px; padding: 3px 10px; }
     #config-studio .studio-status { color: var(--text-muted); margin: 10px 0 0; }
     @media (max-width: 760px) {
       #config-studio .studio-panes { grid-template-columns: minmax(0, 1fr); }
@@ -55,7 +56,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
@@ -64,11 +65,17 @@
         <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <main>
     <section class="page-hero">

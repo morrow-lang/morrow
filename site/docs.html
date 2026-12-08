@@ -26,7 +26,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
@@ -35,11 +35,17 @@
         <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <div class="container docs-layout">
     <aside class="docs-sidebar" aria-label="Documentation contents">
@@ -59,6 +65,7 @@
               <li><a href="#cli">CLI reference</a></li>
               <li><a href="#cli-config">morrow config eval, diff, and schema</a></li>
               <li><a href="#repl">Interactive REPL</a></li>
+              <li><a href="#skills">Bundled AI agent skills</a></li>
               <li><a href="#standalone">Standalone capability-gated scripts</a></li>
             </ol>
           </li>
@@ -88,7 +95,7 @@
             </ol>
           </li>
           <li><a class="group" href="#stdlib">4. Standard library</a>
-            <ol>
+            <ol class="cols-2">
               <li><a href="#std-math">std.math</a></li>
               <li><a href="#std-text">std.text</a></li>
               <li><a href="#std-path">std.path</a></li>
@@ -282,6 +289,7 @@ depth = 64                   # call frames
               <tr><td><code>explain</code></td><td><code>morrow explain [--list] &lt;CODE&gt;</code></td><td>Explain an error code with a broken and a fixed example.</td></tr>
               <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
               <tr><td><code>repl</code></td><td><code>morrow repl [--lib name=path] [--fuel N] [--memory N] [--depth N]</code></td><td>Start an interactive sandboxed session with <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code>.</td></tr>
+              <tr><td><code>skills</code></td><td><code>morrow skills list|show|install [--dir &lt;path&gt; | --user] [--check] [--json]</code></td><td>Inspect or install bundled AI agent skills for writing Morrow, embedding hosts, and typed configs.</td></tr>
               <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
               <tr><td><code>test</code></td><td><code>morrow test [--json] [--lib ...] [--fuel N] [--memory N] [--depth N] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM.</td></tr>
@@ -327,6 +335,24 @@ fuel limit set to 50000
 morrow&gt; :quit
 </pre>
         <p>Meta-commands: <code>:type &lt;expr&gt;</code> prints the inferred type without running code, <code>:fuel N</code> adjusts the instruction budget, <code>:reach [fn]</code> inspects reachable host functions, <code>:load &lt;file.mr&gt;</code> loads declarations from a file, <code>:reset</code> clears the session, and <code>:help</code> / <code>:quit</code> show help or exit.</p>
+
+        <h3 id="skills">Bundled AI agent skills</h3>
+        <p>The <code>morrow</code> binary ships three offline AI agent skills embedded directly in the executable: <code>morrow-language</code> (writing and testing <code>.mr</code> modules), <code>morrow-embedding</code> (embedding Morrow across Rust, C ABI v1, and WASM hosts), and <code>morrow-config</code> (typed configs and schema checks).</p>
+        <pre data-lang="sh" data-title="terminal">
+# List bundled skills and whether they are installed in this repo
+morrow skills list
+
+# Print a skill or host reference directly to stdout (no install needed)
+morrow skills show morrow-language
+morrow skills show morrow-embedding/rust
+
+# Install into .agents/skills/ and .claude/skills/ in the current repo
+morrow skills install
+
+# Verify committed skills match this morrow version in CI
+morrow skills install --check
+</pre>
+        <p>Installs write plain Markdown files (portable across macOS, Linux, and Windows checkouts) and track file digests so upgrades replace untouched copies cleanly while refusing to overwrite hand-edited files unless you pass <code>--force</code>. Pass <code>--user</code> to install under your home directory.</p>
 
         <h3 id="standalone">Standalone capability-gated scripts</h3>
         <p>The core VM and <code>std.*</code> stay pure and sans-I/O. When you run a script with the <code>morrow</code> CLI, an optional built-in <code>sys</code> host module provides argv, cwd, environment reads, confined filesystem read/write, and direct subprocess execution (no shell invocation). Every capability is denied by default and checked statically with <code>export_reaches</code> before a single bytecode instruction executes.</p>
@@ -757,6 +783,51 @@ error[E0210]: cannot assign to immutable binding `total`
         <h2 id="stdlib">4. Standard library</h2>
         <p>All 26 bundled <code>std.*</code> modules are written in pure Morrow and declare zero <code>extern fn</code>s, so they stay deterministic and sandboxed. They compile only when imported, and unused functions strip out of bytecode. A host that loads precompiled bytecode carries no standard library source at all.</p>
         <p>Import with a dotted path. The last segment is the name you use: <code>import std.path</code> then <code>path.join(...)</code>, or pick another name with <code>import std.math as m</code>.</p>
+
+        <nav class="jump-index" aria-label="Standard library modules">
+          <div class="jump-index-head"><span>Jump to a module</span><span>26 modules</span></div>
+          <div class="jump-group">
+            <span class="jump-group-label">Data &amp; formats</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#std-data">std.data</a>
+              <a class="jump-chip" href="#std-json">std.json</a>
+              <a class="jump-chip" href="#std-yaml">std.yaml</a>
+              <a class="jump-chip" href="#std-toml">std.toml</a>
+              <a class="jump-chip" href="#std-kdl">std.kdl</a>
+              <a class="jump-chip" href="#std-csv">std.csv</a>
+              <a class="jump-chip" href="#std-ini">std.ini</a>
+              <a class="jump-chip" href="#std-template">std.template</a>
+            </div>
+          </div>
+          <div class="jump-group">
+            <span class="jump-group-label">Time, crypto &amp; simulation</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#std-time">std.time</a>
+              <a class="jump-chip" href="#std-cron">std.cron</a>
+              <a class="jump-chip" href="#std-crypto">std.crypto</a>
+              <a class="jump-chip" href="#std-rand">std.rand</a>
+              <a class="jump-chip" href="#std-bits">std.bits</a>
+              <a class="jump-chip" href="#std-duration">std.duration</a>
+              <a class="jump-chip" href="#std-size">std.size</a>
+            </div>
+          </div>
+          <div class="jump-group">
+            <span class="jump-group-label">Networking, CLI &amp; core</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#std-net">std.net</a>
+              <a class="jump-chip" href="#std-url">std.url</a>
+              <a class="jump-chip" href="#std-semver">std.semver</a>
+              <a class="jump-chip" href="#std-regex">std.regex</a>
+              <a class="jump-chip" href="#std-glob">std.glob</a>
+              <a class="jump-chip" href="#std-diff">std.diff</a>
+              <a class="jump-chip" href="#std-args">std.args</a>
+              <a class="jump-chip" href="#std-math">std.math</a>
+              <a class="jump-chip" href="#std-text">std.text</a>
+              <a class="jump-chip" href="#std-path">std.path</a>
+              <a class="jump-chip" href="#std-encoding">std.encoding</a>
+            </div>
+          </div>
+        </nav>
 
         <h3 id="std-math">std.math</h3>
         <p>Integer helpers that return <code>Option</code> instead of trapping, plus constants.</p>
@@ -1391,6 +1462,53 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
       <section class="doc-section">
         <h2 id="embedding">6. Host embedding</h2>
         <p>The Rust crate <code>morrow</code> is the reference API. Every other language goes through one C99 ABI (<code>c/include/morrow.h</code>, ABI version 1) with idiomatic wrappers on top. All bindings support blocking calls, stepped runs, and deferred host calls.</p>
+
+        <nav class="jump-index" aria-label="Host languages">
+          <div class="jump-index-head"><span>Jump to a host language</span><span>17 languages</span></div>
+          <div class="jump-group">
+            <span class="jump-group-label">Systems</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#rust">Rust</a>
+              <a class="jump-chip" href="#c">C99</a>
+              <a class="jump-chip" href="#cpp">C++20</a>
+              <a class="jump-chip" href="#zig">Zig</a>
+              <a class="jump-chip" href="#odin">Odin</a>
+              <a class="jump-chip" href="#d">D</a>
+              <a class="jump-chip" href="#nim">Nim</a>
+              <a class="jump-chip" href="#ada">Ada</a>
+            </div>
+          </div>
+          <div class="jump-group">
+            <span class="jump-group-label">Apps &amp; services</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#go">Go</a>
+              <a class="jump-chip" href="#swift">Swift</a>
+              <a class="jump-chip" href="#csharp">C#</a>
+              <a class="jump-chip" href="#java">Java &amp; Kotlin</a>
+              <a class="jump-chip" href="#crystal">Crystal</a>
+            </div>
+          </div>
+          <div class="jump-group">
+            <span class="jump-group-label">Scripting &amp; web</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#python">Python</a>
+              <a class="jump-chip" href="#ruby">Ruby</a>
+              <a class="jump-chip" href="#julia">Julia</a>
+              <a class="jump-chip" href="#javascript">JS / TS</a>
+              <a class="jump-chip" href="#wasm">Browser WASM ABI</a>
+            </div>
+          </div>
+          <div class="jump-group">
+            <span class="jump-group-label">Rust host API</span>
+            <div class="jump-chips">
+              <a class="jump-chip" href="#rust-features">Cargo features</a>
+              <a class="jump-chip" href="#rust-compile">Compile and call</a>
+              <a class="jump-chip" href="#rust-config">Config evaluation</a>
+              <a class="jump-chip" href="#rust-cache">Bytecode caching</a>
+              <a class="jump-chip" href="#bindgen">morrow bindgen</a>
+            </div>
+          </div>
+        </nav>
 
         <h3 id="rust">Rust</h3>
         <h4 id="rust-features">Cargo features</h4>

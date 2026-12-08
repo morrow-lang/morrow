@@ -161,6 +161,16 @@
     nav.querySelectorAll("a[href^='#']").forEach((a) => links.set(a.getAttribute("href").slice(1), a));
     const headings = [...links.keys()].map((id) => document.getElementById(id)).filter(Boolean);
     let current = null;
+
+    // Keep the highlighted entry inside the scrolling topic list on desktop.
+    function keepVisible(link) {
+      const box = nav.getBoundingClientRect();
+      if (!box.height || nav.scrollHeight <= nav.clientHeight) return;
+      const row = link.getBoundingClientRect();
+      if (row.top < box.top + 8) nav.scrollTop -= box.top + 8 - row.top;
+      else if (row.bottom > box.bottom - 40) nav.scrollTop += row.bottom - (box.bottom - 40);
+    }
+
     const observer = new IntersectionObserver(
       (items) => {
         items.forEach((item) => {
@@ -173,6 +183,7 @@
           const group = link.closest("ol ol") && link.closest("ol ol").parentElement.querySelector(":scope > a.group");
           nav.querySelectorAll("a.group.current").forEach((g) => g.classList.remove("current"));
           if (group) group.classList.add("current");
+          keepVisible(link);
         });
       },
       { rootMargin: "-80px 0px -70% 0px", threshold: 0 },
@@ -184,15 +195,31 @@
     const btn = document.getElementById("docs-toggle");
     const sidebar = document.querySelector(".docs-sidebar");
     if (!btn || !sidebar) return;
-    btn.addEventListener("click", () => {
-      const open = sidebar.classList.toggle("open");
+    const input = document.getElementById("docs-filter");
+    const narrow = window.matchMedia("(max-width: 920px)");
+
+    function setOpen(open) {
+      sidebar.classList.toggle("open", open);
       btn.setAttribute("aria-expanded", String(open));
+    }
+
+    // On small screens the topic list is an overlay, so close it (and drop any filter
+    // that keeps it open) once the reader picks a topic or taps outside it.
+    function dismiss() {
+      setOpen(false);
+      if (narrow.matches && input && input.value) {
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+      }
+    }
+
+    btn.addEventListener("click", () => setOpen(!sidebar.classList.contains("open")));
+    sidebar.querySelectorAll(".docs-nav a").forEach((a) => a.addEventListener("click", dismiss));
+    document.addEventListener("click", (ev) => {
+      if (narrow.matches && !sidebar.contains(ev.target)) dismiss();
     });
-    sidebar.querySelectorAll(".docs-nav a").forEach((a) => {
-      a.addEventListener("click", () => {
-        sidebar.classList.remove("open");
-        btn.setAttribute("aria-expanded", "false");
-      });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && sidebar.classList.contains("open")) setOpen(false);
     });
   }
 

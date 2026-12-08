@@ -26,7 +26,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html" class="active" aria-current="page">Playground</a>
@@ -35,11 +35,17 @@
         <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <main>
     <section class="page-hero pg-hero">

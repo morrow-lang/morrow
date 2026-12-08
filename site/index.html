@@ -26,7 +26,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/" class="active" aria-current="page">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html" class="nav-hot">Playground</a>
@@ -35,16 +35,22 @@
         <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <main>
     <section class="hero">
       <div class="container hero-grid">
-        <div>
+        <div class="hero-copy">
           <div class="eyebrow">
             <span class="eyebrow-dot"></span>
             Prove &middot; Pause &middot; Replay
@@ -56,27 +62,14 @@
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
             <a class="btn btn-secondary" href="/scenarios.html">6 Real-World Scenarios</a>
-            <a class="btn btn-secondary" href="/docs.html">Read the Docs</a>
-            <a class="btn btn-secondary" href="#install">Install v0.6.0</a>
+            <span class="hero-actions-break" aria-hidden="true"></span>
+            <a class="btn btn-ghost" href="/docs.html">Read the Docs &rarr;</a>
+            <a class="btn btn-ghost" href="#install">Install v0.6.0 &rarr;</a>
           </div>
           <a class="release-strip" href="#testing">
             <span class="release-tag">v0.6.0</span>
             <span>Beats Lua 5.5 on cold plugin calls &middot; 20.6 simulated years of soak testing (0 failures) &middot; Homebrew, Arch, and Nix</span>
           </a>
-          <div class="hero-metrics">
-            <div class="metric-box">
-              <div class="metric-val"><span>255</span> KiB</div>
-              <div class="metric-label">Added to your binary for the VM (6.2&times; smaller than Rhai, 13% smaller than liblua)</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-val"><span>0.02</span> &mu;s</div>
-              <div class="metric-label">Fresh sandbox startup (347&times; faster than Lua 5.5, 3,513&times; faster than Rhai)</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-val"><span>20.6</span> yrs</div>
-              <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
-            </div>
-          </div>
         </div>
 
         <div class="code-window" aria-label="Interactive Morrow code examples">
@@ -92,7 +85,23 @@
           <pre class="code-body" id="hero-code"></pre>
           <div class="terminal-out">
             <span class="terminal-label" id="hero-out-label"></span>
-            <pre style="margin:0;font:inherit;white-space:pre-wrap" id="hero-out"></pre>
+            <pre id="hero-out"></pre>
+          </div>
+        </div>
+      </div>
+      <div class="container">
+        <div class="hero-metrics band">
+          <div class="metric-box">
+            <div class="metric-val"><span>255</span> KiB</div>
+            <div class="metric-label">Added to your binary for the VM (6.2&times; smaller than Rhai, 13% smaller than liblua)</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>0.02</span> &mu;s</div>
+            <div class="metric-label">Fresh sandbox startup (347&times; faster than Lua 5.5, 3,513&times; faster than Rhai)</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>20.6</span> yrs</div>
+            <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
           </div>
         </div>
       </div>
@@ -284,7 +293,7 @@ $ morrow replay app.mr trace.json</div>
           <p>Embedding a young language takes trust. Beyond hand-written unit tests, Morrow runs a seeded simulator that generates hundreds of thousands of random programs, corrupts bytecode, injects boundary faults, and pauses after every instruction.</p>
         </div>
 
-        <div class="hero-metrics four" style="margin-bottom:24px">
+        <div class="hero-metrics four">
           <div class="metric-box">
             <div class="metric-val"><span>20.6</span> yrs</div>
             <div class="metric-label">7,511,449 sandboxed VM runs (1,000 runs every day for 20.57 years)</div>
@@ -303,7 +312,7 @@ $ morrow replay app.mr trace.json</div>
           </div>
         </div>
 
-        <div class="pillars-grid" style="margin-bottom:24px">
+        <div class="pillars-grid">
           <article class="card">
             <span class="card-tag tag-amber">Workload 1 / Oracle &amp; Faults</span>
             <h3>Reference interpreter &amp; exact caps</h3>
@@ -338,7 +347,7 @@ $ morrow replay app.mr trace.json</div>
             <h3>Continuous nightly CI &amp; other test layers</h3>
             <ul>
               <li><strong>Automated nightly soak:</strong> GitHub Actions (<a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/.github/workflows/sim-soak.yml" target="_blank" rel="noopener">sim-soak.yml</a>) runs 25,000 fresh rotating seeds (~1 simulated year) every night and opens a GitHub issue automatically if any failure occurs.</li>
-              <li><strong>Layered verification:</strong> Simulation tests the compiler and VM core. All 10 host bindings, 121 shared conformance tests, and the Tree-sitter grammar run their own native test suites.</li>
+              <li><strong>Layered verification:</strong> Simulation tests the compiler and VM core. All 17 host bindings, 122 shared conformance tests, and the Tree-sitter grammar run their own native test suites.</li>
               <li><strong>Reproduce it yourself:</strong> Run <code>mise run soak-20y</code> or inspect the raw <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json" target="_blank" rel="noopener">soak_report.json</a>.</li>
             </ul>
           </div>
@@ -352,28 +361,47 @@ $ morrow replay app.mr trace.json</div>
           <h2>Embed in seventeen languages over one C99 ABI and WASM</h2>
           <p>Native <code>#![no_std]</code> Rust core plus zero-dependency bindings for C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ / Kotlin, JS/TS (WASM), Odin, Crystal, Ruby, Julia, Ada, D, and Nim. Every binding uses deferred host calls with zero C callback pointers and supports flight-recorder replay.</p>
         </div>
-        <div class="code-window">
-          <div class="window-bar wrap-tabs">
-            <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-embed-tab="rust" type="button">Rust</button>
-              <button class="tab-btn" data-embed-tab="cpp" type="button">C++20</button>
-              <button class="tab-btn" data-embed-tab="zig" type="button">Zig</button>
-              <button class="tab-btn" data-embed-tab="go" type="button">Go</button>
-              <button class="tab-btn" data-embed-tab="python" type="button">Python</button>
-              <button class="tab-btn" data-embed-tab="swift" type="button">Swift</button>
-              <button class="tab-btn" data-embed-tab="csharp" type="button">C#</button>
-              <button class="tab-btn" data-embed-tab="java" type="button">Java</button>
-              <button class="tab-btn" data-embed-tab="js" type="button">JS / TS</button>
-              <button class="tab-btn" data-embed-tab="c" type="button">C99</button>
-              <button class="tab-btn" data-embed-tab="odin" type="button">Odin</button>
-              <button class="tab-btn" data-embed-tab="crystal" type="button">Crystal</button>
-              <button class="tab-btn" data-embed-tab="ruby" type="button">Ruby</button>
-              <button class="tab-btn" data-embed-tab="julia" type="button">Julia</button>
-              <button class="tab-btn" data-embed-tab="d" type="button">D</button>
-              <button class="tab-btn" data-embed-tab="nim" type="button">Nim</button>
-              <button class="tab-btn" data-embed-tab="ada" type="button">Ada</button>
+        <div class="lang-picker" id="embed-tabs" role="group" aria-label="Host language">
+          <div class="lang-group">
+            <span class="lang-group-label" id="lang-group-systems">Systems</span>
+            <div class="lang-chips" role="group" aria-labelledby="lang-group-systems">
+              <button class="lang-chip active" data-embed-tab="rust" type="button" aria-pressed="true">Rust</button>
+              <button class="lang-chip" data-embed-tab="c" type="button" aria-pressed="false">C99</button>
+              <button class="lang-chip" data-embed-tab="cpp" type="button" aria-pressed="false">C++20</button>
+              <button class="lang-chip" data-embed-tab="zig" type="button" aria-pressed="false">Zig</button>
+              <button class="lang-chip" data-embed-tab="odin" type="button" aria-pressed="false">Odin</button>
+              <button class="lang-chip" data-embed-tab="d" type="button" aria-pressed="false">D</button>
+              <button class="lang-chip" data-embed-tab="nim" type="button" aria-pressed="false">Nim</button>
+              <button class="lang-chip" data-embed-tab="ada" type="button" aria-pressed="false">Ada</button>
             </div>
-            <button class="copy-btn" id="copy-embed" type="button">Copy</button>
+          </div>
+          <div class="lang-group">
+            <span class="lang-group-label" id="lang-group-apps">Apps &amp; services</span>
+            <div class="lang-chips" role="group" aria-labelledby="lang-group-apps">
+              <button class="lang-chip" data-embed-tab="go" type="button" aria-pressed="false">Go</button>
+              <button class="lang-chip" data-embed-tab="swift" type="button" aria-pressed="false">Swift</button>
+              <button class="lang-chip" data-embed-tab="csharp" type="button" aria-pressed="false">C#</button>
+              <button class="lang-chip" data-embed-tab="java" type="button" aria-pressed="false">Java</button>
+              <button class="lang-chip" data-embed-tab="crystal" type="button" aria-pressed="false">Crystal</button>
+            </div>
+          </div>
+          <div class="lang-group">
+            <span class="lang-group-label" id="lang-group-scripting">Scripting &amp; web</span>
+            <div class="lang-chips" role="group" aria-labelledby="lang-group-scripting">
+              <button class="lang-chip" data-embed-tab="python" type="button" aria-pressed="false">Python</button>
+              <button class="lang-chip" data-embed-tab="ruby" type="button" aria-pressed="false">Ruby</button>
+              <button class="lang-chip" data-embed-tab="julia" type="button" aria-pressed="false">Julia</button>
+              <button class="lang-chip" data-embed-tab="js" type="button" aria-pressed="false">JS / TS</button>
+            </div>
+          </div>
+        </div>
+        <div class="code-window">
+          <div class="window-bar">
+            <span class="pg-file"><span class="pg-file-dot"></span><span id="embed-file">host.rs</span></span>
+            <div class="window-actions">
+              <a class="copy-btn" id="embed-docs" href="/docs.html#rust">Docs</a>
+              <button class="copy-btn" id="copy-embed" type="button">Copy</button>
+            </div>
           </div>
           <pre class="code-body" id="embed-code"></pre>
         </div>
@@ -386,13 +414,15 @@ $ morrow replay app.mr trace.json</div>
           <h2>Batteries included, zero bloat</h2>
           <p>Errors are values (<code>Result&lt;T, E&gt;</code> and <code>Option&lt;T&gt;</code>), diagnostics carry machine-applicable fixes for both humans and AI agents, and the CLI bundles a type-checked REPL and full Language Server.</p>
         </div>
-        <div class="two-col">
-          <div class="card">
-            <span class="card-tag tag-amber">Pure Standard Library</span>
-            <h3>Twenty-six zero-I/O <code>std.*</code> modules</h3>
-            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only when imported and dead-function pruned, so VM-only hosts pay nothing. Enable individual Cargo features or <code>stdlib</code> for all 26.</p>
+        <div class="tooling-stack">
+          <div class="card std-card">
+            <div class="card-intro">
+              <span class="card-tag tag-amber">Pure Standard Library</span>
+              <h3>Twenty-six zero-I/O <code>std.*</code> modules</h3>
+              <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only when imported and dead-function pruned, so VM-only hosts pay nothing. Enable individual Cargo features or <code>stdlib</code> for all 26.</p>
+            </div>
             <div class="std-group">
-              <h4>Data &amp; Formats</h4>
+              <h4>Data &amp; Formats <small>8</small></h4>
               <div class="std-grid">
                 <div class="std-mod"><code>std.data</code><span>Shared event model, JSON Pointers, typed lookups</span></div>
                 <div class="std-mod"><code>std.json</code><span>Validate, pretty, pointer get, merge patch</span></div>
@@ -405,7 +435,7 @@ $ morrow replay app.mr trace.json</div>
               </div>
             </div>
             <div class="std-group">
-              <h4>Time, Crypto &amp; Simulation</h4>
+              <h4>Time, Crypto &amp; Simulation <small>7</small></h4>
               <div class="std-grid">
                 <div class="std-mod"><code>std.time</code> <span class="badge-new">new</span><span>Pure calendar dates, RFC 3339, Unix epochs</span></div>
                 <div class="std-mod"><code>std.cron</code> <span class="badge-new">new</span><span>5-field cron parse, match, and next run</span></div>
@@ -417,7 +447,7 @@ $ morrow replay app.mr trace.json</div>
               </div>
             </div>
             <div class="std-group">
-              <h4>Networking, CLI &amp; Core</h4>
+              <h4>Networking, CLI &amp; Core <small>11</small></h4>
               <div class="std-grid">
                 <div class="std-mod"><code>std.net</code><span>IPv4/IPv6, CIDR contains and overlaps</span></div>
                 <div class="std-mod"><code>std.url</code><span>Parse, join, percent-encode, query pairs</span></div>
@@ -434,10 +464,12 @@ $ morrow replay app.mr trace.json</div>
             </div>
           </div>
 
-          <div class="card">
-            <span class="card-tag tag-cyan">REPL, LSP &amp; Editor Support</span>
-            <h3>Built-in <code>morrow repl</code> &amp; <code>morrow lsp</code></h3>
-            <p>One zero-dependency CLI binary ships the compiler, 26 stdlib modules, interactive REPL, and full Language Server for VS Code, Zed, Neovim, and Helix.</p>
+          <div class="card tools-card">
+            <div class="card-intro">
+              <span class="card-tag tag-cyan">REPL, LSP &amp; Editor Support</span>
+              <h3>Built-in <code>morrow repl</code> &amp; <code>morrow lsp</code></h3>
+              <p>One zero-dependency CLI binary ships the compiler, 26 stdlib modules, interactive REPL, and full Language Server for VS Code, Zed, Neovim, and Helix.</p>
+            </div>
             <div class="std-list">
               <div class="std-item">
                 <code>Interactive morrow repl</code>

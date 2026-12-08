@@ -76,10 +76,11 @@ morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 morrow run --record run.json examples/hello.mr
 morrow replay examples/hello.mr run.json
 
-# 6. Explain an error code, apply safe fixes, or generate typed Rust host bindings
+# 6. Explain an error code, apply safe fixes, generate Rust bindings, or install AI skills
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
 morrow bindgen --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs
+morrow skills install
 ```
 
 You can also run standalone executable scripts starting with `#!/usr/bin/env morrow`. Standalone scripts import `sys` for files, env, stdin, subprocesses, and clock, but every permission stays off until you pass flags like `--allow-read=./data`. Run `morrow run --plan ./tool.mr` first to see which permissions a script actually reaches.
@@ -350,7 +351,7 @@ Editor setups live in [`editors/`](editors/README.md):
 - **Universal flight recorder:** Record and replay JSON transcripts across all nine native host bindings and CLI runs.
 - **Faster VM & ergonomics:** Pre-decoded superinstruction execution (beating Lua 5.5 on cold plugin calls), hex/binary/octal integer literals (`0xFF`, `0b1010`, `0o755`), and integer range patterns in `match` (`200..300`, `500..=599`).
 - **Package managers:** Homebrew (`niklas-heer/tap/morrow`), Arch Linux / Omarchy (`[nheer]`), and Nix (`flake.nix`).
-- **Interactive REPL & new builtins:** Run `morrow repl` with `:type`, `:fuel`, `:reach`, and `:load`; use `List.sha256()`, `List.unique()`, `List.chunk()`, and `Map.merge()`.
+- **Interactive REPL, AI skills & new builtins:** Run `morrow repl` with `:type`, `:fuel`, `:reach`, and `:load`; install bundled offline agent skills (`morrow-language`, `morrow-embedding`, `morrow-config`) via `morrow skills install`; use `List.sha256()`, `List.unique()`, `List.chunk()`, and `Map.merge()`.
 - **26 pure stdlib modules & 17 host ecosystems:** Added `std.time`, `std.cron`, `std.csv`, `std.rand`, `std.crypto`, `std.bits`, `std.args`, `std.template`, `std.glob`, and `std.diff`, plus zero-dependency C ABI v1 bindings for Odin, Crystal, Ruby, Julia, D, Nim, and Ada. See the full [Changelog](https://morrow-lang.org/changelog.html).
 
 ## Honest scope

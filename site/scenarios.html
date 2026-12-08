@@ -26,7 +26,7 @@
         <span>Morrow</span>
         <span class="version-pill">v0.6.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
         <a href="/scenarios.html" class="active" aria-current="page">Scenarios</a>
         <a href="/playground.html" class="nav-hot">Playground</a>
@@ -35,11 +35,17 @@
         <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
-      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-        GitHub &rarr;
-      </a>
+      <div class="nav-actions">
+        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+          GitHub &rarr;
+        </a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
     </div>
   </header>
+  <script src="/nav.js"></script>
 
   <main>
     <section class="page-hero">
@@ -63,11 +69,11 @@
           </div>
         </div>
 
-        <div class="vs-pills" id="sc-jump-pills" aria-label="Jump to scenario" style="margin-top:24px"></div>
+        <nav class="vs-pills" id="sc-jump-pills" aria-label="Jump to scenario"></nav>
       </div>
     </section>
 
-    <section class="section" style="padding-top:36px">
+    <section class="section section-tight">
       <div class="container">
         <div class="scenarios-stack" id="sc-list"></div>
       </div>
@@ -76,7 +82,7 @@
     <section class="section">
       <div class="container">
         <div class="callout">
-          <strong>When to pick something else:</strong> Use LuaJIT when your scripts run heavy numeric loops. Use WebAssembly when plugin authors need to write in Rust, C, or Go. Pick Morrow when you want instant sandbox startup (0.02 &mu;s), a tiny runtime (255 KiB), static permission checks, zero garbage-collector pauses, and exact offline replay across 10 host languages. <a class="card-link" href="/playground.html">Open the Playground &rarr;</a>
+          <strong>When to pick something else:</strong> Use LuaJIT when your scripts run heavy numeric loops. Use WebAssembly when plugin authors need to write in Rust, C, or Go. Pick Morrow when you want instant sandbox startup (0.02 &mu;s), a tiny runtime (255 KiB), static permission checks, zero garbage-collector pauses, and exact offline replay across 17 host languages. <a class="card-link" href="/playground.html">Open the Playground &rarr;</a>
         </div>
       </div>
     </section>
@@ -84,7 +90,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.6.0 &middot; MIT License &middot; 121 conformance cases &middot; 20.6 simulated years verified</div>
+      <div>Morrow v0.6.0 &middot; MIT License &middot; 122 conformance cases &middot; 20.6 simulated years verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
