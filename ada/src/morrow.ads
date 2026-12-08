@@ -84,13 +84,13 @@ package Morrow is
 
    type Limits is record
       Fuel         : Interfaces.Unsigned_64 := 100_000;
-      Memory_Bytes : Interfaces.Unsigned_64 := 1024 * 1024;
+      Memory_Bytes : Interfaces.Unsigned_64 := 1_048_576;
       Call_Depth   : Interfaces.Unsigned_32 := 64;
    end record;
 
    Default_Limits : constant Limits :=
      (Fuel         => 100_000,
-      Memory_Bytes => 1024 * 1024,
+      Memory_Bytes => 1_048_576,
       Call_Depth   => 64);
 
    type Run_Stats is record
@@ -115,10 +115,10 @@ package Morrow is
    type Value_Ref_Array is array (Positive range <>) of Value_Ref;
    No_Args : constant Value_Ref_Array (1 .. 0);
 
-   type Value is new Ada.Finalization.Limited_Controlled with private;
+   type Value is limited private;
 
    --  Accumulator for owned fields passed to `Make_Record` or `Make_Variant`.
-   type Field_List is new Ada.Finalization.Limited_Controlled with private;
+   type Field_List is limited private;
 
    type Map_Key_Kind is (Key_Int, Key_String);
 
@@ -191,7 +191,7 @@ package Morrow is
    --  Source_Set & Program
    --  -----------------------------------------------------------------------
 
-   type Program is new Ada.Finalization.Limited_Controlled with private;
+   type Program is limited private;
 
    type Compile_Result is limited record
       Ok               : Boolean := False;
@@ -206,7 +206,7 @@ package Morrow is
       Error_Message : Ada.Strings.Unbounded.Unbounded_String;
    end record;
 
-   type Source_Set is new Ada.Finalization.Limited_Controlled with private;
+   type Source_Set is limited private;
 
    procedure Add (Sources : in out Source_Set; Name : String; Text : String);
    function Compile (Sources : Source_Set; Root_Module : String) return Compile_Result;
@@ -222,8 +222,8 @@ package Morrow is
    --  Linker, Instance & Vm
    --  -----------------------------------------------------------------------
 
-   type Instance is new Ada.Finalization.Limited_Controlled with private;
-   type Linker is new Ada.Finalization.Limited_Controlled with private;
+   type Instance is limited private;
+   type Linker is limited private;
 
    procedure Defer_Extern (Self : in out Linker; Qualified_Name : String);
    function Instantiate (Self : Linker; Prog : Program) return Instance;
@@ -245,7 +245,7 @@ package Morrow is
       Args : Value_Ref_Array (1 .. Arg_Count);
    end record;
 
-   type Vm is new Ada.Finalization.Limited_Controlled with private;
+   type Vm is limited private;
 
    procedure Set_Recording (Self : in out Vm; Enabled : Boolean);
    function Take_Transcript_Json (Self : in out Vm) return String;
@@ -297,49 +297,77 @@ private
    Null_Value_Ref : constant Value_Ref := (Handle => Morrow_C.Null_Value);
    No_Args        : constant Value_Ref_Array (1 .. 0) := (others => Null_Value_Ref);
 
-   type Value is new Ada.Finalization.Limited_Controlled with record
+   type Value_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Value_Ptr := Morrow_C.Null_Value;
    end record;
 
-   overriding procedure Finalize (Self : in out Value);
+   overriding procedure Finalize (Self : in out Value_Ctrl);
 
-   type Field_List is new Ada.Finalization.Limited_Controlled with record
+   type Value is limited record
+      Ctrl : Value_Ctrl;
+   end record;
+
+   type Field_List_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Items : Value_Ptr_Vectors.Vector;
    end record;
 
-   overriding procedure Finalize (Self : in out Field_List);
+   overriding procedure Finalize (Self : in out Field_List_Ctrl);
 
-   type Program is new Ada.Finalization.Limited_Controlled with record
+   type Field_List is limited record
+      Ctrl : Field_List_Ctrl;
+   end record;
+
+   type Program_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Program_Ptr := Morrow_C.Null_Program;
    end record;
 
-   overriding procedure Finalize (Self : in out Program);
+   overriding procedure Finalize (Self : in out Program_Ctrl);
 
-   type Source_Set is new Ada.Finalization.Limited_Controlled with record
+   type Program is limited record
+      Ctrl : Program_Ctrl;
+   end record;
+
+   type Source_Set_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Sources_Ptr := Morrow_C.Null_Sources;
    end record;
 
-   overriding procedure Initialize (Self : in out Source_Set);
-   overriding procedure Finalize (Self : in out Source_Set);
+   overriding procedure Initialize (Self : in out Source_Set_Ctrl);
+   overriding procedure Finalize (Self : in out Source_Set_Ctrl);
 
-   type Instance is new Ada.Finalization.Limited_Controlled with record
+   type Source_Set is limited record
+      Ctrl : Source_Set_Ctrl;
+   end record;
+
+   type Instance_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Instance_Ptr := Morrow_C.Null_Instance;
    end record;
 
-   overriding procedure Finalize (Self : in out Instance);
+   overriding procedure Finalize (Self : in out Instance_Ctrl);
 
-   type Linker is new Ada.Finalization.Limited_Controlled with record
+   type Instance is limited record
+      Ctrl : Instance_Ctrl;
+   end record;
+
+   type Linker_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Linker_Ptr := Morrow_C.Null_Linker;
    end record;
 
-   overriding procedure Initialize (Self : in out Linker);
-   overriding procedure Finalize (Self : in out Linker);
+   overriding procedure Initialize (Self : in out Linker_Ctrl);
+   overriding procedure Finalize (Self : in out Linker_Ctrl);
 
-   type Vm is new Ada.Finalization.Limited_Controlled with record
+   type Linker is limited record
+      Ctrl : Linker_Ctrl;
+   end record;
+
+   type Vm_Ctrl is new Ada.Finalization.Limited_Controlled with record
       Handle : Morrow_C.Vm_Ptr := Morrow_C.Null_Vm;
    end record;
 
-   overriding procedure Initialize (Self : in out Vm);
-   overriding procedure Finalize (Self : in out Vm);
+   overriding procedure Initialize (Self : in out Vm_Ctrl);
+   overriding procedure Finalize (Self : in out Vm_Ctrl);
+
+   type Vm is limited record
+      Ctrl : Vm_Ctrl;
+   end record;
 
 end Morrow;

@@ -79,7 +79,7 @@ package Morrow_C is
 
    type Morrow_Limits is record
       Fuel         : Interfaces.Unsigned_64 := 100_000;
-      Memory_Bytes : Interfaces.Unsigned_64 := 1024 * 1024;
+      Memory_Bytes : Interfaces.Unsigned_64 := 1_048_576;
       Call_Depth   : Interfaces.Unsigned_32 := 64;
    end record
      with Convention => C;

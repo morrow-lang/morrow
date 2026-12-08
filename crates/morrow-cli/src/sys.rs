@@ -803,14 +803,43 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    // Windows `fs::canonicalize` also collapses `missing/..` without checking
-    // whether `missing` exists; reject any `..` whose preceding directory is absent.
+    // Windows `fs::canonicalize` collapses `missing/..` without checking whether
+    // `missing` exists, and on verbatim `\\?\` paths Rust emits `..` as
+    // `Component::Normal("..")` (and leaves `/` inside normal segments). Reject
+    // any `..` whose preceding directory does not exist.
     let mut prefix = PathBuf::new();
     for comp in absolute.components() {
-        if matches!(comp, Component::ParentDir) && !prefix.exists() {
-            return None;
+        match comp {
+            Component::ParentDir => {
+                if !prefix.exists() {
+                    return None;
+                }
+                prefix.push(comp);
+            }
+            Component::Normal(part) => {
+                if part == ".." {
+                    if !prefix.exists() {
+                        return None;
+                    }
+                    prefix.push(part);
+                } else if let Some(text) = part.to_str()
+                    && (text.contains('/') || text.contains('\\'))
+                {
+                    for seg in text.split(['/', '\\']) {
+                        if seg.is_empty() || seg == "." {
+                            continue;
+                        }
+                        if seg == ".." && !prefix.exists() {
+                            return None;
+                        }
+                        prefix.push(seg);
+                    }
+                } else {
+                    prefix.push(part);
+                }
+            }
+            _ => prefix.push(comp),
         }
-        prefix.push(comp);
     }
     let mut existing = absolute.as_path();
     let mut tail = Vec::new();

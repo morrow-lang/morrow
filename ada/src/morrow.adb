@@ -207,9 +207,9 @@ package body Morrow is
    end Take_Trap;
 
    function Release (V : in out Value) return Morrow_C.Value_Ptr is
-      Raw : constant Morrow_C.Value_Ptr := V.Handle;
+      Raw : constant Morrow_C.Value_Ptr := V.Ctrl.Handle;
    begin
-      V.Handle := Morrow_C.Null_Value;
+      V.Ctrl.Handle := Morrow_C.Null_Value;
       return Raw;
    end Release;
 
@@ -217,7 +217,7 @@ package body Morrow is
    --  Controlled lifecycle hooks
    --  -----------------------------------------------------------------------
 
-   overriding procedure Finalize (Self : in out Value) is
+   overriding procedure Finalize (Self : in out Value_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Value then
          Morrow_C.Value_Free (Self.Handle);
@@ -225,7 +225,7 @@ package body Morrow is
       end if;
    end Finalize;
 
-   overriding procedure Finalize (Self : in out Field_List) is
+   overriding procedure Finalize (Self : in out Field_List_Ctrl) is
    begin
       for Item of Self.Items loop
          if Item /= Morrow_C.Null_Value then
@@ -235,7 +235,7 @@ package body Morrow is
       Self.Items.Clear;
    end Finalize;
 
-   overriding procedure Finalize (Self : in out Program) is
+   overriding procedure Finalize (Self : in out Program_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Program then
          Morrow_C.Program_Free (Self.Handle);
@@ -243,7 +243,7 @@ package body Morrow is
       end if;
    end Finalize;
 
-   overriding procedure Initialize (Self : in out Source_Set) is
+   overriding procedure Initialize (Self : in out Source_Set_Ctrl) is
    begin
       Self.Handle := Morrow_C.Sources_New;
       if Self.Handle = Morrow_C.Null_Sources then
@@ -251,7 +251,7 @@ package body Morrow is
       end if;
    end Initialize;
 
-   overriding procedure Finalize (Self : in out Source_Set) is
+   overriding procedure Finalize (Self : in out Source_Set_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Sources then
          Morrow_C.Sources_Free (Self.Handle);
@@ -259,7 +259,7 @@ package body Morrow is
       end if;
    end Finalize;
 
-   overriding procedure Finalize (Self : in out Instance) is
+   overriding procedure Finalize (Self : in out Instance_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Instance then
          Morrow_C.Instance_Free (Self.Handle);
@@ -267,7 +267,7 @@ package body Morrow is
       end if;
    end Finalize;
 
-   overriding procedure Initialize (Self : in out Linker) is
+   overriding procedure Initialize (Self : in out Linker_Ctrl) is
    begin
       Self.Handle := Morrow_C.Linker_New;
       if Self.Handle = Morrow_C.Null_Linker then
@@ -275,7 +275,7 @@ package body Morrow is
       end if;
    end Initialize;
 
-   overriding procedure Finalize (Self : in out Linker) is
+   overriding procedure Finalize (Self : in out Linker_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Linker then
          Morrow_C.Linker_Free (Self.Handle);
@@ -283,7 +283,7 @@ package body Morrow is
       end if;
    end Finalize;
 
-   overriding procedure Initialize (Self : in out Vm) is
+   overriding procedure Initialize (Self : in out Vm_Ctrl) is
    begin
       Self.Handle := Morrow_C.Vm_New;
       if Self.Handle = Morrow_C.Null_Vm then
@@ -291,7 +291,7 @@ package body Morrow is
       end if;
    end Initialize;
 
-   overriding procedure Finalize (Self : in out Vm) is
+   overriding procedure Finalize (Self : in out Vm_Ctrl) is
    begin
       if Self.Handle /= Morrow_C.Null_Vm then
          Morrow_C.Vm_Free (Self.Handle);
@@ -310,7 +310,7 @@ package body Morrow is
          raise Internal_Error with "Make_Unit";
       end if;
       return Result : Value do
-         Result.Handle := Raw;
+         Result.Ctrl.Handle := Raw;
       end return;
    end Make_Unit;
 
@@ -321,7 +321,7 @@ package body Morrow is
          raise Internal_Error with "Make_Bool";
       end if;
       return Result : Value do
-         Result.Handle := Raw;
+         Result.Ctrl.Handle := Raw;
       end return;
    end Make_Bool;
 
@@ -332,7 +332,7 @@ package body Morrow is
          raise Internal_Error with "Make_Int";
       end if;
       return Result : Value do
-         Result.Handle := Raw;
+         Result.Ctrl.Handle := Raw;
       end return;
    end Make_Int;
 
@@ -344,7 +344,7 @@ package body Morrow is
          raise Internal_Error with "Make_Float";
       end if;
       return Result : Value do
-         Result.Handle := Out_Val;
+         Result.Ctrl.Handle := Out_Val;
       end return;
    end Make_Float;
 
@@ -356,7 +356,7 @@ package body Morrow is
          raise Internal_Error with "Make_String";
       end if;
       return Result : Value do
-         Result.Handle := Out_Val;
+         Result.Ctrl.Handle := Out_Val;
       end return;
    end Make_String;
 
@@ -367,7 +367,7 @@ package body Morrow is
          raise Internal_Error with "Make_List";
       end if;
       return Result : Value do
-         Result.Handle := Raw;
+         Result.Ctrl.Handle := Raw;
       end return;
    end Make_List;
 
@@ -378,14 +378,14 @@ package body Morrow is
          raise Internal_Error with "Make_Map";
       end if;
       return Result : Value do
-         Result.Handle := Raw;
+         Result.Ctrl.Handle := Raw;
       end return;
    end Make_Map;
 
    procedure Push (List : in out Value; Elem : in out Value) is
       Raw : constant Morrow_C.Value_Ptr := Release (Elem);
    begin
-      Check_Status (Morrow_C.Value_List_Push (List.Handle, Raw), "Push");
+      Check_Status (Morrow_C.Value_List_Push (List.Ctrl.Handle, Raw), "Push");
    end Push;
 
    procedure Insert_Int
@@ -395,7 +395,7 @@ package body Morrow is
    is
       Raw : constant Morrow_C.Value_Ptr := Release (Val);
    begin
-      Check_Status (Morrow_C.Value_Map_Insert_Int (Map.Handle, Key, Raw), "Insert_Int");
+      Check_Status (Morrow_C.Value_Map_Insert_Int (Map.Ctrl.Handle, Key, Raw), "Insert_Int");
    end Insert_Int;
 
    procedure Insert_Str
@@ -405,17 +405,17 @@ package body Morrow is
    is
       Raw : constant Morrow_C.Value_Ptr := Release (Val);
    begin
-      Check_Status (Morrow_C.Value_Map_Insert_Str (Map.Handle, To_C_Str (Key), Raw), "Insert_Str");
+      Check_Status (Morrow_C.Value_Map_Insert_Str (Map.Ctrl.Handle, To_C_Str (Key), Raw), "Insert_Str");
    end Insert_Str;
 
    procedure Append (Fields : in out Field_List; Field : in out Value) is
       Raw : constant Morrow_C.Value_Ptr := Release (Field);
    begin
-      Fields.Items.Append (Raw);
+      Fields.Ctrl.Items.Append (Raw);
    end Append;
 
    function Make_Record (Type_Name : String; Fields : in out Field_List) return Value is
-      Count   : constant Natural := Natural (Fields.Items.Length);
+      Count   : constant Natural := Natural (Fields.Ctrl.Items.Length);
       Out_Val : aliased Morrow_C.Value_Ptr := Morrow_C.Null_Value;
    begin
       if Count = 0 then
@@ -427,10 +427,10 @@ package body Morrow is
             Ptrs : C_Value_Ptr_Array (1 .. Count);
          begin
             for I in 1 .. Count loop
-               Ptrs (I) := Fields.Items.Element (I);
+               Ptrs (I) := Fields.Ctrl.Items.Element (I);
             end loop;
             --  C consumes every handle even on failure.
-            Fields.Items.Clear;
+            Fields.Ctrl.Items.Clear;
             Check_Status
               (Morrow_C.Value_Record_New
                  (To_C_Str (Type_Name),
@@ -444,7 +444,7 @@ package body Morrow is
          raise Internal_Error with "Make_Record";
       end if;
       return Result : Value do
-         Result.Handle := Out_Val;
+         Result.Ctrl.Handle := Out_Val;
       end return;
    end Make_Record;
 
@@ -459,7 +459,7 @@ package body Morrow is
          raise Internal_Error with "Make_Variant";
       end if;
       return Result : Value do
-         Result.Handle := Out_Val;
+         Result.Ctrl.Handle := Out_Val;
       end return;
    end Make_Variant;
 
@@ -468,7 +468,7 @@ package body Morrow is
       Variant_Name : String;
       Fields       : in out Field_List) return Value
    is
-      Count   : constant Natural := Natural (Fields.Items.Length);
+      Count   : constant Natural := Natural (Fields.Ctrl.Items.Length);
       Out_Val : aliased Morrow_C.Value_Ptr := Morrow_C.Null_Value;
    begin
       if Count = 0 then
@@ -478,10 +478,10 @@ package body Morrow is
          Ptrs : C_Value_Ptr_Array (1 .. Count);
       begin
          for I in 1 .. Count loop
-            Ptrs (I) := Fields.Items.Element (I);
+            Ptrs (I) := Fields.Ctrl.Items.Element (I);
          end loop;
          --  C consumes every handle even on failure.
-         Fields.Items.Clear;
+         Fields.Ctrl.Items.Clear;
          Check_Status
            (Morrow_C.Value_Variant_New
               (To_C_Str (Type_Name),
@@ -495,7 +495,7 @@ package body Morrow is
          raise Internal_Error with "Make_Variant";
       end if;
       return Result : Value do
-         Result.Handle := Out_Val;
+         Result.Ctrl.Handle := Out_Val;
       end return;
    end Make_Variant;
 
@@ -527,12 +527,12 @@ package body Morrow is
 
    function View (V : Value) return Value_Ref is
    begin
-      return (Handle => V.Handle);
+      return (Handle => V.Ctrl.Handle);
    end View;
 
    function Is_Valid (V : Value) return Boolean is
    begin
-      return V.Handle /= Morrow_C.Null_Value;
+      return V.Ctrl.Handle /= Morrow_C.Null_Value;
    end Is_Valid;
 
    function Is_Valid (V : Value_Ref) return Boolean is
@@ -710,7 +710,7 @@ package body Morrow is
    procedure Add (Sources : in out Source_Set; Name : String; Text : String) is
    begin
       Check_Status
-        (Morrow_C.Sources_Add (Sources.Handle, To_C_Str (Name), To_C_Str (Text)),
+        (Morrow_C.Sources_Add (Sources.Ctrl.Handle, To_C_Str (Name), To_C_Str (Text)),
          "Source_Set.Add");
    end Add;
 
@@ -718,7 +718,7 @@ package body Morrow is
       Prog   : aliased Morrow_C.Program_Ptr := Morrow_C.Null_Program;
       Diags  : aliased Morrow_C.Diagnostics_Ptr := Morrow_C.Null_Diagnostics;
       Status : constant Morrow_C.Morrow_Status :=
-        Morrow_C.Compile (Sources.Handle, To_C_Str (Root_Module), Prog'Access, Diags'Access);
+        Morrow_C.Compile (Sources.Ctrl.Handle, To_C_Str (Root_Module), Prog'Access, Diags'Access);
    begin
       if Status = Morrow_C.MORROW_OK then
          Morrow_C.Diagnostics_Free (Diags);
@@ -727,7 +727,7 @@ package body Morrow is
          end if;
          return Result : Compile_Result do
             Result.Ok := True;
-            Result.Prog.Handle := Prog;
+            Result.Prog.Ctrl.Handle := Prog;
          end return;
       elsif Status = Morrow_C.MORROW_ERR_COMPILE then
          declare
@@ -761,26 +761,26 @@ package body Morrow is
          raise Internal_Error with "Load_Program";
       end if;
       return Result : Program do
-         Result.Handle := Prog;
+         Result.Ctrl.Handle := Prog;
       end return;
    end Load_Program;
 
    function Encode (Prog : Program) return Byte_Array is
       Buf : aliased Morrow_C.Buffer_Ptr := Morrow_C.Null_Buffer;
    begin
-      Check_Status (Morrow_C.Program_Encode (Prog.Handle, Buf'Access), "Encode");
+      Check_Status (Morrow_C.Program_Encode (Prog.Ctrl.Handle, Buf'Access), "Encode");
       return Take_Buffer_Bytes (Buf);
    end Encode;
 
    function Logical_Size (Prog : Program) return Interfaces.Unsigned_64 is
    begin
-      return Morrow_C.Program_Logical_Size (Prog.Handle);
+      return Morrow_C.Program_Logical_Size (Prog.Ctrl.Handle);
    end Logical_Size;
 
    function Schema_Json (Prog : Program) return String is
       Buf : aliased Morrow_C.Buffer_Ptr := Morrow_C.Null_Buffer;
    begin
-      Check_Status (Morrow_C.Program_Schema_Json (Prog.Handle, Buf'Access), "Schema_Json");
+      Check_Status (Morrow_C.Program_Schema_Json (Prog.Ctrl.Handle, Buf'Access), "Schema_Json");
       return Take_Buffer_String (Buf);
    end Schema_Json;
 
@@ -788,7 +788,7 @@ package body Morrow is
       Buf : aliased Morrow_C.Buffer_Ptr := Morrow_C.Null_Buffer;
    begin
       Check_Status
-        (Morrow_C.Program_Reaches_Json (Prog.Handle, To_C_Str (Export_Name), Buf'Access),
+        (Morrow_C.Program_Reaches_Json (Prog.Ctrl.Handle, To_C_Str (Export_Name), Buf'Access),
          "Export_Reaches_Json");
       return Take_Buffer_String (Buf);
    end Export_Reaches_Json;
@@ -796,7 +796,7 @@ package body Morrow is
    function Replay_Json (Prog : Program; Transcript_Json : String) return Replay_Result is
       Buf    : aliased Morrow_C.Buffer_Ptr := Morrow_C.Null_Buffer;
       Status : constant Morrow_C.Morrow_Status :=
-        Morrow_C.Replay_Json (Prog.Handle, To_C_Str (Transcript_Json), Buf'Access);
+        Morrow_C.Replay_Json (Prog.Ctrl.Handle, To_C_Str (Transcript_Json), Buf'Access);
       Res    : Replay_Result;
    begin
       Res.Status := Map_Status (Status);
@@ -817,7 +817,7 @@ package body Morrow is
    procedure Defer_Extern (Self : in out Linker; Qualified_Name : String) is
    begin
       Check_Status
-        (Morrow_C.Linker_Defer (Self.Handle, To_C_Str (Qualified_Name)),
+        (Morrow_C.Linker_Defer (Self.Ctrl.Handle, To_C_Str (Qualified_Name)),
          "Defer_Extern");
    end Defer_Extern;
 
@@ -825,20 +825,20 @@ package body Morrow is
       Inst : aliased Morrow_C.Instance_Ptr := Morrow_C.Null_Instance;
    begin
       Check_Status
-        (Morrow_C.Linker_Instantiate (Self.Handle, Prog.Handle, Inst'Access),
+        (Morrow_C.Linker_Instantiate (Self.Ctrl.Handle, Prog.Ctrl.Handle, Inst'Access),
          "Instantiate");
       if Inst = Morrow_C.Null_Instance then
          raise Internal_Error with "Instantiate";
       end if;
       return Result : Instance do
-         Result.Handle := Inst;
+         Result.Ctrl.Handle := Inst;
       end return;
    end Instantiate;
 
    procedure Set_Recording (Self : in out Vm; Enabled : Boolean) is
    begin
       Check_Status
-        (Morrow_C.Vm_Set_Recording (Self.Handle, To_C_Bool (Enabled)),
+        (Morrow_C.Vm_Set_Recording (Self.Ctrl.Handle, To_C_Bool (Enabled)),
          "Set_Recording");
    end Set_Recording;
 
@@ -846,7 +846,7 @@ package body Morrow is
       Buf : aliased Morrow_C.Buffer_Ptr := Morrow_C.Null_Buffer;
    begin
       Check_Status
-        (Morrow_C.Vm_Take_Transcript_Json (Self.Handle, Buf'Access),
+        (Morrow_C.Vm_Take_Transcript_Json (Self.Ctrl.Handle, Buf'Access),
          "Take_Transcript_Json");
       return Take_Buffer_String (Buf);
    end Take_Transcript_Json;
@@ -864,8 +864,8 @@ package body Morrow is
    begin
       if Args'Length = 0 then
          Status := Morrow_C.Vm_Start
-           (Self.Handle,
-            Inst.Handle,
+           (Self.Ctrl.Handle,
+            Inst.Ctrl.Handle,
             To_C_Str (Export_Name),
             System.Null_Address,
             0,
@@ -883,8 +883,8 @@ package body Morrow is
                end if;
             end loop;
             Status := Morrow_C.Vm_Start
-              (Self.Handle,
-               Inst.Handle,
+              (Self.Ctrl.Handle,
+               Inst.Ctrl.Handle,
                To_C_Str (Export_Name),
                Ptrs (Ptrs'First)'Address,
                Interfaces.C.size_t (Args'Length),
@@ -938,7 +938,7 @@ package body Morrow is
       C_Stats  : aliased Morrow_C.Morrow_Stats;
       Status   : constant Morrow_C.Morrow_Status :=
         Morrow_C.Vm_Resume
-          (Self.Handle,
+          (Self.Ctrl.Handle,
            Slice_Fuel,
            Raw_Kind'Access,
            Raw_Val'Access,
@@ -957,7 +957,7 @@ package body Morrow is
          case Raw_Kind is
             when Morrow_C.MORROW_STEP_DONE =>
                Result.Kind := Step_Done;
-               Result.Val.Handle := Raw_Val;
+               Result.Val.Ctrl.Handle := Raw_Val;
                Result.Stats := From_C_Stats (C_Stats);
             when Morrow_C.MORROW_STEP_YIELDED =>
                Result.Kind := Step_Yielded;
@@ -976,7 +976,7 @@ package body Morrow is
       Argc      : aliased Interfaces.C.size_t := 0;
    begin
       Check_Status
-        (Morrow_C.Vm_Pending_Call (Self.Handle, Raw_Name'Access, Args_Addr'Access, Argc'Access),
+        (Morrow_C.Vm_Pending_Call (Self.Ctrl.Handle, Raw_Name'Access, Args_Addr'Access, Argc'Access),
          "Vm.Pending_Call");
       declare
          Count  : constant Natural := Natural (Argc);
@@ -1006,7 +1006,7 @@ package body Morrow is
       Host_Fuel : Interfaces.Unsigned_64 := 0) return Status_Code
    is
       Raw    : constant Morrow_C.Value_Ptr := Release (Reply);
-      Status : constant Morrow_C.Morrow_Status := Morrow_C.Vm_Provide (Self.Handle, Raw, Host_Fuel);
+      Status : constant Morrow_C.Morrow_Status := Morrow_C.Vm_Provide (Self.Ctrl.Handle, Raw, Host_Fuel);
    begin
       if Status = Morrow_C.MORROW_OK or else Status = Morrow_C.MORROW_ERR_TRAP then
          return Map_Status (Status);
@@ -1020,7 +1020,7 @@ package body Morrow is
       Message : String) return Status_Code
    is
       Status : constant Morrow_C.Morrow_Status :=
-        Morrow_C.Vm_Provide_Error (Self.Handle, To_C_Str (Message));
+        Morrow_C.Vm_Provide_Error (Self.Ctrl.Handle, To_C_Str (Message));
    begin
       if Status = Morrow_C.MORROW_OK or else Status = Morrow_C.MORROW_ERR_TRAP then
          return Map_Status (Status);
@@ -1031,7 +1031,7 @@ package body Morrow is
 
    procedure Cancel (Self : in out Vm) is
    begin
-      Morrow_C.Vm_Cancel (Self.Handle);
+      Morrow_C.Vm_Cancel (Self.Ctrl.Handle);
    end Cancel;
 
 end Morrow;
