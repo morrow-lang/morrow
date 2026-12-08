@@ -21,8 +21,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace --all-targets --all-features
@@ -35,8 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
       - uses: actions/setup-go@v5
         with:
@@ -98,7 +100,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
       - uses: jdx/mise-action@v2
         with:
           install: false
@@ -139,7 +143,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
       - run: cargo build -p morrow-ffi
       - run: swift test --package-path swift -Xlinker "-L$PWD/target/debug" -Xlinker -lmorrow_ffi
 
