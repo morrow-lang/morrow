@@ -1100,7 +1100,12 @@ mod tests {
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
         let missing = base.join("morrow-sys-missing").join("a.txt");
         assert_eq!(resolve(&missing), Some(missing.clone()));
-        let traversal = base.join("morrow-sys-missing/../x");
+        // Build from raw `temp_dir()` so Rust on Windows does not normalize `..`
+        // away inside `Path::join` on a verbatim `\\?\` prefix before `resolve`.
+        let traversal = std::env::temp_dir()
+            .join("morrow-sys-missing")
+            .join("..")
+            .join("x");
         assert_eq!(resolve(&traversal), None, "traversal={traversal:?}");
     }
 

@@ -41,8 +41,9 @@ jobs:
             ext: zip
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           targets: ${{ matrix.target }}
       - name: Build CLI and FFI
         shell: bash
@@ -107,8 +108,31 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
+  vscode:
+    name: Package VS Code (.vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build .vsix
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          VER="${TAG#v}"
+          mkdir -p dist
+          cd editors/vscode
+          npm ci
+          npm run package
+          cp morrow-*.vsix "../../dist/morrow-vscode-${VER}.vsix"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-vscode
+          path: dist/*.vsix
+
   publish:
-    needs: build
+    needs: [build, vscode]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
