@@ -233,6 +233,20 @@ func (p *Program) Reaches(export string) ([]string, error) {
 	return names, nil
 }
 
+// ReplayJSON replays a recorded transcript offline against p and returns the
+// JSON replay report. Divergence returns an error wrapping ErrBadState.
+func (p *Program) ReplayJSON(transcriptJSON []byte) ([]byte, error) {
+	var buf *C.morrow_buffer
+	status := C.morrow_replay_json(p.p, cstr(string(transcriptJSON)), &buf)
+	if status != C.MORROW_OK {
+		if detail := gostr(C.morrow_last_error()); detail != "" {
+			return nil, fmt.Errorf("replay (%s): %w", detail, statusErr("replay", status))
+		}
+		return nil, statusErr("replay", status)
+	}
+	return takeBuffer(buf), nil
+}
+
 func (p *Program) Close() {
 	C.morrow_program_free(p.p)
 	p.p = nil
@@ -517,4 +531,19 @@ func (vm *VM) ProvideError(message string) error {
 // Cancel abandons the active run, if any, and releases everything it holds.
 func (vm *VM) Cancel() {
 	C.morrow_vm_cancel(vm.p)
+}
+
+// SetRecording enables or disables flight recording for subsequent runs on vm.
+func (vm *VM) SetRecording(enabled bool) error {
+	return statusErr("set recording", C.morrow_vm_set_recording(vm.p, C.bool(enabled)))
+}
+
+// TakeTranscriptJSON takes the latest completed transcript JSON from vm.
+// Returns an error wrapping ErrNotFound when no transcript is available.
+func (vm *VM) TakeTranscriptJSON() ([]byte, error) {
+	var buf *C.morrow_buffer
+	if err := statusErr("take transcript json", C.morrow_vm_take_transcript_json(vm.p, &buf)); err != nil {
+		return nil, err
+	}
+	return takeBuffer(buf), nil
 }

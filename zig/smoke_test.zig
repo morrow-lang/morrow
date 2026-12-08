@@ -536,3 +536,54 @@ test "deferred host calls without callbacks" {
     vm.cancel();
     try testing.expectError(error.InvalidArg, vm.pendingCall());
 }
+
+test "record and replay transcript" {
+    const program = try compile(&.{ .{ "host", deferred_iface }, .{ "plugin", deferred_plugin } }, "plugin");
+    defer program.deinit();
+
+    const linker = try morrow.Linker.init();
+    defer linker.deinit();
+    try linker.deferExtern("host.log");
+    try linker.deferExtern("host.lookup");
+    const instance = try linker.instantiate(program);
+    defer instance.deinit();
+
+    const vm = try morrow.Vm.init();
+    defer vm.deinit();
+    try testing.expectError(error.NotFound, vm.takeTranscriptJson());
+    try vm.setRecording(true);
+
+    const a = try morrow.Value.string("a");
+    defer a.deinit();
+    const b = try morrow.Value.string("b");
+    defer b.deinit();
+    _ = try vm.start(instance, "sum", &.{ a.ref(), b.ref() }, null);
+    const done = while (true) {
+        const step = try vm.step(std.math.maxInt(u64));
+        switch (step) {
+            .yielded => {},
+            .host_call => {
+                const pending = try vm.pendingCall();
+                if (std.mem.eql(u8, pending.name, "host.log")) {
+                    try vm.provide(try morrow.Value.unit(), 0);
+                } else {
+                    const key = try pending.args[0].asStr();
+                    try vm.provide(try morrow.Value.int(if (std.mem.eql(u8, key, "a")) 10 else 32), 0);
+                }
+            },
+            .done => |d| break d,
+            else => return error.TestUnexpectedResult,
+        }
+    };
+    defer done.value.deinit();
+    try testing.expectEqual(@as(i64, 42), try done.value.ref().asInt());
+
+    const transcript = try vm.takeTranscriptJson();
+    defer transcript.deinit();
+    try testing.expect(std.mem.indexOf(u8, transcript.bytes(), "\"export\":\"sum\"") != null);
+    try testing.expectError(error.NotFound, vm.takeTranscriptJson());
+
+    const report = try program.replayJson(transcript.bytes());
+    defer report.deinit();
+    try testing.expect(std.mem.indexOf(u8, report.bytes(), "\"ok\":true") != null);
+}

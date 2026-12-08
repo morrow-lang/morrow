@@ -231,6 +231,14 @@ final class Native {
 
     // Virtual machine execution
     private static final MethodHandle morrow_vm_new = h("morrow_vm_new", FunctionDescriptor.of(ADDRESS));
+    private static final MethodHandle morrow_vm_set_recording =
+            h("morrow_vm_set_recording", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_BOOLEAN));
+    private static final MethodHandle morrow_vm_take_transcript_json =
+            h("morrow_vm_take_transcript_json", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+    private static final MethodHandle morrow_replay_json =
+            h("morrow_replay_json", FunctionDescriptor.of(JAVA_INT, ADDRESS, MORROW_STR, ADDRESS));
+    private static final MethodHandle morrow_last_error =
+            h("morrow_last_error", FunctionDescriptor.of(MORROW_STR));
     static final MethodHandle morrow_vm_call =
             h(
                     "morrow_vm_call",
@@ -672,6 +680,39 @@ final class Native {
             morrow_vm_cancel.invokeExact(vm);
         } catch (Throwable t) {
             throw wrap("morrow_vm_cancel", t);
+        }
+    }
+
+    static int vmSetRecording(MemorySegment vm, boolean enabled) {
+        try {
+            return (int) morrow_vm_set_recording.invokeExact(vm, enabled);
+        } catch (Throwable t) {
+            throw wrap("morrow_vm_set_recording", t);
+        }
+    }
+
+    static int vmTakeTranscriptJson(MemorySegment vm, MemorySegment outBuf) {
+        try {
+            return (int) morrow_vm_take_transcript_json.invokeExact(vm, outBuf);
+        } catch (Throwable t) {
+            throw wrap("morrow_vm_take_transcript_json", t);
+        }
+    }
+
+    static int replayJson(MemorySegment program, MemorySegment transcript, MemorySegment outBuf) {
+        try {
+            return (int) morrow_replay_json.invokeExact(program, transcript, outBuf);
+        } catch (Throwable t) {
+            throw wrap("morrow_replay_json", t);
+        }
+    }
+
+    static String lastError() {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment view = (MemorySegment) morrow_last_error.invokeExact((SegmentAllocator) arena);
+            return string(view);
+        } catch (Throwable t) {
+            throw wrap("morrow_last_error", t);
         }
     }
 

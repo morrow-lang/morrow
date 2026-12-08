@@ -7,6 +7,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.ref.Reference;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -221,6 +222,37 @@ public final class Vm implements AutoCloseable {
             if (!handle.isClosed()) {
                 Native.vmCancel(handle.get());
             }
+        } finally {
+            lock.unlock();
+            Reference.reachabilityFence(this);
+        }
+    }
+
+    /** Enable or disable flight recording for subsequent runs on this VM. */
+    public void setRecording(boolean enabled) {
+        lock.lock();
+        try {
+            Status.check(Native.vmSetRecording(handle.get(), enabled), "set recording");
+        } finally {
+            lock.unlock();
+            Reference.reachabilityFence(this);
+        }
+    }
+
+    /**
+     * Take the most recent completed transcript JSON, or {@code null} when no recording is
+     * available.
+     */
+    public String takeTranscriptJson() {
+        lock.lock();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(ADDRESS);
+            int status = Native.vmTakeTranscriptJson(handle.get(), out);
+            if (status == Status.NOT_FOUND.code()) {
+                return null;
+            }
+            Status.check(status, "take transcript json");
+            return new String(Native.takeBuffer(out.get(ADDRESS, 0)), StandardCharsets.UTF_8);
         } finally {
             lock.unlock();
             Reference.reachabilityFence(this);

@@ -479,6 +479,18 @@ public final class Program {
         try check(status, "reaches \(exportName)")
         return takeBufferString(buf)
     }
+
+    /// Replays a recorded JSON transcript offline against this program and
+    /// returns the JSON replay report. Throws `MorrowError.status(.badState, _)` on divergence.
+    public func replayJson(_ transcriptJson: String) throws -> String {
+        var buf: OpaquePointer?
+        let status = withMorrowStr(transcriptJson) { morrow_replay_json(handle, $0, &buf) }
+        if status != MORROW_OK {
+            let detail = fromMorrowStr(morrow_last_error())
+            throw MorrowError.status(Status(status), detail.isEmpty ? "replay" : detail)
+        }
+        return takeBufferString(buf)
+    }
 }
 
 /// A set of named in-memory modules.
@@ -722,6 +734,22 @@ public final class Vm {
     /// Abandons the active run, if any. The VM is idle afterwards.
     public func cancel() {
         morrow_vm_cancel(handle)
+    }
+
+    /// Enables or disables flight recording for subsequent runs on this VM.
+    public func setRecording(_ enabled: Bool) throws {
+        try check(morrow_vm_set_recording(handle, enabled), "set recording")
+    }
+
+    /// Takes the latest completed transcript JSON, or `nil` when none is available.
+    public func takeTranscriptJson() throws -> String? {
+        var buf: OpaquePointer?
+        let status = morrow_vm_take_transcript_json(handle, &buf)
+        if status == MORROW_ERR_NOT_FOUND {
+            return nil
+        }
+        try check(status, "take transcript json")
+        return takeBufferString(buf)
     }
 
     // MARK: Driven calls

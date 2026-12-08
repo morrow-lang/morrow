@@ -768,5 +768,24 @@ public final class SmokeTest {
                 }
             }
         });
+
+        test("record and replay transcript", () -> {
+            try (Linker linker = new Linker()) {
+                linker.bind("host.log", args -> MorrowValue.unit());
+                linker.bind("host.lookup", args -> i(lookupValue(args)));
+                linker.defer("host.fail");
+                try (Instance instance = linker.instantiate(program); Vm vm = new Vm()) {
+                    eq(null, vm.takeTranscriptJson());
+                    vm.setRecording(true);
+                    Outcome out = instance.call(vm, "sum", List.of(s("a"), s("b")), null);
+                    eq(i(42), out.value());
+                    String transcript = vm.takeTranscriptJson();
+                    check(transcript != null && transcript.contains("\"export\":\"sum\""), "transcript captured");
+                    eq(null, vm.takeTranscriptJson());
+                    String report = program.replayJson(transcript);
+                    check(report.contains("\"ok\":true"), "replay report ok");
+                }
+            }
+        });
     }
 }

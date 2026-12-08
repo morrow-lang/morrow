@@ -86,6 +86,25 @@ public final class Program implements AutoCloseable {
         }
     }
 
+    /**
+     * Replay a recorded JSON transcript offline against this program and return the JSON replay
+     * report. Throws {@link MorrowException} with {@link Status#BAD_STATE} on divergence.
+     */
+    public String replayJson(String transcriptJson) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(ADDRESS);
+            int status = Native.replayJson(handle.get(), Native.str(arena, transcriptJson), out);
+            if (status != Status.OK.code()) {
+                String detail = Native.lastError();
+                Status s = Status.fromCode(status);
+                throw new MorrowException(s, detail.isEmpty() ? "replay: " + s : detail);
+            }
+            return new String(Native.takeBuffer(out.get(ADDRESS, 0)), StandardCharsets.UTF_8);
+        } finally {
+            Reference.reachabilityFence(this);
+        }
+    }
+
     MemorySegment ptr() {
         return handle.get();
     }

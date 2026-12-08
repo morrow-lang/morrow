@@ -792,3 +792,88 @@ func TestDeferredHostCallsInPureGo(t *testing.T) {
 		t.Fatalf("want ErrInvalidArg without a pending call, got %v", err)
 	}
 }
+
+func TestRecordAndReplay(t *testing.T) {
+	program := compile(t, "plugin", [2]string{"host", deferredIface}, [2]string{"plugin", deferredPlugin})
+	defer program.Close()
+
+	linker := NewLinker()
+	defer linker.Close()
+	if err := linker.Defer("host.log"); err != nil {
+		t.Fatal(err)
+	}
+	if err := linker.Defer("host.lookup"); err != nil {
+		t.Fatal(err)
+	}
+	instance := instantiate(t, linker, program)
+	defer instance.Close()
+
+	vm := NewVM()
+	defer vm.Close()
+	if _, err := vm.TakeTranscriptJSON(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound before recording, got %v", err)
+	}
+	if err := vm.SetRecording(true); err != nil {
+		t.Fatal(err)
+	}
+	a, b := MustString("a"), MustString("b")
+	defer a.Close()
+	defer b.Close()
+	if err := vm.Start(instance, "sum", []ValueRef{a.Ref(), b.Ref()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		kind, val, _, err := vm.Resume(1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == StepDone {
+			if got := canonical(t, val.Ref()); got != "42" {
+				t.Fatalf("sum = %s", got)
+			}
+			val.Close()
+			break
+		}
+		if kind == StepHostCall {
+			name, callArgs, err := vm.PendingCall()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "host.log" {
+				if err := vm.Provide(Unit(), 0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				k, err := callArgs[0].Str()
+				if err != nil {
+					t.Fatal(err)
+				}
+				v := int64(32)
+				if k == "a" {
+					v = 10
+				}
+				if err := vm.Provide(Int(v), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+
+	transcript, err := vm.TakeTranscriptJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(transcript), `"export":"sum"`) {
+		t.Fatalf("unexpected transcript: %s", transcript)
+	}
+	if _, err := vm.TakeTranscriptJSON(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound after take, got %v", err)
+	}
+	report, err := program.ReplayJSON(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(report), `"ok":true`) {
+		t.Fatalf("unexpected replay report: %s", report)
+	}
+}

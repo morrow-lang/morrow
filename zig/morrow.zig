@@ -164,6 +164,14 @@ pub const Program = struct {
         return .{ .handle = buf orelse return error.Internal };
     }
 
+    /// Replay a recorded JSON transcript offline against this program.
+    /// Divergence returns `error.BadState`.
+    pub fn replayJson(self: Program, transcript_json: []const u8) Error!Buffer {
+        var buf: ?*c.morrow_buffer = null;
+        try check(c.morrow_replay_json(self.handle, toStr(transcript_json), &buf));
+        return .{ .handle = buf orelse return error.Internal };
+    }
+
     pub fn deinit(self: Program) void {
         c.morrow_program_free(self.handle);
     }
@@ -477,6 +485,18 @@ pub const Vm = struct {
     /// Abandon the active run, if any.
     pub fn cancel(self: Vm) void {
         c.morrow_vm_cancel(self.handle);
+    }
+
+    /// Enable or disable flight recording for subsequent runs on this VM.
+    pub fn setRecording(self: Vm, enabled: bool) Error!void {
+        try check(c.morrow_vm_set_recording(self.handle, enabled));
+    }
+
+    /// Take the most recent completed transcript JSON. Returns `error.NotFound` when empty.
+    pub fn takeTranscriptJson(self: Vm) Error!Buffer {
+        var buf: ?*c.morrow_buffer = null;
+        try check(c.morrow_vm_take_transcript_json(self.handle, &buf));
+        return .{ .handle = buf orelse return error.Internal };
     }
 };
 

@@ -587,6 +587,24 @@ class SchemaTests(unittest.TestCase):
                 {"name": "host.lookup", "params": ["String"], "returns": "Int"},
             )
 
+    def test_record_and_replay(self) -> None:
+        with compile_plugin() as program, morrow.Linker() as linker:
+            linker.bind("host.log", lambda _m: None)
+            linker.bind("host.lookup", lambda k: 10 if k == "a" else 32)
+            linker.defer("host.fail")
+            with linker.instantiate(program) as instance, morrow.Vm() as vm:
+                self.assertIsNone(vm.take_transcript_json())
+                vm.set_recording(True)
+                res = vm.call(instance, "sum", "a", "b")
+                self.assertEqual(res.value, 42)
+                transcript = vm.take_transcript_json()
+                self.assertIsNotNone(transcript)
+                assert transcript is not None
+                self.assertIn('"export":"sum"', transcript)
+                self.assertIsNone(vm.take_transcript_json())
+                report = program.replay(transcript)
+                self.assertTrue(report["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

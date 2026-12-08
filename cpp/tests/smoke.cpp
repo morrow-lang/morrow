@@ -499,6 +499,37 @@ void test_schema_and_reaches() {
     CHECK(contains(schema, "\"may_call\":[\"host.log\",\"host.lookup\"],\"name\":\"sum\""));
 }
 
+void test_record_and_replay() {
+    TRY(program, compile({{"host", kHostIface}, {"plugin", kPlugin}}, "plugin"));
+    morrow::Linker linker;
+    CHECK(static_cast<bool>(linker.bind(
+        "host.log", [](std::span<const morrow::ValueRef>) -> morrow::Result<morrow::Value> {
+            return morrow::Value::unit();
+        })));
+    CHECK(static_cast<bool>(linker.bind(
+        "host.lookup", [](std::span<const morrow::ValueRef> args) -> morrow::Result<morrow::Value> {
+            auto key = args[0].as_str();
+            return morrow::Value::integer(key && *key == "a" ? 10 : 32);
+        })));
+    CHECK(static_cast<bool>(linker.defer("host.fail")));
+    TRY(instance, linker.instantiate(program));
+
+    morrow::Vm vm;
+    CHECK(status_of(vm.take_transcript_json()) == MORROW_ERR_NOT_FOUND);
+    CHECK(static_cast<bool>(vm.set_recording(true)));
+    TRY(a, morrow::Value::string("a"));
+    TRY(b, morrow::Value::string("b"));
+    const std::array<morrow::ValueRef, 2> args{a.ref(), b.ref()};
+    TRY(out, vm.call(instance, "sum", args));
+    TRY(sum_val, out.value.ref().as_int());
+    CHECK(sum_val == 42);
+    TRY(transcript, vm.take_transcript_json());
+    CHECK(contains(transcript, "\"export\":\"sum\""));
+    CHECK(status_of(vm.take_transcript_json()) == MORROW_ERR_NOT_FOUND);
+    TRY(report, program.replay_json(transcript));
+    CHECK(contains(report, "\"ok\":true"));
+}
+
 } // namespace
 
 int main() {
@@ -511,6 +542,7 @@ int main() {
     test_slicing_parity_and_cancel();
     test_resource_traps();
     test_schema_and_reaches();
+    test_record_and_replay();
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -599,6 +599,21 @@ public:
         return detail::take_buffer_string(buf);
     }
 
+    // Replays a recorded JSON transcript offline against this program and
+    // returns the JSON replay report. Divergence fails with MORROW_ERR_BAD_STATE.
+    Result<std::string> replay_json(std::string_view transcript_json) const {
+        morrow_buffer *buf = nullptr;
+        morrow_status status = morrow_replay_json(get(), detail::to_c(transcript_json), &buf);
+        if (status != MORROW_OK) {
+            std::string_view msg = detail::from_c(morrow_last_error());
+            if (!msg.empty()) {
+                return Error{status, std::string(msg), std::nullopt};
+            }
+            return make_error(status, "replay_json");
+        }
+        return detail::take_buffer_string(buf);
+    }
+
     morrow_program *get() const noexcept { return p_.get(); }
 
 private:
@@ -837,6 +852,21 @@ public:
 
     // Abandons the active run, if any.
     void cancel() noexcept { morrow_vm_cancel(get()); }
+
+    // Enables or disables flight recording for subsequent runs on this VM.
+    Result<void> set_recording(bool enabled) {
+        return detail::check(morrow_vm_set_recording(get(), enabled), "set_recording");
+    }
+
+    // Takes the most recent completed transcript JSON from this VM.
+    Result<std::string> take_transcript_json() {
+        morrow_buffer *buf = nullptr;
+        morrow_status status = morrow_vm_take_transcript_json(get(), &buf);
+        if (auto r = detail::check(status, "take_transcript_json"); !r) {
+            return std::move(r).error();
+        }
+        return detail::take_buffer_string(buf);
+    }
 
     // Runs `export_name` to completion, dispatching every deferred host call
     // to the callable the instance has bound for it. `slice_fuel` only bounds

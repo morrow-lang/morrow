@@ -246,6 +246,21 @@ class Program(_Handle):
         result: list[str] = json.loads(self.export_reaches_json(export_name))
         return result
 
+    def replay_json(self, transcript_json: str) -> str:
+        """Replay a recorded transcript offline and return the JSON report."""
+        raw = transcript_json.encode("utf-8")
+        buf = c_void_p()
+        status = lib.morrow_replay_json(self._p, _abi.to_str(raw), byref(buf))
+        if status != Status.OK:
+            detail = _abi.from_str(lib.morrow_last_error()).decode("utf-8", errors="replace")
+            check(status, f"replay ({detail})" if detail else "replay")
+        return take_buffer(buf.value).decode("utf-8")
+
+    def replay(self, transcript_json: str) -> dict[str, Any]:
+        """Replay a recorded transcript offline and return the parsed report."""
+        result: dict[str, Any] = json.loads(self.replay_json(transcript_json))
+        return result
+
 
 class SourceSet(_Handle):
     """A set of named in-memory modules."""
@@ -485,6 +500,19 @@ class Vm(_Handle):
         """Abandon the active run, if any. The VM is idle afterwards."""
         if self._ptr:
             lib.morrow_vm_cancel(self._ptr)
+
+    def set_recording(self, enabled: bool) -> None:
+        """Enable or disable flight recording for subsequent runs on this VM."""
+        check(lib.morrow_vm_set_recording(self._p, bool(enabled)), "set recording")
+
+    def take_transcript_json(self) -> str | None:
+        """Take the latest completed transcript JSON, or ``None`` if none is stored."""
+        buf = c_void_p()
+        status = lib.morrow_vm_take_transcript_json(self._p, byref(buf))
+        if status == Status.NOT_FOUND:
+            return None
+        check(status, "take transcript json")
+        return take_buffer(buf.value).decode("utf-8")
 
     # -- driven calls ------------------------------------------------------
 

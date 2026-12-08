@@ -123,6 +123,8 @@ _PROTOTYPES: list[tuple[str, object, list[object]]] = [
     ("morrow_program_logical_size", c_uint64, [c_handle]),
     ("morrow_program_schema_json", c_status, [c_handle, c_handle_p]),
     ("morrow_program_reaches_json", c_status, [c_handle, MorrowStr, c_handle_p]),
+    ("morrow_replay_json", c_status, [c_handle, MorrowStr, c_handle_p]),
+    ("morrow_last_error", MorrowStr, []),
     ("morrow_program_free", None, [c_handle]),
     # Diagnostics
     ("morrow_diagnostics_count", c_size_t, [c_handle]),
@@ -142,6 +144,8 @@ _PROTOTYPES: list[tuple[str, object, list[object]]] = [
     ("morrow_instance_free", None, [c_handle]),
     # Virtual machine
     ("morrow_vm_new", c_handle, []),
+    ("morrow_vm_set_recording", c_status, [c_handle, c_bool]),
+    ("morrow_vm_take_transcript_json", c_status, [c_handle, c_handle_p]),
     (
         "morrow_vm_call",
         c_status,
