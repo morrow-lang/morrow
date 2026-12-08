@@ -33,7 +33,8 @@
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>
-        <a href="/#install">Download</a>
+        <a href="/#testing">Testing</a>
+        <a href="/#install">Install</a>
       </nav>
       <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
         GitHub &rarr;
@@ -59,7 +60,7 @@
             <a class="btn btn-secondary" href="/docs.html">Read the Docs</a>
             <a class="btn btn-secondary" href="#install">Install v0.6.0</a>
           </div>
-          <a class="release-strip" href="#new">
+          <a class="release-strip" href="#testing">
             <span class="release-tag">v0.6.0</span>
             <span>Beats Lua 5.5 on cold plugin calls &middot; 20.6 simulated years of soak testing (0 failures) &middot; Homebrew, Arch, and Nix</span>
           </a>
@@ -247,10 +248,6 @@ $ morrow replay app.mr trace.json</div>
             </div>
           </div>
           <div class="prod-callout">
-            <span class="prod-tag">Battle-tested</span>
-            <span><strong>20.6 simulated years (0 failures):</strong> 520,000 deterministic simulation seeds ran <strong>7.51 million</strong> sandboxed VM executions (1,000 runs/day for 20.57 years), <strong>681 million</strong> single-instruction slices, <strong>1.15 million</strong> fuel and memory fault injections, <strong>520,000</strong> corrupted bytecode images, and <strong>900,000+</strong> mid-run cancellations. <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json" target="_blank" rel="noopener">Inspect soak_report.json &rarr;</a></span>
-          </div>
-          <div class="prod-callout">
             <span class="prod-tag">In production</span>
             <span><strong>6.7 &mu;s median</strong> per warm completion in <strong>zdeck</strong>, a shell interface that runs Morrow plugins on every keystroke and cancels them mid-run as you type.</span>
           </div>
@@ -277,6 +274,75 @@ $ morrow replay app.mr trace.json</div>
           </div>
           <div class="bench-bars" id="bench-bars"></div>
           <p class="bench-note" id="bench-note"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="testing">
+      <div class="container">
+        <div class="section-header">
+          <h2>How Morrow is tested: 20.6 simulated years, zero failures</h2>
+          <p>Embedding a young language takes trust. Beyond hand-written unit tests, Morrow runs a seeded simulator that generates hundreds of thousands of random programs, corrupts bytecode, injects boundary faults, and pauses after every instruction.</p>
+        </div>
+
+        <div class="hero-metrics four" style="margin-bottom:24px">
+          <div class="metric-box">
+            <div class="metric-val"><span>20.6</span> yrs</div>
+            <div class="metric-label">7,511,449 sandboxed VM runs (1,000 runs every day for 20.57 years)</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>681M</span></div>
+            <div class="metric-label">Single-instruction slices checked for exact value, trap, and fuel match</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>1.67M</span></div>
+            <div class="metric-label">Fault injections (1.15M) and corrupted bytecode images (520K) fuzzed</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>0</span> failures</div>
+            <div class="metric-label">Zero panics, zero memory leaks, and zero oracle mismatches across 520,000 seeds</div>
+          </div>
+        </div>
+
+        <div class="pillars-grid" style="margin-bottom:24px">
+          <article class="card">
+            <span class="card-tag tag-amber">Workload 1 / Oracle &amp; Faults</span>
+            <h3>Reference interpreter &amp; exact caps</h3>
+            <p>Each seed generates a valid Morrow program, checks formatter round-trips and bytecode encoding, and runs both the raw VM and the pre-decoded fast path against an independent AST interpreter. It then re-runs each program at <code>fuel - 1</code> and <code>memory - 1</code> to verify caps trigger at the exact boundary.</p>
+            <div class="mini-cmd">519,993 oracle matches &middot; 1,153,004 fault injections &middot; 0 failures</div>
+          </article>
+          <article class="card">
+            <span class="card-tag tag-cyan">Workload 2 / Bytecode Fuzzing</span>
+            <h3>Hostile and corrupted binaries</h3>
+            <p>Valid <code>.mrb</code> binaries are mutated with bit flips, truncations, header edits, and random instruction words. The validator rejects malformed images up front, and any image that passes validation must finish safely without panicking, hanging, or leaking memory.</p>
+            <div class="mini-cmd">520,000 mutated images &middot; 118,445 executed safely &middot; 0 failures</div>
+          </article>
+          <article class="card">
+            <span class="card-tag tag-green">Workload 3 / Slicing &amp; Cancel</span>
+            <h3>Pause, cancel, and reuse cleanly</h3>
+            <p>Every program replays at <code>slice_fuel = 1</code> and random slice sizes while answering deferred host calls. The simulator cancels runs mid-flight and while waiting on a host reply, then reuses the same VM to prove zero leaked bytes and identical follow-up results.</p>
+            <div class="mini-cmd">681.3M single-step slices &middot; 900,760 mid-run cancels &middot; 0 failures</div>
+          </article>
+        </div>
+
+        <div class="scenario-compare">
+          <div class="sc-col sc-col-win">
+            <h3>What you can conclude from this</h3>
+            <ul>
+              <li>Untrusted scripts and broken bytecode files cannot crash your host process or leak sandbox memory.</li>
+              <li>Instruction and memory caps stop runaway scripts at the exact limit, in both blocking and stepped runs.</li>
+              <li>Pausing for host calls or cancelling mid-keystroke never alters results or leaves dirty state in the VM.</li>
+              <li>If a simulation bug ever appears, one integer seed reproduces it locally in milliseconds.</li>
+            </ul>
+          </div>
+          <div class="sc-col">
+            <h3>Continuous nightly CI &amp; other test layers</h3>
+            <ul>
+              <li><strong>Automated nightly soak:</strong> GitHub Actions (<a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/.github/workflows/sim-soak.yml" target="_blank" rel="noopener">sim-soak.yml</a>) runs 25,000 fresh rotating seeds (~1 simulated year) every night and opens a GitHub issue automatically if any failure occurs.</li>
+              <li><strong>Layered verification:</strong> Simulation tests the compiler and VM core. All 10 host bindings, 121 shared conformance tests, and the Tree-sitter grammar run their own native test suites.</li>
+              <li><strong>Reproduce it yourself:</strong> Run <code>mise run soak-20y</code> or inspect the raw <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json" target="_blank" rel="noopener">soak_report.json</a>.</li>
+            </ul>
+          </div>
         </div>
       </div>
     </section>
@@ -531,7 +597,8 @@ $ morrow replay app.mr trace.json</div>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/#benchmarks">Benchmarks</a>
-        <a href="/#install">Download</a>
+        <a href="/#testing">Testing</a>
+        <a href="/#install">Install</a>
         <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/morrow-lang/morrow/tree/main/spec" target="_blank" rel="noopener">Spec</a>
       </div>

@@ -14,7 +14,7 @@
   <a href="https://morrow-lang.org/config.html">Config Guide</a> ·
   <a href="#install">Install</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#battle-tested">20-Year Soak</a> ·
+  <a href="#how-morrow-is-tested">Testing</a> ·
   <a href="#embedding">Embedding</a>
 </p>
 
@@ -210,22 +210,37 @@ Benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `perform
 - **Stepped slicing:** Yielding every 200 instructions and answering a deferred host call adds just `0.53 µs`.
 - **In production:** In [zdeck](https://github.com/niklas-heer/zdeck), warm stepped completions take **6.7 µs median** and **7.2 µs p95**.
 
-## Battle-tested across 20.6 simulated years
+## How Morrow is tested
 
-Morrow includes a deterministic simulation harness (`mise run soak-20y`) that tests the compiler, bytecode validator, VM, and stepped execution against randomized programs and faults. Every run is driven by a seed, so any failure reproduces with one command.
+Embedding a young language takes real proof that it will not crash your app or miscompute edge cases. Alongside 121 hand-written conformance tests and native test suites for every host binding, Morrow runs a deterministic simulation harness (`morrow-soak`).
 
-Measured across **520,000 seeds** (`0..520,000`, 248.6 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
+Instead of checking only a few fixed examples, the simulator uses a seeded generator to create hundreds of thousands of random programs, corrupt compiled bytecode, inject exact resource limits, and pause execution after every single instruction. Because every step runs from one seed, any bug reproduces locally with one command (`MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`).
 
-| Check | Measured volume | Failures |
+### Three simulation workloads (20.6 simulated years, 0 failures)
+
+Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
+
+1. **Differential oracle and boundary fault injection:** Generates a valid program, verifies formatter round-trips and bytecode encoding, and compares both the raw VM and the pre-decoded fast path against an independent AST interpreter. It then re-runs each program at `fuel - 1` and `memory - 1` to prove limits fire at the exact instruction or byte. (**519,993** oracle matches, **1,153,004** fault injections, **0 failures.**)
+2. **Hostile bytecode fuzzing:** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **410,192** rejected, **118,445** executed safely, **0 failures.**)
+3. **Single-instruction slicing and mid-run cancellation:** Replays every program one instruction at a time (`slice_fuel = 1`) and at random slice sizes while answering deferred host calls. It then cancels runs mid-flight and while paused on a host reply, and reuses the VM to confirm zero leaked bytes and identical follow-up results. (**681,313,647** single-step slices, **1,733,641** host calls, **900,760** cancellations, **0 failures.**)
+
+| Summary metric | Measured result | Failures |
 | --- | ---: | ---: |
 | Distinct sandboxed VM runs | **7,511,449** (**20.57 years** at 1,000 runs/day) | **0** |
-| Reference AST oracle checks | **519,993** exact matches (plus matching `FastPlan` checks) | **0** |
+| Reference AST oracle + fast-path checks | **519,993** exact matches | **0** |
 | Instruction & memory fault injections | **1,153,004** boundary faults | **0** |
 | Corrupted `.mrb` bytecode images fuzzed | **520,000** images (**118,445** executed safely) | **0** |
 | Single-instruction (`slice_fuel = 1`) slices | **681,313,647** slices | **0** |
 | Deferred host calls & mid-run cancellations | **1,733,641** host calls, **900,760** cancellations | **0** |
 
-On top of simulation testing, **121 shared conformance cases** in [`conformance/`](conformance/) run five ways (direct VM, `.mrb` roundtrip, formatter idempotency, 7-instruction slicing, and deferred replay), and every host binding runs its own native test suite.
+### What you can conclude (and how nightly CI guards it)
+
+- **Host safety:** Untrusted scripts and corrupted `.mrb` binaries cannot crash your process or leak VM arena memory.
+- **Exact budgets and cancellation:** Instruction caps, memory caps, deferred host calls, and mid-run cancellations behave identically whether a script runs blocking or one instruction at a time.
+- **Continuous nightly soak with auto-filed issues:** Every night, [`.github/workflows/sim-soak.yml`](.github/workflows/sim-soak.yml) runs **25,000 fresh rotating seeds** (~1 simulated year per night). If a failure ever appears, CI automatically opens a GitHub issue labeled `dst-soak` with the commit SHA, seed, reproduction command, and generated source.
+- **Separate integration checks:** Simulation covers the compiler and VM core. All 10 host bindings, 121 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites on CI.
+
+Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-second 2,000-seed check with `mise run soak`.
 
 ## How Morrow compares
 
