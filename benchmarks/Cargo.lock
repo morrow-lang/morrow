@@ -150,7 +150,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "morrow"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-compiler",
@@ -171,14 +171,14 @@ dependencies = [
 
 [[package]]
 name = "morrow-bytecode"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-compiler"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
@@ -187,25 +187,25 @@ dependencies = [
 
 [[package]]
 name = "morrow-core"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "morrow-std"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-syntax"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-vm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",

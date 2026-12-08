@@ -53,7 +53,7 @@ pub use morrow_core::{
     format_float_canonical, render_diagnostic, render_diagnostics, render_trap, sha256,
     sort_diagnostics,
 };
-pub use morrow_vm::{Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
+pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{export_reaches, export_reaches_json, program_schema_json, program_sha256};
 pub use testing::{TestCaseResult, TestReport, run_tests};
 pub use transcript::{

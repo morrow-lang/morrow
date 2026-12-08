@@ -169,6 +169,57 @@ pub fn host_value_logical_bytes(hv: &HostValue) -> u64 {
 /// Charges `1 + work_fuel(host_value_logical_bytes(hv))` before any allocation; each
 /// allocation then charges its own `alloc_fuel` and logical memory. On failure every value
 /// allocated so far is released, so the arena is left unchanged apart from counters.
+/// Import an owned `HostValue`, moving owned `String` buffers directly into the arena
+/// instead of cloning them.
+pub(crate) fn import_host_value_owned(
+    hv: HostValue,
+    expected: &TypeRef,
+    program: &Program,
+    heap: &mut Heap,
+) -> Result<Value, TrapKind> {
+    let bytes = host_value_logical_bytes(&hv);
+    heap.meter
+        .charge_fuel(1u64.saturating_add(work_fuel(bytes)))?;
+    import_rec_owned(hv, expected, program, heap, 0)
+}
+
+fn import_rec_owned(
+    hv: HostValue,
+    expected: &TypeRef,
+    program: &Program,
+    heap: &mut Heap,
+    depth: u32,
+) -> Result<Value, TrapKind> {
+    if depth > MAX_TYPE_DEPTH {
+        return Err(TrapKind::HostTypeMismatch);
+    }
+    let next = depth.saturating_add(1);
+    match (expected, hv) {
+        (TypeRef::Unit, HostValue::Unit) => Ok(Value::Unit),
+        (TypeRef::Bool, HostValue::Bool(b)) => Ok(Value::Bool(b)),
+        (TypeRef::Int, HostValue::Int(n)) => Ok(Value::Int(n)),
+        (TypeRef::Float, HostValue::Float(f)) => canonicalize_float(f).map(Value::Float),
+        (TypeRef::String, HostValue::String(s)) => {
+            ensure_alloc(heap, string_logical_bytes(len_u64(s.len())))?;
+            heap.alloc_string(s)
+        }
+        (TypeRef::List(inner), HostValue::List(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match import_rec_owned(item, inner.as_ref(), program, heap, next) {
+                    Ok(v) => out.push(v),
+                    Err(kind) => {
+                        release_all(heap, &out);
+                        return Err(kind);
+                    }
+                }
+            }
+            alloc_owning(heap, HeapObj::List(out))
+        }
+        (expected, other) => import_rec(&other, expected, program, heap, depth),
+    }
+}
+
 pub fn import_host_value(
     hv: &HostValue,
     expected: &TypeRef,
@@ -182,12 +233,12 @@ pub fn import_host_value(
 }
 
 fn import_children<'t>(
-    items: impl Iterator<Item = (&'t HostValue, &'t TypeRef)>,
+    items: impl ExactSizeIterator<Item = (&'t HostValue, &'t TypeRef)>,
     program: &Program,
     heap: &mut Heap,
     depth: u32,
 ) -> Result<Vec<Value>, TrapKind> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
     for (item, ty) in items {
         match import_rec(item, ty, program, heap, depth) {
             Ok(v) => out.push(v),

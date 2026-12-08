@@ -5,7 +5,7 @@ use core::ptr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use morrow::{Host, HostCtx, HostError, HostReply, HostValue, Program};
+use morrow::{FastPlan, Host, HostCtx, HostError, HostReply, HostValue, Program};
 
 use crate::compile::morrow_program;
 use crate::types::{morrow_status, morrow_str};
@@ -88,12 +88,17 @@ pub struct morrow_linker {
 /// started from it.
 pub struct FfiInstance {
     program: Arc<Program>,
+    plan: FastPlan,
     bindings: Vec<Binding>,
 }
 
 impl FfiInstance {
     pub fn program(&self) -> &Program {
         &self.program
+    }
+
+    pub const fn plan(&self) -> &FastPlan {
+        &self.plan
     }
 
     /// Host dispatcher for one VM invocation.
@@ -116,6 +121,10 @@ pub struct morrow_instance {
 impl morrow_instance {
     pub fn program(&self) -> &Program {
         self.inner.program()
+    }
+
+    pub fn plan(&self) -> &FastPlan {
+        self.inner.plan()
     }
 
     /// Host dispatcher for one VM invocation.
@@ -392,8 +401,13 @@ pub unsafe extern "C" fn morrow_linker_instantiate(
                     .ok_or(morrow_status::MORROW_ERR_LINK)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let plan = FastPlan::compile(&program);
         *out = into_handle(morrow_instance {
-            inner: Arc::new(FfiInstance { program, bindings }),
+            inner: Arc::new(FfiInstance {
+                program,
+                plan,
+                bindings,
+            }),
         });
         Ok(())
     })

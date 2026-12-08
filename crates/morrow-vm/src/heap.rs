@@ -280,6 +280,8 @@ impl Heap {
         self.retain_ref(idx)
     }
 
+    #[cold]
+    #[inline(never)]
     fn retain_ref(&mut self, idx: u32) -> Result<(), TrapKind> {
         let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
         let slot = self
@@ -302,6 +304,8 @@ impl Heap {
         self.release_ref(idx);
     }
 
+    #[cold]
+    #[inline(never)]
     fn release_ref(&mut self, idx: u32) {
         let Ok(slot_pos) = usize::try_from(idx) else {
             return;
@@ -369,6 +373,67 @@ impl Heap {
                     }
                 }
             }
+        }
+    }
+
+    /// Reserve `bytes` logical memory and insert `obj` assuming its allocation fuel was
+    /// already verified and charged by the hot loop. Returns `None` on OOM or bad state
+    /// without mutating memory counters.
+    pub(crate) fn alloc_precharged_fuel(&mut self, obj: HeapObj, bytes: u64) -> Option<Value> {
+        if self.meter.reserve_mem(bytes).is_err() {
+            return None;
+        }
+        let slot = Slot {
+            rc: 1,
+            logical_bytes: bytes,
+            obj,
+        };
+        let idx = if let Some(free_idx) = self.free_list.pop() {
+            let slot_pos = usize::try_from(free_idx).ok()?;
+            let target = self.slots.get_mut(slot_pos)?;
+            *target = Some(slot);
+            free_idx
+        } else {
+            let Ok(next_idx) = u32::try_from(self.slots.len()) else {
+                self.meter.release_mem(bytes);
+                return None;
+            };
+            self.slots.push(Some(slot));
+            next_idx
+        };
+        self.live_objects = self.live_objects.saturating_add(1);
+        Some(Value::HeapRef(idx))
+    }
+
+    /// Push `val` onto a uniquely owned (`rc == 1`) list, reserving one element's logical
+    /// bytes. Returns `false` (leaving all state unchanged) if shared, non-list, or OOM.
+    pub(crate) fn unique_list_push(&mut self, idx: u32, val: Value) -> bool {
+        let Ok(slot_pos) = usize::try_from(idx) else {
+            return false;
+        };
+        let is_unique_list = self
+            .slots
+            .get(slot_pos)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.rc == 1 && matches!(s.obj, HeapObj::List(_)));
+        if !is_unique_list {
+            return false;
+        }
+        let elem_bytes = list_logical_bytes(1).saturating_sub(list_logical_bytes(0));
+        if self.meter.reserve_mem(elem_bytes).is_err() {
+            return false;
+        }
+        let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
+            self.meter.release_mem(elem_bytes);
+            return false;
+        };
+        if let HeapObj::List(items) = &mut slot.obj {
+            items.push(val);
+            slot.logical_bytes = slot.logical_bytes.saturating_add(elem_bytes);
+            true
+        } else {
+            self.meter.release_mem(elem_bytes);
+            false
         }
     }
 

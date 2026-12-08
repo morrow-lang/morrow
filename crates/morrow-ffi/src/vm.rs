@@ -258,9 +258,14 @@ pub unsafe extern "C" fn morrow_vm_call(
             state.transcript = recorder.finish();
             result
         } else {
-            state
-                .vm
-                .call(instance.program(), &mut host, export_idx, &args, limits)
+            state.vm.call_planned(
+                instance.program(),
+                instance.plan(),
+                &mut host,
+                export_idx,
+                &args,
+                limits,
+            )
         };
         match result {
             Ok(outcome) => {
@@ -515,7 +520,11 @@ pub unsafe extern "C" fn morrow_vm_resume(
         let mut host = instance.host();
         let step = match &mut active.recorder {
             Some(run) => run.recorder.resume(&mut state.vm, &mut host, slice_fuel),
-            None => state.vm.resume(instance.program(), &mut host, slice_fuel),
+            None => {
+                state
+                    .vm
+                    .resume_planned(instance.program(), instance.plan(), &mut host, slice_fuel)
+            }
         };
         match step {
             Ok(Step::Done(outcome)) => {

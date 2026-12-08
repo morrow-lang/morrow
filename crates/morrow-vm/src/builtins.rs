@@ -1310,8 +1310,12 @@ enum SortKind {
     Str,
 }
 
-/// Check that `items` share one sortable kind and return the total string bytes.
-fn sort_measure(heap: &Heap, program: &Program, items: &[Value]) -> Result<u64, TrapKind> {
+/// Check that `items` share one sortable kind and return `(kind, total_string_bytes)`.
+fn sort_measure(
+    heap: &Heap,
+    program: &Program,
+    items: &[Value],
+) -> Result<(Option<SortKind>, u64), TrapKind> {
     let mut kind: Option<SortKind> = None;
     let mut total = 0u64;
     for &v in items {
@@ -1328,53 +1332,111 @@ fn sort_measure(heap: &Heap, program: &Program, items: &[Value]) -> Result<u64, 
         }
         kind = Some(k);
     }
-    Ok(total)
-}
-
-/// Total order on validated sort keys (all `Int`, all `Float`, or all strings).
-fn sort_cmp(heap: &Heap, program: &Program, a: Value, b: Value) -> Ordering {
-    match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x.cmp(&y),
-        // Floats are finite with canonical zero, so `total_cmp` is numeric order.
-        (Value::Float(x), Value::Float(y)) => x.total_cmp(&y),
-        _ => match (heap.str_ref(a, program), heap.str_ref(b, program)) {
-            (Ok(x), Ok(y)) => x.as_bytes().cmp(y.as_bytes()),
-            _ => Ordering::Equal,
-        },
-    }
+    Ok((kind, total))
 }
 
 fn list_sort(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
-    let items = list_items(heap, arg(args, 0)?)?;
+    let list_val = arg(args, 0)?;
+    let items = list_items(heap, list_val)?;
     let len = items.len();
-    let total = sort_measure(heap, program, items)?;
+    let (kind, total) = sort_measure(heap, program, items)?;
     heap.meter.charge_fuel(sort_fuel(len_u64(len), total))?;
     ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
-    let mut sorted = list_items(heap, arg(args, 0)?)?.to_vec();
-    sorted.sort_by(|&a, &b| sort_cmp(heap, program, a, b));
+    let sorted = match kind {
+        None => Vec::new(),
+        Some(SortKind::Int) => {
+            let mut vals: Vec<i64> = list_items(heap, list_val)?
+                .iter()
+                .map(|v| match *v {
+                    Value::Int(n) => n,
+                    _ => 0,
+                })
+                .collect();
+            vals.sort_unstable();
+            vals.into_iter().map(Value::Int).collect()
+        }
+        Some(SortKind::Float) => {
+            let mut vals: Vec<f64> = list_items(heap, list_val)?
+                .iter()
+                .map(|v| match *v {
+                    Value::Float(x) => x,
+                    _ => 0.0,
+                })
+                .collect();
+            vals.sort_by(f64::total_cmp);
+            vals.into_iter().map(Value::Float).collect()
+        }
+        Some(SortKind::Str) => {
+            let mut pairs: Vec<(&str, Value)> = list_items(heap, list_val)?
+                .iter()
+                .map(|&v| heap.str_ref(v, program).map(|s| (s, v)))
+                .collect::<Result<_, _>>()?;
+            pairs.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+    };
     alloc_list_retaining(heap, sorted).map(Out::fresh)
 }
 
 fn list_sort_by_keys(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
-    let len = list_items(heap, arg(args, 0)?)?.len();
-    let keys = list_items(heap, arg(args, 1)?)?;
+    let list_val = arg(args, 0)?;
+    let keys_val = arg(args, 1)?;
+    let len = list_items(heap, list_val)?.len();
+    let keys = list_items(heap, keys_val)?;
     if keys.len() != len {
         return Err(TrapKind::BadBytecode);
     }
-    let total = sort_measure(heap, program, keys)?;
+    let (kind, total) = sort_measure(heap, program, keys)?;
     heap.meter.charge_fuel(sort_fuel(len_u64(len), total))?;
     ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
-    let keys = list_items(heap, arg(args, 1)?)?;
-    let mut order: Vec<usize> = (0..len).collect();
-    order.sort_by(|&a, &b| match (keys.get(a), keys.get(b)) {
-        (Some(&x), Some(&y)) => sort_cmp(heap, program, x, y),
-        _ => Ordering::Equal,
-    });
-    let items = list_items(heap, arg(args, 0)?)?;
-    let sorted = order
-        .iter()
-        .map(|&i| items.get(i).copied().ok_or(TrapKind::BadBytecode))
-        .collect::<Result<Vec<Value>, TrapKind>>()?;
+    let sorted = match kind {
+        None => Vec::new(),
+        Some(SortKind::Int) => {
+            let items = list_items(heap, list_val)?;
+            let keys = list_items(heap, keys_val)?;
+            let mut pairs: Vec<(i64, Value)> = keys
+                .iter()
+                .zip(items.iter())
+                .map(|(k, &v)| {
+                    let n = match *k {
+                        Value::Int(n) => n,
+                        _ => 0,
+                    };
+                    (n, v)
+                })
+                .collect();
+            pairs.sort_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        Some(SortKind::Float) => {
+            let items = list_items(heap, list_val)?;
+            let keys = list_items(heap, keys_val)?;
+            let mut pairs: Vec<(f64, Value)> = keys
+                .iter()
+                .zip(items.iter())
+                .map(|(k, &v)| {
+                    let x = match *k {
+                        Value::Float(x) => x,
+                        _ => 0.0,
+                    };
+                    (x, v)
+                })
+                .collect();
+            pairs.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        Some(SortKind::Str) => {
+            let items = list_items(heap, list_val)?;
+            let keys = list_items(heap, keys_val)?;
+            let mut pairs: Vec<(&str, Value)> = keys
+                .iter()
+                .zip(items.iter())
+                .map(|(&k, &v)| heap.str_ref(k, program).map(|s| (s, v)))
+                .collect::<Result<_, _>>()?;
+            pairs.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+    };
     alloc_list_retaining(heap, sorted).map(Out::fresh)
 }
 
@@ -1565,9 +1627,47 @@ fn glob_closure(toks: &[GlobTok], states: &mut [bool]) {
     }
 }
 
+/// Whether `s` contains no glob metacharacters (`*`, `?`, `[`, `\`).
+fn is_plain_glob(s: &str) -> bool {
+    !s.as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b'*' | b'?' | b'[' | b'\\'))
+}
+
 /// Deterministic glob match in `O(pattern_len * text_len)` time without recursion or
 /// backtracking.
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    // Zero-allocation fast paths for the most common glob shapes.
+    if is_plain_glob(pattern) {
+        return pattern == text;
+    }
+    if let Some(star_pos) = pattern.find('*')
+        && let Some((prefix, rest)) = pattern.split_at_checked(star_pos)
+        && is_plain_glob(prefix)
+    {
+        let after_stars = rest.trim_start_matches('*');
+        let stars = rest.len().saturating_sub(after_stars.len());
+        if after_stars.is_empty() {
+            if stars >= 2 {
+                return text.starts_with(prefix);
+            }
+            return text
+                .strip_prefix(prefix)
+                .is_some_and(|tail| !tail.contains('/'));
+        }
+        if is_plain_glob(after_stars) && !(stars >= 2 && after_stars.starts_with('/')) {
+            if stars >= 2 {
+                return text.len() >= prefix.len().saturating_add(after_stars.len())
+                    && text.starts_with(prefix)
+                    && text.ends_with(after_stars);
+            }
+            return text
+                .strip_prefix(prefix)
+                .and_then(|tail| tail.strip_suffix(after_stars))
+                .is_some_and(|mid| !mid.contains('/'));
+        }
+    }
+
     let toks = compile_glob(pattern);
     let n = toks.len().saturating_add(1);
     let mut cur = alloc::vec![false; n];

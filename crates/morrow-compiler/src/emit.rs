@@ -383,6 +383,7 @@ fn pattern_bindings(pattern: &HirPattern, out: &mut Vec<u32>) {
         HirPatternKind::Wildcard
         | HirPatternKind::Bool(_)
         | HirPatternKind::Int(_)
+        | HirPatternKind::IntRange { .. }
         | HirPatternKind::String(_) => {}
     }
 }
@@ -435,6 +436,50 @@ impl<'p> FnEmitter<'p> {
             let target = self.labels.get(label).and_then(|l| l.pc).unwrap_or(0);
             if let Some(inst) = self.code.get_mut(code_idx) {
                 inst.1 = target;
+            }
+        }
+        // Thread trivial jumps only when the skipped instruction remains reachable via
+        // fallthrough so the bytecode validator never sees dead jump stubs.
+        let has_fallthrough = |code: &[(Op, u32)], t_idx: usize| -> bool {
+            t_idx
+                .checked_sub(1)
+                .and_then(|prev| code.get(prev))
+                .is_some_and(|(prev_op, _)| !matches!(prev_op, Op::Jump | Op::Ret | Op::Trap))
+        };
+        let code_len = self.code.len();
+        for idx in 0..code_len {
+            let Some(&(op, target)) = self.code.get(idx) else {
+                continue;
+            };
+            if !matches!(op, Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue) {
+                continue;
+            }
+            let mut cur = target;
+            for _ in 0..4 {
+                let Ok(t_idx) = usize::try_from(cur) else {
+                    break;
+                };
+                match self.code.get(t_idx) {
+                    Some(&(Op::Jump, next))
+                        if next != cur && has_fallthrough(&self.code, t_idx) =>
+                    {
+                        cur = next;
+                    }
+                    _ => break,
+                }
+            }
+            if op == Op::Jump
+                && let Ok(t_idx) = usize::try_from(cur)
+                && self.code.get(t_idx) == Some(&(Op::Ret, 0))
+                && has_fallthrough(&self.code, t_idx)
+            {
+                if let Some(inst) = self.code.get_mut(idx) {
+                    *inst = (Op::Ret, 0);
+                }
+            } else if cur != target
+                && let Some(inst) = self.code.get_mut(idx)
+            {
+                inst.1 = cur;
             }
         }
         FnOutput {
@@ -567,6 +612,58 @@ impl<'p> FnEmitter<'p> {
         self.op(Op::Ret);
     }
 
+    fn emit_block_discard(&mut self, block: &HirBlock) {
+        for stmt in &block.stmts {
+            if !self.reachable {
+                return;
+            }
+            self.emit_stmt(stmt);
+        }
+        if let Some(tail) = &block.tail
+            && self.reachable
+        {
+            self.emit_expr_discard(tail);
+        }
+    }
+
+    fn emit_expr_discard(&mut self, expr: &HirExpr) {
+        self.at(expr.span);
+        match &expr.kind {
+            HirExprKind::Unit => {}
+            HirExprKind::Block(block) => self.emit_block_discard(block),
+            HirExprKind::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                self.emit_expr(cond);
+                self.at(expr.span);
+                let after = self.new_label();
+                if let Some(else_expr) = else_expr {
+                    let else_label = self.new_label();
+                    self.jump(Op::JumpIfFalse, else_label);
+                    self.emit_block_discard(then_block);
+                    self.at(expr.span);
+                    self.jump(Op::Jump, after);
+                    self.bind(else_label);
+                    self.emit_expr_discard(else_expr);
+                } else {
+                    self.jump(Op::JumpIfFalse, after);
+                    self.emit_block_discard(then_block);
+                }
+                self.bind(after);
+            }
+            HirExprKind::MutMethod { target, op } if expr.ty == TypeRef::Unit => {
+                self.emit_place(target, FinalOp::Mut(op), false);
+            }
+            _ => {
+                self.emit_expr(expr);
+                self.at(expr.span);
+                self.op(Op::Pop);
+            }
+        }
+    }
+
     fn emit_block(&mut self, block: &HirBlock) {
         for stmt in &block.stmts {
             if !self.reachable {
@@ -691,24 +788,14 @@ impl<'p> FnEmitter<'p> {
                 self.op(Op::Ret);
             }
             HirStmtKind::Expr(expr) => {
-                if let HirExprKind::MutMethod { target, op } = &expr.kind
-                    && expr.ty == TypeRef::Unit
-                {
-                    self.emit_place(target, FinalOp::Mut(op), false);
-                    return;
-                }
-                self.emit_expr(expr);
-                self.at(stmt.span);
-                self.op(Op::Pop);
+                self.emit_expr_discard(expr);
             }
         }
     }
 
     fn emit_loop_body(&mut self, body: &HirBlock, brk: usize, cont: usize, base: u32) {
         self.loops.push(LoopCtx { brk, cont, base });
-        self.emit_block(body);
-        self.at(body.span);
-        self.op(Op::Pop);
+        self.emit_block_discard(body);
         self.loops.pop();
     }
 
@@ -733,8 +820,12 @@ impl<'p> FnEmitter<'p> {
         self.emit_expr(source);
         self.at(span);
         let snap = self.temp();
+        let len_slot = self.temp();
         let idx = index_slot.unwrap_or_else(|| self.temp());
         self.op1(Op::Store, snap);
+        self.op1(Op::Load, snap);
+        self.op(len_op);
+        self.op1(Op::Store, len_slot);
         self.push_int(0);
         self.op1(Op::Store, idx);
         let head = self.new_label();
@@ -742,8 +833,7 @@ impl<'p> FnEmitter<'p> {
         let end = self.new_label();
         self.bind(head);
         self.op1(Op::Load, idx);
-        self.op1(Op::Load, snap);
-        self.op(len_op);
+        self.op1(Op::Load, len_slot);
         self.op(Op::LtI);
         self.jump(Op::JumpIfFalse, end);
         self.op1(Op::Load, snap);
@@ -865,6 +955,10 @@ impl<'p> FnEmitter<'p> {
 
     /// Open a loop over `snap` that stores each element into `item_slot`.
     fn loop_head(&mut self, snap: u32, item_slot: u32) -> SnapLoop {
+        let len_slot = self.temp();
+        self.op1(Op::Load, snap);
+        self.op(Op::ListLen);
+        self.op1(Op::Store, len_slot);
         let idx = self.temp();
         self.push_int(0);
         self.op1(Op::Store, idx);
@@ -876,8 +970,7 @@ impl<'p> FnEmitter<'p> {
         };
         self.bind(lp.head);
         self.op1(Op::Load, idx);
-        self.op1(Op::Load, snap);
-        self.op(Op::ListLen);
+        self.op1(Op::Load, len_slot);
         self.op(Op::LtI);
         self.jump(Op::JumpIfFalse, lp.end);
         self.op1(Op::Load, snap);
@@ -1471,6 +1564,7 @@ impl<'p> FnEmitter<'p> {
 
     /// Test `pattern` against `src`, binding variables on success. Failing tests jump to
     /// `fail` at the arm's base height, or to `fail_pop` with the tested variant still pushed.
+    #[allow(clippy::too_many_lines)] // one arm per pattern kind
     fn emit_pattern(&mut self, pattern: &HirPattern, src: Src, fail: usize, fail_pop: usize) {
         self.at(pattern.span);
         match &pattern.kind {
@@ -1530,6 +1624,23 @@ impl<'p> FnEmitter<'p> {
                 self.load_src(src);
                 self.push_int(*value);
                 self.op(Op::Eq);
+                self.jump(Op::JumpIfFalse, fail);
+            }
+            HirPatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => {
+                let slot = match src {
+                    Src::Shared(s) | Src::Once(s) => s,
+                };
+                self.push_int(*start);
+                self.op1(Op::Load, slot);
+                self.op(Op::LeI);
+                self.jump(Op::JumpIfFalse, fail);
+                self.op1(Op::Load, slot);
+                self.push_int(*end);
+                self.op(if *inclusive { Op::LeI } else { Op::LtI });
                 self.jump(Op::JumpIfFalse, fail);
             }
             HirPatternKind::String(value) => {

@@ -26,8 +26,8 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use morrow::{
-    CompileLimits, HostValue, Limits, NoopHost, Outcome, Program, RunStats, SourceId, SourceSet,
-    Step, Trap, TrapKind, TypeRef, Vm, compile, compile_single, format_source,
+    CompileLimits, FastPlan, HostValue, Limits, NoopHost, Outcome, Program, RunStats, SourceId,
+    SourceSet, Step, Trap, TrapKind, TypeRef, Vm, compile, compile_single, format_source,
 };
 use morrow_bytecode::{ConstValue, Op, decode, encode, encode_inst};
 use morrow_syntax::ast::Module;
@@ -1454,7 +1454,8 @@ fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String>
     let (idx, _) = program
         .find_export("main")
         .ok_or_else(|| String::from("export `main` missing"))?;
-    let out = vm.call(program, &mut NoopHost, idx, &[], limits);
+    let plan = FastPlan::compile(program);
+    let out = vm.call_planned(program, &plan, &mut NoopHost, idx, &[], limits);
     if vm.live_objects() != 0 || vm.live_bytes() != 0 {
         return Err(format!(
             "arena leak: live_objects={} live_bytes={} (limits {limits:?})",
@@ -1462,10 +1463,30 @@ fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String>
             vm.live_bytes()
         ));
     }
-    Ok(match out {
+    let planned_run = match out {
         Ok(o) => (Ok(o.value), o.stats),
         Err(t) => (Err(t.kind), t.stats),
-    })
+    };
+    let raw_out = vm.call(program, &mut NoopHost, idx, &[], limits);
+    if vm.live_objects() != 0 || vm.live_bytes() != 0 {
+        return Err(format!(
+            "arena leak (unplanned): live_objects={} live_bytes={} (limits {limits:?})",
+            vm.live_objects(),
+            vm.live_bytes()
+        ));
+    }
+    let raw_run = match raw_out {
+        Ok(o) => (Ok(o.value), o.stats),
+        Err(t) => (Err(t.kind), t.stats),
+    };
+    if planned_run != raw_run {
+        return Err(format!(
+            "FastPlan diverged from unplanned VM: planned={} vs raw={}",
+            describe(&planned_run),
+            describe(&raw_run)
+        ));
+    }
+    Ok(planned_run)
 }
 
 fn describe(run: &Run) -> String {
@@ -2295,13 +2316,14 @@ fn check_slicing(
     let (export_idx, _) = program
         .find_export("main")
         .ok_or_else(|| String::from("export `main` missing"))?;
+    let plan = FastPlan::compile(program);
     let mut host = TesthostDispatch::new(program, mode == HostMode::Deferred);
     let mut active = vm.start(program, export_idx, &[], DST_LIMITS).is_ok();
     let mut pending = false;
     let mut taken = 0u64;
     while active && taken < wanted {
         taken = taken.saturating_add(1);
-        match vm.resume(program, &mut host, slice) {
+        match vm.resume_planned(program, &plan, &mut host, slice) {
             Ok(Step::Yielded) => {}
             Ok(Step::HostCall(call)) => {
                 // Cancel while the host still owes a reply half of the time.

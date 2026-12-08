@@ -348,9 +348,9 @@ fn run_fuel_trap() {
         "{err}"
     );
     // The offending source line, the stack trace, resource stats, and a help hint.
-    assert!(err.contains(&format!(" --> {path}:3:5\n")), "{err}");
-    assert!(err.contains("3 |     while true {\n  |     ^\n"), "{err}");
-    assert!(err.contains("  at main (spin:3:5)\n"), "{err}");
+    assert!(err.contains(&format!(" --> {path}:4:9\n")), "{err}");
+    assert!(err.contains("4 |         i += 1\n  |         ^\n"), "{err}");
+    assert!(err.contains("  at main (spin:4:9)\n"), "{err}");
     assert!(err.contains("= stats: fuel_used=50, mem_peak="), "{err}");
     assert!(
         err.contains("= help: script exceeded its instruction budget"),

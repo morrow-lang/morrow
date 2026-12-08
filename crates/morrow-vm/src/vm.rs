@@ -4,8 +4,8 @@ use core::mem;
 
 use morrow_bytecode::{BuiltinId, ConstValue, FuncDesc, Op, Program, unpack_variant};
 use morrow_core::costs::{
-    alloc_fuel, frame_logical_bytes, list_logical_bytes, map_logical_bytes, map_lookup_fuel,
-    map_mutate_fuel, string_logical_bytes, work_fuel,
+    alloc_fuel, frame_logical_bytes, glob_fuel, list_logical_bytes, map_logical_bytes,
+    map_lookup_fuel, map_mutate_fuel, record_logical_bytes, string_logical_bytes, work_fuel,
 };
 use morrow_core::limits::{MAX_CALL_DEPTH, MAX_FRAME_SLOTS, MAX_RUN_MEMORY_BYTES, MAX_TRAP_FRAMES};
 use morrow_core::{
@@ -18,43 +18,22 @@ use crate::builtins::{
     map_entries, none, record_fields, search_entries, some_owned, str_len, values_equal,
     variant_fields, variant_tag,
 };
+use crate::fast::{FastOp, FastPlan, IntBin, IntCmp};
 use crate::heap::{Heap, HeapObj, Value};
 use crate::host::{
     Host, HostCtx, HostReply, Outcome, PendingCall, Step, export_host_value, export_uncharged,
-    import_host_value, measure_export,
+    import_host_value, import_host_value_owned, measure_export,
 };
 
 #[path = "json_codec.rs"]
 mod json_codec;
 
-// Raw opcode bytes dispatched directly by the hot loop in `Interp::run`.
-const OP_NOP: u8 = Op::Nop.to_byte();
-const OP_UNIT: u8 = Op::Unit.to_byte();
-const OP_TRUE: u8 = Op::True.to_byte();
-const OP_FALSE: u8 = Op::False.to_byte();
-const OP_CONST: u8 = Op::Const.to_byte();
-const OP_POP: u8 = Op::Pop.to_byte();
-const OP_DUP: u8 = Op::Dup.to_byte();
-const OP_LOAD: u8 = Op::Load.to_byte();
-const OP_STORE: u8 = Op::Store.to_byte();
-const OP_TAKE: u8 = Op::Take.to_byte();
-const OP_JUMP: u8 = Op::Jump.to_byte();
-const OP_JUMP_IF_FALSE: u8 = Op::JumpIfFalse.to_byte();
-const OP_JUMP_IF_TRUE: u8 = Op::JumpIfTrue.to_byte();
-const OP_CALL: u8 = Op::Call.to_byte();
-const OP_RET: u8 = Op::Ret.to_byte();
-const OP_ADD_I: u8 = Op::AddI.to_byte();
-const OP_SUB_I: u8 = Op::SubI.to_byte();
-const OP_MUL_I: u8 = Op::MulI.to_byte();
-const OP_DIV_I: u8 = Op::DivI.to_byte();
-const OP_REM_I: u8 = Op::RemI.to_byte();
-const OP_NEG_I: u8 = Op::NegI.to_byte();
-const OP_LT_I: u8 = Op::LtI.to_byte();
-const OP_LE_I: u8 = Op::LeI.to_byte();
-const OP_NOT: u8 = Op::Not.to_byte();
-const OP_EQ: u8 = Op::Eq.to_byte();
-const OP_LIST_GET: u8 = Op::ListGet.to_byte();
-const OP_LIST_SET: u8 = Op::ListSet.to_byte();
+const BUILTIN_STRING_BYTE_LEN: u32 = BuiltinId::StringByteLen.id();
+const BUILTIN_STRING_IS_EMPTY: u32 = BuiltinId::StringIsEmpty.id();
+const BUILTIN_STRING_STARTS_WITH: u32 = BuiltinId::StringStartsWith.id();
+const BUILTIN_STRING_ENDS_WITH: u32 = BuiltinId::StringEndsWith.id();
+const BUILTIN_STRING_MATCHES_GLOB: u32 = BuiltinId::StringMatchesGlob.id();
+const BUILTIN_LIST_IS_EMPTY: u32 = BuiltinId::ListIsEmpty.id();
 
 /// One active call frame. Locals and operand stack live in shared vectors; the frame records
 /// where its segment starts.
@@ -66,6 +45,7 @@ struct Frame {
     /// Instruction currently (or most recently) executing; reported in traps.
     last_pc: u32,
     code_start: usize,
+    code_end: usize,
     code_len: u32,
     locals_base: usize,
     local_count: usize,
@@ -243,6 +223,27 @@ impl Vm {
         host: &mut dyn Host,
         slice_fuel: u64,
     ) -> Result<Step, Trap> {
+        self.resume_inner(program, None, host, slice_fuel)
+    }
+
+    /// Like [`Vm::resume`], using a pre-decoded [`FastPlan`] built from `program`.
+    pub fn resume_planned(
+        &mut self,
+        program: &Program,
+        plan: &FastPlan,
+        host: &mut dyn Host,
+        slice_fuel: u64,
+    ) -> Result<Step, Trap> {
+        self.resume_inner(program, Some(plan), host, slice_fuel)
+    }
+
+    fn resume_inner(
+        &mut self,
+        program: &Program,
+        plan: Option<&FastPlan>,
+        host: &mut dyn Host,
+        slice_fuel: u64,
+    ) -> Result<Step, Trap> {
         if !self.active {
             return Err(misuse("VM has no active run"));
         }
@@ -252,7 +253,10 @@ impl Vm {
             ));
         }
         let deadline = self.heap.meter.stats().fuel_used.saturating_add(slice_fuel);
-        let flow = self.interp(program).run(host, deadline);
+        let flow = match plan {
+            Some(plan) => self.interp(program).run_planned(plan, host, deadline),
+            None => self.interp(program).run_unplanned(host, deadline),
+        };
         match flow {
             Ok(Flow::Done(value)) => {
                 let stats = self.heap.meter.stats();
@@ -318,9 +322,34 @@ impl Vm {
         args: &[HostValue],
         limits: Limits,
     ) -> Result<Outcome, Trap> {
+        self.call_inner(program, None, host, export_idx, args, limits)
+    }
+
+    /// Like [`Vm::call`], using a pre-decoded [`FastPlan`] built from `program`.
+    pub fn call_planned(
+        &mut self,
+        program: &Program,
+        plan: &FastPlan,
+        host: &mut dyn Host,
+        export_idx: u32,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> Result<Outcome, Trap> {
+        self.call_inner(program, Some(plan), host, export_idx, args, limits)
+    }
+
+    fn call_inner(
+        &mut self,
+        program: &Program,
+        plan: Option<&FastPlan>,
+        host: &mut dyn Host,
+        export_idx: u32,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> Result<Outcome, Trap> {
         self.start(program, export_idx, args, limits)?;
         loop {
-            match self.resume(program, host, u64::MAX)? {
+            match self.resume_inner(program, plan, host, u64::MAX)? {
                 Step::Done(outcome) => return Ok(outcome),
                 Step::Yielded => {}
                 Step::HostCall(pending) => {
@@ -399,6 +428,7 @@ fn to_usize(n: u32) -> Result<usize, TrapKind> {
 /// Validated layout of a function's frame.
 struct Layout {
     code_start: usize,
+    code_end: usize,
     code_len: u32,
     local_count: usize,
     max_stack: usize,
@@ -424,6 +454,7 @@ fn layout_of(program: &Program, func: &FuncDesc, argc: usize) -> Result<Layout, 
     }
     Ok(Layout {
         code_start,
+        code_end,
         code_len: func.code_len,
         local_count,
         max_stack: to_usize(func.max_stack)?,
@@ -485,6 +516,7 @@ impl<'a> Interp<'a> {
             pc: 0,
             last_pc: 0,
             code_start: layout.code_start,
+            code_end: layout.code_end,
             code_len: layout.code_len,
             locals_base,
             local_count: layout.local_count,
@@ -745,22 +777,55 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
-    /// Run until the root frame returns, a deferred host call is requested, or fuel used
-    /// reaches `deadline` (checked before each instruction after the first).
-    ///
-    /// The current frame's code slice, pc, and segment bounds, plus the fuel counter, live
-    /// in locals and are written back only when control leaves the hot loop. Fast paths
-    /// handle only the success case of common instructions and charge exactly what `step`
-    /// would; any other case (including every trap) re-runs the instruction through `step`
-    /// with the frame and meter flushed, so traps, fuel, and memory are unchanged.
+    /// Execute without a pre-decoded [`FastPlan`] by stepping one instruction at a time.
+    fn run_unplanned(&mut self, host: &mut dyn Host, deadline: u64) -> Result<Flow, Fault> {
+        let program = self.program;
+        let limit = self.heap.meter.fuel_limit();
+        let entry_exhausted = self.heap.meter.fuel_used() >= limit;
+        let mut ran_any = false;
+        loop {
+            let used = self.heap.meter.fuel_used();
+            if ran_any && !entry_exhausted && used >= deadline {
+                return Ok(Flow::Yielded);
+            }
+            let (word, pc) = {
+                let frame = self.frames.last_mut().ok_or(TrapKind::BadBytecode)?;
+                let pc = to_usize(frame.pc)?;
+                let code = program
+                    .code
+                    .get(frame.code_start..frame.code_end)
+                    .ok_or(TrapKind::BadBytecode)?;
+                let &word = code.get(pc).ok_or(TrapKind::BadBytecode)?;
+                frame.last_pc = frame.pc;
+                frame.pc = frame.pc.wrapping_add(1);
+                (word, pc)
+            };
+            let _ = pc;
+            let [op_byte, ..] = word.to_le_bytes();
+            let operand = word >> 8;
+            let op = Op::from_byte(op_byte).ok_or(TrapKind::BadBytecode)?;
+            self.heap.meter.charge_fuel(1)?;
+            ran_any = true;
+            match self.step(op, operand, host)? {
+                Flow::Continue => {}
+                flow => return Ok(flow),
+            }
+        }
+    }
+
+    /// Run using a pre-decoded [`FastPlan`] until the root frame returns, a deferred host
+    /// call is requested, or fuel used reaches `deadline`.
     #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // one flat hot loop
-    fn run(&mut self, host: &mut dyn Host, deadline: u64) -> Result<Flow, Fault> {
+    fn run_planned(
+        &mut self,
+        plan: &FastPlan,
+        host: &mut dyn Host,
+        deadline: u64,
+    ) -> Result<Flow, Fault> {
         let program = self.program;
         let limit = self.heap.meter.fuel_limit();
         let mut used = self.heap.meter.fuel_used();
         let entry_exhausted = used >= limit;
-        // Fuel at which the loop takes the slow fuel check. The first instruction always
-        // runs unless fuel is exhausted, so an already reached deadline is pushed past it.
         let stop = if entry_exhausted {
             used
         } else if deadline <= used {
@@ -769,7 +834,9 @@ impl<'a> Interp<'a> {
             limit.min(deadline)
         };
 
-        let mut code: &[u32];
+        let mut fast_code: &[FastOp];
+        let mut raw_code: &[u32];
+        let mut cur_func_idx: u32;
         let mut pc: usize = 0;
         let mut last_pc: usize = 0;
         let mut locals_base: usize;
@@ -798,21 +865,73 @@ impl<'a> Interp<'a> {
                 let Some(&f) = self.frames.last() else {
                     fail!(TrapKind::BadBytecode);
                 };
+                cur_func_idx = f.func_idx;
                 pc = to_usize(f.pc).unwrap_or(usize::MAX);
                 last_pc = to_usize(f.last_pc).unwrap_or(usize::MAX);
-                let Some(frame_code) = to_usize(f.code_len)
-                    .ok()
-                    .and_then(|len| f.code_start.checked_add(len))
-                    .and_then(|end| program.code.get(f.code_start..end))
-                else {
+                let Some(fc) = plan.ops.get(f.code_start..f.code_end) else {
                     fail!(TrapKind::BadBytecode);
                 };
-                code = frame_code;
+                let Some(rc) = program.code.get(f.code_start..f.code_end) else {
+                    fail!(TrapKind::BadBytecode);
+                };
+                fast_code = fc;
+                raw_code = rc;
                 locals_base = f.locals_base;
                 local_count = f.local_count;
                 stack_base = f.stack_base;
                 stack_limit = f.stack_base.saturating_add(f.max_stack);
                 frame_bytes = f.bytes;
+            }};
+        }
+        macro_rules! pop_nested_frame {
+            ($parent:expr, $ret_val:expr) => {{
+                self.frames.pop();
+                if self.stack.len() > stack_base {
+                    if let Some(extra_stack) = self.stack.get(stack_base..) {
+                        for &sv in extra_stack {
+                            if sv.is_heap() {
+                                self.heap.release(sv);
+                            }
+                        }
+                    }
+                    self.stack.truncate(stack_base);
+                }
+                if local_count == 1 && self.locals.len() == locals_base.wrapping_add(1) {
+                    if let Some(lv) = self.locals.pop()
+                        && lv.is_heap()
+                    {
+                        self.heap.release(lv);
+                    }
+                } else {
+                    if let Some(frame_locals) = self.locals.get(locals_base..) {
+                        for &lv in frame_locals {
+                            if lv.is_heap() {
+                                self.heap.release(lv);
+                            }
+                        }
+                    }
+                    self.locals.truncate(locals_base);
+                }
+                self.heap.meter.release_mem(frame_bytes);
+                self.stack.push($ret_val);
+                pc = to_usize($parent.pc).unwrap_or(usize::MAX);
+                last_pc = to_usize($parent.last_pc).unwrap_or(usize::MAX);
+                if $parent.func_idx != cur_func_idx {
+                    cur_func_idx = $parent.func_idx;
+                    let Some(fc) = plan.ops.get($parent.code_start..$parent.code_end) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    let Some(rc) = program.code.get($parent.code_start..$parent.code_end) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    fast_code = fc;
+                    raw_code = rc;
+                }
+                locals_base = $parent.locals_base;
+                local_count = $parent.local_count;
+                stack_base = $parent.stack_base;
+                stack_limit = $parent.stack_base.saturating_add($parent.max_stack);
+                frame_bytes = $parent.bytes;
             }};
         }
 
@@ -824,8 +943,7 @@ impl<'a> Interp<'a> {
                     return Ok(Flow::Yielded);
                 }
                 if used >= limit {
-                    // Fetch and decode like any instruction, then fail its 1-fuel charge.
-                    let Some(&word) = code.get(pc) else {
+                    let Some(&word) = raw_code.get(pc) else {
                         fail!(TrapKind::BadBytecode);
                     };
                     last_pc = pc;
@@ -839,22 +957,531 @@ impl<'a> Interp<'a> {
                     return Err(charged.err().unwrap_or(TrapKind::OutOfFuel).into());
                 }
             }
-            let Some(&word) = code.get(pc) else {
+            let cur_pc = pc;
+            let Some(&fop) = fast_code.get(cur_pc) else {
                 fail!(TrapKind::BadBytecode);
             };
-            last_pc = pc;
-            pc = pc.wrapping_add(1);
+            last_pc = cur_pc;
+            pc = cur_pc.wrapping_add(1);
             used = used.wrapping_add(1);
-            let [op_byte, ..] = word.to_le_bytes();
-            let operand = word >> 8;
-            let slot = to_usize(operand).unwrap_or(usize::MAX);
 
-            let handled = match op_byte {
-                OP_LOAD => 'f: {
-                    if slot >= local_count || self.stack.len() >= stack_limit {
+            let handled = match fop {
+                FastOp::JumpIfCmpLocalConst {
+                    a,
+                    cmp,
+                    jump_if,
+                    target,
+                    imm,
+                } => 'f: {
+                    if used.saturating_add(3) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
                         break 'f false;
                     }
-                    let Some(&v) = self.locals.get(locals_base.wrapping_add(slot)) else {
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let cond = match cmp {
+                        IntCmp::Lt => av < imm,
+                        IntCmp::Le => av <= imm,
+                        IntCmp::Eq => av == imm,
+                    };
+                    used = used.wrapping_add(3);
+                    last_pc = cur_pc.wrapping_add(3);
+                    pc = if cond == jump_if {
+                        to_usize(target).unwrap_or(usize::MAX)
+                    } else {
+                        cur_pc.wrapping_add(4)
+                    };
+                    true
+                }
+                FastOp::JumpIfCmpLocals {
+                    a,
+                    b,
+                    cmp,
+                    jump_if,
+                    target,
+                } => 'f: {
+                    let extra: u64 = if cmp == IntCmp::Eq { 4 } else { 3 };
+                    if used.saturating_add(extra) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(bv)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(b)))
+                    else {
+                        break 'f false;
+                    };
+                    let cond = match cmp {
+                        IntCmp::Lt => av < bv,
+                        IntCmp::Le => av <= bv,
+                        IntCmp::Eq => av == bv,
+                    };
+                    used = used.wrapping_add(extra);
+                    last_pc = cur_pc.wrapping_add(3);
+                    pc = if cond == jump_if {
+                        to_usize(target).unwrap_or(usize::MAX)
+                    } else {
+                        cur_pc.wrapping_add(4)
+                    };
+                    true
+                }
+                FastOp::AddConstStore {
+                    a,
+                    dst,
+                    is_sub,
+                    extra,
+                    next_pc,
+                    imm,
+                } => 'f: {
+                    let extra_u64 = u64::from(extra);
+                    if used.saturating_add(extra_u64) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(r) = (if is_sub {
+                        av.checked_sub(imm)
+                    } else {
+                        av.checked_add(imm)
+                    }) else {
+                        break 'f false;
+                    };
+                    let Some(dst_slot) = self
+                        .locals
+                        .get_mut(locals_base.wrapping_add(usize::from(dst)))
+                    else {
+                        break 'f false;
+                    };
+                    let old = mem::replace(dst_slot, Value::Int(r));
+                    if old.is_heap() {
+                        self.heap.release(old);
+                    }
+                    used = used.wrapping_add(extra_u64);
+                    last_pc = cur_pc.wrapping_add(usize::from(extra));
+                    pc = to_usize(next_pc).unwrap_or(usize::MAX);
+                    true
+                }
+                FastOp::BinopLocalsStore {
+                    a,
+                    b,
+                    dst,
+                    op,
+                    extra,
+                    next_pc,
+                } => 'f: {
+                    let extra_u64 = u64::from(extra);
+                    if used.saturating_add(extra_u64) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(bv)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(b)))
+                    else {
+                        break 'f false;
+                    };
+                    let r = match op {
+                        IntBin::Add => av.checked_add(bv),
+                        IntBin::Sub => av.checked_sub(bv),
+                        IntBin::Mul => av.checked_mul(bv),
+                        _ => None,
+                    };
+                    let Some(r) = r else {
+                        break 'f false;
+                    };
+                    let Some(dst_slot) = self
+                        .locals
+                        .get_mut(locals_base.wrapping_add(usize::from(dst)))
+                    else {
+                        break 'f false;
+                    };
+                    let old = mem::replace(dst_slot, Value::Int(r));
+                    if old.is_heap() {
+                        self.heap.release(old);
+                    }
+                    used = used.wrapping_add(extra_u64);
+                    last_pc = cur_pc.wrapping_add(usize::from(extra));
+                    pc = to_usize(next_pc).unwrap_or(usize::MAX);
+                    true
+                }
+                FastOp::AddConstCall1 {
+                    a,
+                    is_sub,
+                    func_idx,
+                    imm,
+                } => 'f: {
+                    let Some(&callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
+                    else {
+                        break 'f false;
+                    };
+                    let extra = 3u64.saturating_add(callee.alloc_fuel);
+                    if used.saturating_add(extra) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                        || u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(r) = (if is_sub {
+                        av.checked_sub(imm)
+                    } else {
+                        av.checked_add(imm)
+                    }) else {
+                        break 'f false;
+                    };
+                    if self.heap.meter.reserve_mem(callee.bytes).is_err() {
+                        break 'f false;
+                    }
+                    used = used.wrapping_add(extra);
+                    if let Some(f) = self.frames.last_mut() {
+                        f.pc = u32::try_from(cur_pc.wrapping_add(4)).unwrap_or(u32::MAX);
+                        f.last_pc = u32::try_from(cur_pc.wrapping_add(3)).unwrap_or(u32::MAX);
+                    }
+                    let new_locals_base = self.locals.len();
+                    let new_stack_base = self.stack.len();
+                    self.locals.push(Value::Int(r));
+                    self.frames.push(Frame {
+                        func_idx,
+                        pc: 0,
+                        last_pc: 0,
+                        code_start: callee.code_start,
+                        code_end: callee.code_end,
+                        code_len: callee.code_len,
+                        locals_base: new_locals_base,
+                        local_count: 1,
+                        stack_base: new_stack_base,
+                        max_stack: callee.max_stack,
+                        bytes: callee.bytes,
+                    });
+                    pc = 0;
+                    last_pc = 0;
+                    if func_idx != cur_func_idx {
+                        cur_func_idx = func_idx;
+                        let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
+                            fail!(TrapKind::BadBytecode);
+                        };
+                        let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
+                            fail!(TrapKind::BadBytecode);
+                        };
+                        fast_code = fc;
+                        raw_code = rc;
+                    }
+                    locals_base = new_locals_base;
+                    local_count = 1;
+                    stack_base = new_stack_base;
+                    stack_limit = new_stack_base.saturating_add(callee.max_stack);
+                    frame_bytes = callee.bytes;
+                    true
+                }
+                FastOp::AddConstPush { a, is_sub, imm } => 'f: {
+                    if used.saturating_add(2) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::Int(av)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(a)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(r) = (if is_sub {
+                        av.checked_sub(imm)
+                    } else {
+                        av.checked_add(imm)
+                    }) else {
+                        break 'f false;
+                    };
+                    self.stack.push(Value::Int(r));
+                    used = used.wrapping_add(2);
+                    last_pc = cur_pc.wrapping_add(2);
+                    pc = cur_pc.wrapping_add(3);
+                    true
+                }
+                FastOp::LoadRet { a } => 'f: {
+                    if used.saturating_add(1) > stop || self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&parent) = self
+                        .frames
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|i| self.frames.get(i))
+                    else {
+                        break 'f false;
+                    };
+                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack) {
+                        break 'f false;
+                    }
+                    let Some(&v) = self.locals.get(locals_base.wrapping_add(usize::from(a))) else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    used = used.wrapping_add(1);
+                    pop_nested_frame!(parent, v);
+                    true
+                }
+                FastOp::AddIRet => 'f: {
+                    if used.saturating_add(1) > stop
+                        || self.stack.len() < stack_base.saturating_add(2)
+                    {
+                        break 'f false;
+                    }
+                    let Some(&parent) = self
+                        .frames
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|i| self.frames.get(i))
+                    else {
+                        break 'f false;
+                    };
+                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack) {
+                        break 'f false;
+                    }
+                    let [.., Value::Int(a), Value::Int(b)] = *self.stack.as_slice() else {
+                        break 'f false;
+                    };
+                    let Some(r) = a.checked_add(b) else {
+                        break 'f false;
+                    };
+                    used = used.wrapping_add(1);
+                    self.stack.pop();
+                    self.stack.pop();
+                    pop_nested_frame!(parent, Value::Int(r));
+                    true
+                }
+                FastOp::ListGetLocal {
+                    list,
+                    idx,
+                    dst,
+                    store,
+                } => 'f: {
+                    let extra: u64 = if store { 3 } else { 2 };
+                    if used.saturating_add(extra) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(obj_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(i)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(idx)))
+                    else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::List(items)) = self.heap.get(obj_idx) else {
+                        break 'f false;
+                    };
+                    let Some(&item) = checked_index(i, items.len()).and_then(|k| items.get(k))
+                    else {
+                        break 'f false;
+                    };
+                    if item.is_heap() && self.heap.retain(item).is_err() {
+                        break 'f false;
+                    }
+                    if store {
+                        let Some(dst_slot) = self
+                            .locals
+                            .get_mut(locals_base.wrapping_add(usize::from(dst)))
+                        else {
+                            if item.is_heap() {
+                                self.heap.release(item);
+                            }
+                            break 'f false;
+                        };
+                        let old = mem::replace(dst_slot, item);
+                        if old.is_heap() {
+                            self.heap.release(old);
+                        }
+                        used = used.wrapping_add(3);
+                        last_pc = cur_pc.wrapping_add(3);
+                        pc = cur_pc.wrapping_add(4);
+                    } else {
+                        self.stack.push(item);
+                        used = used.wrapping_add(2);
+                        last_pc = cur_pc.wrapping_add(2);
+                        pc = cur_pc.wrapping_add(3);
+                    }
+                    true
+                }
+                FastOp::ListSetLocalBool { list, idx, val } => 'f: {
+                    if used.saturating_add(4) > stop
+                        || self.stack.len().saturating_add(3) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(list_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(i)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(idx)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(items) = self.heap.unique_list_mut(list_idx) else {
+                        break 'f false;
+                    };
+                    let Some(dst) = checked_index(i, items.len()).and_then(|k| items.get_mut(k))
+                    else {
+                        break 'f false;
+                    };
+                    let old = mem::replace(dst, Value::Bool(val));
+                    if old.is_heap() {
+                        self.heap.release(old);
+                    }
+                    used = used.wrapping_add(4);
+                    last_pc = cur_pc.wrapping_add(4);
+                    pc = cur_pc.wrapping_add(5);
+                    true
+                }
+                FastOp::ListSetLocal { list, idx, val } => 'f: {
+                    if used.saturating_add(4) > stop
+                        || self.stack.len().saturating_add(3) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(list_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(i)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(idx)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&v) = self.locals.get(locals_base.wrapping_add(usize::from(val)))
+                    else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    if let Some(items) = self.heap.unique_list_mut(list_idx)
+                        && let Some(dst) =
+                            checked_index(i, items.len()).and_then(|k| items.get_mut(k))
+                    {
+                        let old = mem::replace(dst, v);
+                        if old.is_heap() {
+                            self.heap.release(old);
+                        }
+                        used = used.wrapping_add(4);
+                        last_pc = cur_pc.wrapping_add(4);
+                        pc = cur_pc.wrapping_add(5);
+                        break 'f true;
+                    }
+                    if v.is_heap() {
+                        self.heap.release(v);
+                    }
+                    false
+                }
+                FastOp::ListPushLocalBool { list, val } => 'f: {
+                    if used.saturating_add(3) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(list_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    if !self.heap.unique_list_push(list_idx, Value::Bool(val)) {
+                        break 'f false;
+                    }
+                    used = used.wrapping_add(3);
+                    last_pc = cur_pc.wrapping_add(3);
+                    pc = cur_pc.wrapping_add(4);
+                    true
+                }
+                FastOp::ListPushLocal { list, val } => 'f: {
+                    if used.saturating_add(3) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(list_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&v) = self.locals.get(locals_base.wrapping_add(usize::from(val)))
+                    else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    if self.heap.unique_list_push(list_idx, v) {
+                        used = used.wrapping_add(3);
+                        last_pc = cur_pc.wrapping_add(3);
+                        pc = cur_pc.wrapping_add(4);
+                        break 'f true;
+                    }
+                    if v.is_heap() {
+                        self.heap.release(v);
+                    }
+                    false
+                }
+                FastOp::LoadField { rec, field } => 'f: {
+                    if used.saturating_add(1) > stop || self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(obj_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(rec)))
+                    else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::Record { fields, .. }) = self.heap.get(obj_idx) else {
+                        break 'f false;
+                    };
+                    let Some(&fv) = fields.get(usize::from(field)) else {
+                        break 'f false;
+                    };
+                    if fv.is_heap() && self.heap.retain(fv).is_err() {
+                        break 'f false;
+                    }
+                    self.stack.push(fv);
+                    used = used.wrapping_add(1);
+                    last_pc = cur_pc.wrapping_add(1);
+                    pc = cur_pc.wrapping_add(2);
+                    true
+                }
+                FastOp::Load(slot) => 'f: {
+                    if self.stack.len() >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&v) = self.locals.get(locals_base.wrapping_add(usize::from(slot)))
+                    else {
                         break 'f false;
                     };
                     if v.is_heap() && self.heap.retain(v).is_err() {
@@ -863,11 +1490,14 @@ impl<'a> Interp<'a> {
                     self.stack.push(v);
                     true
                 }
-                OP_STORE => 'f: {
-                    if slot >= local_count || self.stack.len() <= stack_base {
+                FastOp::Store(slot) => 'f: {
+                    if self.stack.len() <= stack_base {
                         break 'f false;
                     }
-                    let Some(dst) = self.locals.get_mut(locals_base.wrapping_add(slot)) else {
+                    let Some(dst) = self
+                        .locals
+                        .get_mut(locals_base.wrapping_add(usize::from(slot)))
+                    else {
                         break 'f false;
                     };
                     let Some(v) = self.stack.pop() else {
@@ -879,18 +1509,21 @@ impl<'a> Interp<'a> {
                     }
                     true
                 }
-                OP_TAKE => 'f: {
-                    if slot >= local_count || self.stack.len() >= stack_limit {
+                FastOp::Take(slot) => 'f: {
+                    if self.stack.len() >= stack_limit {
                         break 'f false;
                     }
-                    let Some(src) = self.locals.get_mut(locals_base.wrapping_add(slot)) else {
+                    let Some(src) = self
+                        .locals
+                        .get_mut(locals_base.wrapping_add(usize::from(slot)))
+                    else {
                         break 'f false;
                     };
                     let v = mem::replace(src, Value::Unit);
                     self.stack.push(v);
                     true
                 }
-                OP_POP => 'f: {
+                FastOp::Pop => 'f: {
                     if self.stack.len() <= stack_base {
                         break 'f false;
                     }
@@ -901,7 +1534,7 @@ impl<'a> Interp<'a> {
                     }
                     true
                 }
-                OP_DUP => 'f: {
+                FastOp::Dup => 'f: {
                     let len = self.stack.len();
                     if len <= stack_base || len >= stack_limit {
                         break 'f false;
@@ -915,78 +1548,47 @@ impl<'a> Interp<'a> {
                     self.stack.push(v);
                     true
                 }
-                OP_NOP => true,
-                OP_UNIT | OP_TRUE | OP_FALSE => 'f: {
+                FastOp::Nop => true,
+                FastOp::PushConst(v) => 'f: {
                     if self.stack.len() >= stack_limit {
                         break 'f false;
                     }
-                    self.stack.push(match op_byte {
-                        OP_TRUE => Value::Bool(true),
-                        OP_FALSE => Value::Bool(false),
-                        _ => Value::Unit,
-                    });
-                    true
-                }
-                OP_CONST => 'f: {
-                    if self.stack.len() >= stack_limit {
-                        break 'f false;
-                    }
-                    let v = match program.consts.get(slot) {
-                        Some(ConstValue::Int(n)) => Value::Int(*n),
-                        Some(ConstValue::Float(x)) => match canonicalize_float(*x) {
-                            Ok(x) => Value::Float(x),
-                            Err(_) => break 'f false,
-                        },
-                        Some(ConstValue::String(id))
-                            if to_usize(*id).is_ok_and(|i| i < program.strings.len()) =>
-                        {
-                            Value::ConstStr(*id)
-                        }
-                        _ => break 'f false,
-                    };
                     self.stack.push(v);
                     true
                 }
-                OP_JUMP => 'f: {
-                    if slot >= code.len() {
-                        break 'f false;
-                    }
-                    pc = slot;
+                FastOp::Jump(target) => {
+                    pc = to_usize(target).unwrap_or(usize::MAX);
                     true
                 }
-                OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE => 'f: {
+                FastOp::JumpIf { jump_if, target } => 'f: {
                     if self.stack.len() <= stack_base {
                         break 'f false;
                     }
                     let Some(&Value::Bool(b)) = self.stack.last() else {
                         break 'f false;
                     };
-                    let jump = b == (op_byte == OP_JUMP_IF_TRUE);
-                    if jump && slot >= code.len() {
-                        break 'f false;
-                    }
                     self.stack.pop();
-                    if jump {
-                        pc = slot;
+                    if b == jump_if {
+                        pc = to_usize(target).unwrap_or(usize::MAX);
                     }
                     true
                 }
-                OP_ADD_I | OP_SUB_I | OP_MUL_I | OP_DIV_I | OP_REM_I | OP_LT_I | OP_LE_I => 'f: {
+                FastOp::IntBinop(bin) => 'f: {
                     if self.stack.len() < stack_base.saturating_add(2) {
                         break 'f false;
                     }
                     let [.., Value::Int(a), Value::Int(b)] = *self.stack.as_slice() else {
                         break 'f false;
                     };
-                    let r = match op_byte {
-                        OP_ADD_I => a.checked_add(b).map(Value::Int),
-                        OP_SUB_I => a.checked_sub(b).map(Value::Int),
-                        OP_MUL_I => a.checked_mul(b).map(Value::Int),
-                        OP_DIV_I => a.checked_div(b).map(Value::Int),
-                        OP_REM_I if b != 0 => Some(Value::Int(a.checked_rem(b).unwrap_or(0))),
-                        OP_LT_I => Some(Value::Bool(a < b)),
-                        OP_LE_I => Some(Value::Bool(a <= b)),
-                        _ => None,
+                    let r = match bin {
+                        IntBin::Add => a.checked_add(b).map(Value::Int),
+                        IntBin::Sub => a.checked_sub(b).map(Value::Int),
+                        IntBin::Mul => a.checked_mul(b).map(Value::Int),
+                        IntBin::Div => a.checked_div(b).map(Value::Int),
+                        IntBin::Rem if b != 0 => Some(Value::Int(a.checked_rem(b).unwrap_or(0))),
+                        IntBin::Lt => Some(Value::Bool(a < b)),
+                        IntBin::Le => Some(Value::Bool(a <= b)),
+                        IntBin::Rem => None,
                     };
                     let Some(r) = r else {
                         break 'f false;
@@ -997,7 +1599,7 @@ impl<'a> Interp<'a> {
                     }
                     true
                 }
-                OP_NEG_I => 'f: {
+                FastOp::NegI => 'f: {
                     if self.stack.len() <= stack_base {
                         break 'f false;
                     }
@@ -1013,7 +1615,7 @@ impl<'a> Interp<'a> {
                     *top = Value::Int(r);
                     true
                 }
-                OP_NOT => 'f: {
+                FastOp::Not => 'f: {
                     if self.stack.len() <= stack_base {
                         break 'f false;
                     }
@@ -1026,27 +1628,196 @@ impl<'a> Interp<'a> {
                     *top = Value::Bool(!b);
                     true
                 }
-                OP_EQ => 'f: {
-                    // Structural equality charges 1 fuel per visited pair against the limit.
-                    if used >= limit {
+                FastOp::Eq => 'f: {
+                    if used >= limit || self.stack.len() < stack_base.saturating_add(2) {
                         break 'f false;
                     }
-                    if self.stack.len() < stack_base.saturating_add(2) {
+                    let [.., lhs, rhs] = *self.stack.as_slice() else {
                         break 'f false;
-                    }
-                    let eq = match *self.stack.as_slice() {
-                        [.., Value::Int(a), Value::Int(b)] => a == b,
-                        [.., Value::Bool(a), Value::Bool(b)] => a == b,
+                    };
+                    let (eq, extra_fuel, release_both) = match (lhs, rhs) {
+                        (Value::Int(a), Value::Int(b)) => (a == b, 1u64, false),
+                        (Value::Bool(a), Value::Bool(b)) => (a == b, 1u64, false),
+                        (
+                            Value::ConstStr(_) | Value::HeapRef(_),
+                            Value::ConstStr(_) | Value::HeapRef(_),
+                        ) => {
+                            let (Ok(sa), Ok(sb)) = (
+                                self.heap.str_ref(lhs, program),
+                                self.heap.str_ref(rhs, program),
+                            ) else {
+                                break 'f false;
+                            };
+                            let extra =
+                                1u64.saturating_add(work_fuel(len_u64(sa.len().min(sb.len()))));
+                            if limit.saturating_sub(used) < extra {
+                                break 'f false;
+                            }
+                            (sa.as_bytes() == sb.as_bytes(), extra, true)
+                        }
                         _ => break 'f false,
                     };
-                    used = used.wrapping_add(1);
+                    used = used.wrapping_add(extra_fuel);
                     self.stack.pop();
                     if let Some(top) = self.stack.last_mut() {
                         *top = Value::Bool(eq);
                     }
+                    if release_both {
+                        if lhs.is_heap() {
+                            self.heap.release(lhs);
+                        }
+                        if rhs.is_heap() {
+                            self.heap.release(rhs);
+                        }
+                    }
                     true
                 }
-                OP_LIST_GET => 'f: {
+                FastOp::MakeRecord { type_id, arity } => 'f: {
+                    let n = usize::from(arity);
+                    let Some(start) = self.stack.len().checked_sub(n).filter(|&s| s >= stack_base)
+                    else {
+                        break 'f false;
+                    };
+                    if start >= stack_limit {
+                        break 'f false;
+                    }
+                    let bytes = record_logical_bytes(len_u64(n));
+                    let extra = alloc_fuel(bytes);
+                    if limit.saturating_sub(used) < extra {
+                        break 'f false;
+                    }
+                    let Some(slice) = self.stack.get(start..) else {
+                        break 'f false;
+                    };
+                    let items = slice.to_vec();
+                    let Some(v) = self.heap.alloc_precharged_fuel(
+                        HeapObj::Record {
+                            type_id,
+                            fields: items,
+                        },
+                        bytes,
+                    ) else {
+                        break 'f false;
+                    };
+                    used = used.wrapping_add(extra);
+                    self.stack.truncate(start);
+                    self.stack.push(v);
+                    true
+                }
+                FastOp::FieldGet(field) => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(&rec @ Value::HeapRef(rec_idx)) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::Record { fields, .. }) = self.heap.get(rec_idx) else {
+                        break 'f false;
+                    };
+                    let Some(&v) = fields.get(usize::from(field)) else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = v;
+                    }
+                    self.heap.release(rec);
+                    true
+                }
+                FastOp::IsVariant(expected) => 'f: {
+                    let len = self.stack.len();
+                    if len <= stack_base || len >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&top) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    let tag = match top {
+                        Value::EmptyVariant { variant_idx, .. } => u32::from(variant_idx),
+                        Value::HeapRef(idx) => match self.heap.get(idx) {
+                            Ok(HeapObj::Variant { variant_idx, .. }) => u32::from(*variant_idx),
+                            _ => break 'f false,
+                        },
+                        _ => break 'f false,
+                    };
+                    self.stack.push(Value::Bool(tag == expected));
+                    true
+                }
+                FastOp::VariantGet(field) => 'f: {
+                    let len = self.stack.len();
+                    if len <= stack_base || len >= stack_limit {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(idx)) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::Variant { fields, .. }) = self.heap.get(idx) else {
+                        break 'f false;
+                    };
+                    let Some(&v) = fields.get(usize::from(field)) else {
+                        break 'f false;
+                    };
+                    if v.is_heap() && self.heap.retain(v).is_err() {
+                        break 'f false;
+                    }
+                    self.stack.push(v);
+                    true
+                }
+                FastOp::MakeList(count) => 'f: {
+                    let Ok(n) = to_usize(count) else {
+                        break 'f false;
+                    };
+                    let Some(start) = self.stack.len().checked_sub(n).filter(|&s| s >= stack_base)
+                    else {
+                        break 'f false;
+                    };
+                    if start >= stack_limit {
+                        break 'f false;
+                    }
+                    let bytes = list_logical_bytes(len_u64(n));
+                    let extra = alloc_fuel(bytes);
+                    if limit.saturating_sub(used) < extra {
+                        break 'f false;
+                    }
+                    let items = if n == 0 {
+                        Vec::new()
+                    } else {
+                        let Some(slice) = self.stack.get(start..) else {
+                            break 'f false;
+                        };
+                        slice.to_vec()
+                    };
+                    let Some(v) = self.heap.alloc_precharged_fuel(HeapObj::List(items), bytes)
+                    else {
+                        break 'f false;
+                    };
+                    used = used.wrapping_add(extra);
+                    self.stack.truncate(start);
+                    self.stack.push(v);
+                    true
+                }
+                FastOp::ListLen => 'f: {
+                    if self.stack.len() <= stack_base {
+                        break 'f false;
+                    }
+                    let Some(&list @ Value::HeapRef(list_idx)) = self.stack.last() else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::List(items)) = self.heap.get(list_idx) else {
+                        break 'f false;
+                    };
+                    let Ok(n) = i64::try_from(items.len()) else {
+                        break 'f false;
+                    };
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Value::Int(n);
+                    }
+                    self.heap.release(list);
+                    true
+                }
+                FastOp::ListGet => 'f: {
                     if self.stack.len() < stack_base.saturating_add(2) {
                         break 'f false;
                     }
@@ -1071,7 +1842,7 @@ impl<'a> Interp<'a> {
                     self.heap.release(list);
                     true
                 }
-                OP_LIST_SET => 'f: {
+                FastOp::ListSet => 'f: {
                     if self.stack.len() < stack_base.saturating_add(3) {
                         break 'f false;
                     }
@@ -1094,63 +1865,184 @@ impl<'a> Interp<'a> {
                     }
                     true
                 }
-                OP_CALL => 'f: {
-                    let Some(func) = program.funcs.get(slot) else {
+                FastOp::ListPush => 'f: {
+                    if self.stack.len() < stack_base.saturating_add(2) {
+                        break 'f false;
+                    }
+                    let [.., Value::HeapRef(list_idx), val] = *self.stack.as_slice() else {
                         break 'f false;
                     };
-                    let argc = func.sig.params.len();
+                    if !self.heap.unique_list_push(list_idx, val) {
+                        break 'f false;
+                    }
+                    self.stack.pop();
+                    true
+                }
+                FastOp::Builtin(id) => 'f: {
+                    match id {
+                        BUILTIN_STRING_BYTE_LEN | BUILTIN_STRING_IS_EMPTY => {
+                            if self.stack.len() <= stack_base {
+                                break 'f false;
+                            }
+                            let Some(&sv) = self.stack.last() else {
+                                break 'f false;
+                            };
+                            let Ok(s) = self.heap.str_ref(sv, program) else {
+                                break 'f false;
+                            };
+                            let res = if id == BUILTIN_STRING_BYTE_LEN {
+                                let Ok(n) = i64::try_from(s.len()) else {
+                                    break 'f false;
+                                };
+                                Value::Int(n)
+                            } else {
+                                Value::Bool(s.is_empty())
+                            };
+                            if let Some(top) = self.stack.last_mut() {
+                                *top = res;
+                            }
+                            if sv.is_heap() {
+                                self.heap.release(sv);
+                            }
+                            true
+                        }
+                        BUILTIN_LIST_IS_EMPTY => {
+                            if self.stack.len() <= stack_base {
+                                break 'f false;
+                            }
+                            let Some(&lv @ Value::HeapRef(list_idx)) = self.stack.last() else {
+                                break 'f false;
+                            };
+                            let Ok(HeapObj::List(items)) = self.heap.get(list_idx) else {
+                                break 'f false;
+                            };
+                            let empty = items.is_empty();
+                            if let Some(top) = self.stack.last_mut() {
+                                *top = Value::Bool(empty);
+                            }
+                            self.heap.release(lv);
+                            true
+                        }
+                        BUILTIN_STRING_MATCHES_GLOB
+                        | BUILTIN_STRING_STARTS_WITH
+                        | BUILTIN_STRING_ENDS_WITH => {
+                            if self.stack.len() < stack_base.saturating_add(2) {
+                                break 'f false;
+                            }
+                            let [.., lhs, rhs] = *self.stack.as_slice() else {
+                                break 'f false;
+                            };
+                            let (Ok(text), Ok(pat)) = (
+                                self.heap.str_ref(lhs, program),
+                                self.heap.str_ref(rhs, program),
+                            ) else {
+                                break 'f false;
+                            };
+                            let extra = if id == BUILTIN_STRING_MATCHES_GLOB {
+                                glob_fuel(len_u64(pat.len()), len_u64(text.len()))
+                            } else {
+                                work_fuel(len_u64(text.len().min(pat.len())))
+                            };
+                            if limit.saturating_sub(used) < extra {
+                                break 'f false;
+                            }
+                            let matched = match id {
+                                BUILTIN_STRING_MATCHES_GLOB => builtins::glob_match(pat, text),
+                                BUILTIN_STRING_STARTS_WITH => text.starts_with(pat),
+                                _ => text.ends_with(pat),
+                            };
+                            used = used.wrapping_add(extra);
+                            self.stack.pop();
+                            if let Some(top) = self.stack.last_mut() {
+                                *top = Value::Bool(matched);
+                            }
+                            if lhs.is_heap() {
+                                self.heap.release(lhs);
+                            }
+                            if rhs.is_heap() {
+                                self.heap.release(rhs);
+                            }
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                FastOp::Call(func_idx) => 'f: {
+                    let Some(&callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
+                    else {
+                        break 'f false;
+                    };
                     let Some(args_start) = self
                         .stack
                         .len()
-                        .checked_sub(argc)
+                        .checked_sub(callee.argc)
                         .filter(|&s| s >= stack_base)
                     else {
                         break 'f false;
                     };
-                    if u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth {
-                        break 'f false;
-                    }
-                    let Ok(layout) = layout_of(program, func, argc) else {
-                        break 'f false;
-                    };
-                    let extra = alloc_fuel(layout.bytes);
-                    if limit.saturating_sub(used) < extra
-                        || self.heap.meter.reserve_mem(layout.bytes).is_err()
+                    if u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth
+                        || limit.saturating_sub(used) < callee.alloc_fuel
+                        || self.heap.meter.reserve_mem(callee.bytes).is_err()
                     {
                         break 'f false;
                     }
-                    used = used.wrapping_add(extra);
+                    used = used.wrapping_add(callee.alloc_fuel);
                     if let Some(f) = self.frames.last_mut() {
                         f.pc = u32::try_from(pc).unwrap_or(u32::MAX);
                         f.last_pc = u32::try_from(last_pc).unwrap_or(u32::MAX);
                     }
                     let new_locals_base = self.locals.len();
-                    if let Some(args) = self.stack.get(args_start..) {
-                        self.locals.extend_from_slice(args);
+                    if callee.argc == 1 && callee.local_count == 1 {
+                        if let Some(arg0) = self.stack.pop() {
+                            self.locals.push(arg0);
+                        }
+                    } else {
+                        if let Some(args) = self.stack.get(args_start..) {
+                            self.locals.extend_from_slice(args);
+                        }
+                        self.stack.truncate(args_start);
+                        if callee.local_count > callee.argc {
+                            self.locals.resize(
+                                new_locals_base.saturating_add(callee.local_count),
+                                Value::Unit,
+                            );
+                        }
                     }
-                    self.stack.truncate(args_start);
-                    self.locals.resize(
-                        new_locals_base.saturating_add(layout.local_count),
-                        Value::Unit,
-                    );
                     self.frames.push(Frame {
-                        func_idx: operand,
+                        func_idx,
                         pc: 0,
                         last_pc: 0,
-                        code_start: layout.code_start,
-                        code_len: layout.code_len,
+                        code_start: callee.code_start,
+                        code_end: callee.code_end,
+                        code_len: callee.code_len,
                         locals_base: new_locals_base,
-                        local_count: layout.local_count,
+                        local_count: callee.local_count,
                         stack_base: args_start,
-                        max_stack: layout.max_stack,
-                        bytes: layout.bytes,
+                        max_stack: callee.max_stack,
+                        bytes: callee.bytes,
                     });
-                    load_frame!();
+                    pc = 0;
+                    last_pc = 0;
+                    if func_idx != cur_func_idx {
+                        cur_func_idx = func_idx;
+                        let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
+                            fail!(TrapKind::BadBytecode);
+                        };
+                        let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
+                            fail!(TrapKind::BadBytecode);
+                        };
+                        fast_code = fc;
+                        raw_code = rc;
+                    }
+                    locals_base = new_locals_base;
+                    local_count = callee.local_count;
+                    stack_base = args_start;
+                    stack_limit = args_start.saturating_add(callee.max_stack);
+                    frame_bytes = callee.bytes;
                     true
                 }
-                OP_RET => 'f: {
-                    // Only a nested frame returns here; the root return exports its value.
-                    let Some(parent) = self
+                FastOp::Ret => 'f: {
+                    let Some(&parent) = self
                         .frames
                         .len()
                         .checked_sub(2)
@@ -1158,7 +2050,6 @@ impl<'a> Interp<'a> {
                     else {
                         break 'f false;
                     };
-                    // The result lands where the callee's operand segment began.
                     if self.stack.len() <= stack_base
                         || stack_base >= parent.stack_base.saturating_add(parent.max_stack)
                     {
@@ -1167,33 +2058,20 @@ impl<'a> Interp<'a> {
                     let Some(r) = self.stack.pop() else {
                         break 'f false;
                     };
-                    self.frames.pop();
-                    while self.stack.len() > stack_base {
-                        if let Some(v) = self.stack.pop()
-                            && v.is_heap()
-                        {
-                            self.heap.release(v);
-                        }
-                    }
-                    while self.locals.len() > locals_base {
-                        if let Some(v) = self.locals.pop()
-                            && v.is_heap()
-                        {
-                            self.heap.release(v);
-                        }
-                    }
-                    self.heap.meter.release_mem(frame_bytes);
-                    self.stack.push(r);
-                    load_frame!();
+                    pop_nested_frame!(parent, r);
                     true
                 }
-                _ => false,
+                FastOp::Slow => false,
             };
             if handled {
                 continue;
             }
+            let Some(&word) = raw_code.get(cur_pc) else {
+                fail!(TrapKind::BadBytecode);
+            };
+            let [op_byte, ..] = word.to_le_bytes();
+            let operand = word >> 8;
             let Some(op) = Op::from_byte(op_byte) else {
-                // Decoding fails before the instruction is charged.
                 used = used.wrapping_sub(1);
                 fail!(TrapKind::BadBytecode);
             };
@@ -1224,7 +2102,7 @@ impl<'a> Interp<'a> {
             kind: TrapKind::HostError,
             message: Some(e.message),
         })?;
-        let v = import_host_value(&hv, &ext.sig.ret, program, self.heap)?;
+        let v = import_host_value_owned(hv, &ext.sig.ret, program, self.heap)?;
         self.push(v)?;
         Ok(())
     }
@@ -1466,7 +2344,7 @@ impl<'a> Interp<'a> {
             }
         };
         drop(host_args);
-        let v = import_host_value(&hv, &ext.sig.ret, program, self.heap)?;
+        let v = import_host_value_owned(hv, &ext.sig.ret, program, self.heap)?;
         self.push(v)?;
         Ok(Flow::Continue)
     }

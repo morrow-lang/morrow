@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use morrow_bytecode::Program;
 use morrow_core::{HostError, HostValue, Limits, RenderOptions, SourceSet, Trap};
-use morrow_vm::{Host, HostCtx, HostReply, Outcome, Step, Vm};
+use morrow_vm::{FastPlan, Host, HostCtx, HostReply, Outcome, Step, Vm};
 
 type HostCallback<S> = Arc<
     dyn Fn(&mut HostCtx<'_>, &mut S, &[HostValue]) -> Result<HostValue, HostError> + Send + Sync,
@@ -134,6 +134,7 @@ impl<S> Linker<S> {
             }
         }
         Ok(Instance {
+            plan: FastPlan::compile(program),
             program: Arc::clone(program),
             bindings: resolved,
         })
@@ -143,6 +144,7 @@ impl<S> Linker<S> {
 /// Immutable linked program ready to run on any `Vm`.
 pub struct Instance<S> {
     program: Arc<Program>,
+    plan: FastPlan,
     bindings: Vec<Binding<S>>,
 }
 
@@ -182,8 +184,15 @@ impl<S> Instance<S> {
     ) -> Result<Outcome, CallError> {
         let export_idx = self.export_idx(export_name)?;
         let mut dispatch = self.host(state);
-        vm.call(&self.program, &mut dispatch, export_idx, args, limits)
-            .map_err(CallError::Trap)
+        vm.call_planned(
+            &self.program,
+            &self.plan,
+            &mut dispatch,
+            export_idx,
+            args,
+            limits,
+        )
+        .map_err(CallError::Trap)
     }
 
     /// Begin a stepped run of `export_name` on `vm` without executing any instruction.
@@ -205,7 +214,7 @@ impl<S> Instance<S> {
     /// `Step::HostCall`, to be answered with [`Instance::provide`].
     pub fn resume(&self, vm: &mut Vm, state: &mut S, slice_fuel: u64) -> Result<Step, CallError> {
         let mut dispatch = self.host(state);
-        vm.resume(&self.program, &mut dispatch, slice_fuel)
+        vm.resume_planned(&self.program, &self.plan, &mut dispatch, slice_fuel)
             .map_err(CallError::Trap)
     }
 

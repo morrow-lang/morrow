@@ -1143,8 +1143,8 @@ fn hidden_slots_follow_declared_locals() {
         ),
     )]);
     let func = &program.funcs[0];
-    // params/locals: xs, s, x = 3 slots; hidden: snapshot + index = 2
-    assert_eq!(func.local_count, 5);
+    // params/locals: xs, s, x = 3 slots; hidden: snapshot + hoisted len + index = 3
+    assert_eq!(func.local_count, 6);
     assert_eq!(
         run(&program, "main", vec![V::List(vec![V::Int(4), V::Int(5)])]),
         Ok(V::Int(9))

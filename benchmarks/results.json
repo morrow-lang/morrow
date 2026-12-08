@@ -1,6 +1,6 @@
 {
   "suite": "morrow-benchmarks",
-  "generated_at": "2026-12-07T11:48:34+00:00",
+  "generated_at": "2026-12-08T10:30:11+00:00",
   "machine": {
     "cpu": "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics",
     "logical_cpus": 16,
@@ -14,7 +14,7 @@
     "cc": "cc (GCC) 16.2.1 20260810"
   },
   "engines": {
-    "morrow": "Morrow 0.3.1 (path dependency)",
+    "morrow": "Morrow 0.6.0 (path dependency)",
     "lua55": "Lua 5.5.1",
     "luajit": "LuaJIT 2.1.1795877850",
     "rhai": "Rhai 1.27.0 (default features, AST interpreter)",
@@ -41,7 +41,7 @@
           "p50_us": 0.02,
           "p95_us": 0.02,
           "min_us": 0.01,
-          "mean_us": 0.019,
+          "mean_us": 0.018,
           "output": "ok",
           "applicable": true,
           "verified": true
@@ -49,10 +49,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 7.174,
-          "p95_us": 9.248,
-          "min_us": 6.522,
-          "mean_us": 8.097,
+          "p50_us": 6.943,
+          "p95_us": 7.114,
+          "min_us": 6.723,
+          "mean_us": 7.022,
           "output": "ok",
           "applicable": true,
           "verified": true
@@ -60,10 +60,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 26.811,
-          "p95_us": 30.027,
-          "min_us": 25.819,
-          "mean_us": 27.593,
+          "p50_us": 26.37,
+          "p95_us": 29.486,
+          "min_us": 25.328,
+          "mean_us": 27.86,
           "output": "ok",
           "applicable": true,
           "verified": true
@@ -71,10 +71,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 70.785,
-          "p95_us": 77.237,
-          "min_us": 68.109,
-          "mean_us": 72.219,
+          "p50_us": 70.263,
+          "p95_us": 76.154,
+          "min_us": 68.65,
+          "mean_us": 72.48,
           "output": "ok",
           "applicable": true,
           "verified": true
@@ -90,10 +90,10 @@
         "morrow": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 27.512,
-          "p95_us": 46.258,
-          "min_us": 26.049,
-          "mean_us": 33.198,
+          "p50_us": 17.774,
+          "p95_us": 18.696,
+          "min_us": 17.213,
+          "mean_us": 18.352,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -101,10 +101,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 23.895,
-          "p95_us": 24.997,
-          "min_us": 22.823,
-          "mean_us": 24.073,
+          "p50_us": 21.38,
+          "p95_us": 25.157,
+          "min_us": 20.96,
+          "mean_us": 24.631,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -112,10 +112,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 38.263,
-          "p95_us": 41.89,
-          "min_us": 37.09,
-          "mean_us": 39.194,
+          "p50_us": 37.682,
+          "p95_us": 40.797,
+          "min_us": 36.409,
+          "mean_us": 38.548,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -123,10 +123,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 180.202,
-          "p95_us": 190.341,
-          "min_us": 174.721,
-          "mean_us": 181.817,
+          "p50_us": 186.083,
+          "p95_us": 195.741,
+          "min_us": 181.113,
+          "mean_us": 190.428,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -136,8 +136,8 @@
           "iterations": 500,
           "p50_us": 0.311,
           "p95_us": 0.321,
-          "min_us": 0.31,
-          "mean_us": 0.328,
+          "min_us": 0.3,
+          "mean_us": 0.313,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -150,10 +150,10 @@
         "morrow": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 21.401,
-          "p95_us": 29.957,
-          "min_us": 20.74,
-          "mean_us": 22.243,
+          "p50_us": 11.982,
+          "p95_us": 12.153,
+          "min_us": 11.692,
+          "mean_us": 12.072,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -161,10 +161,10 @@
         "morrow_stepped": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 21.751,
-          "p95_us": 22.392,
-          "min_us": 21.11,
-          "mean_us": 21.87,
+          "p50_us": 12.514,
+          "p95_us": 13.175,
+          "min_us": 12.243,
+          "mean_us": 13.375,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -172,10 +172,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 8.857,
-          "p95_us": 13.035,
-          "min_us": 8.546,
-          "mean_us": 9.807,
+          "p50_us": 8.546,
+          "p95_us": 12.685,
+          "min_us": 8.245,
+          "mean_us": 9.35,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -183,10 +183,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 5.01,
-          "p95_us": 10.6,
-          "min_us": 4.709,
-          "mean_us": 5.661,
+          "p50_us": 4.769,
+          "p95_us": 11.281,
+          "min_us": 4.589,
+          "mean_us": 5.354,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -194,10 +194,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 82.046,
-          "p95_us": 86.545,
-          "min_us": 79.791,
-          "mean_us": 82.71,
+          "p50_us": 87.045,
+          "p95_us": 91.303,
+          "min_us": 83.869,
+          "mean_us": 89.151,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
           "verified": true
@@ -207,7 +207,7 @@
           "iterations": 2000,
           "p50_us": 0.311,
           "p95_us": 0.321,
-          "min_us": 0.31,
+          "min_us": 0.3,
           "mean_us": 0.314,
           "output": "main,fuzz/lexer,feature/sso,feat/i18n-de,fix/flaky-ci,feat/dark-mode,fix-off-by-one,feat/login-form,feat/oauth-pkce,fix/memory-leak,fix/typo-readme,fix/race-in-cache",
           "applicable": true,
@@ -221,10 +221,10 @@
         "morrow": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 1.873,
-          "p95_us": 1.914,
+          "p50_us": 1.864,
+          "p95_us": 1.913,
           "min_us": 1.803,
-          "mean_us": 1.878,
+          "mean_us": 1.876,
           "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
           "applicable": true,
           "verified": true
@@ -232,10 +232,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 50.045,
-          "p95_us": 54.994,
-          "min_us": 48.793,
-          "mean_us": 51.079,
+          "p50_us": 49.914,
+          "p95_us": 54.493,
+          "min_us": 48.472,
+          "mean_us": 50.915,
           "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
           "applicable": true,
           "verified": true
@@ -243,10 +243,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 5.671,
-          "p95_us": 11.522,
-          "min_us": 5.35,
-          "mean_us": 6.389,
+          "p50_us": 5.511,
+          "p95_us": 12.073,
+          "min_us": 5.19,
+          "mean_us": 6.154,
           "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
           "applicable": true,
           "verified": true
@@ -254,10 +254,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 4.749,
-          "p95_us": 4.839,
-          "min_us": 4.598,
-          "mean_us": 4.77,
+          "p50_us": 4.84,
+          "p95_us": 41.859,
+          "min_us": 4.619,
+          "mean_us": 7.87,
           "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
           "applicable": true,
           "verified": true
@@ -265,10 +265,10 @@
         "rust": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 0.851,
-          "p95_us": 0.901,
-          "min_us": 0.792,
-          "mean_us": 0.859,
+          "p50_us": 0.842,
+          "p95_us": 0.892,
+          "min_us": 0.791,
+          "mean_us": 0.848,
           "output": "ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe",
           "applicable": true,
           "verified": true
@@ -281,10 +281,10 @@
         "morrow": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 334.806,
-          "p95_us": 370.323,
-          "min_us": 320.088,
-          "mean_us": 342.396,
+          "p50_us": 104.128,
+          "p95_us": 108.055,
+          "min_us": 102.374,
+          "mean_us": 106.57,
           "output": "303",
           "applicable": true,
           "verified": true
@@ -292,10 +292,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 39.044,
-          "p95_us": 40.506,
-          "min_us": 38.193,
-          "mean_us": 39.306,
+          "p50_us": 38.333,
+          "p95_us": 41.248,
+          "min_us": 37.652,
+          "mean_us": 40.155,
           "output": "303",
           "applicable": true,
           "verified": true
@@ -303,10 +303,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 6.142,
-          "p95_us": 8.727,
-          "min_us": 5.571,
-          "mean_us": 6.415,
+          "p50_us": 6.041,
+          "p95_us": 8.977,
+          "min_us": 5.461,
+          "mean_us": 7.053,
           "output": "303",
           "applicable": true,
           "verified": true
@@ -314,10 +314,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 1434.973,
-          "p95_us": 1500.417,
-          "min_us": 1380.36,
-          "mean_us": 1452.915,
+          "p50_us": 1479.054,
+          "p95_us": 1498.521,
+          "min_us": 1432.496,
+          "mean_us": 1502.713,
           "output": "303",
           "applicable": true,
           "verified": true
@@ -325,10 +325,10 @@
         "rust": {
           "warmup": 100,
           "iterations": 2000,
-          "p50_us": 1.803,
-          "p95_us": 1.804,
-          "min_us": 1.773,
-          "mean_us": 1.811,
+          "p50_us": 1.793,
+          "p95_us": 1.794,
+          "min_us": 1.763,
+          "mean_us": 1.801,
           "output": "303",
           "applicable": true,
           "verified": true
@@ -341,10 +341,10 @@
         "morrow": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 2613.189,
-          "p95_us": 2717.086,
-          "min_us": 2508.751,
-          "mean_us": 2643.469,
+          "p50_us": 1269.506,
+          "p95_us": 1287.882,
+          "min_us": 1237.556,
+          "mean_us": 1285.132,
           "output": "17711",
           "applicable": true,
           "verified": true
@@ -352,10 +352,10 @@
         "lua55": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 751.496,
-          "p95_us": 791.783,
-          "min_us": 734.043,
-          "mean_us": 766.23,
+          "p50_us": 787.673,
+          "p95_us": 796.079,
+          "min_us": 777.504,
+          "mean_us": 801.038,
           "output": "17711",
           "applicable": true,
           "verified": true
@@ -363,10 +363,10 @@
         "luajit": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 96.293,
-          "p95_us": 100.501,
-          "min_us": 95.872,
-          "mean_us": 96.901,
+          "p50_us": 102.594,
+          "p95_us": 106.532,
+          "min_us": 101.242,
+          "mean_us": 106.018,
           "output": "17711",
           "applicable": true,
           "verified": true
@@ -374,10 +374,10 @@
         "rhai": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 20525.569,
-          "p95_us": 22308.172,
-          "min_us": 20161.048,
-          "mean_us": 20803.14,
+          "p50_us": 21373.285,
+          "p95_us": 22968.449,
+          "min_us": 21007.472,
+          "mean_us": 21684.726,
           "output": "17711",
           "applicable": true,
           "verified": true
@@ -385,10 +385,10 @@
         "rust": {
           "warmup": 100,
           "iterations": 500,
-          "p50_us": 35.798,
-          "p95_us": 36.359,
-          "min_us": 35.607,
-          "mean_us": 35.894,
+          "p50_us": 35.808,
+          "p95_us": 36.529,
+          "min_us": 35.617,
+          "mean_us": 36.072,
           "output": "17711",
           "applicable": true,
           "verified": true
@@ -398,8 +398,8 @@
   },
   "footprint_bytes": {
     "rust_baseline_binary": 286192,
-    "morrow_vm_only_delta": 226280,
-    "morrow_full_delta": 748680,
+    "morrow_vm_only_delta": 261608,
+    "morrow_full_delta": 990016,
     "rhai_full_delta": 1622576,
     "liblua_5_5_so": 301000,
     "libluajit_5_1_so": 620792,
