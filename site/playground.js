@@ -431,7 +431,7 @@ test "host is never asked for other commands" {
     "import", "pub", "const", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
     "match", "for", "in", "while", "break", "continue", "return", "true", "false", "test", "mock",
   ]);
-  const TOKEN_RE = /(\/\/.*$)|(f?"(?:[^"\\]|\\.)*"?)|(\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_"/]+|\/)/g;
+  const TOKEN_RE = /(\/\/.*$)|(f?"(?:[^"\\]|\\.)*"?)|(\b0[xX][0-9A-Fa-f_]+\b|\b0[bB][01_]+\b|\b0[oO][0-7_]+\b|\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_"/]+|\/)/g;
 
   function highlightLine(line) {
     let out = "";
@@ -1193,6 +1193,12 @@ test "host is never asked for other commands" {
 
   const initialHash = location.hash.replace("#", "");
   selectLab(PRESETS[initialHash] ? initialHash : "break-it", true);
+  if (window.MorrowHighlight) {
+    document.querySelectorAll(".vs-card pre[data-lang]").forEach((pre) => {
+      const lang = pre.dataset.lang || "text";
+      pre.innerHTML = window.MorrowHighlight.highlight(pre.textContent || "", lang);
+    });
+  }
   window.addEventListener("hashchange", () => {
     const key = location.hash.replace("#", "");
     if (PRESETS[key] && key !== state.lab) selectLab(key, true);

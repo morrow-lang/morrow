@@ -772,24 +772,7 @@ const { value, fuelUsed } = await program.call("f", [], {
 program.dispose();`
     },
     c: {
-      code: `<span class="tok-kw">#include</span> <span class="tok-str">"morrow.h"</span>
-
-morrow_sources *sources = <span class="tok-fn">morrow_sources_new</span>();
-<span class="tok-fn">morrow_sources_add</span>(sources, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), <span class="tok-fn">str_of</span>(main_source));
-
-morrow_program *program = <span class="tok-kw">NULL</span>;
-morrow_diagnostics *diags = <span class="tok-kw">NULL</span>;
-<span class="tok-fn">morrow_compile</span>(sources, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), &amp;program, &amp;diags);
-
-morrow_linker *linker = <span class="tok-fn">morrow_linker_new</span>();
-<span class="tok-fn">morrow_linker_defer</span>(linker, <span class="tok-fn">str_of</span>(<span class="tok-str">"host.echo"</span>));
-morrow_instance *instance = <span class="tok-kw">NULL</span>;
-<span class="tok-fn">morrow_linker_instantiate</span>(linker, program, &amp;instance);
-
-<span class="tok-cm">/* NULL limits = defaults; then morrow_vm_resume / morrow_vm_provide in a loop */</span>
-morrow_vm *vm = <span class="tok-fn">morrow_vm_new</span>();
-morrow_trap *trap = <span class="tok-kw">NULL</span>;
-<span class="tok-fn">morrow_vm_start</span>(vm, instance, <span class="tok-fn">str_of</span>(<span class="tok-str">"main"</span>), <span class="tok-kw">NULL</span>, <span class="tok-num">0</span>, <span class="tok-kw">NULL</span>, &amp;trap);`,
+      lang: "c",
       raw: `#include "morrow.h"
 
 morrow_sources *sources = morrow_sources_new();
@@ -804,9 +787,157 @@ morrow_linker_defer(linker, str_of("host.echo"));
 morrow_instance *instance = NULL;
 morrow_linker_instantiate(linker, program, &instance);
 
+/* NULL limits = defaults; then morrow_vm_resume / morrow_vm_provide in a loop */
 morrow_vm *vm = morrow_vm_new();
 morrow_trap *trap = NULL;
 morrow_vm_start(vm, instance, str_of("main"), NULL, 0, NULL, &trap);`
+    },
+    odin: {
+      lang: "odin",
+      raw: `import morrow "./odin"
+
+lookup :: proc(userdata: rawptr, args: []morrow.Value, allocator: mem.Allocator) -> (morrow.Value, string, bool) {
+    key := args[0].(string)
+    if len(key) == 0 { return morrow.Unit{}, "lookup needs a key", true }
+    return i64(41), "", false
+}
+
+sources := morrow.sources_new()
+defer morrow.sources_destroy(&sources)
+morrow.sources_add(sources, "host", "pub extern fn lookup(key: String) -> Int\\n")
+morrow.sources_add(sources, "main", "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n")
+
+compiled := morrow.sources_compile(sources, "main")
+defer morrow.program_destroy(&compiled.program)
+
+linker := morrow.linker_new()
+defer morrow.linker_destroy(&linker)
+morrow.linker_bind(&linker, "host.lookup", lookup, nil)`
+    },
+    crystal: {
+      lang: "crystal",
+      raw: `require "./crystal/src/morrow"
+
+sources = Morrow::SourceSet.new({
+  "host" => "pub extern fn lookup(key: String) -> Int\\n",
+  "main" => "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n",
+})
+program = sources.compile("main")
+sources.close
+
+linker = Morrow::Linker.new
+linker.bind("host.lookup") do |args|
+  raise Morrow::HostCallError.new("empty key") if args[0].as_s.empty?
+  Morrow::Value.int(41_i64)
+end
+
+instance = linker.instantiate(program)
+result = instance.call("f", limits: Morrow::Limits.new(fuel: 10_000_u64))
+puts "#{result.value.as_i64} (fuel: #{result.stats.fuel_used})"`
+    },
+    ruby: {
+      lang: "ruby",
+      raw: `$LOAD_PATH.unshift("ruby/lib")
+require "morrow" # stdlib Fiddle only, zero gems
+
+program = Morrow::SourceSet.open(
+  "host" => "pub extern fn lookup(key: String) -> Int\\n",
+  "main" => "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n"
+) { |sources| sources.compile("main") }
+
+linker = Morrow::Linker.new
+linker.bind("host.lookup") do |key|
+  raise Morrow::HostCallError.new("empty key") if key.empty?
+  41
+end
+
+instance = linker.instantiate(program)
+result = instance.call("f", limits: Morrow::Limits.new(fuel: 10_000))
+puts "#{result.value} (fuel: #{result.stats.fuel_used})"`
+    },
+    julia: {
+      lang: "julia",
+      raw: `include("julia/src/Morrow.jl")
+using .Morrow # stdlib ccall + Libdl only, zero packages
+
+sources = SourceSet(Dict(
+    "host" => "pub extern fn lookup(key: String) -> Int\\n",
+    "main" => "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n",
+))
+program = compile(sources, "main")
+close(sources)
+
+linker = Linker()
+bind!(linker, "host.lookup", key -> isempty(key) ? throw(HostCallError("empty")) : 41)
+
+instance = instantiate(linker, program)
+result = call_export(instance, "f"; limits = Limits(fuel = 10_000))
+println("$(result.value) (fuel: $(result.stats.fuel_used))")`
+    },
+    ada: {
+      lang: "ada",
+      raw: `with Ada.Text_IO, Morrow; use Morrow;
+
+procedure Main is
+   Sources : Source_Set;
+   Lnk     : Linker;
+   Machine : Vm; -- Limited_Controlled RAII, zero C callbacks
+begin
+   Add (Sources, "host", "pub extern fn lookup(key: String) -> Int" & ASCII.LF);
+   Add (Sources, "main", "import host" & ASCII.LF & "pub fn f() -> Int { host.lookup(""a"") + 1 }");
+   declare
+      Compiled : constant Compile_Result := Compile (Sources, "main");
+   begin
+      Defer_Extern (Lnk, "host.lookup");
+      declare
+         Inst    : constant Instance := Instantiate (Lnk, Compiled.Prog);
+         Started : constant Start_Result := Start (Machine, Inst, "f", No_Args, Default_Limits);
+      begin
+         -- Step with Resume / Provide in a loop until Step_Done
+      end;
+   end;
+end Main;`
+    },
+    d: {
+      lang: "d",
+      raw: `import morrow;
+import std.stdio : writeln;
+
+auto sources = SourceSet.create();
+sources.add("host", "pub extern fn lookup(key: String) -> Int\\n");
+sources.add("main", "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n");
+auto program = sources.compile("main");
+
+auto linker = Linker.create();
+linker.bind("host.lookup", (const(ValueRef)[] args) {
+    if (args[0].asStr() != "a") throw new HostCallException("unknown key");
+    return Value.integer(41);
+});
+
+auto instance = linker.instantiate(program);
+auto vm = Vm.create();
+auto outcome = vm.call(instance, "f", [], Limits(100_000, 1024 * 1024, 64));
+writeln(outcome.value.asInt(), " (fuel ", outcome.stats.fuelUsed, ")");`
+    },
+    nim: {
+      lang: "nim",
+      raw: `import std/options, morrow
+
+var sources = newSourceSet()
+sources.add("host", "pub extern fn lookup(key: String) -> Int\\n")
+sources.add("main", "import host\\npub fn f() -> Int { host.lookup(\\"a\\") + 1 }\\n")
+let program = sources.compile("main")
+
+var linker = newLinker()
+linker.bindHost("host.lookup", proc(args: openArray[ValueRef]): Value =
+  if args[0].asStr() != "a": raise newException(HostCallError, "unknown key")
+  newInt(41)
+)
+
+let instance = linker.instantiate(program)
+var vm = newVm()
+let outcome = vm.call(instance, "f", [], some(defaultLimits()))
+echo outcome.value.view().asInt(), " (fuel ", outcome.stats.fuelUsed, ")"`
     }
   };
 
@@ -957,13 +1088,14 @@ cd morrow && cargo build --release -p morrow-cli
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  // Dim comments in the comparison code; enough to read Lua, Rhai, Rust, and Morrow.
-  function dimComments(code) {
-    return code.split("\n").map((line) => {
-      const m = /^(.*?)(\s*(?:--|\/\/).*)$/.exec(line);
-      if (!m || (m[1].split('"').length - 1) % 2 === 1) return escHtml(line);
-      return `${escHtml(m[1])}<span class="tok-cm">${escHtml(m[2])}</span>`;
-    }).join("\n");
+  function highlightCode(code, lang) {
+    if (window.MorrowHighlight) return window.MorrowHighlight.highlight(code, lang);
+    return escHtml(code);
+  }
+
+  function highlightOut(text) {
+    if (window.MorrowHighlight) return window.MorrowHighlight.highlightOutput(text);
+    return escHtml(text);
   }
 
   const vsPills = document.getElementById("vs-pills");
@@ -972,12 +1104,15 @@ cd morrow && cargo build --release -p morrow-cli
   const vsTry = document.getElementById("vs-try");
 
   function vsCard(engine, cls, label, col) {
-    const out = col.output ? `<div class="vs-out">${escHtml(col.output)}</div>` : "";
+    const lang = engine === "morrow" && col.code.includes("inst.start") ? "rust"
+      : engine === "morrow" && col.code.startsWith("$ ") ? "sh"
+      : engine;
+    const out = col.output ? `<div class="vs-out">${highlightOut(col.output)}</div>` : "";
     const outcome = col.outcome ? `<p>${escHtml(col.outcome)}</p>` : "";
     return `
       <article class="vs-card${col.tone === "good" ? " good" : ""}">
         <header><span class="vs-engine ${cls}">${label}</span><span class="vs-badge ${col.tone}">${escHtml(col.badge)}</span></header>
-        <pre class="code-body">${dimComments(col.code)}</pre>
+        <pre class="code-body">${highlightCode(col.code, lang)}</pre>
         ${out}${outcome}
       </article>`;
   }
@@ -1007,8 +1142,8 @@ cd morrow && cargo build --release -p morrow-cli
   function renderEmbed(key) {
     activeEmbed = key;
     const item = EMBED_SNIPPETS[key];
-    if (!item) return;
-    embedCode.innerHTML = item.code;
+    if (!item || !embedCode) return;
+    embedCode.innerHTML = item.code || highlightCode(item.raw, item.lang || key);
     document.querySelectorAll("[data-embed-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.embedTab === key);
     });
@@ -1024,7 +1159,9 @@ cd morrow && cargo build --release -p morrow-cli
   const installCode = document.getElementById("install-code");
   function renderInstall(key) {
     activeInstall = key;
-    installCode.textContent = INSTALL_SNIPPETS[key] || "";
+    if (!installCode) return;
+    const raw = INSTALL_SNIPPETS[key] || "";
+    installCode.innerHTML = highlightCode(raw, "sh");
     document.querySelectorAll("[data-install-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.installTab === key);
     });
@@ -1034,4 +1171,9 @@ cd morrow && cargo build --release -p morrow-cli
   });
   wireCopy(document.getElementById("copy-install"), () => INSTALL_SNIPPETS[activeInstall]);
   renderInstall("homebrew");
+
+  // Highlight any inline .mini-cmd blocks tagged with data-lang
+  document.querySelectorAll(".mini-cmd[data-lang]").forEach((el) => {
+    el.innerHTML = highlightCode(el.textContent, el.dataset.lang);
+  });
 })();

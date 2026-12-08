@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow: Prove, Pause, Replay | Embeddable Sandboxed Language</title>
-  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, and JavaScript/TypeScript, or run as capability-gated standalone scripts.">
+  <meta name="description" content="A tiny, statically typed, deterministic, sandboxed language you can embed in 17 host languages (Rust, C, C++, Zig, Go, Python, Swift, C#, Java, JS/TS, Odin, Crystal, Ruby, Julia, Ada, D, Nim) or run as safe standalone scripts.">
   <meta property="og:title" content="Morrow: Prove, Pause, Replay">
-  <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for 10 host ecosystems and capability-gated standalone scripts.">
+  <meta property="og:description" content="A tiny, statically typed, deterministic, sandboxed language for 17 host languages, 26 pure stdlib modules, and safe standalone scripts.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org">
   <meta property="og:type" content="website">
@@ -32,8 +32,7 @@
         <a href="/playground.html" class="nav-hot">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
-        <a href="/#benchmarks">Benchmarks</a>
-        <a href="/#testing">Testing</a>
+        <a href="/changelog.html">Changelog</a>
         <a href="/#install">Install</a>
       </nav>
       <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
@@ -52,7 +51,7 @@
           </div>
           <h1>A tiny sandboxed language <span class="hero-accent">you can check before you run.</span></h1>
           <p class="hero-lead">
-            Embed Morrow in your app for user plugins, customer rules, or typed configs. Every script runs inside a strict instruction and memory budget, cannot touch files or the network unless you allow it, and replays identically offline. Works in 10 host languages and standalone shell scripts.
+            Embed Morrow in your app for user plugins, customer rules, or typed configs. Every script runs inside a strict instruction and memory budget, cannot touch files or the network unless you allow it, and replays identically offline. Works in 17 host languages, interactive REPL, and standalone shell scripts.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
@@ -110,14 +109,14 @@
             <span class="card-tag tag-amber">01 / Prove</span>
             <h3>Check types and permissions first</h3>
             <p>Catch misspelled fields, missing match arms, and wrong argument types before loading. Every compiled <code>.mrb</code> file lists the exact host functions each export can call, so you can inspect permissions before running a single instruction.</p>
-            <div class="mini-cmd">$ morrow reach plugin.mr
+            <div class="mini-cmd" data-lang="sh">$ morrow reach plugin.mr
 complete: zdeck.env, zdeck.git_branches</div>
           </article>
           <article class="card">
             <span class="card-tag tag-cyan">02 / Pause</span>
             <h3>Run in slices and cancel anytime</h3>
-            <p>Step through a script a few instructions at a time (<code>start</code> / <code>resume</code> / <code>cancel</code>) so a new keystroke or timeout stops work mid-run. When a script calls your app, the VM pauses cleanly so Go, Python, Swift, C#, Java, and JS hosts answer without tricky C callbacks.</p>
-            <div class="mini-cmd">Step::HostCall(call) =&gt; {
+            <p>Step through a script a few instructions at a time (<code>start</code> / <code>resume</code> / <code>cancel</code>) so a new keystroke or timeout stops work mid-run. When a script calls your app, the VM pauses cleanly so Go, Python, Swift, C#, Java, Ruby, Julia, and JS hosts answer without tricky C callbacks.</p>
+            <div class="mini-cmd" data-lang="rust">Step::HostCall(call) =&gt; {
   inst.provide(&amp;mut vm, reply, 0)?;
 }</div>
           </article>
@@ -125,7 +124,7 @@ complete: zdeck.env, zdeck.git_branches</div>
             <span class="card-tag tag-green">03 / Replay</span>
             <h3>Reproduce production bugs offline</h3>
             <p>Scripts cannot read the wall clock or OS randomness, floats stay finite, and maps stay sorted. Save any production call to a JSON trace and replay it on your laptop to reproduce the exact value, error, instruction count, and memory peak.</p>
-            <div class="mini-cmd">$ morrow run --record trace.json app.mr
+            <div class="mini-cmd" data-lang="sh">$ morrow run --record trace.json app.mr
 $ morrow replay app.mr trace.json</div>
           </article>
         </div>
@@ -170,9 +169,9 @@ $ morrow replay app.mr trace.json</div>
             <span class="card-link">Run permission demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#polyglot">
-            <span class="wins-stat">10 host languages &middot; 0-import WASM</span>
+            <span class="wins-stat">17 host languages &middot; 0-import WASM</span>
             <h3>Shared Cross-Platform Rules</h3>
-            <p>Compile business rules once and run them identically on Rust, Go, Java, Python, Swift, C#, C++, Zig, and browsers.</p>
+            <p>Compile business rules once and run them identically across Rust, C, C++, Zig, Go, Python, Swift, C#, Java, Ruby, Julia, Odin, Crystal, D, Nim, Ada, and browsers.</p>
             <span class="card-link">Run pricing demo &rarr;</span>
           </a>
         </div>
@@ -350,11 +349,11 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="embedding">
       <div class="container">
         <div class="section-header">
-          <h2>Embed in ten ecosystems over one C99 ABI and WASM</h2>
-          <p>Native <code>#![no_std]</code> Rust core plus tested zero-dependency bindings for C99, C++20, Zig 0.16, Go 1.27, Python 3, Swift, C# (.NET/Godot/Unity), Java 22+ / Kotlin (FFM), and JavaScript/TypeScript (WASM). Every binding uses deferred host calls with zero C callback lifetime bugs.</p>
+          <h2>Embed in seventeen languages over one C99 ABI and WASM</h2>
+          <p>Native <code>#![no_std]</code> Rust core plus zero-dependency bindings for C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ / Kotlin, JS/TS (WASM), Odin, Crystal, Ruby, Julia, Ada, D, and Nim. Every binding uses deferred host calls with zero C callback pointers and supports flight-recorder replay.</p>
         </div>
         <div class="code-window">
-          <div class="window-bar">
+          <div class="window-bar wrap-tabs">
             <div class="tabs" role="tablist">
               <button class="tab-btn active" data-embed-tab="rust" type="button">Rust</button>
               <button class="tab-btn" data-embed-tab="cpp" type="button">C++20</button>
@@ -366,6 +365,13 @@ $ morrow replay app.mr trace.json</div>
               <button class="tab-btn" data-embed-tab="java" type="button">Java</button>
               <button class="tab-btn" data-embed-tab="js" type="button">JS / TS</button>
               <button class="tab-btn" data-embed-tab="c" type="button">C99</button>
+              <button class="tab-btn" data-embed-tab="odin" type="button">Odin</button>
+              <button class="tab-btn" data-embed-tab="crystal" type="button">Crystal</button>
+              <button class="tab-btn" data-embed-tab="ruby" type="button">Ruby</button>
+              <button class="tab-btn" data-embed-tab="julia" type="button">Julia</button>
+              <button class="tab-btn" data-embed-tab="d" type="button">D</button>
+              <button class="tab-btn" data-embed-tab="nim" type="button">Nim</button>
+              <button class="tab-btn" data-embed-tab="ada" type="button">Ada</button>
             </div>
             <button class="copy-btn" id="copy-embed" type="button">Copy</button>
           </div>
@@ -378,38 +384,48 @@ $ morrow replay app.mr trace.json</div>
       <div class="container">
         <div class="section-header">
           <h2>Batteries included, zero bloat</h2>
-          <p>Errors are values (<code>Result&lt;T, E&gt;</code> and <code>Option&lt;T&gt;</code>), diagnostics carry machine-applicable fixes for both humans and AI agents, and the CLI bundles a full Language Server.</p>
+          <p>Errors are values (<code>Result&lt;T, E&gt;</code> and <code>Option&lt;T&gt;</code>), diagnostics carry machine-applicable fixes for both humans and AI agents, and the CLI bundles a type-checked REPL and full Language Server.</p>
         </div>
         <div class="two-col">
           <div class="card">
             <span class="card-tag tag-amber">Pure Standard Library</span>
-            <h3>Sixteen zero-I/O <code>std.*</code> modules</h3>
-            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled on demand and dead-function pruned, so VM-only hosts pay nothing. Pick modules with granular Cargo features such as <code>std-json</code>, <code>std-yaml</code>, <code>std-kdl</code>, <code>std-units</code>, and <code>std-net</code>, or enable <code>stdlib</code> for all 16.</p>
+            <h3>Twenty-six zero-I/O <code>std.*</code> modules</h3>
+            <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only when imported and dead-function pruned, so VM-only hosts pay nothing. Enable individual Cargo features or <code>stdlib</code> for all 26.</p>
             <div class="std-group">
               <h4>Data &amp; Formats</h4>
               <div class="std-grid">
                 <div class="std-mod"><code>std.data</code><span>Shared event model, JSON Pointers, typed lookups</span></div>
-                <div class="std-mod"><code>std.json</code> <span class="badge-new">0.4</span><span>Validate, pretty, pointer get, merge patch</span></div>
-                <div class="std-mod"><code>std.yaml</code> <span class="badge-new">0.4</span><span>YAML to JSON and back, multi-document</span></div>
+                <div class="std-mod"><code>std.json</code><span>Validate, pretty, pointer get, merge patch</span></div>
+                <div class="std-mod"><code>std.yaml</code><span>YAML to JSON and back, multi-document</span></div>
                 <div class="std-mod"><code>std.toml</code><span>Parse, <code>to_json()</code>, and a TOML writer</span></div>
-                <div class="std-mod"><code>std.kdl</code> <span class="badge-new">0.4</span><span>KDL parse, emit, and JSON bridges</span></div>
+                <div class="std-mod"><code>std.kdl</code><span>KDL parse, emit, and JSON bridges</span></div>
+                <div class="std-mod"><code>std.csv</code> <span class="badge-new">new</span><span>RFC 4180 CSV &amp; TSV parser and writer</span></div>
                 <div class="std-mod"><code>std.ini</code><span>INI and <code>.git/config</code> parsing</span></div>
+                <div class="std-mod"><code>std.template</code> <span class="badge-new">new</span><span>Safe Mustache templates + HTML escaping</span></div>
               </div>
             </div>
             <div class="std-group">
-              <h4>Config &amp; Infra</h4>
+              <h4>Time, Crypto &amp; Simulation</h4>
               <div class="std-grid">
-                <div class="std-mod"><code>std.duration</code> <span class="badge-new">0.4</span><span><code>"30s"</code>, <code>"1h30m"</code> to milliseconds and back</span></div>
-                <div class="std-mod"><code>std.size</code> <span class="badge-new">0.4</span><span><code>"512MiB"</code> to bytes, IEC and SI output</span></div>
-                <div class="std-mod"><code>std.net</code> <span class="badge-new">0.4</span><span>IPv4/IPv6, CIDR contains and overlaps</span></div>
-                <div class="std-mod"><code>std.url</code> <span class="badge-new">0.4</span><span>Parse, join, percent-encode, query pairs</span></div>
+                <div class="std-mod"><code>std.time</code> <span class="badge-new">new</span><span>Pure calendar dates, RFC 3339, Unix epochs</span></div>
+                <div class="std-mod"><code>std.cron</code> <span class="badge-new">new</span><span>5-field cron parse, match, and next run</span></div>
+                <div class="std-mod"><code>std.crypto</code> <span class="badge-new">new</span><span>SHA-256, HMAC-SHA256, constant-time eq, UUID</span></div>
+                <div class="std-mod"><code>std.rand</code> <span class="badge-new">new</span><span>Seeded deterministic PRNG, range, shuffle</span></div>
+                <div class="std-mod"><code>std.bits</code> <span class="badge-new">new</span><span>Bitwise ops, flags, popcount, hex/bin/oct</span></div>
+                <div class="std-mod"><code>std.duration</code><span><code>"30s"</code>, <code>"1h30m"</code> to milliseconds and back</span></div>
+                <div class="std-mod"><code>std.size</code><span><code>"512MiB"</code> to bytes, IEC and SI output</span></div>
+              </div>
+            </div>
+            <div class="std-group">
+              <h4>Networking, CLI &amp; Core</h4>
+              <div class="std-grid">
+                <div class="std-mod"><code>std.net</code><span>IPv4/IPv6, CIDR contains and overlaps</span></div>
+                <div class="std-mod"><code>std.url</code><span>Parse, join, percent-encode, query pairs</span></div>
                 <div class="std-mod"><code>std.semver</code><span>SemVer 2.0, Cargo-style <code>^</code> and <code>~</code> ranges</span></div>
                 <div class="std-mod"><code>std.regex</code><span>Linear-time NFA, fuel charged up front</span></div>
-              </div>
-            </div>
-            <div class="std-group">
-              <h4>Core</h4>
-              <div class="std-grid">
+                <div class="std-mod"><code>std.glob</code> <span class="badge-new">new</span><span><code>.gitignore</code>-style multi-pattern rules</span></div>
+                <div class="std-mod"><code>std.diff</code> <span class="badge-new">new</span><span>Line LCS diff and unified diff output</span></div>
+                <div class="std-mod"><code>std.args</code> <span class="badge-new">new</span><span>Pure CLI flag parser + help formatter</span></div>
                 <div class="std-mod"><code>std.math</code><span>Checked arithmetic, clamp, pow, gcd, isqrt</span></div>
                 <div class="std-mod"><code>std.text</code><span>split_once, pad, indent, dedent, levenshtein</span></div>
                 <div class="std-mod"><code>std.path</code><span>Lexical join, normalize, basename, extension</span></div>
@@ -419,10 +435,14 @@ $ morrow replay app.mr trace.json</div>
           </div>
 
           <div class="card">
-            <span class="card-tag tag-cyan">LSP &amp; Editor Support</span>
-            <h3>Built-in <code>morrow lsp</code> + VS Code &amp; Zed</h3>
-            <p>One zero-dependency language server ships inside the 1.33 MiB CLI binary, powering VS Code, Zed, Neovim, and Helix via <code>morrow.toml</code>.</p>
+            <span class="card-tag tag-cyan">REPL, LSP &amp; Editor Support</span>
+            <h3>Built-in <code>morrow repl</code> &amp; <code>morrow lsp</code></h3>
+            <p>One zero-dependency CLI binary ships the compiler, 26 stdlib modules, interactive REPL, and full Language Server for VS Code, Zed, Neovim, and Helix.</p>
             <div class="std-list">
+              <div class="std-item">
+                <code>Interactive morrow repl</code>
+                <p>Type-checked shell with persistent imports, functions, and bindings plus <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code>.</p>
+              </div>
               <div class="std-item">
                 <code>Live sandboxed tests</code>
                 <p>Embedded <code>test "..."</code> blocks run in-process on edit and save, showing <code>&#10003; passed &middot; 412 fuel</code> CodeLens and inline trap diagnostics.</p>
@@ -589,22 +609,23 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.6.0 &middot; MIT License &middot; 121 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
+      <div>Morrow v0.6.0 &middot; MIT License &middot; 122 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
         <a href="/#benchmarks">Benchmarks</a>
         <a href="/#testing">Testing</a>
-        <a href="/#install">Install</a>
         <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/morrow-lang/morrow/tree/main/spec" target="_blank" rel="noopener">Spec</a>
       </div>
     </div>
   </footer>
 
+  <script src="/highlight.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

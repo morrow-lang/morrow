@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>A tiny, statically typed, sandboxed language you can embed in 10 host languages or run as safe standalone scripts.</strong>
+  <strong>A tiny, statically typed, sandboxed language you can embed in 17 host languages or run as safe standalone scripts.</strong>
 </p>
 
 <p align="center">
@@ -12,6 +12,7 @@
   <a href="https://morrow-lang.org/playground.html">Playground</a> ·
   <a href="https://morrow-lang.org/docs.html">Docs</a> ·
   <a href="https://morrow-lang.org/config.html">Config Guide</a> ·
+  <a href="https://morrow-lang.org/changelog.html">Changelog</a> ·
   <a href="#install">Install</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#how-morrow-is-tested">Testing</a> ·
@@ -55,9 +56,10 @@ Morrow builds safety and debuggability directly into the compiler, bytecode form
 Try the CLI on the bundled examples:
 
 ```sh
-# 1. Run a script or a quick one-liner
+# 1. Run a script, a quick one-liner, or the interactive REPL
 morrow run examples/hello.mr
 morrow run -e '1 + 2'
+morrow repl
 
 # 2. Run embedded plugin tests with mocked host functions (no host app needed)
 morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
@@ -212,7 +214,7 @@ Benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `perform
 
 ## How Morrow is tested
 
-Embedding a young language takes real proof that it will not crash your app or miscompute edge cases. Alongside 121 hand-written conformance tests and native test suites for every host binding, Morrow runs a deterministic simulation harness (`morrow-soak`).
+Embedding a young language takes real proof that it will not crash your app or miscompute edge cases. Alongside 122 hand-written conformance tests and native test suites for every host binding, Morrow runs a deterministic simulation harness (`morrow-soak`).
 
 Instead of checking only a few fixed examples, the simulator uses a seeded generator to create hundreds of thousands of random programs, corrupt compiled bytecode, inject exact resource limits, and pause execution after every single instruction. Because every step runs from one seed, any bug reproduces locally with one command (`MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`).
 
@@ -238,7 +240,7 @@ Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 thread
 - **Host safety:** Untrusted scripts and corrupted `.mrb` binaries cannot crash your process or leak VM arena memory.
 - **Exact budgets and cancellation:** Instruction caps, memory caps, deferred host calls, and mid-run cancellations behave identically whether a script runs blocking or one instruction at a time.
 - **Continuous nightly soak with auto-filed issues:** Every night, [`.github/workflows/sim-soak.yml`](.github/workflows/sim-soak.yml) runs **25,000 fresh rotating seeds** (~1 simulated year per night). If a failure ever appears, CI automatically opens a GitHub issue labeled `dst-soak` with the commit SHA, seed, reproduction command, and generated source.
-- **Separate integration checks:** Simulation covers the compiler and VM core. All 10 host bindings, 121 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites on CI.
+- **Separate integration checks:** Simulation covers the compiler and VM core. All 17 host ecosystems, 122 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites.
 
 Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-second 2,000-seed check with `mise run soak`.
 
@@ -253,13 +255,13 @@ Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-se
 | Static permission check (`reach`) | Yes | No | No | No | Imports only |
 | Built-in `test`, `mock`, replay, LSP | Yes | No | No | No | No |
 | Stripped VM binary size | **255 KiB** | 294 KiB (Lua 5.5) | ~1-3 MiB | 1,585 KiB | ~5-15 MiB |
-| Supported host languages | 10 ecosystems | C API | Go / Rust | Rust only | Many |
+| Supported host languages | 17 ecosystems | C API | Go / Rust | Rust only | Many |
 
 Pick LuaJIT when scripts run heavy numeric loops. Pick WebAssembly when plugins must be written in Rust, C, or Go. Pick Morrow for fast cold starts, a tiny binary, static permission checks, zero GC pauses, and exact offline replay. See [six live browser scenarios](https://morrow-lang.org/scenarios.html).
 
 ## Embedding
 
-Morrow ships a native `#![no_std]` Rust core plus zero-dependency bindings for nine other languages. Every binding supports stepped execution and deferred host calls, and all nine native bindings expose the C ABI flight recorder.
+Morrow ships a native `#![no_std]` Rust core plus zero-dependency bindings for sixteen other languages. Every binding supports stepped execution and deferred host calls, and all fifteen native C ABI bindings expose the C ABI v1 flight recorder.
 
 ### Rust
 
@@ -302,7 +304,7 @@ loop {
 }
 ```
 
-### Nine other host languages
+### Sixteen other host languages
 
 - **C99:** [`c/include/morrow.h`](c/include/morrow.h) + `libmorrow_ffi.{a,so,dylib}`. Tested with `-Wall -Wextra -Wpedantic -Werror`.
 - **C++20:** Header-only RAII wrapper [`cpp/include/morrow.hpp`](cpp/include/morrow.hpp) ([`cpp/README.md`](cpp/README.md)). Builds with `-fno-exceptions -fno-rtti`.
@@ -313,16 +315,23 @@ loop {
 - **C# (.NET / Godot / Unity):** Zero-NuGet binding in [`csharp/`](csharp/README.md) targeting `net8.0;netstandard2.1` (verified under NativeAOT).
 - **Java 22+ & Kotlin:** Zero-JNI Foreign Function & Memory binding in [`java/`](java/README.md) (`org.morrowlang`) with virtual-thread safety and `CompletableFuture`.
 - **JavaScript & TypeScript:** Zero-dependency ESM package in [`js/`](js/README.md) (`@morrow-lang/morrow`) over zero-import WebAssembly for Node, Bun, Deno, and browsers.
+- **Odin:** [`odin/`](odin/README.md) with tagged `Value` unions, deferred host calls, and zero leaks verified under Odin's tracking allocator.
+- **Crystal:** [`crystal/`](crystal/README.md) with native classes, block host bindings, and flight-recorder replay.
+- **Ruby:** Zero-gem `Fiddle` binding in [`ruby/`](ruby/README.md) with deferred callbacks and replay.
+- **Julia:** Zero-package `ccall` binding in [`julia/`](julia/README.md) with finalizer-managed handles and replay.
+- **D:** Zero-Dub RAII binding in [`d/`](d/README.md), verified cleanly with `ldc2 -w`.
+- **Nim:** Zero-Nimble ORC/ARC binding in [`nim/`](nim/README.md) with `=destroy` destructors and replay.
+- **Ada 2012:** Zero-dependency GPR binding in [`ada/`](ada/README.md) using `Limited_Controlled` RAII handles.
 
 ## Standard library
 
-Morrow bundles 16 pure standard library modules under [`crates/morrow-std/std/`](crates/morrow-std/std/). They have zero host I/O, compile only when imported, and unused functions strip out of bytecode.
+Morrow bundles 26 pure standard library modules under [`crates/morrow-std/std/`](crates/morrow-std/std/). They have zero host I/O, compile only when imported, and unused functions strip out of bytecode.
 
-- **Data formats:** `std.data`, `std.json`, `std.yaml`, `std.toml`, `std.kdl`, `std.ini`
-- **Config & networking:** `std.duration`, `std.size`, `std.net`, `std.url`, `std.semver`, `std.regex` (linear-time, cannot backtrack)
-- **Core utilities:** `std.math`, `std.text`, `std.path`, `std.encoding` (hex and Base64)
+- **Data formats:** `std.data`, `std.json`, `std.yaml`, `std.toml`, `std.kdl`, `std.ini`, `std.csv`
+- **Config, networking & time:** `std.duration`, `std.size`, `std.net`, `std.url`, `std.semver`, `std.time`, `std.cron`, `std.regex` (linear-time, cannot backtrack)
+- **Core, crypto & scripting:** `std.math`, `std.text`, `std.path`, `std.encoding` (hex and Base64), `std.rand` (seeded PRNG), `std.crypto` (SHA-256, HMAC-SHA256, constant-time compare, UUIDv5), `std.bits`, `std.args`, `std.template`, `std.glob`, `std.diff`
 
-Rust hosts can enable everything with `stdlib` + `regex`, or pick granular Cargo features (`std-core`, `std-json`, `std-yaml`, `std-toml`, `std-kdl`, `std-units`, `std-net`, `std-url`, `std-semver`, `std-ini`). See the [Cargo feature table](https://morrow-lang.org/docs.html#rust-features).
+Rust hosts can enable everything with `stdlib` + `regex`, or pick granular Cargo features (`std-core`, `std-json`, `std-yaml`, `std-toml`, `std-kdl`, `std-units`, `std-net`, `std-url`, `std-semver`, `std-ini`, `std-time`, `std-cron`, `std-csv`, `std-rand`, `std-crypto`, `std-bits`, `std-args`, `std-template`, `std-glob`, `std-diff`). See the [Cargo feature table](https://morrow-lang.org/docs.html#rust-features).
 
 ## Editor and LSP support
 
@@ -341,6 +350,8 @@ Editor setups live in [`editors/`](editors/README.md):
 - **Universal flight recorder:** Record and replay JSON transcripts across all nine native host bindings and CLI runs.
 - **Faster VM & ergonomics:** Pre-decoded superinstruction execution (beating Lua 5.5 on cold plugin calls), hex/binary/octal integer literals (`0xFF`, `0b1010`, `0o755`), and integer range patterns in `match` (`200..300`, `500..=599`).
 - **Package managers:** Homebrew (`niklas-heer/tap/morrow`), Arch Linux / Omarchy (`[nheer]`), and Nix (`flake.nix`).
+- **Interactive REPL & new builtins:** Run `morrow repl` with `:type`, `:fuel`, `:reach`, and `:load`; use `List.sha256()`, `List.unique()`, `List.chunk()`, and `Map.merge()`.
+- **26 pure stdlib modules & 17 host ecosystems:** Added `std.time`, `std.cron`, `std.csv`, `std.rand`, `std.crypto`, `std.bits`, `std.args`, `std.template`, `std.glob`, and `std.diff`, plus zero-dependency C ABI v1 bindings for Odin, Crystal, Ruby, Julia, D, Nim, and Ada. See the full [Changelog](https://morrow-lang.org/changelog.html).
 
 ## Honest scope
 
@@ -354,10 +365,10 @@ Morrow stays small and predictable by leaving a few things out on purpose:
 ## Repository layout
 
 - [`spec/`](spec/README.md): language grammar, type system, bytecode format, VM contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 24 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`decisions/`](decisions/): 25 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/`](crates/): 13 zero-dependency Rust crates (core, bytecode, syntax, compiler, VM, std, project, facade, LSP, FFI, CLI, conformance, and WASM).
-- [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md): host language bindings.
-- [`conformance/`](conformance/): 121 shared conformance cases, DST harness, and the 20.6-year soak report.
+- [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md), [`odin/`](odin/README.md), [`crystal/`](crystal/README.md), [`ruby/`](ruby/README.md), [`julia/`](julia/README.md), [`d/`](d/README.md), [`nim/`](nim/README.md), [`ada/`](ada/README.md): host language bindings.
+- [`conformance/`](conformance/): 122 shared conformance cases, DST harness, and the 20.6-year soak report.
 - [`site/`](site/): static website, browser playground, real-world scenarios, and docs at [morrow-lang.org](https://morrow-lang.org).
 - [`nix/`](nix/package.nix) & [`flake.nix`](flake.nix): Nix package definition and CI check.
 
@@ -366,9 +377,10 @@ Morrow stays small and predictable by leaving a few things out on purpose:
 Run the full check suite:
 
 ```sh
-mise run check         # vrdx, fmt, check, no_std, strict clippy, nextest, doctests
-mise run test-ffi      # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, Node WASM
-mise run test-editors  # Tree-sitter corpus + parse check across all .mr files
+mise run check           # vrdx, fmt, check, no_std, strict clippy, nextest, doctests
+mise run test-ffi        # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, Node WASM
+mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bindings
+mise run test-editors    # Tree-sitter corpus + parse check across all .mr files
 mise run soak          # fast 2,000-seed deterministic simulation soak (~4 s)
 mise run soak-20y      # full 520,000-seed (20.6 simulated years) multi-threaded soak (~4 min)
 ```

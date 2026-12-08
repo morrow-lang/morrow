@@ -303,10 +303,10 @@ pub fn screen_prompt() -> Map<String, Bool> {
       id: "polyglot",
       category: "Polyglot Rules (Backend + Mobile + Web)",
       tagClass: "tag-green",
-      title: "Write business rules once, run them in 10 languages",
+      title: "Write business rules once, run them in 17 languages",
       lead: "Teams often rewrite pricing, validation, and permission rules in Go or Java on the backend, Swift on iOS, Kotlin on Android, and TypeScript in the browser. Those copies drift immediately.",
       metrics: [
-        { val: "10 hosts", label: "Rust, C, C++, Zig, Go, Py, Swift, C#, JVM, JS" },
+        { val: "17 hosts", label: "Rust, C/C++, Zig, Go, Py, Swift, C#, JVM, JS + 7 more" },
         { val: "0 imports", label: "same engine runs in the browser" },
         { val: "Replay", label: "works across every native binding" },
       ],
@@ -321,7 +321,7 @@ pub fn screen_prompt() -> Map<String, Bool> {
       morrowWins: {
         title: "How Morrow solves this",
         points: [
-          "Compile one typed .mr file to compact .mrb bytecode and run it identically across 10 host languages with matching SHA-256 digests.",
+          "Compile one typed .mr file to compact .mrb bytecode and run it identically across 17 host languages with matching SHA-256 digests.",
           "Deferred host calls pause the VM and return control to your host loop, so Go goroutines, Python asyncio, Swift actors, and Java virtual threads all work cleanly.",
           "Every native binding includes the same JSON recorder, so a run recorded on one device replays bit-for-bit on another.",
         ],
@@ -383,38 +383,10 @@ pub fn quote_order() -> Result<Quote, String> {
   }
 
   function highlightMorrow(code) {
-    const kw = /\b(import|pub|fn|extern|record|enum|type|const|let|mut|if|else|match|for|in|while|break|continue|return|true|false|test|mock|as)\b/g;
-    const ty = /\b(Int|Float|Bool|String|Unit|List|Map|Option|Result|Some|None|Ok|Err)\b/g;
-    return code.split("\n").map((line) => {
-      const commentIdx = line.indexOf("//");
-      let head = line;
-      let tail = "";
-      if (commentIdx >= 0 && (line.slice(0, commentIdx).split('"').length - 1) % 2 === 0) {
-        head = line.slice(0, commentIdx);
-        tail = `<span class="tok-cm">${escHtml(line.slice(commentIdx))}</span>`;
-      }
-      const tokens = [];
-      let rest = head;
-      const strRe = /r#"[^"]*"#|r"[^"]*"|f?"(?:\\.|[^"\\])*"/;
-      while (rest.length > 0) {
-        const m = strRe.exec(rest);
-        if (!m) {
-          tokens.push({ kind: "code", text: rest });
-          break;
-        }
-        if (m.index > 0) tokens.push({ kind: "code", text: rest.slice(0, m.index) });
-        tokens.push({ kind: "str", text: m[0] });
-        rest = rest.slice(m.index + m[0].length);
-      }
-      const rendered = tokens.map((tok) => {
-        if (tok.kind === "str") return `<span class="tok-str">${escHtml(tok.text)}</span>`;
-        return escHtml(tok.text)
-          .replace(/\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?)\b/g, '<span class="tok-num">$1</span>')
-          .replace(kw, '<span class="tok-kw">$1</span>')
-          .replace(ty, '<span class="tok-ty">$1</span>');
-      }).join("");
-      return rendered + tail;
-    }).join("\n");
+    if (typeof window !== "undefined" && window.MorrowHighlight) {
+      return window.MorrowHighlight.highlight(code, "morrow");
+    }
+    return escHtml(code);
   }
 
   // Lazy shared Web Worker talking to /wasm-worker.js

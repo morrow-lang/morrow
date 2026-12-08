@@ -32,6 +32,8 @@
         <a href="/playground.html" class="active" aria-current="page">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
+        <a href="/#install">Install</a>
       </nav>
       <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
         GitHub &rarr;
@@ -265,7 +267,7 @@
           <div class="vs-grid">
             <article class="vs-card">
               <header><span class="vs-engine lua">Lua 5.5</span><span class="vs-badge bad">Crashes at runtime</span></header>
-              <pre class="code-body">-- completer.lua
+              <pre class="code-body" data-lang="lua">-- completer.lua
 function complete(ctx)
   local count = 0
   local rows = {}
@@ -283,7 +285,7 @@ end</pre>
             </article>
             <article class="vs-card">
               <header><span class="vs-engine rhai">Rhai 1.27</span><span class="vs-badge bad">Fails only on that path</span></header>
-              <pre class="code-body">// completer.rhai
+              <pre class="code-body" data-lang="rhai">// completer.rhai
 fn complete(ctx) {
     let count = 0;
     let rows = [];
@@ -303,7 +305,7 @@ fn complete(ctx) {
             </article>
             <article class="vs-card good">
               <header><span class="vs-engine morrow">Morrow 0.6</span><span class="vs-badge good">Rejected before load</span></header>
-              <pre class="code-body">$ morrow check complete.mr</pre>
+              <pre class="code-body" data-lang="sh">$ morrow check complete.mr</pre>
               <div class="vs-out"><span class="tok-err">error[E0203]</span>: record `zdeck.Context` has no field `currnt`
   = help: did you mean `current`?
 <span class="tok-err">error[E0210]</span>: cannot assign to immutable binding `count`
@@ -326,11 +328,13 @@ fn complete(ctx) {
         <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
         <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </footer>
 
+  <script src="/highlight.js"></script>
   <script src="/playground.js"></script>
 </body>
 </html>

@@ -4,136 +4,11 @@
 (() => {
   "use strict";
 
-  const LANGS = {
-    morrow: {
-      label: "morrow",
-      line: "//",
-      kw: "import as pub const record enum fn extern let mut if else match for in while break continue return true false type test mock",
-      ty: "Int Float Bool String Unit List Map Option Result Some None Ok Err",
-    },
-    rust: {
-      label: "rust",
-      line: "//",
-      kw: "use let mut fn pub struct enum impl match if else loop for in while break continue return true false as ref move async await where self Self crate mod const static trait type unsafe dyn",
-      ty: "Some None Ok Err Vec String Option Result Box Arc",
-    },
-    toml: { label: "toml", line: "#", kw: "true false", ty: "" },
-    ini: { label: "ini", line: "#", kw: "true false", ty: "" },
-    json: { label: "json", line: null, kw: "true false null", ty: "" },
-    sh: {
-      label: "shell",
-      line: "#",
-      kw: "morrow cargo git curl tar cd npm code mkdir cp jq yq kubectl terraform hx go python3 swift zig echo export",
-      ty: "",
-      flags: true,
-    },
-    c: {
-      label: "c",
-      line: "//",
-      block: true,
-      kw: "#include #define static const struct typedef return if else for while void int char size_t uint64_t int64_t NULL sizeof",
-      ty: "",
-    },
-    cpp: {
-      label: "c++",
-      line: "//",
-      block: true,
-      kw: "#include auto const return if else for while void int std namespace using static struct class template typename",
-      ty: "",
-    },
-    zig: {
-      label: "zig",
-      line: "//",
-      kw: "const var fn pub try defer errdefer return if else switch for while struct anyerror error null undefined true false",
-      ty: "",
-    },
-    go: {
-      label: "go",
-      line: "//",
-      kw: "package import func var const return if else for range defer go nil true false err type struct",
-      ty: "",
-    },
-    python: {
-      label: "python",
-      line: "#",
-      kw: "import from def async await return with as if else for in raise None True False class try except",
-      ty: "",
-    },
-    swift: {
-      label: "swift",
-      line: "//",
-      kw: "import let var func try await async throws throw return if else guard case catch do in for switch",
-      ty: "",
-    },
-    lua: { label: "lua", line: "--", kw: "local function return end if then else true false require", ty: "" },
-    text: { label: "output", line: null, kw: "", ty: "" },
+  const HL = window.MorrowHighlight || {
+    highlight: (c) => String(c).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+    langLabel: (l) => l,
   };
-
-  for (const lang of Object.values(LANGS)) {
-    lang.kwSet = new Set(lang.kw.split(/\s+/).filter(Boolean));
-    lang.tySet = new Set(lang.ty.split(/\s+/).filter(Boolean));
-  }
-
-  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
-  const esc = (s) => s.replace(/[&<>"]/g, (c) => ESC[c]);
-  const span = (cls, s) => `<span class="${cls}">${esc(s)}</span>`;
-
-  function buildRegex(lang) {
-    const parts = [];
-    if (lang.block) parts.push(String.raw`\/\*[\s\S]*?\*\/`);
-    if (lang.line === "//") parts.push(String.raw`\/\/[^\n]*`);
-    if (lang.line === "#") parts.push(String.raw`(?:^|(?<=\s))#[^\n]*`);
-    if (lang.line === "--") parts.push(String.raw`--[^\n]*`);
-    const comment = parts.length ? `(${parts.join("|")})` : "(\\b\\B)";
-    const string = String.raw`(r#"[\s\S]*?"#|[rfb]?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`;
-    const number = String.raw`(\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)`;
-    const flag = lang.flags ? String.raw`((?<=\s)--?[A-Za-z][\w-]*)` : "(\\b\\B)";
-    const ident = String.raw`(#?[A-Za-z_][A-Za-z0-9_]*)`;
-    return new RegExp(`${comment}|${string}|${number}|${flag}|${ident}`, "gm");
-  }
-
-  function highlight(code, langName) {
-    const lang = LANGS[langName] || LANGS.text;
-    if (langName === "text" || !LANGS[langName]) return highlightOutput(code);
-    const re = buildRegex(lang);
-    let out = "";
-    let last = 0;
-    let m;
-    while ((m = re.exec(code)) !== null) {
-      if (m[0] === "") {
-        re.lastIndex += 1;
-        continue;
-      }
-      out += esc(code.slice(last, m.index));
-      last = m.index + m[0].length;
-      const [tok, cm, str, num, flag, id] = m;
-      if (cm) out += span("tok-cm", tok);
-      else if (str) out += span(langName === "json" && code[last] === ":" ? "tok-ty" : "tok-str", tok);
-      else if (num && !(langName === "sh" && /[\w./-]/.test(code[m.index - 1] || ""))) out += span("tok-num", tok);
-      else if (num) out += esc(tok);
-      else if (flag) out += span("tok-ty", tok);
-      else if (id) {
-        // Shell: only color a command name in command position, not inside URLs or paths.
-        if (langName === "sh" && lang.kwSet.has(id) && !/(^|[|;&(]|\$)\s*$/.test(code.slice(code.lastIndexOf("\n", m.index - 1) + 1, m.index))) out += esc(id);
-        else if (lang.kwSet.has(id)) out += span("tok-kw", id);
-        else if (lang.tySet.has(id)) out += span("tok-ty", id);
-        else if (/^\s*\(/.test(code.slice(last, last + 4)) && langName !== "sh") out += span("tok-fn", id);
-        else if (/^[A-Z]/.test(id) && langName !== "sh") out += span("tok-ty", id);
-        else out += esc(id);
-      } else out += esc(tok);
-    }
-    out += esc(code.slice(last));
-    return out;
-  }
-
-  // Terminal output: color pass/fail words and dim stats, nothing else.
-  function highlightOutput(code) {
-    return esc(code)
-      .replace(/^(error(?:\[[EW]\d{4}\])?|trap \[\w+\])/gm, '<span class="tok-err">$1</span>')
-      .replace(/^(warning\[W\d{4}\])/gm, '<span class="tok-num">$1</span>')
-      .replace(/\b(ok|passed|replay ok)\b(?=[.:\s]|$)/g, '<span class="tok-ok">$1</span>')
-      .replace(/(= (?:help|fix|stats|note)[^\n]*)/g, '<span class="tok-dim">$1</span>');
-  }
+  const highlight = (code, langName) => HL.highlight(code, langName);
 
   async function copyText(btn, text) {
     try {
@@ -163,7 +38,7 @@
       bar.className = "code-block-bar";
       const label = document.createElement("span");
       label.className = "lang";
-      label.textContent = pre.dataset.title || (LANGS[lang] ? LANGS[lang].label : lang);
+      label.textContent = pre.dataset.title || HL.langLabel(lang);
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "copy-btn";
