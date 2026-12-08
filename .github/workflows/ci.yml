@@ -21,27 +21,31 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: dtolnay/rust-toolchain@master
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace --all-targets --all-features
       - run: cargo check -p morrow -p morrow-ffi --no-default-features
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
 
-  ffi-linux:
-    name: FFI (C99, C++20, Go, Python)
+  ffi-core-linux:
+    name: FFI Core (C99, C++20, Zig, Go, Python, C#, Java, WASM)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
       - uses: actions/setup-go@v5
         with:
           go-version: stable
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
       - run: cargo build -p morrow-ffi
       - name: C99 smoke
         run: |
@@ -56,18 +60,100 @@ jobs:
               -lpthread -ldl -lm -o /tmp/morrow_cpp_smoke
             /tmp/morrow_cpp_smoke
           done
+      - name: Zig 0.16 tests
+        run: |
+          cd zig
+          mise x zig@0.16.0 -- zig build test
+          mise x zig@0.16.0 -- zig fmt --check .
       - name: Go cgo tests
         run: cd go && go test -v -race ./... && go vet ./...
       - name: Python ctypes tests
         run: |
           MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" PYTHONPATH=python/src \
             python3 -m unittest discover -s python/tests -v
+      - name: C# (.NET 9) tests
+        run: |
+          mise x dotnet@9 -- dotnet build csharp/Morrow/Morrow.csproj -c Release
+          MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" \
+            mise x dotnet@9 -- dotnet run --project csharp/Morrow.Tests/Morrow.Tests.csproj
+      - name: Java 22+ FFM tests
+        run: |
+          mise x java@temurin-25 -- javac --release 22 -Xlint:all -Werror \
+            -d /tmp/morrow-java-build java/src/org/morrowlang/*.java java/tests/SmokeTest.java
+          MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" \
+            mise x java@temurin-25 -- java --enable-native-access=ALL-UNNAMED \
+            -cp /tmp/morrow-java-build SmokeTest
+      - name: JS/TS WASM tests
+        run: |
+          cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm
+          MORROW_WASM="$PWD/target/wasm32-unknown-unknown/size/morrow_wasm.wasm" \
+            node --test js/test/smoke.test.mjs
+
+  ffi-extra-linux:
+    name: FFI Extra (Ruby, Julia, Crystal, Odin, D, Nim, Ada)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - name: Install Ruby and GNAT (Ada 2012)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ruby gnat gprbuild
+      - run: cargo build -p morrow-ffi
+      - name: Ruby Fiddle tests
+        run: MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" ruby ruby/test/smoke_test.rb
+      - name: Julia ccall tests
+        run: |
+          MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" \
+            mise x julia@1.13.4 -- julia julia/test/runtests.jl
+      - name: Crystal spec tests
+        run: mise x crystal@1.22.3 -- crystal spec crystal/spec/smoke_spec.cr
+      - name: Odin tests
+        run: mise x odin@dev-2026-12 -- odin test odin -out:/tmp/morrow_odin_test
+      - name: D (LDC2) tests
+        run: |
+          mise x ldc@1.43.0 -- ldc2 -w -Id/source -od=/tmp/morrow_d_obj \
+            d/source/morrow/c.d d/source/morrow/package.d d/tests/smoke_test.d \
+            target/debug/libmorrow_ffi.a -L-lpthread -L-ldl -L-lm -of=/tmp/morrow_d_smoke
+          /tmp/morrow_d_smoke
+      - name: Nim tests
+        run: |
+          mise x nim@2.4.2 -- nim c -r --hints:off --warnings:on \
+            --nimcache:/tmp/morrow_nim_cache --path:nim/src \
+            --passL:target/debug/libmorrow_ffi.a --passL:-lpthread --passL:-ldl --passL:-lm \
+            --out:/tmp/morrow_nim_smoke nim/tests/smoke_test.nim
+      - name: Ada 2012 tests
+        run: |
+          gprbuild -p -P ada/morrow.gpr
+          ./ada/bin/smoke_test
 
   ffi-swift-macos:
     name: FFI (Swift macOS)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
       - run: cargo build -p morrow-ffi
       - run: swift test --package-path swift -Xlinker "-L$PWD/target/debug" -Xlinker -lmorrow_ffi
+
+  editors:
+    name: Editors (Tree-sitter)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install: false
+      - name: Tree-sitter corpus and parse check
+        run: |
+          cd editors/tree-sitter-morrow
+          mise x tree-sitter@0.26.9 -- tree-sitter test
+          mise x tree-sitter@0.26.9 -- tree-sitter parse --quiet \
+            ../../crates/morrow-std/std/*.mr \
+            ../../examples/*.mr \
+            ../../conformance/run/*.mr \
+            ../../conformance/host/*.mr \
+            ../../conformance/limits/*.mr

@@ -795,7 +795,14 @@ fn scoped_path(
 /// The canonical form of `path`: its longest existing ancestor canonicalized (following
 /// symlinks), plus the remaining components, which must all be plain names.
 fn resolve(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
+    // Join with `current_dir` rather than `std::path::absolute`: on Windows,
+    // `std::path::absolute` calls `GetFullPathNameW`, which lexically collapses
+    // `missing/../x` to `x` before we can reject traversal through missing dirs.
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
     let mut existing = absolute.as_path();
     let mut tail = Vec::new();
     loop {

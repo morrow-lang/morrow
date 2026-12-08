@@ -14,6 +14,9 @@ let libDir = Context.environment["MORROW_LIB_DIR"] ?? "\(Context.packageDirector
 
 let package = Package(
     name: "Morrow",
+    platforms: [
+        .macOS(.v10_15),
+    ],
     products: [
         .library(name: "Morrow", targets: ["Morrow"]),
     ],

@@ -12,8 +12,9 @@ use crate::server::{RpcError, Server, Snapshot};
 
 /// Bundled standard library modules offered after `import std.` even before they are installed.
 const STD_MODULES: &[&str] = &[
-    "data", "duration", "encoding", "ini", "json", "kdl", "math", "net", "path", "regex", "semver",
-    "size", "text", "toml", "url", "yaml",
+    "args", "bits", "cron", "crypto", "csv", "data", "diff", "duration", "encoding", "glob", "ini",
+    "json", "kdl", "math", "net", "path", "rand", "regex", "semver", "size", "template", "text",
+    "time", "toml", "url", "yaml",
 ];
 
 const STRING_METHODS: &[&str] = &[
@@ -39,7 +40,6 @@ const STRING_METHODS: &[&str] = &[
     "strip_suffix",
     "to_ascii_lower",
     "to_ascii_upper",
-    "to_utf8",
     "trim",
 ];
 const INT_METHODS: &[&str] = &["abs", "max", "min", "to_float", "to_string"];
@@ -57,6 +57,7 @@ const BOOL_METHODS: &[&str] = &["to_string"];
 const LIST_METHODS: &[&str] = &[
     "all",
     "any",
+    "chunk",
     "concat",
     "contains",
     "filter",
@@ -74,10 +75,13 @@ const LIST_METHODS: &[&str] = &[
     "push",
     "reverse",
     "set",
+    "sha256",
     "slice",
     "sort",
     "sort_by_key",
+    "to_utf8",
     "try_map",
+    "unique",
 ];
 const MAP_METHODS: &[&str] = &[
     "contains_key",
@@ -86,6 +90,7 @@ const MAP_METHODS: &[&str] = &[
     "is_empty",
     "keys",
     "len",
+    "merge",
     "remove",
     "values",
 ];
