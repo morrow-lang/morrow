@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Playground: the real compiler and VM in your browser</title>
-  <meta name="description" content="Break, pause, and audit Morrow scripts live. The real Morrow 0.6 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, fuel slicing, capability audits, and embedded tests.">
+  <meta name="description" content="Break, pause, and audit Morrow scripts live. The real Morrow 0.7 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, fuel slicing, capability audits, and embedded tests.">
   <meta property="og:title" content="Morrow Playground">
   <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -24,7 +24,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.6.0</span>
+        <span class="version-pill">v0.7.0</span>
       </a>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
@@ -56,7 +56,7 @@
         </div>
         <h1>Break it, pause it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
         <p class="hero-lead">
-          This page runs the real Morrow 0.6 compiler, standard library, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
+          This page runs the real Morrow 0.7 compiler, standard library, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
         </p>
 
         <div class="wasm-bar" aria-live="polite">
@@ -310,7 +310,7 @@ fn complete(ctx) {
               <p>Rhai scripts are dynamically typed, so a map key typo is only found when that branch executes.</p>
             </article>
             <article class="vs-card good">
-              <header><span class="vs-engine morrow">Morrow 0.6</span><span class="vs-badge good">Rejected before load</span></header>
+              <header><span class="vs-engine morrow">Morrow 0.7</span><span class="vs-badge good">Rejected before load</span></header>
               <pre class="code-body" data-lang="sh">$ morrow check complete.mr</pre>
               <div class="vs-out"><span class="tok-err">error[E0203]</span>: record `zdeck.Context` has no field `currnt`
   = help: did you mean `current`?
@@ -327,7 +327,7 @@ fn complete(ctx) {
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.6.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div>Morrow v0.7.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

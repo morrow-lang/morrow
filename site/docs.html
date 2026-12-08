@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.6.0 documentation: quickstart, interactive REPL, standalone capability-gated scripts, morrow.toml, CLI reference, language reference, errors and traps, 26 standard library modules, stepped execution and replay, embedding in 17 host ecosystems, and editor setup.">
+  <meta name="description" content="Morrow v0.7.0 documentation: quickstart, interactive REPL, standalone capability-gated scripts, morrow.toml, CLI reference, language reference, errors and traps, 26 standard library modules, stepped execution and replay, embedding in 17 host ecosystems, and editor setup.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.6.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.7.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
       <a class="brand" href="/">
         <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
         <span>Morrow</span>
-        <span class="version-pill">v0.6.0</span>
+        <span class="version-pill">v0.7.0</span>
       </a>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/">Home</a>
@@ -175,7 +175,7 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.6.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.7.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your app or as standalone shell scripts. Embedded scripts can only call functions your app binds. Standalone scripts stay sandboxed until you pass explicit flags like <code>--allow-read</code>, and you can inspect every permission before running with <code>--plan</code>. This guide covers the language, the <code>morrow</code> CLI and REPL, all 26 standard library modules, and embedding in 17 host languages.</p>
       </header>
@@ -186,7 +186,7 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
+        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
         <pre data-lang="sh">
 # Homebrew (macOS and Linux, ARM64 and x86_64)
 brew install niklas-heer/tap/morrow
@@ -201,16 +201,16 @@ nix run github:morrow-lang/morrow -- --version
 nix profile install github:morrow-lang/morrow
 
 # Direct tarball (Linux x86_64)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.6.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.7.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # Direct tarball (macOS Apple Silicon)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.6.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.7.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.6.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.7.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -1549,13 +1549,13 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.6.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -2036,7 +2036,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2105,7 +2105,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.6.0 &middot; MIT License</div>
+      <div>Morrow v0.7.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

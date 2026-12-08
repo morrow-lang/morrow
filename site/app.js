@@ -956,14 +956,14 @@ nix run github:morrow-lang/morrow -- run -e '1 + 2'
 
 # Or install into your profile
 nix profile install github:morrow-lang/morrow`,
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.6.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.6.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.6.0/morrow-0.6.0-x86_64-pc-windows-gnu.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.7.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.7.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-0.6.0-x86_64-pc-windows-gnu\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v0.6.0 https://github.com/morrow-lang/morrow.git
+.\\morrow-0.7.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
+    cargo: `git clone --branch v0.7.0 https://github.com/morrow-lang/morrow.git
 cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };

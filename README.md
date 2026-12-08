@@ -247,7 +247,7 @@ Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-se
 
 ## How Morrow compares
 
-| | Morrow 0.6 | Lua / Luau | Starlark | Rhai | Wasmtime |
+| | Morrow 0.7 | Lua / Luau | Starlark | Rhai | Wasmtime |
 | --- | --- | --- | --- | --- | --- |
 | Static types & exhaustive match | Yes | Optional (Luau) | No | No | Guest compiler |
 | Deterministic by default | Yes | No | Yes | No | With care |
@@ -344,7 +344,7 @@ Editor setups live in [`editors/`](editors/README.md):
 - **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (34 corpus tests)
 - **Neovim & Helix:** ready-to-paste configs in [`editors/README.md`](editors/README.md)
 
-## Highlights in v0.6.0
+## Highlights in v0.7.0
 
 - **Standalone scripts:** Run `#!/usr/bin/env morrow` scripts and `-e` one-liners with Deno-style `--allow-*` flags and static `--plan` checks.
 - **New host bindings:** Zero-dependency C# (`.NET 8` / `netstandard2.1` / NativeAOT), Java 22+ FFM / Kotlin, and JS/TS WASM packages.

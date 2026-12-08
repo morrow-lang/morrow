@@ -1,6 +1,6 @@
 id = "morrow"
 name = "Morrow"
-version = "0.6.0"
+version = "0.7.0"
 schema_version = 1
 authors = ["Niklas Heer"]
 description = "Morrow language support: Tree-sitter highlighting, outline, and the `morrow lsp` language server."

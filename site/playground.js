@@ -2,7 +2,7 @@
 //
 // Every lab talks to the real compiler and VM through /wasm-worker.js.
 // PRESETS is also exported for Node so the release checks can run each preset
-// against site/assets/morrow_wasm-0.6.0.wasm.
+// against site/assets/morrow_wasm-0.7.0.wasm.
 (() => {
   "use strict";
 
