@@ -44,6 +44,18 @@ run = [
   "cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm && MORROW_WASM=\"$PWD/target/wasm32-unknown-unknown/size/morrow_wasm.wasm\" node --test js/test/smoke.test.mjs",
 ]
 
+[tasks."test-ffi-extra"]
+description = "Verify Ruby, Julia, Crystal, Odin, D, and Nim C ABI v1 bindings"
+run = [
+  "cargo build -p morrow-ffi",
+  "MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" /usr/bin/ruby ruby/test/smoke_test.rb",
+  "MORROW_LIB=\"$PWD/target/debug/libmorrow_ffi.so\" mise x julia@1.13.4 -- julia julia/test/runtests.jl",
+  "mise x crystal@1.22.3 -- crystal spec crystal/spec/smoke_spec.cr",
+  "mise x odin@dev-2026-12 -- odin test odin -out:/tmp/morrow_odin_test && rm -f /tmp/morrow_odin_test",
+  "rm -rf /tmp/morrow_d_obj /tmp/morrow_d_smoke && mise x ldc@1.43.0 -- ldc2 -w -Id/source -od=/tmp/morrow_d_obj d/source/morrow/c.d d/source/morrow/package.d d/tests/smoke_test.d target/debug/libmorrow_ffi.a -L-lpthread -L-ldl -L-lm -of=/tmp/morrow_d_smoke && /tmp/morrow_d_smoke && rm -rf /tmp/morrow_d_obj /tmp/morrow_d_smoke",
+  "rm -rf /tmp/morrow_nim_cache /tmp/morrow_nim_smoke && mise x nim@2.4.2 -- nim c -r --hints:off --warnings:on --nimcache:/tmp/morrow_nim_cache --path:nim/src --passL:target/debug/libmorrow_ffi.a --passL:-lpthread --passL:-ldl --passL:-lm --out:/tmp/morrow_nim_smoke nim/tests/smoke_test.nim && rm -rf /tmp/morrow_nim_cache /tmp/morrow_nim_smoke",
+]
+
 [tasks."test-editors"]
 description = "Verify Tree-sitter grammar and parse all std, example, and conformance files"
 run = [

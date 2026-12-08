@@ -1,0 +1,19 @@
+project Morrow is
+
+   Morrow_Lib := external ("MORROW_LIB", "../target/debug/libmorrow_ffi.a");
+
+   for Languages use ("Ada");
+   for Source_Dirs use ("src", "tests");
+   for Object_Dir use "obj";
+   for Exec_Dir use "bin";
+   for Main use ("smoke_test.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2012", "-gnatwa", "-O2");
+   end Compiler;
+
+   package Linker is
+      for Default_Switches ("Ada") use (Morrow_Lib, "-lpthread", "-ldl", "-lm");
+   end Linker;
+
+end Morrow;
