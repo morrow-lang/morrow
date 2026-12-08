@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Where Morrow Wins: Six Real-World Scenarios | Morrow</title>
+  <meta name="description" content="See why Morrow outperforms Lua, Rhai, containers, and ad-hoc templates across CLI plugins, multi-tenant SaaS rules, typed configs, game modding, AI agent sandboxes, and polyglot apps, with live WASM demos.">
+  <meta property="og:title" content="Where Morrow Wins: Six Real-World Scenarios">
+  <meta property="og:description" content="Live runnable WebAssembly demos comparing Morrow across plugins, SaaS webhooks, configs, games, AI agents, and 10 host ecosystems.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org/scenarios.html">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
+        <span>Morrow</span>
+        <span class="version-pill">v0.6.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/scenarios.html" class="active" aria-current="page">Scenarios</a>
+        <a href="/playground.html" class="nav-hot">Playground</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          Six production scenarios &middot; Live WASM execution
+        </div>
+        <h1>Where Morrow beats the alternatives <span class="hero-accent">in real products.</span></h1>
+        <p class="hero-lead">
+          Raw loop speed is only one axis. Most hosts get hurt by slow sandbox cold starts, GC tail spikes, untyped schema drift, missing capability audits, or rules rewritten across four languages. Every snippet below compiles and runs right in your browser on the real zero-import Morrow WASM runtime.
+        </p>
+
+        <div class="wasm-bar" aria-live="polite">
+          <div class="ws-pills" id="sc-wasm-status">
+            <span class="ws-pill"><span class="ws-dot"></span>Loading zero-import Morrow WASM runtime...</span>
+          </div>
+          <div class="ws-bench">
+            <button class="btn btn-primary btn-sm" id="sc-run-all" type="button">Run All 6 Live in WASM</button>
+            <a class="btn btn-secondary btn-sm" href="/#benchmarks">See Full Benchmarks</a>
+          </div>
+        </div>
+
+        <div class="vs-pills" id="sc-jump-pills" aria-label="Jump to scenario" style="margin-top:24px"></div>
+      </div>
+    </section>
+
+    <section class="section" style="padding-top:36px">
+      <div class="container">
+        <div class="scenarios-stack" id="sc-list"></div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="callout">
+          <strong>Honest boundary:</strong> Choose LuaJIT when you need a tracing JIT for tight numeric kernels, or WebAssembly when guests must be written in Rust, C, or Go. Choose Morrow when startup speed (0.02 us), tiny footprint (255 KiB VM delta), static capability proofs, zero GC pauses, and bit-for-bit replay across 10 host ecosystems matter most. <a class="card-link" href="/playground.html">Open the full Playground &rarr;</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.6.0 &middot; MIT License &middot; 121 conformance cases &middot; 2,000-seed DST verified</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/scenarios.html">Scenarios</a>
+        <a href="/playground.html">Playground</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/#benchmarks">Benchmarks</a>
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/scenarios.js"></script>
+</body>
+</html>

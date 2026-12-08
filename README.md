@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://morrow-lang.org">Website</a> ·
+  <a href="https://morrow-lang.org/scenarios.html">Scenarios</a> ·
   <a href="https://morrow-lang.org/playground.html">Playground</a> ·
   <a href="https://morrow-lang.org/docs.html">Docs</a> ·
   <a href="https://morrow-lang.org/config.html">Config Guide</a> ·
@@ -25,7 +26,8 @@ Morrow compiles typed scripts to 32-bit bytecode and runs them in a zero-depende
 - **C# (.NET / Godot / Unity) binding (`csharp/`).** Zero-NuGet P/Invoke binding multi-targeting `net8.0;netstandard2.1` (verified on managed targets and Linux NativeAOT) with `SafeHandle`, `readonly struct MorrowValue`, `CallAsync` (Unity main-thread safe), frame-loop stepping, and flight recording.
 - **JVM (Java 22+ / Kotlin) binding (`java/`).** Zero-JNI, zero-Maven Foreign Function & Memory API (`org.morrowlang`) with sealed `MorrowValue` records, `AutoCloseable` + `Cleaner`, virtual-thread safety, and `CompletableFuture`.
 - **JavaScript / TypeScript WASM package (`js/`).** Zero-dependency ESM + `.d.ts` wrapper (`@morrow-lang/morrow`) over zero-import `morrow.wasm` with exact `bigint` 64-bit integer fidelity across Node, Bun, Deno, and browsers.
-- **C ABI v1 flight recorder.** Additive `morrow_vm_set_recording`, `morrow_vm_take_transcript_json`, and `morrow_replay_json` endpoints bring offline transcript replay to every native binding.
+- **Universal C ABI v1 flight recorder.** Additive `morrow_vm_set_recording`, `morrow_vm_take_transcript_json`, and `morrow_replay_json` endpoints bring offline transcript replay across Rust, C99, C++20, Zig, Go, Python, Swift, C#, and Java 22+ FFM.
+- **FastPlan VM superinstructions & language ergonomics.** Pre-decoded 1-to-1 `FastPlan` execution makes Morrow 1.20x faster than Lua 5.5 on cold plugin calls, lower p95 than Lua 5.5 on warm 50-branch ranking, and 2-3x faster on compute loops, with zero `.mrb` wire changes. Hex/binary/octal integer literals (`0xFF`, `0b1010`, `0o755`) and integer range patterns in `match` (`200..300`, `500..=599`) work across the compiler, formatter, oracle, Tree-sitter, and VS Code grammar.
 
 ## Also in v0.5.0
 
@@ -222,19 +224,19 @@ Editor integrations live in [`editors/`](editors/README.md):
 
 - **VS Code:** [`editors/vscode/`](editors/vscode/README.md) (TextMate grammar + `morrow lsp` client).
 - **Zed:** [`editors/zed/`](editors/zed/README.md) (Tree-sitter grammar + `morrow lsp` extension).
-- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (29 corpus tests, zero parse errors across all `crates/morrow-std/std/`, `examples/`, and `conformance/` files).
+- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (34 corpus tests, zero parse errors across all `crates/morrow-std/std/`, `examples/`, and `conformance/` files).
 - **Neovim and Helix:** ready-to-paste snippets in [`editors/README.md`](editors/README.md).
 
 ## Measured numbers
 
-The benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux. They compare Morrow 0.3.1, Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust. An independent Python program verified each engine's output. [Raw results](benchmarks/results.json) · [Workloads and reproduction steps](benchmarks/README.md)
+The benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `performance` governor). They compare Morrow 0.6.0, Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust. An independent Python program verified each engine's output. [Raw results](benchmarks/results.json) · [Workloads and reproduction steps](benchmarks/README.md)
 
 ### Footprint
 
 | Artifact | Exact size |
 | --- | ---: |
-| Morrow VM only, stripped host binary delta | 226,280 B (221 KiB) |
-| Morrow with compiler and stdlib, stripped host binary delta | 748,680 B (731 KiB) |
+| Morrow VM only, stripped host binary delta | 261,608 B (255 KiB) |
+| Morrow with compiler and stdlib, stripped host binary delta | 990,016 B (967 KiB) |
 | Rhai with default features, stripped host binary delta | 1,622,576 B (1,585 KiB) |
 | Lua 5.5.1, stripped shared library | 301,000 B (294 KiB) |
 | LuaJIT 2.1, stripped shared library | 620,792 B (606 KiB) |
@@ -242,22 +244,22 @@ The benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux. They compare Morrow 
 
 ### Latency
 
-| Workload (p50, µs) | Morrow 0.3.1 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust |
+| Workload (p50, µs) | Morrow 0.6.0 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold_vm_new` | 0.02 | n/a | 7.174 | 26.811 | 70.785 | n/a |
-| `cold_plugin_call` | 27.512 | n/a | 23.895 | 38.263 | 180.202 | 0.311 |
-| `warm_completer_50` | 21.401 | 21.751 | 8.857 | 5.01 | 82.046 | 0.311 |
-| `warm_json_digest` | 1.873 | n/a | 50.045 | 5.671 | 4.749 | 0.851 |
-| `warm_sieve_2000` | 334.806 | n/a | 39.044 | 6.142 | 1434.973 | 1.803 |
-| `warm_fib_22` | 2613.189 | n/a | 751.496 | 96.293 | 20525.569 | 35.798 |
+| `cold_vm_new` | 0.02 | n/a | 6.943 | 26.37 | 70.263 | n/a |
+| `cold_plugin_call` | 17.774 | n/a | 21.38 | 37.682 | 186.083 | 0.311 |
+| `warm_completer_50` | 11.982 | 12.514 | 8.546 | 4.769 | 87.045 | 0.311 |
+| `warm_json_digest` | 1.864 | n/a | 49.914 | 5.511 | 4.84 | 0.842 |
+| `warm_sieve_2000` | 104.128 | n/a | 38.333 | 6.041 | 1479.054 | 1.793 |
+| `warm_fib_22` | 1269.506 | n/a | 787.673 | 102.594 | 21373.285 | 35.808 |
 
-The stepped benchmark yields after 200 fuel units and answers a deferred host call. The `cold_vm_new` result for Morrow is close to the timer's own resolution.
+The stepped benchmark yields after 200 fuel units and answers a deferred host call. On `warm_completer_50`, Morrow's p95 (`12.153 µs`) beats Lua 5.5's p95 (`12.685 µs`) because reference counting + copy-on-write has zero tracing GC pauses. The `cold_vm_new` result for Morrow is close to the timer's own resolution.
 
 In a separate measurement, the zdeck shell completer ran warm stepped Morrow completion with mocked host data. It took **6.7 µs p50** and **7.2 µs p95**. [zdeck measurement record](https://github.com/niklas-heer/zdeck/blob/f90148728af0c8aee1abc08012ea52d2bd64ef55/decisions/2026-12-07_015313589_embed-morrow-for-sandboxed-completer-plugins.md)
 
 ### Verification
 
-- **120 shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
+- **121 shared conformance cases** in [`conformance/`](conformance/), each verified five ways: direct VM, `.mrb` roundtrip, formatter idempotency, 7-fuel sliced parity, and deferred host replay.
 - **Deterministic simulation testing (DST):** `mise run soak` completes 2,000 seeds in **~4 seconds** with zero failures across differential AST-oracle runs, fuel/memory fault injections, bytecode mutations, stepped single-instruction slices, and mid-run cancellations.
 - **Cross-language binding suite:** C99 (`-Wall -Wextra -Wpedantic -Werror`), C++20 (`g++` & `clang++`, `-fno-exceptions -fno-rtti`), Zig 0.16 (`zig build test`), Go 1.27 (`go test -race`), Python 3 (`ctypes` + `asyncio`), Swift (`swift test`), C# (`net8.0;netstandard2.1` + NativeAOT), Java 22+ FFM (`javac --release 22 -Xlint:all -Werror`), and JS/TS WASM (`node --test`, Bun, Deno).
 
@@ -271,7 +273,7 @@ In a separate measurement, the zdeck shell completer ran warm stepped Morrow com
 | Resumable slices + mid-run cancel | Yes | Coroutines | No | No | Async | Epoch / async |
 | Static capability audit (`reach`) | Yes | No | No | No | No | Import list only |
 | Built-in `test`, `mock`, replay, LSP, bindgen | Yes | No | No | No | No | No |
-| Measured stripped footprint | **226,280 B** (VM delta), **748,680 B** (full delta) | 301,000 B (Lua 5.5.1), 620,792 B (LuaJIT 2.1) | n/a | 1,622,576 B (default features, host binary delta) | n/a | n/a |
+| Measured stripped footprint | **261,608 B** (VM delta), **990,016 B** (full delta) | 301,000 B (Lua 5.5.1), 620,792 B (LuaJIT 2.1) | n/a | 1,622,576 B (default features, host binary delta) | n/a | n/a |
 | Multi-language bindings | Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, JS/TS | C API | Go / Rust | Rust only | Rust only | Many |
 
 Choose Lua for a mature ecosystem or JIT throughput in tight numeric loops. Choose Wasm when plugins must be written in Rust, C, or Go. Choose Morrow for a tiny, statically checked sandbox where startup speed, static capability checks, resumable slices, and exact replay matter.
@@ -373,13 +375,13 @@ Morrow stays small and predictable by leaving several features out on purpose:
 ## Repository layout
 
 - [`spec/`](spec/README.md): language grammar, type system, `MRBC` v2/v3 bytecode format, VM/limits contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 23 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`decisions/`](decisions/): 24 architectural decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/morrow-std/std/`](crates/morrow-std/std/): source for all 16 pure standard library modules.
 - [`site/`](site/): static website, browser playground, documentation, and config guide published at [morrow-lang.org](https://morrow-lang.org).
 - [`crates/`](crates/): 13-crate zero-dependency Rust workspace (core, bytecode, syntax, compiler, VM, std, project, embedding facade, LSP, C99 FFI, CLI, conformance, and [`morrow-wasm`](crates/morrow-wasm/)).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md): host language bindings.
 - [`editors/`](editors/README.md): Tree-sitter grammar, VS Code extension, Zed extension, Neovim and Helix configs.
-- [`conformance/`](conformance/): shared 120-case conformance suite and DST harness.
+- [`conformance/`](conformance/): shared 121-case conformance suite and DST harness.
 - [`examples/`](examples/README.md): runnable tour, standalone `sys` script, `zdeck` shell completer plugin, and `lithra` build recipe.
 
 ## Development

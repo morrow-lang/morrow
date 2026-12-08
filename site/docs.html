@@ -28,6 +28,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
+        <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html" class="active" aria-current="page">Docs</a>
@@ -308,7 +309,7 @@ morrow run -e '1 + 2 * 3'
 morrow run --allow-read=. --record trace.json tool.mr
 morrow replay tool.mr trace.json
 </pre>
-        <p>Available flags: <code>--allow-args</code>, <code>--allow-cwd</code>, <code>--allow-env[=VAR,...]</code>, <code>--allow-read[=PATH,...]</code>, <code>--allow-write[=PATH,...]</code>, <code>--allow-run[=CMD,...]</code>, and <code>--allow-all</code>. Path grants canonicalize symlinks and reject traversal outside the granted root. Use <code>--</code> to forward arguments to <code>sys.args()</code>.</p>
+        <p>Available flags: <code>--allow-read[=PATH,...]</code>, <code>--allow-write[=PATH,...]</code>, <code>--allow-env[=VAR,...]</code>, <code>--allow-exec[=CMD,...]</code>, <code>--allow-stdin</code>, <code>--allow-clock</code>, and <code>--allow-all</code>. Path grants canonicalize symlinks and reject traversal outside the granted root. Use <code>--</code> to forward arguments to <code>sys.args()</code>.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -326,7 +327,7 @@ morrow replay tool.mr trace.json
           <table class="ref">
             <thead><tr><th>Literal</th><th>Examples</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>Int</code></td><td><code>42</code>, <code>1_000_000</code></td><td>Signed 64-bit.</td></tr>
+              <tr><td><code>Int</code></td><td><code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010_0101</code>, <code>0o755</code></td><td>Signed 64-bit; decimal, hex, binary, and octal with optional underscores.</td></tr>
               <tr><td><code>Float</code></td><td><code>3.14</code>, <code>1.5e-4</code></td><td>Must be finite; <code>1e999</code> is compile error <code>E0012</code>.</td></tr>
               <tr><td>String</td><td><code>"tab\t\u{1F600}"</code></td><td>Escapes: <code>\\ \" \n \r \t \0 \u{HEX}</code>. Never interpolates.</td></tr>
               <tr><td>Raw string</td><td><code>r"C:\path"</code>, <code>r#"{"a": 1}"#</code></td><td>No escapes; may span lines. Use <code>r#"..."#</code> when the text contains quotes.</td></tr>
@@ -436,7 +437,7 @@ fn describe(h: Health) -&gt; String {
     }
 }
 </pre>
-        <p>Patterns: <code>_</code>, bindings, <code>Bool</code>/<code>Int</code>/<code>String</code> literals, <code>Some(p)</code>, <code>None</code>, <code>Ok(p)</code>, <code>Err(p)</code>, enum variants with nested patterns, record patterns, and or-patterns (<code>"push" | "fetch"</code>). Or-patterns cannot bind names. Guarded arms do not count toward exhaustiveness. Matching on <code>Int</code> or <code>String</code> needs a <code>_</code> arm.</p>
+        <p>Patterns: <code>_</code>, bindings, <code>Bool</code>/<code>Int</code>/<code>String</code> literals, integer ranges (<code>200..300</code> half-open, <code>500..=599</code> inclusive, including negative or hex endpoints), <code>Some(p)</code>, <code>None</code>, <code>Ok(p)</code>, <code>Err(p)</code>, enum variants with nested patterns, record patterns, and or-patterns (<code>"push" | "fetch"</code>, <code>200..300 | 304</code>). Or-patterns cannot bind names. Guarded arms do not count toward exhaustiveness. Matching on <code>Int</code> or <code>String</code> needs a <code>_</code> arm.</p>
 
         <h3 id="option-result">Option and Result</h3>
         <p><code>Option&lt;T&gt;</code> is <code>Some(T)</code> or <code>None</code>. <code>Result&lt;T, E&gt;</code> is <code>Ok(T)</code> or <code>Err(E)</code>. Both are ordinary enums, and both work with <code>?</code>:</p>
@@ -483,7 +484,7 @@ for i, step in steps {
 for n in 0..10 { }      // 0 to 9
 for n in 1..=8 { }      // 1 to 8, never overflows at Int max
 </pre>
-        <p>Ranges are only valid in a <code>for</code> header. <code>break</code> and <code>continue</code> work in <code>for</code> and <code>while</code>; outside a loop they are <code>E0221</code>. A statement that produces an unused non-<code>Unit</code> value is <code>E0230</code>; write <code>let _ = expr</code> to discard it on purpose.</p>
+        <p>Ranges are valid in <code>for</code> headers and integer <code>match</code> patterns. <code>break</code> and <code>continue</code> work in <code>for</code> and <code>while</code>; outside a loop they are <code>E0221</code>. A statement that produces an unused non-<code>Unit</code> value is <code>E0230</code>; write <code>let _ = expr</code> to discard it on purpose.</p>
 
         <h3 id="lambdas">Lambdas and pipelines</h3>
         <p>Inline lambdas (<code>|x| expr</code>, <code>|acc, x| expr</code>, <code>|| expr</code>) are accepted as arguments to the built-in combinators and in <code>mock</code>. The compiler lowers them to plain loops, so they allocate nothing. They cannot be stored in variables or returned, and they cannot assign to an outer <code>let mut</code>.</p>
@@ -1203,7 +1204,7 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="json" data-title="run.json">
 {"version":1,"program_sha256":"53947066c09510fd86056b6b661078e502eec35c4f7de003a1e391513d6352bd","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":504,"mem_peak":1194}}
 </pre>
-        <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. C99 and C# hosts use the additive C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
+        <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. All native FFI bindings (C99, C++20, Zig, Go, Python, Swift, C#, and Java 22+ FFM) expose the C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -1651,6 +1652,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
       <div>Morrow v0.6.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
+        <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>

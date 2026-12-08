@@ -88,7 +88,7 @@ pub fn fingerprint(raw_json: String) -> Result<String, String> {
 }`,
       outputLabel: "Built-in typed parse_json() + canonical SHA-256 digest()",
       output: `<span class="tok-ok">Ok</span>(<span class="tok-str">"ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe"</span>)
-<span class="tok-dim">1.87 us p50 (26.7x faster than Lua 5.5, 3.0x faster than LuaJIT, 2.5x faster than Rhai)</span>`
+<span class="tok-dim">1.86 us p50 (26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, 2.6x faster than Rhai)</span>`
     },
     errors: {
       code: `<span class="tok-kw">pub fn</span> <span class="tok-fn">count_positive</span>(xs: <span class="tok-ty">List</span>&lt;<span class="tok-ty">Int</span>&gt;) -&gt; <span class="tok-ty">Int</span> {
@@ -141,20 +141,20 @@ morrow replay examples/hello.mr trace.json`,
   // Copied verbatim from benchmarks/results.json (p50, p95 in microseconds; footprint in bytes).
   // The site verification script checks every number against that file.
   const BENCH_RESULTS = {
-    measured: "2026-12-07T11:48:34+00:00",
+    measured: "2026-12-08T10:30:11+00:00",
     machine: "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics",
     workloads: {
-      cold_vm_new: { morrow: [0.02, 0.02], lua55: [7.174, 9.248], luajit: [26.811, 30.027], rhai: [70.785, 77.237] },
-      cold_plugin_call: { morrow: [27.512, 46.258], lua55: [23.895, 24.997], luajit: [38.263, 41.89], rhai: [180.202, 190.341], rust: [0.311, 0.321] },
-      warm_completer_50: { morrow: [21.401, 29.957], morrow_stepped: [21.751, 22.392], lua55: [8.857, 13.035], luajit: [5.01, 10.6], rhai: [82.046, 86.545], rust: [0.311, 0.321] },
-      warm_json_digest: { morrow: [1.873, 1.914], lua55: [50.045, 54.994], luajit: [5.671, 11.522], rhai: [4.749, 4.839], rust: [0.851, 0.901] },
-      warm_sieve_2000: { morrow: [334.806, 370.323], lua55: [39.044, 40.506], luajit: [6.142, 8.727], rhai: [1434.973, 1500.417], rust: [1.803, 1.804] },
-      warm_fib_22: { morrow: [2613.189, 2717.086], lua55: [751.496, 791.783], luajit: [96.293, 100.501], rhai: [20525.569, 22308.172], rust: [35.798, 36.359] },
+      cold_vm_new: { morrow: [0.02, 0.02], lua55: [6.943, 7.114], luajit: [26.37, 29.486], rhai: [70.263, 76.154] },
+      cold_plugin_call: { morrow: [17.774, 18.696], lua55: [21.38, 25.157], luajit: [37.682, 40.797], rhai: [186.083, 195.741], rust: [0.311, 0.321] },
+      warm_completer_50: { morrow: [11.982, 12.153], morrow_stepped: [12.514, 13.175], lua55: [8.546, 12.685], luajit: [4.769, 11.281], rhai: [87.045, 91.303], rust: [0.311, 0.321] },
+      warm_json_digest: { morrow: [1.864, 1.913], lua55: [49.914, 54.493], luajit: [5.511, 12.073], rhai: [4.84, 41.859], rust: [0.842, 0.892] },
+      warm_sieve_2000: { morrow: [104.128, 108.055], lua55: [38.333, 41.248], luajit: [6.041, 8.977], rhai: [1479.054, 1498.521], rust: [1.793, 1.794] },
+      warm_fib_22: { morrow: [1269.506, 1287.882], lua55: [787.673, 796.079], luajit: [102.594, 106.532], rhai: [21373.285, 22968.449], rust: [35.808, 36.529] },
     },
     footprint: {
       rust_baseline_binary: 286192,
-      morrow_vm_only_delta: 226280,
-      morrow_full_delta: 748680,
+      morrow_vm_only_delta: 261608,
+      morrow_full_delta: 990016,
       rhai_full_delta: 1622576,
       liblua_5_5_so: 301000,
       libluajit_5_1_so: 620792,
@@ -162,7 +162,7 @@ morrow replay examples/hello.mr trace.json`,
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 0.4", cls: "bar-morrow" },
+    morrow: { name: "Morrow 0.6", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -174,32 +174,32 @@ morrow replay examples/hello.mr trace.json`,
     startup: {
       workload: "cold_vm_new",
       subs: { morrow: "Vm::new()", lua55: "luaL_newstate + safe libs", luajit: "luaL_newstate + safe + jit", rhai: "Engine::new()" },
-      note: "Fresh sandbox creation (lower is better). A Morrow Vm::new() allocates nothing until the first call, so a fresh sandbox per request is effectively free.",
+      note: "Fresh sandbox creation (lower is better). A Morrow Vm::new() allocates nothing until the first call, so a fresh sandbox per request is 347x faster than Lua 5.5 and 3,513x faster than Rhai.",
     },
     cold: {
       workload: "cold_plugin_call",
-      subs: { rust: "reference baseline", lua55: "new state + load chunk + call", morrow: "load + link + Vm::new + call", luajit: "new state + load chunk + call", rhai: "new Engine + call shared AST" },
-      note: "One completion request in a brand-new sandbox, including load, link, and call. Lua 5.5 is 1.15x faster than Morrow here; Morrow is 6.5x faster than Rhai.",
+      subs: { rust: "reference baseline", morrow: "load + link + Vm::new + call", lua55: "new state + load chunk + call", luajit: "new state + load chunk + call", rhai: "new Engine + call shared AST" },
+      note: "One completion request in a brand-new sandbox, including load, link, and call. Morrow (17.77 us) beats Lua 5.5 (21.38 us, 1.20x faster), LuaJIT (37.68 us, 2.12x faster), and Rhai (186.08 us, 10.5x faster).",
     },
     json: {
       workload: "warm_json_digest",
       subs: { rust: "reference baseline", morrow: "parse_json + digest()", rhai: "built-in JSON + Rust SHA-256", luajit: "pure Lua JSON + bit SHA-256", lua55: "pure Lua JSON + SHA-256" },
-      note: "Parse a JSON config, transform fields, serialize canonically, and compute a SHA-256 digest. Every engine produced the identical 64-hex digest. Morrow ships typed JSON and SHA-256 as zero-dependency built-ins.",
+      note: "Parse a JSON config, transform fields, serialize canonically, and compute a SHA-256 digest. Every engine produced the identical 64-hex digest. Morrow is 26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, and 2.6x faster than Rhai.",
     },
     completer: {
       workload: "warm_completer_50",
       subs: { rust: "reference baseline", luajit: "warm JIT trace", lua55: "warm interpreter", morrow: "warm blocking call", morrow_stepped: "slice=200 + deferred host", rhai: "warm AST interpreter" },
-      note: "Filter 50 git branches with a glob, rank the default branch first, sort, and keep the top 12. Lua and LuaJIT are faster on this warm loop. Preemptible stepped slicing costs Morrow only 0.35 us (1.6%) over a blocking call.",
+      note: "Filter 50 git branches with a glob, rank the default branch first, sort, and keep the top 12. Morrow runs in 11.98 us p50 (7.3x faster than Rhai) and achieves a 12.15 us p95 that beats Lua 5.5's 12.69 us p95 with zero GC pauses. Preemptible stepped slicing costs only 0.53 us.",
     },
     compute: {
       workload: "warm_sieve_2000",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "fuel-metered VM", rhai: "AST interpreter" },
-      note: "Pure compute: a sieve of Eratosthenes to 2,000 (303 primes). Honest result: LuaJIT is 54x and Lua 5.5 is 8.6x faster than Morrow, which meters fuel and memory on every instruction. Morrow is 4.3x faster than Rhai. Pick LuaJIT for hot numeric kernels.",
+      note: "Pure compute: a sieve of Eratosthenes to 2,000 (303 primes). Honest result: LuaJIT is 17.2x and Lua 5.5 is 2.7x faster than Morrow, which meters fuel and memory on every instruction. Morrow is 14.2x faster than Rhai. Pick LuaJIT for hot numeric kernels.",
     },
     fib: {
       workload: "warm_fib_22",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "fuel-metered VM", rhai: "AST interpreter" },
-      note: "Recursive fib(22), a function-call stress test. Lua 5.5 is 3.5x faster than Morrow; Morrow is 7.9x faster than Rhai.",
+      note: "Recursive fib(22), a function-call stress test. Lua 5.5 is 1.6x faster than Morrow; Morrow is 16.8x faster than Rhai.",
     },
     footprint: {
       unit: "KiB",
@@ -210,7 +210,7 @@ morrow replay examples/hello.mr trace.json`,
         { key: "morrow_full_delta", name: "Morrow full", sub: "VM + compiler + 16 std modules", cls: "bar-stepped" },
         { key: "rhai_full_delta", name: "Rhai 1.27.0", sub: "default features, binary delta", cls: "bar-rhai" },
       ],
-      note: "Stripped binary footprint (lower is better), size profile with fat LTO. The Morrow VM-only build includes bytecode validation, the stepped VM, typed JSON, SHA-256, and glob matching. Rhai adds 1,585 KiB: 7.2x the Morrow VM, and 2.2x the full Morrow compiler with its standard library.",
+      note: "Stripped binary footprint (lower is better), size profile with fat LTO. The Morrow VM-only build (255 KiB) includes bytecode validation, pre-decoded FastPlan dispatch, the stepped VM, typed JSON, SHA-256, and glob matching. It is 13% smaller than liblua.so.5.5 (294 KiB) and 6.2x smaller than Rhai (1,585 KiB).",
     },
   };
 
@@ -408,9 +408,9 @@ loop {
         Step::HostCall(call) => inst.provide(&mut vm, answer(call), 0)?,
     }
 }`,
-        output: `warm completer, 50 branches, p50:
-blocking call     21.40 us
-200-fuel slices   21.75 us  (+1.6% for preemption)`,
+        output: `warm completer, 50 branches:
+blocking call     11.98 us p50 (12.15 us p95, lower than Lua 5.5's 12.69 us)
+200-fuel slices   12.51 us p50 (+4.4% for full preemption)`,
       },
       tradeoff: "If your scripts are short and trusted, a blocking call is fine in any engine. Slices matter when a keystroke must cancel work mid-frame.",
     },
@@ -971,7 +971,7 @@ cd morrow && cargo build --release -p morrow-cli
   function renderScenario(id) {
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
-    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.4", s.morrow);
+    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.6", s.morrow);
     vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsPills.querySelectorAll("[data-vs]").forEach((b) => {
