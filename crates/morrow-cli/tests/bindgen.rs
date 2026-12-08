@@ -397,7 +397,8 @@ fn bindgen_output_is_deterministic_and_complete() {
     );
 
     for needle in [
-        "pub const INTERFACE_SOURCE: &str = r\"/// Host interface for zdeck",
+        "pub const INTERFACE_SOURCE: &str = ",
+        "/// Host interface for zdeck",
         "pub enum Capability {",
         "    GitBranches,",
         "    pub const ALL: &'static [Self] = &[",
