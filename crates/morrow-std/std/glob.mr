@@ -1,0 +1,197 @@
+// std.glob: pure `.gitignore`-style multi-pattern matcher built on `String.matches_glob`.
+
+/// A single parsed ignore rule.
+pub record Rule {
+    /// Pattern without leading `!` or trailing `/`.
+    pattern: String,
+    /// Whether the rule un-ignores matching paths (leading `!`).
+    negated: Bool,
+    /// Whether the rule applies only to directories (trailing `/`).
+    dir_only: Bool,
+}
+
+/// Ordered list of ignore rules; later matching rules override earlier ones.
+pub record RuleSet {
+    /// Rules in file order.
+    rules: List<Rule>,
+}
+
+fn trim_trailing_spaces(line: String) -> String {
+    let bytes = line.bytes()
+    let mut end = bytes.len()
+    while end > 0 && bytes[end - 1] == 32 {
+        if end >= 2 && bytes[end - 2] == 92 {
+            break
+        }
+        end -= 1
+    }
+    line.slice(0, end).unwrap_or("")
+}
+
+/// Parse `.gitignore`-style rules from `text`.
+/// Skips blank lines and `#` comments, and parses leading `!` negation and trailing `/`
+/// directory-only suffixes.
+pub fn parse_rules(text: String) -> RuleSet {
+    let mut rules: List<Rule> = []
+    for raw in text.split("\n") {
+        let no_cr = raw.strip_suffix("\r").unwrap_or(raw)
+        let line = trim_trailing_spaces(no_cr)
+        if line.trim().is_empty() || line.starts_with("#") {
+            continue
+        }
+        let mut negated = false
+        let mut pat = line
+        if let Some(rest) = pat.strip_prefix("!") {
+            negated = true
+            pat = rest
+        }
+        let mut dir_only = false
+        if pat.ends_with("/") {
+            dir_only = true
+            while pat.ends_with("/") {
+                pat = pat.strip_suffix("/").unwrap_or(pat)
+            }
+        }
+        if pat.is_empty() {
+            continue
+        }
+        rules.push(Rule(pattern: pat, negated: negated, dir_only: dir_only))
+    }
+    RuleSet(rules: rules)
+}
+
+fn normalize_path(path: String) -> String {
+    let mut p = path
+    while p.starts_with("./") {
+        p = p.strip_prefix("./").unwrap_or(p)
+    }
+    while p.starts_with("/") {
+        p = p.strip_prefix("/").unwrap_or(p)
+    }
+    while p.ends_with("/") {
+        p = p.strip_suffix("/").unwrap_or(p)
+    }
+    p
+}
+
+fn match_exact(anchored: Bool, body: String, path: String) -> Bool {
+    if anchored {
+        path.matches_glob(body)
+    } else {
+        path.matches_glob("**/" + body)
+    }
+}
+
+fn match_dir_prefix(anchored: Bool, body: String, path: String) -> Bool {
+    if anchored {
+        path.matches_glob(body + "/**")
+    } else {
+        path.matches_glob("**/" + body + "/**")
+    }
+}
+
+fn rule_matches(rule: Rule, path: String, is_dir: Bool) -> Bool {
+    let anchored = rule.pattern.starts_with("/") || rule.pattern.contains("/")
+    let body = rule.pattern.strip_prefix("/").unwrap_or(rule.pattern)
+    if body.is_empty() {
+        return false
+    }
+    if rule.negated {
+        if rule.dir_only {
+            is_dir && match_exact(anchored, body, path)
+        } else {
+            match_exact(anchored, body, path)
+        }
+    } else if rule.dir_only {
+        is_dir && match_exact(anchored, body, path) || match_dir_prefix(anchored, body, path)
+    } else {
+        match_exact(anchored, body, path) || match_dir_prefix(anchored, body, path)
+    }
+}
+
+/// Whether `path` is ignored by `rules`. Last matching rule wins.
+/// Basename-only patterns such as `*.log` match at any depth; patterns starting with or
+/// containing `/` are anchored to the root unless they use `**/`.
+pub fn matches_path(rules: RuleSet, path: String, is_dir: Bool) -> Bool {
+    let effective_dir = is_dir || path.ends_with("/")
+    let clean = normalize_path(path)
+    if clean.is_empty() {
+        return false
+    }
+    let mut ignored = false
+    for rule in rules.rules {
+        if rule_matches(rule, clean, effective_dir) {
+            ignored = !rule.negated
+        }
+    }
+    ignored
+}
+
+/// Return the entries of `paths` that are NOT ignored by `rules`.
+/// Paths ending with `/` are treated as directories.
+pub fn filter_paths(rules: RuleSet, paths: List<String>) -> List<String> {
+    paths.filter(|p| !matches_path(rules, p, p.ends_with("/")))
+}
+
+test "parse_rules skips comments and blanks and parses flags" {
+    let rs = parse_rules("# header\n\n  \n*.log\n!important.log\nbuild/\n/root.txt\n")
+    assert_eq(rs.rules.len(), 4)
+    assert_eq(rs.rules[0], Rule(pattern: "*.log", negated: false, dir_only: false))
+    assert_eq(rs.rules[1], Rule(pattern: "important.log", negated: true, dir_only: false))
+    assert_eq(rs.rules[2], Rule(pattern: "build", negated: false, dir_only: true))
+    assert_eq(rs.rules[3], Rule(pattern: "/root.txt", negated: false, dir_only: false))
+}
+
+test "matches_path handles basename, anchored, doublestar, negation, and dir_only" {
+    let rs = parse_rules(
+        [
+            "*.log",
+            "!important.log",
+            "/root.tmp",
+            "build/",
+            "**/generated/*.mr",
+        ].join("\n"),
+    )
+
+    assert(matches_path(rs, "app.log", false))
+    assert(matches_path(rs, "a/b/foo.log", false))
+    assert(!matches_path(rs, "important.log", false))
+    assert(!matches_path(rs, "a/b/important.log", false))
+
+    assert(matches_path(rs, "root.tmp", false))
+    assert(!matches_path(rs, "sub/root.tmp", false))
+
+    assert(!matches_path(rs, "build", false))
+    assert(matches_path(rs, "build", true))
+    assert(matches_path(rs, "build/out.o", false))
+    assert(matches_path(rs, "pkg/build/out.o", false))
+
+    assert(matches_path(rs, "generated/schema.mr", false))
+    assert(matches_path(rs, "a/b/generated/schema.mr", false))
+    assert(!matches_path(rs, "a/b/generated/nested/schema.mr", false))
+}
+
+test "filter_paths keeps non-ignored paths" {
+    let rs = parse_rules("*.log\n!keep.log\ntarget/\n/secret.env\n")
+    let paths = [
+        "src/main.mr",
+        "debug.log",
+        "logs/keep.log",
+        "target/",
+        "target/debug/app",
+        "secret.env",
+        "examples/secret.env",
+    ]
+    assert_eq(filter_paths(rs, paths), ["src/main.mr", "logs/keep.log", "examples/secret.env"])
+}
+
+test "crlf, leading prefixes, escaped chars, and allowlist patterns" {
+    let rs = parse_rules("*\r\n!src/\r\n!src/**\r\n\\#notes.txt\r\n")
+    assert(!matches_path(rs, "src", true))
+    assert(!matches_path(rs, "./src/lib.mr", false))
+    assert(!matches_path(rs, "/src/nested/mod.mr", false))
+    assert(matches_path(rs, "README.md", false))
+    assert(matches_path(rs, "#notes.txt", false))
+    assert(!matches_path(rs, "", false))
+    assert(!matches_path(rs, "/", true))
+}

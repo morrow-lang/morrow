@@ -1,0 +1,333 @@
+// std.args: pure CLI argument and flag parser for standalone scripts.
+
+/// Specification for a single CLI flag.
+pub record FlagSpec {
+    /// Long flag name without leading `--` (for example `"output"`).
+    name: String,
+    /// Optional single-character short flag without leading `-` (for example `"o"`).
+    short: String = "",
+    /// Whether this flag consumes a string value instead of acting as a boolean switch.
+    takes_value: Bool = false,
+    /// Default value applied when a value-taking flag is omitted (ignored when empty).
+    default_value: String = "",
+    /// Human-readable description rendered by `format_help`.
+    help: String = "",
+}
+
+/// Parsed CLI flags, values, repeated values, and positional arguments.
+pub record ParsedArgs {
+    /// Boolean flags explicitly enabled on the command line, keyed by long name.
+    flags: Map<String, Bool>,
+    /// Last value seen (or non-empty default) for each value-taking flag, keyed by long name.
+    values: Map<String, String>,
+    /// All values passed in order for each value-taking flag, keyed by long name.
+    multi: Map<String, List<String>>,
+    /// Positional arguments in order.
+    positionals: List<String>,
+}
+
+fn record_value(
+    values: Map<String, String>,
+    multi: Map<String, List<String>>,
+    name: String,
+    value: String,
+) -> ParsedArgs {
+    let mut next_values = values
+    let mut next_multi = multi
+    next_values.insert(name, value)
+    let mut list = next_multi.get(name).unwrap_or([])
+    list.push(value)
+    next_multi.insert(name, list)
+    ParsedArgs(flags: [:], values: next_values, multi: next_multi, positionals: [])
+}
+
+/// Parse `argv` according to `specs`.
+/// Supports `--flag`, `--key=val`, `--key val`, `-v`, `-vf`, `-o val`, `-o=val`,
+/// `-oval`, `--` end-of-flags, and repeated flags recorded in `multi`.
+pub fn parse(specs: List<FlagSpec>, argv: List<String>) -> Result<ParsedArgs, String> {
+    let mut by_name: Map<String, FlagSpec> = [:]
+    let mut by_short: Map<String, FlagSpec> = [:]
+    let mut flags: Map<String, Bool> = [:]
+    let mut values: Map<String, String> = [:]
+    let mut multi: Map<String, List<String>> = [:]
+    let mut positionals: List<String> = []
+
+    for spec in specs {
+        if spec.name.is_empty() {
+            return Err("flag spec name must not be empty")
+        }
+        if by_name.contains_key(spec.name) {
+            return Err(f"duplicate flag spec `--{spec.name}`")
+        }
+        by_name.insert(spec.name, spec)
+        if !spec.short.is_empty() {
+            if spec.short.char_len() != 1 || spec.short == "-" {
+                return Err(f"short flag `{spec.short}` must be a single character")
+            }
+            if by_short.contains_key(spec.short) {
+                return Err(f"duplicate short flag `-{spec.short}`")
+            }
+            by_short.insert(spec.short, spec)
+        }
+        if spec.takes_value && !spec.default_value.is_empty() {
+            values.insert(spec.name, spec.default_value)
+        }
+    }
+
+    let mut after_double_dash = false
+    let mut i = 0
+    while i < argv.len() {
+        let arg = argv[i]
+        if after_double_dash {
+            positionals.push(arg)
+            i += 1
+            continue
+        }
+        if arg == "--" {
+            after_double_dash = true
+            i += 1
+            continue
+        }
+        if let Some(long_body) = arg.strip_prefix("--") {
+            match long_body.find("=") {
+                Some(eq) => {
+                    let name = long_body.slice(0, eq).unwrap_or("")
+                    let val = long_body.slice(eq + 1, long_body.byte_len()).unwrap_or("")
+                    let Some(spec) = by_name.get(name) else {
+                        return Err(f"unknown flag `--{name}`")
+                    }
+                    if !spec.takes_value {
+                        return Err(f"flag `--{name}` does not take a value")
+                    }
+                    let updated = record_value(values, multi, spec.name, val)
+                    values = updated.values
+                    multi = updated.multi
+                },
+                None => {
+                    let Some(spec) = by_name.get(long_body) else {
+                        return Err(f"unknown flag `--{long_body}`")
+                    }
+                    if spec.takes_value {
+                        if i + 1 >= argv.len() {
+                            return Err(f"flag `--{long_body}` requires a value")
+                        }
+                        i += 1
+                        let updated = record_value(values, multi, spec.name, argv[i])
+                        values = updated.values
+                        multi = updated.multi
+                    } else {
+                        flags.insert(spec.name, true)
+                    }
+                },
+            }
+            i += 1
+            continue
+        }
+        if arg != "-" && arg.starts_with("-") {
+            let short_body = arg.strip_prefix("-").unwrap_or("")
+            let chars = short_body.chars()
+            let mut j = 0
+            while j < chars.len() {
+                let ch = chars[j]
+                let Some(spec) = by_short.get(ch) else {
+                    return Err(f"unknown flag `-{ch}`")
+                }
+                if spec.takes_value {
+                    if j + 1 < chars.len() {
+                        let tail = chars.slice(j + 1, chars.len()).join("")
+                        let val = tail.strip_prefix("=").unwrap_or(tail)
+                        let updated = record_value(values, multi, spec.name, val)
+                        values = updated.values
+                        multi = updated.multi
+                    } else {
+                        if i + 1 >= argv.len() {
+                            return Err(f"flag `-{ch}` requires a value")
+                        }
+                        i += 1
+                        let updated = record_value(values, multi, spec.name, argv[i])
+                        values = updated.values
+                        multi = updated.multi
+                    }
+                    break
+                } else {
+                    flags.insert(spec.name, true)
+                }
+                j += 1
+            }
+            i += 1
+            continue
+        }
+        positionals.push(arg)
+        i += 1
+    }
+
+    Ok(ParsedArgs(flags: flags, values: values, multi: multi, positionals: positionals))
+}
+
+/// Whether flag `name` was explicitly passed on the command line.
+pub fn has(parsed: ParsedArgs, name: String) -> Bool {
+    parsed.flags.get(name).unwrap_or(false) || parsed.multi.contains_key(name)
+}
+
+/// The effective value for `name` (last value passed, or its non-empty default), if any.
+pub fn get(parsed: ParsedArgs, name: String) -> Option<String> {
+    parsed.values.get(name)
+}
+
+/// All values passed on the command line for `name`, in order.
+pub fn get_all(parsed: ParsedArgs, name: String) -> List<String> {
+    parsed.multi.get(name).unwrap_or([])
+}
+
+fn spaces(count: Int) -> String {
+    let mut parts: List<String> = []
+    for _ in 0..count {
+        parts.push(" ")
+    }
+    parts.join("")
+}
+
+fn flag_label(spec: FlagSpec) -> String {
+    let prefix = if spec.short.is_empty() {
+        f"      --{spec.name}"
+    } else {
+        f"  -{spec.short}, --{spec.name}"
+    }
+    if spec.takes_value {
+        prefix + " <VALUE>"
+    } else {
+        prefix
+    }
+}
+
+/// Format a deterministic CLI help screen for `program`, `summary`, and `specs`.
+pub fn format_help(program: String, summary: String, specs: List<FlagSpec>) -> String {
+    let mut lines: List<String> = []
+    if specs.is_empty() {
+        lines.push(f"Usage: {program}")
+    } else {
+        lines.push(f"Usage: {program} [OPTIONS]")
+    }
+    if !summary.trim().is_empty() {
+        lines.push("")
+        lines.push(summary)
+    }
+    if !specs.is_empty() {
+        lines.push("")
+        lines.push("Options:")
+        let mut labels: List<String> = []
+        let mut width = 0
+        for spec in specs {
+            let label = flag_label(spec)
+            if label.char_len() > width {
+                width = label.char_len()
+            }
+            labels.push(label)
+        }
+        for i, spec in specs {
+            let label = labels[i]
+            let mut desc = spec.help
+            if spec.takes_value && !spec.default_value.is_empty() {
+                let def = f"[default: {spec.default_value}]"
+                desc = if desc.is_empty() { def } else { f"{desc} {def}" }
+            }
+            if desc.is_empty() {
+                lines.push(label)
+            } else {
+                let pad = spaces(width - label.char_len() + 2)
+                lines.push(label + pad + desc)
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+test "parse long, short, defaults, multi, and positionals" {
+    let specs = [
+        FlagSpec(name: "verbose", short: "v", help: "Enable verbose output"),
+        FlagSpec(name: "force", short: "f", help: "Overwrite existing files"),
+        FlagSpec(name: "output", short: "o", takes_value: true, default_value: "out.txt", help: "Output path"),
+        FlagSpec(name: "tag", short: "t", takes_value: true, help: "Add a tag"),
+    ]
+    let parsed = parse(specs, ["-vf", "--tag=alpha", "-t", "beta", "input.mr", "--", "--not-a-flag", "-x"]).unwrap_or(
+        ParsedArgs(flags: [:], values: [:], multi: [:], positionals: []),
+    )
+    assert(has(parsed, "verbose"))
+    assert(has(parsed, "force"))
+    assert(!has(parsed, "output"))
+    assert(has(parsed, "tag"))
+    assert_eq(get(parsed, "output"), Some("out.txt"))
+    assert_eq(get(parsed, "tag"), Some("beta"))
+    assert_eq(get_all(parsed, "tag"), ["alpha", "beta"])
+    assert_eq(get_all(parsed, "output"), [])
+    assert_eq(parsed.positionals, ["input.mr", "--not-a-flag", "-x"])
+}
+
+test "parse inline short values and bare dash positional" {
+    let specs = [
+        FlagSpec(name: "output", short: "o", takes_value: true),
+        FlagSpec(name: "verbose", short: "v"),
+    ]
+    let p1 = parse(specs, ["-o=a.txt", "-"]).unwrap_or(
+        ParsedArgs(flags: [:], values: [:], multi: [:], positionals: []),
+    )
+    assert_eq(get(p1, "output"), Some("a.txt"))
+    assert_eq(p1.positionals, ["-"])
+
+    let p2 = parse(specs, ["-vo", "b.txt", "--output", "c.txt"]).unwrap_or(
+        ParsedArgs(flags: [:], values: [:], multi: [:], positionals: []),
+    )
+    assert(has(p2, "verbose"))
+    assert_eq(get(p2, "output"), Some("c.txt"))
+    assert_eq(get_all(p2, "output"), ["b.txt", "c.txt"])
+}
+
+test "parse rejects unknown flags, missing values, and invalid specs" {
+    let specs = [
+        FlagSpec(name: "verbose", short: "v"),
+        FlagSpec(name: "output", short: "o", takes_value: true),
+    ]
+    assert(parse(specs, ["--unknown"]).is_err())
+    assert(parse(specs, ["-z"]).is_err())
+    assert(parse(specs, ["--output"]).is_err())
+    assert(parse(specs, ["-o"]).is_err())
+    assert(parse(specs, ["--verbose=true"]).is_err())
+    assert(parse([FlagSpec(name: "")], []).is_err())
+    assert(parse([FlagSpec(name: "a"), FlagSpec(name: "a")], []).is_err())
+    assert(parse([FlagSpec(name: "a", short: "ab")], []).is_err())
+    assert(parse([FlagSpec(name: "a", short: "x"), FlagSpec(name: "b", short: "x")], []).is_err())
+}
+
+test "format_help layout" {
+    let specs = [
+        FlagSpec(name: "verbose", short: "v", help: "Verbose logging"),
+        FlagSpec(name: "output", short: "o", takes_value: true, default_value: "a.out", help: "Output file"),
+        FlagSpec(name: "quiet", help: "Suppress warnings"),
+    ]
+    let expected = [
+        "Usage: demo [OPTIONS]",
+        "",
+        "Run the demo tool.",
+        "",
+        "Options:",
+        "  -v, --verbose         Verbose logging",
+        "  -o, --output <VALUE>  Output file [default: a.out]",
+        "      --quiet           Suppress warnings",
+    ].join("\n")
+    assert_eq(format_help("demo", "Run the demo tool.", specs), expected)
+    assert_eq(format_help("noop", "", []), "Usage: noop")
+}
+
+test "parse empty values, values with equals, and attached short values" {
+    let specs = [
+        FlagSpec(name: "define", short: "D", takes_value: true),
+        FlagSpec(name: "output", short: "o", takes_value: true),
+    ]
+    let parsed = parse(specs, ["--define=KEY=VAL=1", "-DDEBUG=1", "--output=", "-ofile.txt"]).unwrap_or(
+        ParsedArgs(flags: [:], values: [:], multi: [:], positionals: []),
+    )
+    assert_eq(get_all(parsed, "define"), ["KEY=VAL=1", "DEBUG=1"])
+    assert_eq(get(parsed, "define"), Some("DEBUG=1"))
+    assert_eq(get_all(parsed, "output"), ["", "file.txt"])
+    assert_eq(get(parsed, "output"), Some("file.txt"))
+}

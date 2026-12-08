@@ -21,6 +21,16 @@ all = [
   "std-units",
   "std-net",
   "std-url",
+  "std-time",
+  "std-cron",
+  "std-csv",
+  "std-rand",
+  "std-crypto",
+  "std-bits",
+  "std-args",
+  "std-template",
+  "std-glob",
+  "std-diff",
 ]
 # `std.math`, `std.text`, `std.path`, and `std.encoding`.
 std-core = []
@@ -35,6 +45,16 @@ std-kdl = []
 std-units = []
 std-net = []
 std-url = []
+std-time = []
+std-cron = ["std-time"]
+std-csv = []
+std-rand = []
+std-crypto = []
+std-bits = []
+std-args = []
+std-template = []
+std-glob = []
+std-diff = []
 regex = []
 
 [dependencies]

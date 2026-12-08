@@ -48,6 +48,26 @@ pub const MODULES: &[(&str, &str)] = &[
     ("std.net", include_str!("../std/net.mr")),
     #[cfg(feature = "std-url")]
     ("std.url", include_str!("../std/url.mr")),
+    #[cfg(feature = "std-time")]
+    ("std.time", include_str!("../std/time.mr")),
+    #[cfg(feature = "std-cron")]
+    ("std.cron", include_str!("../std/cron.mr")),
+    #[cfg(feature = "std-csv")]
+    ("std.csv", include_str!("../std/csv.mr")),
+    #[cfg(feature = "std-rand")]
+    ("std.rand", include_str!("../std/rand.mr")),
+    #[cfg(feature = "std-crypto")]
+    ("std.crypto", include_str!("../std/crypto.mr")),
+    #[cfg(feature = "std-bits")]
+    ("std.bits", include_str!("../std/bits.mr")),
+    #[cfg(feature = "std-args")]
+    ("std.args", include_str!("../std/args.mr")),
+    #[cfg(feature = "std-template")]
+    ("std.template", include_str!("../std/template.mr")),
+    #[cfg(feature = "std-glob")]
+    ("std.glob", include_str!("../std/glob.mr")),
+    #[cfg(feature = "std-diff")]
+    ("std.diff", include_str!("../std/diff.mr")),
 ];
 
 /// Install every bundled `std.*` module into `sources`, preserving existing `SourceId`s.

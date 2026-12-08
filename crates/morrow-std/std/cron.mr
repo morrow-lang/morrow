@@ -1,0 +1,507 @@
+// std.cron: standard 5-field cron expression parser, matcher, and forward scheduler
+// built on `std.time`. Uses field-jumping search so 4-year lookahead stays well within
+// default fuel limits.
+
+import std.time
+
+const INT_MAX: Int = 9223372036854775807
+
+const INT_MIN: Int = -9223372036854775808
+
+/// A parsed 5-field standard cron schedule (`minute hour day_of_month month day_of_week`).
+pub record Cron {
+    /// Original expression passed to `parse`.
+    raw: String,
+    /// Sorted unique matching minutes (`0..=59`).
+    minutes: List<Int>,
+    /// Sorted unique matching hours (`0..=23`).
+    hours: List<Int>,
+    /// Sorted unique matching days of month (`1..=31`).
+    days_of_month: List<Int>,
+    /// Sorted unique matching months (`1..=12`).
+    months: List<Int>,
+    /// Sorted unique matching days of week (`0..=6`, where `0` is Sunday).
+    days_of_week: List<Int>,
+    /// Whether the day-of-month field was the unrestricted wildcard `*`.
+    dom_any: Bool,
+    /// Whether the day-of-week field was the unrestricted wildcard `*`.
+    dow_any: Bool,
+}
+
+fn div_floor(a: Int, b: Int) -> Int {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+fn split_fields(expr: String) -> Result<List<String>, String> {
+    let bytes = expr.bytes()
+    let mut fields: List<String> = []
+    let mut i = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 10 || b == 13 {
+            return Err("cron expression must be a single line")
+        }
+        if b == 32 || b == 9 {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < bytes.len() && bytes[i] != 32 && bytes[i] != 9 {
+            if bytes[i] == 10 || bytes[i] == 13 {
+                return Err("cron expression must be a single line")
+            }
+            i += 1
+        }
+        fields.push(expr.slice(start, i).unwrap_or(""))
+    }
+    if fields.len() != 5 {
+        return Err(f"expected 5 cron fields, found {fields.len()}")
+    }
+    Ok(fields)
+}
+
+fn parse_uint(s: String) -> Option<Int> {
+    let bytes = s.bytes()
+    if bytes.is_empty() {
+        return None
+    }
+    let mut n = 0
+    for b in bytes {
+        if b < 48 || b > 57 {
+            return None
+        }
+        if n > (INT_MAX - (b - 48)) / 10 {
+            return None
+        }
+        n = n * 10 + (b - 48)
+    }
+    Some(n)
+}
+
+fn sort_unique(items: List<Int>) -> List<Int> {
+    let sorted = items.sort()
+    let mut out: List<Int> = []
+    for v in sorted {
+        if out.is_empty() || out[out.len() - 1] != v {
+            out.push(v)
+        }
+    }
+    out
+}
+
+fn parse_field(
+    field: String,
+    name: String,
+    min_val: Int,
+    max_val: Int,
+    max_wildcard: Int,
+    wrap_seven: Bool,
+) -> Result<List<Int>, String> {
+    if field.is_empty() {
+        return Err(f"empty {name} field")
+    }
+    let mut values: List<Int> = []
+    let parts = field.split(",")
+    for part in parts {
+        if part.is_empty() {
+            return Err(f"empty item in {name} field `{field}`")
+        }
+        let slash_parts = part.split("/")
+        if slash_parts.len() > 2 {
+            return Err(f"invalid step syntax `{part}` in {name} field")
+        }
+        let range_str = slash_parts[0]
+        let mut step = 1
+        let has_step = slash_parts.len() == 2
+        if has_step {
+            let Some(s) = parse_uint(slash_parts[1]) else {
+                return Err(f"invalid step `{slash_parts[1]}` in {name} field")
+            }
+            if s <= 0 {
+                return Err(f"step must be positive in {name} field `{part}`")
+            }
+            step = s
+        }
+        if range_str == "*" {
+            let mut v = min_val
+            while v <= max_wildcard {
+                values.push(if wrap_seven && v == 7 { 0 } else { v })
+                v += step
+            }
+        } else if range_str.contains("-") {
+            let dash_parts = range_str.split("-")
+            if dash_parts.len() != 2 {
+                return Err(f"invalid range `{range_str}` in {name} field")
+            }
+            let Some(lo) = parse_uint(dash_parts[0]) else {
+                return Err(f"invalid range start `{dash_parts[0]}` in {name} field")
+            }
+            let Some(hi) = parse_uint(dash_parts[1]) else {
+                return Err(f"invalid range end `{dash_parts[1]}` in {name} field")
+            }
+            if lo < min_val || hi > max_val || lo > hi {
+                return Err(f"range `{range_str}` out of bounds {min_val}..={max_val} in {name} field")
+            }
+            let mut v = lo
+            while v <= hi {
+                values.push(if wrap_seven && v == 7 { 0 } else { v })
+                v += step
+            }
+        } else {
+            if has_step {
+                return Err(f"step requires `*` or a range `a-b` in {name} field `{part}`")
+            }
+            let Some(v) = parse_uint(range_str) else {
+                return Err(f"invalid number `{range_str}` in {name} field")
+            }
+            if v < min_val || v > max_val {
+                return Err(f"value {v} out of bounds {min_val}..={max_val} in {name} field")
+            }
+            values.push(if wrap_seven && v == 7 { 0 } else { v })
+        }
+    }
+    Ok(sort_unique(values))
+}
+
+/// Parse a standard 5-field cron expression (`minute hour day_of_month month day_of_week`).
+/// Supports `*`, `*/n`, `a`, `a-b`, `a-b/n`, comma-separated lists, and `0` or `7` for Sunday.
+pub fn parse(expr: String) -> Result<Cron, String> {
+    let fields = split_fields(expr)?
+    let minutes = parse_field(fields[0], "minute", 0, 59, 59, false)?
+    let hours = parse_field(fields[1], "hour", 0, 23, 23, false)?
+    let days_of_month = parse_field(fields[2], "day_of_month", 1, 31, 31, false)?
+    let months = parse_field(fields[3], "month", 1, 12, 12, false)?
+    let days_of_week = parse_field(fields[4], "day_of_week", 0, 7, 6, true)?
+    Ok(
+        Cron(
+            raw: expr,
+            minutes: minutes,
+            hours: hours,
+            days_of_month: days_of_month,
+            months: months,
+            days_of_week: days_of_week,
+            dom_any: fields[2] == "*",
+            dow_any: fields[4] == "*",
+        ),
+    )
+}
+
+fn day_matches(c: Cron, year: Int, month: Int, day: Int) -> Bool {
+    if c.dom_any && c.dow_any {
+        return true
+    }
+    let dom_ok = c.days_of_month.contains(day)
+    if c.dow_any {
+        return dom_ok
+    }
+    let Some(wd) = time.weekday(time.Date(year: year, month: month, day: day)) else {
+        return false
+    }
+    let dow_ok = c.days_of_week.contains(wd % 7)
+    if c.dom_any {
+        dow_ok
+    } else {
+        dom_ok || dow_ok
+    }
+}
+
+/// Whether `dt`'s calendar fields match the cron schedule `c` (evaluated at minute granularity).
+pub fn matches(c: Cron, dt: time.DateTime) -> Bool {
+    if !time.is_valid_date(time.Date(year: dt.year, month: dt.month, day: dt.day)) {
+        return false
+    }
+    if dt.hour < 0 || dt.hour > 23 || dt.minute < 0 || dt.minute > 59 || dt.second < 0 || dt.second > 59 || dt.millis < 0 || dt.millis > 999 {
+        return false
+    }
+    if !c.months.contains(dt.month) || !c.hours.contains(dt.hour) || !c.minutes.contains(dt.minute) {
+        return false
+    }
+    day_matches(c, dt.year, dt.month, dt.day)
+}
+
+fn first_at_least(sorted: List<Int>, target: Int) -> Option<Int> {
+    for v in sorted {
+        if v >= target {
+            return Some(v)
+        }
+    }
+    None
+}
+
+fn exceeds_limit(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    end_year: Int,
+    end_month: Int,
+    end_day: Int,
+    end_hour: Int,
+    end_minute: Int,
+) -> Bool {
+    if year != end_year {
+        return year > end_year
+    }
+    if month != end_month {
+        return month > end_month
+    }
+    if day != end_day {
+        return day > end_day
+    }
+    if hour != end_hour {
+        return hour > end_hour
+    }
+    minute > end_minute
+}
+
+/// Find the next UTC `DateTime` strictly after `dt` (rounded up to the next whole minute)
+/// that matches `c`, searching forward up to 4 years.
+pub fn next_after(c: Cron, dt: time.DateTime) -> Result<time.DateTime, String> {
+    if c.minutes.is_empty() || c.hours.is_empty() || c.months.is_empty() {
+        return Err("cron schedule has an empty field")
+    }
+    if !c.dom_any && c.days_of_month.is_empty() && !c.dow_any && c.days_of_week.is_empty() {
+        return Err("cron schedule matches no days")
+    }
+    if c.dom_any && !c.dow_any && c.days_of_week.is_empty() {
+        return Err("cron schedule matches no days")
+    }
+    if !c.dom_any && c.dow_any && c.days_of_month.is_empty() {
+        return Err("cron schedule matches no days")
+    }
+    let ms = time.to_unix_millis(dt)?
+    let min_index = div_floor(ms, 60000)
+    if min_index >= INT_MAX / 60000 {
+        return Err("timestamp overflows when advancing to next minute")
+    }
+    let start_ms = (min_index + 1) * 60000
+    let start = time.from_unix_millis(start_ms)
+    let end_year = start.year + 4
+    let end_month = start.month
+    let end_day = start.day
+    let end_hour = start.hour
+    let end_minute = start.minute
+
+    let mut year = start.year
+    let mut month = start.month
+    let mut day = start.day
+    let mut hour = start.hour
+    let mut minute = start.minute
+
+    let first_month = c.months[0]
+    let first_hour = c.hours[0]
+    let first_minute = c.minutes[0]
+
+    while !exceeds_limit(year, month, day, hour, minute, end_year, end_month, end_day, end_hour, end_minute) {
+        // 1. Match month.
+        match first_at_least(c.months, month) {
+            None => {
+                year += 1
+                month = first_month
+                day = 1
+                hour = first_hour
+                minute = first_minute
+                continue
+            },
+            Some(m) => {
+                if m > month {
+                    month = m
+                    day = 1
+                    hour = first_hour
+                    minute = first_minute
+                    continue
+                }
+            },
+        }
+
+        // 2. Match day within the current month.
+        let dim = time.days_in_month(year, month).unwrap_or(28)
+        if day > dim {
+            month += 1
+            if month > 12 {
+                year += 1
+                month = 1
+            }
+            day = 1
+            hour = first_hour
+            minute = first_minute
+            continue
+        }
+        if !c.dom_any && c.dow_any {
+            match first_at_least(c.days_of_month, day) {
+                None => {
+                    month += 1
+                    if month > 12 {
+                        year += 1
+                        month = 1
+                    }
+                    day = 1
+                    hour = first_hour
+                    minute = first_minute
+                    continue
+                },
+                Some(d) => {
+                    if d > dim {
+                        month += 1
+                        if month > 12 {
+                            year += 1
+                            month = 1
+                        }
+                        day = 1
+                        hour = first_hour
+                        minute = first_minute
+                        continue
+                    }
+                    if d > day {
+                        day = d
+                        hour = first_hour
+                        minute = first_minute
+                        continue
+                    }
+                },
+            }
+        } else if !day_matches(c, year, month, day) {
+            day += 1
+            hour = first_hour
+            minute = first_minute
+            continue
+        }
+
+        // 3. Match hour.
+        match first_at_least(c.hours, hour) {
+            None => {
+                day += 1
+                hour = first_hour
+                minute = first_minute
+                continue
+            },
+            Some(h) => {
+                if h > hour {
+                    hour = h
+                    minute = first_minute
+                    continue
+                }
+            },
+        }
+
+        // 4. Match minute.
+        match first_at_least(c.minutes, minute) {
+            None => {
+                hour += 1
+                minute = first_minute
+                continue
+            },
+            Some(mn) => {
+                minute = mn
+            },
+        }
+
+        if exceeds_limit(year, month, day, hour, minute, end_year, end_month, end_day, end_hour, end_minute) {
+            break
+        }
+        return Ok(
+            time.DateTime(
+                year: year,
+                month: month,
+                day: day,
+                hour: hour,
+                minute: minute,
+                second: 0,
+                millis: 0,
+                offset_minutes: 0,
+            ),
+        )
+    }
+    Err("no matching time within 4 years")
+}
+
+test "parse valid cron expressions" {
+    let every = parse("* * * * *").expect("every minute")
+    assert_eq(every.minutes.len(), 60)
+    assert_eq(every.hours.len(), 24)
+    assert_eq(every.days_of_month.len(), 31)
+    assert_eq(every.months.len(), 12)
+    assert_eq(every.days_of_week, [0, 1, 2, 3, 4, 5, 6])
+    assert(every.dom_any)
+    assert(every.dow_any)
+
+    let c = parse("*/15 9-17/2 1,15 1-6/2 0,7,1-3").expect("complex")
+    assert_eq(c.minutes, [0, 15, 30, 45])
+    assert_eq(c.hours, [9, 11, 13, 15, 17])
+    assert_eq(c.days_of_month, [1, 15])
+    assert_eq(c.months, [1, 3, 5])
+    assert_eq(c.days_of_week, [0, 1, 2, 3])
+    assert(!c.dom_any)
+    assert(!c.dow_any)
+
+    let sun7 = parse("0 0 * * 5-7").expect("5-7 sunday")
+    assert_eq(sun7.days_of_week, [0, 5, 6])
+    assert(sun7.dom_any)
+    assert(!sun7.dow_any)
+}
+
+test "parse rejects invalid cron expressions" {
+    assert(parse("").is_err())
+    assert(parse("* * * *").is_err())
+    assert(parse("* * * * * *").is_err())
+    assert(parse("60 * * * *").is_err())
+    assert(parse("* 24 * * *").is_err())
+    assert(parse("* * 0 * *").is_err())
+    assert(parse("* * 32 * *").is_err())
+    assert(parse("* * * 0 *").is_err())
+    assert(parse("* * * 13 *").is_err())
+    assert(parse("* * * * 8").is_err())
+    assert(parse("*/0 * * * *").is_err())
+    assert(parse("10-5 * * * *").is_err())
+    assert(parse("1,,2 * * * *").is_err())
+    assert(parse("5/15 * * * *").is_err())
+    assert(parse("* * * *\n*").is_err())
+}
+
+test "matches including Sunday 0/7 and Vixie DOM/DOW union" {
+    // 2024-03-03 is Sunday, 2024-03-04 is Monday.
+    let sun = time.parse_rfc3339("2024-03-03T08:30:45Z").expect("sun")
+    let mon = time.parse_rfc3339("2024-03-04T08:30:00Z").expect("mon")
+    let c_sun0 = parse("30 8 * * 0").expect("sun0")
+    let c_sun7 = parse("30 8 * * 7").expect("sun7")
+    assert(matches(c_sun0, sun))
+    assert(matches(c_sun7, sun))
+    assert(!matches(c_sun0, mon))
+
+    // Both DOM and DOW restricted: matches if EITHER matches (15th OR Monday).
+    let both = parse("0 12 15 * 1").expect("both")
+    assert(matches(both, time.parse_rfc3339("2024-03-04T12:00:00Z").expect("mon 4th")))
+    assert(matches(both, time.parse_rfc3339("2024-03-15T12:00:00Z").expect("fri 15th")))
+    assert(!matches(both, time.parse_rfc3339("2024-03-05T12:00:00Z").expect("tue 5th")))
+}
+
+test "next_after advances strictly, handles offsets, leap days, and impossible dates" {
+    let every = parse("* * * * *").expect("every")
+    let t0 = time.parse_rfc3339("2024-03-03T10:00:00Z").expect("t0")
+    assert_eq(next_after(every, t0), Ok(time.parse_rfc3339("2024-03-03T10:01:00Z").expect("t1")))
+    let t0_ms = time.parse_rfc3339("2024-03-03T10:00:00.001Z").expect("t0_ms")
+    assert_eq(next_after(every, t0_ms), Ok(time.parse_rfc3339("2024-03-03T10:01:00Z").expect("t1b")))
+
+    // Non-UTC input converts to UTC before stepping.
+    let offset_dt = time.parse_rfc3339("2024-03-03T12:00:30+02:00").expect("offset")
+    assert_eq(next_after(every, offset_dt), Ok(time.parse_rfc3339("2024-03-03T10:01:00Z").expect("utc")))
+
+    // Leap day schedule: jumps 4 years from 2024-02-29T00:00:00Z to 2028-02-29T00:00:00Z.
+    let leap = parse("0 0 29 2 *").expect("leap")
+    let leap_start = time.parse_rfc3339("2024-02-29T00:00:00Z").expect("leap_start")
+    let next_leap = next_after(leap, leap_start).expect("next leap")
+    assert_eq(next_leap, time.parse_rfc3339("2028-02-29T00:00:00Z").expect("2028"))
+    assert(matches(leap, next_leap))
+
+    // Next weekday occurrence across month boundary.
+    let mon_morning = parse("15 9 * * 1").expect("mon")
+    let fri_night = time.parse_rfc3339("2024-05-31T22:00:00Z").expect("fri")
+    assert_eq(next_after(mon_morning, fri_night), Ok(time.parse_rfc3339("2024-06-03T09:15:00Z").expect("jun3")))
+
+    // Impossible date (Feb 31) fails quickly within fuel.
+    let impossible = parse("0 0 31 2 *").expect("feb31")
+    assert(next_after(impossible, t0).is_err())
+}

@@ -1,0 +1,289 @@
+// std.crypto: pure deterministic SHA-256, RFC 2104 / RFC 4231 HMAC-SHA256,
+// constant-time string comparison, and SHA-256-derived deterministic UUIDs (RFC 9562 v8).
+
+const HEX_DIGITS: String = "0123456789abcdef"
+
+fn first_non_byte(bytes: List<Int>) -> Option<Int> {
+    for i, b in bytes {
+        if b < 0 || b > 255 {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn validate_bytes(bytes: List<Int>, label: String) -> Result<Unit, String> {
+    match first_non_byte(bytes) {
+        Some(at) => Err(f"{label} value {bytes[at]} at index {at} is not a byte in 0..=255"),
+        None => Ok(()),
+    }
+}
+
+fn hex_nibble(b: Int) -> Option<Int> {
+    if b >= 48 && b <= 57 {
+        Some(b - 48)
+    } else if b >= 97 && b <= 102 {
+        Some(b - 87)
+    } else if b >= 65 && b <= 70 {
+        Some(b - 55)
+    } else {
+        None
+    }
+}
+
+fn hex_to_bytes(hex: String) -> Option<List<Int>> {
+    let bytes = hex.bytes()
+    if bytes.len() % 2 != 0 {
+        return None
+    }
+    let mut out: List<Int> = []
+    let mut i = 0
+    while i < bytes.len() {
+        let hi = hex_nibble(bytes[i])?
+        let lo = hex_nibble(bytes[i + 1])?
+        out.push(hi * 16 + lo)
+        i += 2
+    }
+    Some(out)
+}
+
+fn bytes_to_hex(bytes: List<Int>) -> String {
+    let digits = HEX_DIGITS.chars()
+    let mut out: List<String> = []
+    for b in bytes {
+        out.push(digits[b / 16])
+        out.push(digits[b % 16])
+    }
+    out.join("")
+}
+
+// Branchless `x XOR 0x36` (0x36 = 0011_0110) for `x` in `0..=255`.
+fn xor_ipad(x: Int) -> Int {
+    let b0 = x % 2
+    let b1 = x / 2 % 2
+    let b2 = x / 4 % 2
+    let b3 = x / 8 % 2
+    let b4 = x / 16 % 2
+    let b5 = x / 32 % 2
+    let b6 = x / 64 % 2
+    let b7 = x / 128
+    b0 + (1 - b1) * 2 + (1 - b2) * 4 + b3 * 8 + (1 - b4) * 16 + (1 - b5) * 32 + b6 * 64 + b7 * 128
+}
+
+// Branchless `x XOR 0x5c` (0x5c = 0101_1100) for `x` in `0..=255`.
+fn xor_opad(x: Int) -> Int {
+    let b0 = x % 2
+    let b1 = x / 2 % 2
+    let b2 = x / 4 % 2
+    let b3 = x / 8 % 2
+    let b4 = x / 16 % 2
+    let b5 = x / 32 % 2
+    let b6 = x / 64 % 2
+    let b7 = x / 128
+    b0 + b1 * 2 + (1 - b2) * 4 + (1 - b3) * 8 + (1 - b4) * 16 + b5 * 32 + (1 - b6) * 64 + b7 * 128
+}
+
+/// Lowercase 64-character hexadecimal SHA-256 digest of the UTF-8 bytes of `text`.
+pub fn sha256(text: String) -> String {
+    text.sha256()
+}
+
+/// Lowercase 64-character hexadecimal SHA-256 digest of `bytes` (`0..=255`).
+/// Fails if any element is outside `0..=255`.
+pub fn sha256_bytes(bytes: List<Int>) -> Result<String, String> {
+    match bytes.sha256() {
+        Some(hex) => Ok(hex),
+        None => {
+            validate_bytes(bytes, "byte")?
+            Err("invalid byte list")
+        },
+    }
+}
+
+fn hmac_sha256_validated(key: List<Int>, msg: List<Int>) -> String {
+    let normalized = if key.len() > 64 {
+        let kh = key.sha256().unwrap_or("")
+        hex_to_bytes(kh).unwrap_or([])
+    } else {
+        key
+    }
+    let mut ipad: List<Int> = []
+    let mut opad: List<Int> = []
+    for i in 0..64 {
+        if i < normalized.len() {
+            let kb = normalized[i]
+            ipad.push(xor_ipad(kb))
+            opad.push(xor_opad(kb))
+        } else {
+            ipad.push(54)
+            opad.push(92)
+        }
+    }
+    let inner_hex = ipad.concat(msg).sha256().unwrap_or("")
+    let inner_bytes = hex_to_bytes(inner_hex).unwrap_or([])
+    opad.concat(inner_bytes).sha256().unwrap_or("")
+}
+
+/// RFC 2104 HMAC-SHA256 of byte lists `key` and `msg`, returned as 64 lowercase hex digits.
+/// Fails if any element in `key` or `msg` is outside `0..=255`.
+pub fn hmac_sha256_bytes(key: List<Int>, msg: List<Int>) -> Result<String, String> {
+    validate_bytes(key, "key")?
+    validate_bytes(msg, "message")?
+    Ok(hmac_sha256_validated(key, msg))
+}
+
+/// RFC 2104 HMAC-SHA256 of the UTF-8 bytes of `key` and `msg`, returned as 64 lowercase hex digits.
+pub fn hmac_sha256(key: String, msg: String) -> String {
+    hmac_sha256_validated(key.bytes(), msg.bytes())
+}
+
+/// Compare two strings without short-circuiting on the first differing byte.
+pub fn constant_time_eq(a: String, b: String) -> Bool {
+    let ab = a.bytes()
+    let bb = b.bytes()
+    let len_a = ab.len()
+    let len_b = bb.len()
+    let max_len = len_a.max(len_b)
+    let mut diff = if len_a == len_b { 0 } else { 1 }
+    for i in 0..max_len {
+        let x = if i < len_a { ab[i] } else { 0 }
+        let y = if i < len_b { bb[i] } else { 0 }
+        if x != y {
+            diff += 1
+        }
+    }
+    diff == 0
+}
+
+fn parse_namespace_uuid(namespace_hex: String) -> Result<List<Int>, String> {
+    let bytes = namespace_hex.bytes()
+    let hex = if bytes.len() == 32 {
+        namespace_hex
+    } else if bytes.len() == 36 {
+        if bytes[8] != 45 || bytes[13] != 45 || bytes[18] != 45 || bytes[23] != 45 {
+            return Err(f"invalid UUID hyphen placement in namespace `{namespace_hex}`")
+        }
+        let p0 = namespace_hex.slice(0, 8).unwrap_or("")
+        let p1 = namespace_hex.slice(9, 13).unwrap_or("")
+        let p2 = namespace_hex.slice(14, 18).unwrap_or("")
+        let p3 = namespace_hex.slice(19, 23).unwrap_or("")
+        let p4 = namespace_hex.slice(24, 36).unwrap_or("")
+        f"{p0}{p1}{p2}{p3}{p4}"
+    } else {
+        return Err(f"namespace must be 32 hex digits or a 36-char UUID, found length {bytes.len()}")
+    }
+    match hex_to_bytes(hex) {
+        Some(ns) => Ok(ns),
+        None => Err(f"invalid hex digit in namespace `{namespace_hex}`"),
+    }
+}
+
+/// Derive a deterministic lowercase `8-4-4-4-12` name-based UUID from `namespace_hex` and `name`
+/// using SHA-256 (RFC 9562 UUIDv8: version nibble `8`, RFC 4122 variant `10xx`, SHA-1-free).
+/// `namespace_hex` may be 32 hex digits or a standard 36-character hyphenated UUID.
+pub fn uuid_v5(namespace_hex: String, name: String) -> Result<String, String> {
+    let ns_bytes = parse_namespace_uuid(namespace_hex)?
+    let digest_hex = ns_bytes.concat(name.bytes()).sha256().unwrap_or("")
+    let mut raw = hex_to_bytes(digest_hex).unwrap_or([])
+    if raw.len() < 16 {
+        return Err("unexpected SHA-256 digest length")
+    }
+    let mut u: List<Int> = []
+    for i in 0..16 {
+        u.push(raw[i])
+    }
+    // Set RFC 9562 version 8 (1000xxxx) and RFC 4122 variant (10xxxxxx).
+    u[6] = 128 + u[6] % 16
+    u[8] = 128 + u[8] % 64
+    let h = bytes_to_hex(u)
+    let g0 = h.slice(0, 8).unwrap_or("")
+    let g1 = h.slice(8, 12).unwrap_or("")
+    let g2 = h.slice(12, 16).unwrap_or("")
+    let g3 = h.slice(16, 20).unwrap_or("")
+    let g4 = h.slice(20, 32).unwrap_or("")
+    Ok(f"{g0}-{g1}-{g2}-{g3}-{g4}")
+}
+
+fn repeat_byte(val: Int, count: Int) -> List<Int> {
+    let mut out: List<Int> = []
+    for _ in 0..count {
+        out.push(val)
+    }
+    out
+}
+
+test "sha256 and sha256_bytes" {
+    assert_eq(sha256(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert_eq(sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert_eq(sha256_bytes([97, 98, 99]), Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+    let empty: List<Int> = []
+    assert_eq(sha256_bytes(empty), Ok("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+    assert(sha256_bytes([-1]).is_err())
+    assert(sha256_bytes([0, 256]).is_err())
+}
+
+test "RFC 4231 HMAC-SHA256 test cases 1, 2, and 3" {
+    // Test Case 1: key = 20x 0x0b, data = "Hi There".
+    let tc1 = hmac_sha256_bytes(repeat_byte(11, 20), "Hi There".bytes())
+    assert_eq(tc1, Ok("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"))
+
+    // Test Case 2: key = "Jefe", data = "what do ya want for nothing?".
+    assert_eq(
+        hmac_sha256("Jefe", "what do ya want for nothing?"),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    )
+
+    // Test Case 3: key = 20x 0xaa, data = 50x 0xdd.
+    let tc3 = hmac_sha256_bytes(repeat_byte(170, 20), repeat_byte(221, 50))
+    assert_eq(tc3, Ok("773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"))
+}
+
+test "RFC 4231 HMAC-SHA256 test cases 4 and 6 and invalid bytes" {
+    // Test Case 4: key = 0x01..=0x19 (25 bytes), data = 50x 0xcd.
+    let mut k4: List<Int> = []
+    for b in 1..=25 {
+        k4.push(b)
+    }
+    let tc4 = hmac_sha256_bytes(k4, repeat_byte(205, 50))
+    assert_eq(tc4, Ok("82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"))
+
+    // Test Case 6: key longer than block size (131x 0xaa).
+    let tc6 = hmac_sha256_bytes(
+        repeat_byte(170, 131),
+        "Test Using Larger Than Block-Size Key - Hash Key First".bytes(),
+    )
+    assert_eq(tc6, Ok("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"))
+
+    // Invalid byte values fail cleanly.
+    assert(hmac_sha256_bytes([256], [1]).is_err())
+    assert(hmac_sha256_bytes([1], [-5]).is_err())
+}
+
+test "constant_time_eq" {
+    assert(constant_time_eq("", ""))
+    assert(constant_time_eq("deadbeef", "deadbeef"))
+    assert(!constant_time_eq("deadbeef", "deadbeee"))
+    assert(!constant_time_eq("short", "shorter"))
+    assert(!constant_time_eq("shorter", "short"))
+}
+
+test "deterministic SHA-256 UUID (RFC 9562 v8)" {
+    let dns_plain = "6ba7b8109dad11d180b400c04fd430c8"
+    let dns_hyphen = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let u1 = uuid_v5(dns_plain, "example.com").expect("plain ns")
+    let u2 = uuid_v5(dns_hyphen, "example.com").expect("hyphen ns")
+    assert_eq(u1, "0afe21b6-d5ef-819e-8ac3-9e7ad18d6f73")
+    assert_eq(u1, u2)
+    assert_eq(u1.byte_len(), 36)
+    // Version nibble is `8` and variant nibble is in `8, 9, a, b`.
+    assert_eq(u1.slice(14, 15), Some("8"))
+    let variant = u1.slice(19, 20).unwrap_or("")
+    assert(variant == "8" || variant == "9" || variant == "a" || variant == "b")
+
+    let u3 = uuid_v5(dns_plain, "example.org").expect("other name")
+    assert(u1 != u3)
+
+    assert(uuid_v5("not-a-uuid", "example.com").is_err())
+    assert(uuid_v5("6ba7b8109dad11d180b400c04fd430cg", "example.com").is_err())
+    assert(uuid_v5("6ba7b8109dad-11d1-80b4-00c04fd430c8", "example.com").is_err())
+}

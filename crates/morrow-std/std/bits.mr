@@ -1,0 +1,295 @@
+// std.bits: pure, overflow-safe bitwise operations on nonnegative 63-bit `Int` values
+// and signed radix formatting (`to_hex`, `to_bin`, `to_oct`).
+
+const MAX_INT: Int = 9223372036854775807
+
+const MIN_INT: Int = -9223372036854775808
+
+const RADIX_DIGITS: String = "0123456789abcdef"
+
+fn check_nonneg(n: Int) -> Result<Int, String> {
+    if n < 0 {
+        return Err("expected a nonnegative integer")
+    }
+    Ok(n)
+}
+
+fn pow2(exp: Int) -> Int {
+    let mut value = 1
+    for _ in 0..exp {
+        value *= 2
+    }
+    value
+}
+
+/// Bitwise AND of two nonnegative 63-bit integers (`0..=MAX_INT`).
+pub fn and(a: Int, b: Int) -> Result<Int, String> {
+    let mut x = check_nonneg(a)?
+    let mut y = check_nonneg(b)?
+    let mut out = 0
+    let mut bit = 1
+    while x > 0 && y > 0 {
+        if x % 2 == 1 && y % 2 == 1 {
+            out += bit
+        }
+        x /= 2
+        y /= 2
+        if x > 0 && y > 0 {
+            bit *= 2
+        }
+    }
+    Ok(out)
+}
+
+/// Bitwise OR of two nonnegative 63-bit integers (`0..=MAX_INT`).
+pub fn or(a: Int, b: Int) -> Result<Int, String> {
+    let mut x = check_nonneg(a)?
+    let mut y = check_nonneg(b)?
+    let mut out = 0
+    let mut bit = 1
+    while x > 0 || y > 0 {
+        if x % 2 == 1 || y % 2 == 1 {
+            out += bit
+        }
+        x /= 2
+        y /= 2
+        if x > 0 || y > 0 {
+            bit *= 2
+        }
+    }
+    Ok(out)
+}
+
+/// Bitwise XOR of two nonnegative 63-bit integers (`0..=MAX_INT`).
+pub fn xor(a: Int, b: Int) -> Result<Int, String> {
+    let mut x = check_nonneg(a)?
+    let mut y = check_nonneg(b)?
+    let mut out = 0
+    let mut bit = 1
+    while x > 0 || y > 0 {
+        if x % 2 != y % 2 {
+            out += bit
+        }
+        x /= 2
+        y /= 2
+        if x > 0 || y > 0 {
+            bit *= 2
+        }
+    }
+    Ok(out)
+}
+
+/// Bitwise NOT of a nonnegative integer `a`, masked to the lowest `width` bits (`1..=62`).
+pub fn not(a: Int, width: Int) -> Result<Int, String> {
+    let x = check_nonneg(a)?
+    if width < 1 || width > 62 {
+        return Err("bit width must be in 1..=62")
+    }
+    let limit = pow2(width)
+    let mask = limit - 1
+    Ok(mask - x % limit)
+}
+
+/// Logical left shift of a nonnegative integer `a` by `shift` bits, checking for `Int` overflow.
+pub fn shl(a: Int, shift: Int) -> Result<Int, String> {
+    let mut out = check_nonneg(a)?
+    if shift < 0 {
+        return Err("shift count must be nonnegative")
+    }
+    if out == 0 {
+        return Ok(0)
+    }
+    if shift > 62 {
+        return Err("left shift exceeds Int range")
+    }
+    for _ in 0..shift {
+        if out > MAX_INT / 2 {
+            return Err("left shift exceeds Int range")
+        }
+        out *= 2
+    }
+    Ok(out)
+}
+
+/// Logical right shift of a nonnegative integer `a` by `shift` bits.
+pub fn shr(a: Int, shift: Int) -> Result<Int, String> {
+    let mut out = check_nonneg(a)?
+    if shift < 0 {
+        return Err("shift count must be nonnegative")
+    }
+    if shift >= 63 {
+        return Ok(0)
+    }
+    let mut left = shift
+    while left > 0 && out > 0 {
+        out /= 2
+        left -= 1
+    }
+    Ok(out)
+}
+
+/// Whether every bit set in `mask` is also set in `value`.
+pub fn has_flag(value: Int, mask: Int) -> Result<Bool, String> {
+    Ok(and(value, mask)? == mask)
+}
+
+/// Return `value` with all bits in `mask` set.
+pub fn set_flag(value: Int, mask: Int) -> Result<Int, String> {
+    or(value, mask)
+}
+
+/// Return `value` with all bits in `mask` cleared.
+pub fn clear_flag(value: Int, mask: Int) -> Result<Int, String> {
+    let common = and(value, mask)?
+    Ok(value - common)
+}
+
+/// Count the number of `1` bits in a nonnegative 63-bit integer.
+pub fn popcount(a: Int) -> Result<Int, String> {
+    let mut x = check_nonneg(a)?
+    let mut count = 0
+    while x > 0 {
+        count += x % 2
+        x /= 2
+    }
+    Ok(count)
+}
+
+fn to_radix(n: Int, radix: Int) -> String {
+    if n == 0 {
+        return "0"
+    }
+    let digits = RADIX_DIGITS.chars()
+    // Keep the magnitude negative so MIN_INT remains representable without overflow.
+    let mut left = if n > 0 { -n } else { n }
+    let mut out: List<String> = []
+    while left < 0 {
+        let d = -(left % radix)
+        out.push(digits[d])
+        left /= radix
+    }
+    if n < 0 {
+        out.push("-")
+    }
+    out.reverse().join("")
+}
+
+/// Format a signed integer in lowercase hexadecimal (for example `-255` -> `"-ff"`).
+pub fn to_hex(n: Int) -> String {
+    to_radix(n, 16)
+}
+
+/// Format a signed integer in binary (for example `-5` -> `"-101"`).
+pub fn to_bin(n: Int) -> String {
+    to_radix(n, 2)
+}
+
+/// Format a signed integer in octal (for example `-64` -> `"-100"`).
+pub fn to_oct(n: Int) -> String {
+    to_radix(n, 8)
+}
+
+test "and or xor on small and 63-bit boundary values" {
+    assert_eq(and(0, 0), Ok(0))
+    assert_eq(and(12, 10), Ok(8))
+    assert_eq(or(12, 10), Ok(14))
+    assert_eq(xor(12, 10), Ok(6))
+    assert_eq(and(MAX_INT, MAX_INT), Ok(MAX_INT))
+    assert_eq(or(MAX_INT, 0), Ok(MAX_INT))
+    assert_eq(xor(MAX_INT, MAX_INT), Ok(0))
+    let high_bit = 4611686018427387904
+    assert_eq(and(MAX_INT, high_bit), Ok(high_bit))
+    assert_eq(xor(MAX_INT, high_bit), Ok(high_bit - 1))
+    assert_eq(or(high_bit - 1, high_bit), Ok(MAX_INT))
+    assert(and(-1, 1).is_err())
+    assert(or(1, -1).is_err())
+    assert(xor(-5, 0).is_err())
+}
+
+test "not and shifts" {
+    assert_eq(not(0, 1), Ok(1))
+    assert_eq(not(1, 1), Ok(0))
+    assert_eq(not(5, 4), Ok(10))
+    assert_eq(not(21, 4), Ok(10))
+    assert_eq(not(0, 8), Ok(255))
+    assert_eq(not(0, 62), Ok(4611686018427387903))
+    assert_eq(not(MAX_INT, 62), Ok(0))
+    assert(not(-1, 8).is_err())
+    assert(not(0, 0).is_err())
+    assert(not(0, 63).is_err())
+
+    assert_eq(shl(1, 0), Ok(1))
+    assert_eq(shl(1, 8), Ok(256))
+    assert_eq(shl(1, 62), Ok(4611686018427387904))
+    assert_eq(shl(0, 63), Ok(0))
+    assert(shl(1, 63).is_err())
+    assert(shl(2, 62).is_err())
+    assert(shl(MAX_INT, 1).is_err())
+    assert(shl(-1, 1).is_err())
+    assert(shl(1, -1).is_err())
+
+    assert_eq(shr(256, 8), Ok(1))
+    assert_eq(shr(MAX_INT, 62), Ok(1))
+    assert_eq(shr(MAX_INT, 63), Ok(0))
+    assert_eq(shr(MAX_INT, 100), Ok(0))
+    assert(shr(-1, 1).is_err())
+    assert(shr(1, -1).is_err())
+}
+
+test "flags and popcount" {
+    let read = 1
+    let write = 2
+    let exec = 4
+    let rw = set_flag(read, write).unwrap_or(0)
+    assert_eq(rw, 3)
+    assert_eq(has_flag(rw, read), Ok(true))
+    assert_eq(has_flag(rw, write), Ok(true))
+    assert_eq(has_flag(rw, rw), Ok(true))
+    assert_eq(has_flag(rw, exec), Ok(false))
+    assert_eq(has_flag(rw, 3 + 4), Ok(false))
+    assert_eq(clear_flag(rw, write), Ok(read))
+    assert_eq(clear_flag(MAX_INT, MAX_INT), Ok(0))
+    assert(has_flag(-1, 1).is_err())
+    assert(set_flag(1, -1).is_err())
+    assert(clear_flag(-1, 1).is_err())
+
+    assert_eq(popcount(0), Ok(0))
+    assert_eq(popcount(1), Ok(1))
+    assert_eq(popcount(255), Ok(8))
+    assert_eq(popcount(MAX_INT), Ok(63))
+    assert(popcount(-1).is_err())
+}
+
+test "radix formatting including zero and MIN_INT" {
+    assert_eq(to_hex(0), "0")
+    assert_eq(to_hex(255), "ff")
+    assert_eq(to_hex(-255), "-ff")
+    assert_eq(to_hex(MAX_INT), "7fffffffffffffff")
+    assert_eq(to_hex(MIN_INT), "-8000000000000000")
+
+    assert_eq(to_bin(0), "0")
+    assert_eq(to_bin(10), "1010")
+    assert_eq(to_bin(-5), "-101")
+    assert_eq(to_bin(MAX_INT), "111111111111111111111111111111111111111111111111111111111111111")
+    assert_eq(to_bin(MIN_INT), "-1000000000000000000000000000000000000000000000000000000000000000")
+
+    assert_eq(to_oct(0), "0")
+    assert_eq(to_oct(64), "100")
+    assert_eq(to_oct(-64), "-100")
+    assert_eq(to_oct(MAX_INT), "777777777777777777777")
+    assert_eq(to_oct(MIN_INT), "-1000000000000000000000")
+    assert_eq(to_hex(-1), "-1")
+    assert_eq(to_bin(-1), "-1")
+    assert_eq(to_oct(-1), "-1")
+}
+
+test "asymmetric bit widths and zero masks" {
+    let high_bit = 4611686018427387904
+    assert_eq(and(high_bit, 1), Ok(0))
+    assert_eq(or(1, high_bit), Ok(high_bit + 1))
+    assert_eq(xor(1, high_bit), Ok(high_bit + 1))
+    assert_eq(has_flag(0, 0), Ok(true))
+    assert_eq(has_flag(42, 0), Ok(true))
+    assert_eq(clear_flag(42, 0), Ok(42))
+    assert_eq(clear_flag(0, 42), Ok(0))
+}

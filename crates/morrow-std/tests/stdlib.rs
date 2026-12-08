@@ -56,6 +56,36 @@ fn std_names() -> Vec<&'static str> {
     if cfg!(feature = "std-url") {
         names.push("std.url");
     }
+    if cfg!(feature = "std-time") {
+        names.push("std.time");
+    }
+    if cfg!(feature = "std-cron") {
+        names.push("std.cron");
+    }
+    if cfg!(feature = "std-csv") {
+        names.push("std.csv");
+    }
+    if cfg!(feature = "std-rand") {
+        names.push("std.rand");
+    }
+    if cfg!(feature = "std-crypto") {
+        names.push("std.crypto");
+    }
+    if cfg!(feature = "std-bits") {
+        names.push("std.bits");
+    }
+    if cfg!(feature = "std-args") {
+        names.push("std.args");
+    }
+    if cfg!(feature = "std-template") {
+        names.push("std.template");
+    }
+    if cfg!(feature = "std-glob") {
+        names.push("std.glob");
+    }
+    if cfg!(feature = "std-diff") {
+        names.push("std.diff");
+    }
     names
 }
 

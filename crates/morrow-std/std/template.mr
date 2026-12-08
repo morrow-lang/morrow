@@ -1,0 +1,269 @@
+// std.template: safe, non-executing Mustache-style template renderer.
+
+record BlockFrame {
+    kind: String,
+    active: Bool,
+}
+
+/// Escape HTML special characters (`&`, `<`, `>`, `"`, `'`) in `text`.
+pub fn escape_html(text: String) -> String {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+fn is_truthy(vars: Map<String, String>, key: String) -> Bool {
+    match vars.get(key) {
+        None => false,
+        Some(v) => !v.is_empty() && v != "false",
+    }
+}
+
+fn is_active(stack: List<BlockFrame>) -> Bool {
+    match stack.last() {
+        None => true,
+        Some(frame) => frame.active,
+    }
+}
+
+fn find_bytes2(bytes: List<Int>, start: Int, b0: Int, b1: Int) -> Option<Int> {
+    let mut i = start
+    let limit = bytes.len() - 1
+    while i < limit {
+        if bytes[i] == b0 && bytes[i + 1] == b1 {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+fn find_bytes3(bytes: List<Int>, start: Int, b0: Int, b1: Int, b2: Int) -> Option<Int> {
+    let mut i = start
+    let limit = bytes.len() - 2
+    while i < limit {
+        if bytes[i] == b0 && bytes[i + 1] == b1 && bytes[i + 2] == b2 {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+fn strip_keyword(inner: String, kw: String) -> Option<String> {
+    let rest = inner.strip_prefix(kw)?
+    if rest.is_empty() {
+        return Some("")
+    }
+    if rest.starts_with(" ") || rest.starts_with("\t") || rest.starts_with("\n") || rest.starts_with("\r") {
+        return Some(rest.trim())
+    }
+    None
+}
+
+fn resolve_var(vars: Map<String, String>, key: String, strict: Bool) -> Result<String, String> {
+    match vars.get(key) {
+        Some(v) => Ok(v),
+        None => if strict {
+            Err(f"unknown template variable `{key}`")
+        } else {
+            Ok("")
+        },
+    }
+}
+
+fn render_impl(
+    tpl: String,
+    vars: Map<String, String>,
+    strict: Bool,
+    html_escape: Bool,
+) -> Result<String, String> {
+    let bytes = tpl.bytes()
+    let len = bytes.len()
+    let mut pos = 0
+    let mut out: List<String> = []
+    let mut stack: List<BlockFrame> = []
+
+    while pos < len {
+        let Some(open) = find_bytes2(bytes, pos, 123, 123) else {
+            if is_active(stack) {
+                out.push(tpl.slice(pos, len).unwrap_or(""))
+            }
+            break
+        }
+        if open > pos && is_active(stack) {
+            out.push(tpl.slice(pos, open).unwrap_or(""))
+        }
+
+        if open + 2 < len && bytes[open + 2] == 123 {
+            let Some(close) = find_bytes3(bytes, open + 3, 125, 125, 125) else {
+                return Err("unclosed triple-brace template tag")
+            }
+            let key = tpl.slice(open + 3, close).unwrap_or("").trim()
+            if key.is_empty() {
+                return Err("empty template tag")
+            }
+            if is_active(stack) {
+                let val = resolve_var(vars, key, strict)?
+                out.push(val)
+            }
+            pos = close + 3
+            continue
+        }
+
+        let Some(close) = find_bytes2(bytes, open + 2, 125, 125) else {
+            return Err("unclosed template tag")
+        }
+        let inner = tpl.slice(open + 2, close).unwrap_or("").trim()
+        pos = close + 2
+
+        if inner.starts_with("!") {
+            continue
+        }
+        if let Some(key) = strip_keyword(inner, "#if") {
+            if key.is_empty() {
+                return Err("missing variable name in `#if` tag")
+            }
+            let active = is_active(stack) && is_truthy(vars, key)
+            stack.push(BlockFrame(kind: "if", active: active))
+            continue
+        }
+        if let Some(key) = strip_keyword(inner, "#unless") {
+            if key.is_empty() {
+                return Err("missing variable name in `#unless` tag")
+            }
+            let active = is_active(stack) && !is_truthy(vars, key)
+            stack.push(BlockFrame(kind: "unless", active: active))
+            continue
+        }
+        if inner.starts_with("#") {
+            return Err(f"unsupported block tag `{inner}`")
+        }
+        if inner == "/if" {
+            let Some(frame) = stack.pop() else {
+                return Err("unexpected `/if` without matching `#if`")
+            }
+            if frame.kind != "if" {
+                return Err(f"mismatched closing tag `/if` for `#{frame.kind}`")
+            }
+            continue
+        }
+        if inner == "/unless" {
+            let Some(frame) = stack.pop() else {
+                return Err("unexpected `/unless` without matching `#unless`")
+            }
+            if frame.kind != "unless" {
+                return Err(f"mismatched closing tag `/unless` for `#{frame.kind}`")
+            }
+            continue
+        }
+        if inner.starts_with("/") {
+            return Err(f"unsupported closing tag `{inner}`")
+        }
+        if inner.is_empty() {
+            return Err("empty template tag")
+        }
+        if is_active(stack) {
+            let val = resolve_var(vars, inner, strict)?
+            if html_escape {
+                out.push(escape_html(val))
+            } else {
+                out.push(val)
+            }
+        }
+    }
+
+    if let Some(frame) = stack.last() {
+        return Err(f"unclosed `#{frame.kind}` block")
+    }
+    Ok(out.join(""))
+}
+
+/// Render a Mustache-style template strictly; unknown variables return `Err`.
+/// Supports `{{key}}`, `{{{raw}}}`, `{{#if key}}...{{/if}}`, `{{#unless key}}...{{/unless}}`,
+/// and `{{! comment }}`.
+pub fn render(tpl: String, vars: Map<String, String>) -> Result<String, String> {
+    render_impl(tpl, vars, true, false)
+}
+
+/// Render a template with HTML escaping on `{{key}}` and raw output on `{{{key}}}`.
+/// Unknown variables return `Err`.
+pub fn render_html(tpl: String, vars: Map<String, String>) -> Result<String, String> {
+    render_impl(tpl, vars, true, true)
+}
+
+/// Render a template leniently, substituting `""` for missing variables.
+pub fn render_lenient(tpl: String, vars: Map<String, String>) -> Result<String, String> {
+    render_impl(tpl, vars, false, false)
+}
+
+/// Render `tpl` strictly for each map in `items` and join the results with `sep`.
+pub fn render_list(tpl: String, items: List<Map<String, String>>, sep: String) -> Result<String, String> {
+    let mut parts: List<String> = []
+    for item in items {
+        parts.push(render(tpl, item)?)
+    }
+    Ok(parts.join(sep))
+}
+
+test "escape_html" {
+    assert_eq(escape_html("a & b < c > d \"e\" 'f'"), "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;")
+    assert_eq(escape_html("plain text 123"), "plain text 123")
+    assert_eq(escape_html(""), "")
+}
+
+test "strict render with variables, conditionals, nesting, and comments" {
+    let vars: Map<String, String> = [
+        "name": "Morrow",
+        "show": "true",
+        "empty": "",
+        "flag": "false",
+    ]
+    assert_eq(render("Hello, {{ name }}!{{! greeting }}", vars), Ok("Hello, Morrow!"))
+    assert_eq(render("{{#if show}}yes{{/if}}", vars), Ok("yes"))
+    assert_eq(render("{{#if empty}}no{{/if}}{{#if flag}}no{{/if}}{{#if missing}}{{nope}}{{/if}}", vars), Ok(""))
+    assert_eq(render("{{#unless flag}}shown{{/unless}}{{#unless show}}hidden{{/unless}}", vars), Ok("shown"))
+    assert_eq(render("{{#if show}}{{#unless missing}}{{name}}{{/unless}}{{/if}}", vars), Ok("Morrow"))
+    assert(render("Hello, {{missing}}!", vars).is_err())
+}
+
+test "render_html escapes double braces and preserves triple braces" {
+    let vars: Map<String, String> = [
+        "title": "<b>Hi & bye</b>",
+        "body": "<em>raw</em>",
+    ]
+    assert_eq(
+        render_html("<h1>{{title}}</h1><div>{{{body}}}</div>", vars),
+        Ok("<h1>&lt;b&gt;Hi &amp; bye&lt;/b&gt;</h1><div><em>raw</em></div>"),
+    )
+    assert(render_html("{{{missing}}}", vars).is_err())
+}
+
+test "render_lenient and render_list" {
+    assert_eq(render_lenient("a={{a}}, b={{b}}", ["a": "1"]), Ok("a=1, b="))
+    let rows: List<Map<String, String>> = [
+        ["k": "host", "v": "localhost"],
+        ["k": "port", "v": "8080"],
+    ]
+    assert_eq(render_list("{{k}}={{v}}", rows, ", "), Ok("host=localhost, port=8080"))
+    assert_eq(render_list("{{k}}", [], ", "), Ok(""))
+    assert(render_list("{{missing}}", rows, ",").is_err())
+}
+
+test "template syntax errors" {
+    let empty: Map<String, String> = [:]
+    assert(render("{{unclosed", empty).is_err())
+    assert(render("{{{unclosed}}", empty).is_err())
+    assert(render("{{}}", empty).is_err())
+    assert(render("{{{}}}", empty).is_err())
+    assert(render("{{#if a}}open", ["a": "1"]).is_err())
+    assert(render("{{/if}}", empty).is_err())
+    assert(render("{{#if a}}{{/unless}}", ["a": "1"]).is_err())
+    assert(render("{{#each items}}{{/each}}", empty).is_err())
+    assert(render("{{#if}}x{{/if}}", empty).is_err())
+}
+
+test "single braces, utf8, and raw tags in plain and lenient modes" {
+    let vars: Map<String, String> = ["color": "red", "who": "世界"]
+    assert_eq(render("body { color: {{color}}; } Héllo {{who}}!", vars), Ok("body { color: red; } Héllo 世界!"))
+    assert_eq(render("{{{who}}}{{! note with {braces} }}", vars), Ok("世界"))
+    assert_eq(render_lenient("x={{{missing}}}", vars), Ok("x="))
+}

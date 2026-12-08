@@ -25,7 +25,7 @@ use morrow::{
 const FORMAT_MODULES: [&str; 4] = ["std.data", "std.json", "std.yaml", "std.toml"];
 
 /// Every module name with whether its Cargo feature is enabled in this build.
-const fn expected_modules() -> [(&'static str, bool); 16] {
+const fn expected_modules() -> [(&'static str, bool); 26] {
     [
         ("std.math", cfg!(feature = "std-core")),
         ("std.text", cfg!(feature = "std-core")),
@@ -43,6 +43,16 @@ const fn expected_modules() -> [(&'static str, bool); 16] {
         ("std.size", cfg!(feature = "std-units")),
         ("std.net", cfg!(feature = "std-net")),
         ("std.url", cfg!(feature = "std-url")),
+        ("std.time", cfg!(feature = "std-time")),
+        ("std.cron", cfg!(feature = "std-cron")),
+        ("std.csv", cfg!(feature = "std-csv")),
+        ("std.rand", cfg!(feature = "std-rand")),
+        ("std.crypto", cfg!(feature = "std-crypto")),
+        ("std.bits", cfg!(feature = "std-bits")),
+        ("std.args", cfg!(feature = "std-args")),
+        ("std.template", cfg!(feature = "std-template")),
+        ("std.glob", cfg!(feature = "std-glob")),
+        ("std.diff", cfg!(feature = "std-diff")),
     ]
 }
 

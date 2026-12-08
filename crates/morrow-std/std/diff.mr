@@ -1,0 +1,302 @@
+// std.diff: pure deterministic line-based LCS diff and unified diff formatter.
+
+const MAX_DP_CELLS: Int = 65536
+
+/// A single edit operation in a line-level diff.
+pub enum DiffOp {
+    /// Line present in both inputs.
+    Equal(String),
+    /// Line added in the new input.
+    Insert(String),
+    /// Line removed from the old input.
+    Delete(String),
+}
+
+/// Summary counts for a sequence of `DiffOp` items.
+pub record DiffStats {
+    /// Number of inserted lines.
+    added: Int,
+    /// Number of deleted lines.
+    removed: Int,
+    /// Number of unchanged lines.
+    unchanged: Int,
+}
+
+record Hunk {
+    start: Int,
+    end: Int,
+}
+
+/// Compute a deterministic line-by-line diff from `old_text` to `new_text`.
+/// Uses common prefix/suffix trimming and bounded LCS dynamic programming.
+pub fn lines(old_text: String, new_text: String) -> List<DiffOp> {
+    let a = old_text.lines()
+    let b = new_text.lines()
+    let mut prefix = 0
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1
+    }
+    let mut a_end = a.len()
+    let mut b_end = b.len()
+    while a_end > prefix && b_end > prefix && a[a_end - 1] == b[b_end - 1] {
+        a_end -= 1
+        b_end -= 1
+    }
+
+    let mut ops: List<DiffOp> = []
+    for k in 0..prefix {
+        ops.push(DiffOp::Equal(a[k]))
+    }
+
+    let mid_a = a.slice(prefix, a_end)
+    let mid_b = b.slice(prefix, b_end)
+    let n = mid_a.len()
+    let m = mid_b.len()
+
+    if n == 0 {
+        for line in mid_b {
+            ops.push(DiffOp::Insert(line))
+        }
+    } else if m == 0 {
+        for line in mid_a {
+            ops.push(DiffOp::Delete(line))
+        }
+    } else if n > MAX_DP_CELLS / m {
+        for line in mid_a {
+            ops.push(DiffOp::Delete(line))
+        }
+        for line in mid_b {
+            ops.push(DiffOp::Insert(line))
+        }
+    } else {
+        let stride = m + 1
+        let total = (n + 1) * stride
+        let mut dp: List<Int> = []
+        for _ in 0..total {
+            dp.push(0)
+        }
+        let mut i = n - 1
+        while i >= 0 {
+            let mut j = m - 1
+            while j >= 0 {
+                let idx = i * stride + j
+                if mid_a[i] == mid_b[j] {
+                    dp[idx] = dp[(i + 1) * stride + j + 1] + 1
+                } else {
+                    dp[idx] = dp[(i + 1) * stride + j].max(dp[i * stride + j + 1])
+                }
+                j -= 1
+            }
+            i -= 1
+        }
+
+        let mut ai = 0
+        let mut bj = 0
+        while ai < n && bj < m {
+            if mid_a[ai] == mid_b[bj] {
+                ops.push(DiffOp::Equal(mid_a[ai]))
+                ai += 1
+                bj += 1
+            } else if dp[(ai + 1) * stride + bj] >= dp[ai * stride + bj + 1] {
+                ops.push(DiffOp::Delete(mid_a[ai]))
+                ai += 1
+            } else {
+                ops.push(DiffOp::Insert(mid_b[bj]))
+                bj += 1
+            }
+        }
+        while ai < n {
+            ops.push(DiffOp::Delete(mid_a[ai]))
+            ai += 1
+        }
+        while bj < m {
+            ops.push(DiffOp::Insert(mid_b[bj]))
+            bj += 1
+        }
+    }
+
+    for k in a_end..a.len() {
+        ops.push(DiffOp::Equal(a[k]))
+    }
+    ops
+}
+
+/// Count added, removed, and unchanged lines in `ops`.
+pub fn stats(ops: List<DiffOp>) -> DiffStats {
+    let mut added = 0
+    let mut removed = 0
+    let mut unchanged = 0
+    for op in ops {
+        match op {
+            DiffOp::Equal(_) => {
+                unchanged += 1
+            },
+            DiffOp::Insert(_) => {
+                added += 1
+            },
+            DiffOp::Delete(_) => {
+                removed += 1
+            },
+        }
+    }
+    DiffStats(added: added, removed: removed, unchanged: unchanged)
+}
+
+fn is_change(op: DiffOp) -> Bool {
+    match op {
+        DiffOp::Equal(_) => false,
+        DiffOp::Insert(_) => true,
+        DiffOp::Delete(_) => true,
+    }
+}
+
+/// Format a standard unified diff with `context` surrounding unchanged lines.
+/// Returns `""` when the two inputs have identical lines.
+pub fn unified(
+    old_name: String,
+    new_name: String,
+    old_text: String,
+    new_text: String,
+    context: Int,
+) -> String {
+    let ops = lines(old_text, new_text)
+    let mut change_indices: List<Int> = []
+    for idx, op in ops {
+        if is_change(op) {
+            change_indices.push(idx)
+        }
+    }
+    if change_indices.is_empty() {
+        return ""
+    }
+
+    let ctx = if context < 0 { 0 } else { context }
+    let mut hunks: List<Hunk> = []
+    let mut cur_start = (change_indices[0] - ctx).max(0)
+    let mut cur_end = (change_indices[0] + 1 + ctx).min(ops.len())
+    for k in 1..change_indices.len() {
+        let c = change_indices[k]
+        let next_start = (c - ctx).max(0)
+        let next_end = (c + 1 + ctx).min(ops.len())
+        if next_start <= cur_end {
+            cur_end = next_end
+        } else {
+            hunks.push(Hunk(start: cur_start, end: cur_end))
+            cur_start = next_start
+            cur_end = next_end
+        }
+    }
+    hunks.push(Hunk(start: cur_start, end: cur_end))
+
+    // Precompute cumulative old/new line counts before each op index.
+    let mut old_before: List<Int> = [0]
+    let mut new_before: List<Int> = [0]
+    let mut oc = 0
+    let mut nc = 0
+    for op in ops {
+        match op {
+            DiffOp::Equal(_) => {
+                oc += 1
+                nc += 1
+            },
+            DiffOp::Delete(_) => {
+                oc += 1
+            },
+            DiffOp::Insert(_) => {
+                nc += 1
+            },
+        }
+        old_before.push(oc)
+        new_before.push(nc)
+    }
+
+    let mut out: List<String> = [f"--- {old_name}", f"+++ {new_name}"]
+    for hunk in hunks {
+        let ob = old_before[hunk.start]
+        let nb = new_before[hunk.start]
+        let old_count = old_before[hunk.end] - ob
+        let new_count = new_before[hunk.end] - nb
+        let old_start = if old_count == 0 { ob } else { ob + 1 }
+        let new_start = if new_count == 0 { nb } else { nb + 1 }
+        out.push(f"@@ -{old_start},{old_count} +{new_start},{new_count} @@")
+        for idx in hunk.start..hunk.end {
+            match ops[idx] {
+                DiffOp::Equal(line) => out.push(" " + line),
+                DiffOp::Delete(line) => out.push("-" + line),
+                DiffOp::Insert(line) => out.push("+" + line),
+            }
+        }
+    }
+    out.join("\n")
+}
+
+test "lines and stats for basic edits" {
+    let ops = lines("a\nb\nc\nd", "a\nx\nc\ny\nd")
+    assert_eq(
+        ops,
+        [
+            DiffOp::Equal("a"),
+            DiffOp::Delete("b"),
+            DiffOp::Insert("x"),
+            DiffOp::Equal("c"),
+            DiffOp::Insert("y"),
+            DiffOp::Equal("d"),
+        ],
+    )
+    assert_eq(stats(ops), DiffStats(added: 2, removed: 1, unchanged: 3))
+    assert_eq(lines("", ""), [])
+    assert_eq(stats(lines("same\nline", "same\nline")), DiffStats(added: 0, removed: 0, unchanged: 2))
+}
+
+test "unified diff returns empty for identical inputs" {
+    assert_eq(unified("a.txt", "b.txt", "x\ny\n", "x\ny\n", 3), "")
+    assert_eq(unified("a.txt", "b.txt", "", "", 3), "")
+}
+
+test "unified diff with single and multiple hunks" {
+    let old_text = ["1", "2", "3", "4", "5", "6", "7", "8"].join("\n")
+    let new_text = ["1", "TWO", "3", "4", "5", "6", "SEVEN", "8"].join("\n")
+    let expected = [
+        "--- a.txt",
+        "+++ b.txt",
+        "@@ -1,3 +1,3 @@",
+        " 1",
+        "-2",
+        "+TWO",
+        " 3",
+        "@@ -6,3 +6,3 @@",
+        " 6",
+        "-7",
+        "+SEVEN",
+        " 8",
+    ].join("\n")
+    assert_eq(unified("a.txt", "b.txt", old_text, new_text, 1), expected)
+}
+
+test "unified diff from empty and to empty" {
+    assert_eq(
+        unified("empty", "added", "", "hello\nworld", 2),
+        ["--- empty", "+++ added", "@@ -0,0 +1,2 @@", "+hello", "+world"].join("\n"),
+    )
+    assert_eq(
+        unified("removed", "empty", "gone", "", 2),
+        ["--- removed", "+++ empty", "@@ -1,1 +0,0 @@", "-gone"].join("\n"),
+    )
+}
+
+test "unified diff with zero and negative context" {
+    let old_text = "a\nb\nc\nd\ne"
+    let new_text = "a\nB\nc\nd\nE"
+    let expected = [
+        "--- old",
+        "+++ new",
+        "@@ -2,1 +2,1 @@",
+        "-b",
+        "+B",
+        "@@ -5,1 +5,1 @@",
+        "-e",
+        "+E",
+    ].join("\n")
+    assert_eq(unified("old", "new", old_text, new_text, 0), expected)
+    assert_eq(unified("old", "new", old_text, new_text, -2), expected)
+}
