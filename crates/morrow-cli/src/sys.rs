@@ -803,6 +803,15 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
+    // Windows `fs::canonicalize` also collapses `missing/..` without checking
+    // whether `missing` exists; reject any `..` whose preceding directory is absent.
+    let mut prefix = PathBuf::new();
+    for comp in absolute.components() {
+        if matches!(comp, Component::ParentDir) && !prefix.exists() {
+            return None;
+        }
+        prefix.push(comp);
+    }
     let mut existing = absolute.as_path();
     let mut tail = Vec::new();
     loop {

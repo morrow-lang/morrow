@@ -486,7 +486,7 @@ public final class Program {
         var buf: OpaquePointer?
         let status = withMorrowStr(transcriptJson) { morrow_replay_json(handle, $0, &buf) }
         if status != MORROW_OK {
-            let detail = fromMorrowStr(morrow_last_error())
+            let detail = swiftString(morrow_last_error())
             throw MorrowError.status(Status(status), detail.isEmpty ? "replay" : detail)
         }
         return takeBufferString(buf)

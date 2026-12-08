@@ -106,10 +106,10 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           install: false
-      - name: Install Ruby and GNAT (Ada 2012)
+      - name: Install GNAT and gprbuild (Ada 2012)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ruby gnat gprbuild
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gnat gprbuild
       - run: cargo build -p morrow-ffi
       - name: Ruby Fiddle tests
         run: MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" ruby ruby/test/smoke_test.rb
