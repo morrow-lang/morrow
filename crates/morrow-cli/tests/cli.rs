@@ -153,9 +153,10 @@ fn check_reports_diagnostics() {
     assert_exit(&out, 1);
     let json = stdout(&out);
     assert!(json.starts_with("{\"ok\":false,\"diagnostics\":[{\"code\":\"E0103\""));
+    let escaped_bad = bad.replace('\\', "\\\\");
     assert!(
         json.contains(&format!(
-            "\"module\":\"bad\",\"path\":\"{bad}\",\"line\":3,\"col\":9"
+            "\"module\":\"bad\",\"path\":\"{escaped_bad}\",\"line\":3,\"col\":9"
         )),
         "{json}"
     );
@@ -1040,8 +1041,9 @@ fn morrow_toml_project_needs_no_lib_flags() {
     let out = morrow(&["check", &main]);
     assert_exit(&out, 1);
     let err = stderr(&out);
+    let math_path = dir.join("src").join("util").join("math.mr");
     assert!(
-        err.contains(&format!("{}:2:9", dir.join("src/util/math.mr").display())),
+        err.contains(&format!("{}:2:9", math_path.display())),
         "{err}"
     );
 

@@ -1,0 +1,7 @@
+# Keep Morrow source, specs, and canonical formatted fixtures LF on all platforms.
+*.mr text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
