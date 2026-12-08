@@ -3,11 +3,13 @@
 //! Splits a deterministic seed range across worker threads with `std::thread::scope`,
 //! executes all three DST workloads (differential oracle + fault injection + `FastPlan`
 //! parity, bytecode mutation fuzzer, and single-instruction slicing + cancellation),
-//! and writes a JSON summary report.
+//! and writes JSON, Markdown summary, and failure reports.
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 use std::time::Instant;
@@ -27,6 +29,8 @@ struct Args {
     seeds: u64,
     threads: usize,
     out: Option<String>,
+    summary_md: Option<String>,
+    failure_report: Option<String>,
     help: bool,
 }
 
@@ -39,6 +43,7 @@ struct ReportSummary<'a> {
     total_vm_runs: u64,
     simulated_years: f64,
     total_failures: usize,
+    first_failure: Option<&'a DstFailure>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -47,6 +52,8 @@ fn parse_args() -> Result<Args, String> {
     let mut seeds = DEFAULT_SOAK_SEEDS;
     let mut threads = default_threads;
     let mut out = None;
+    let mut summary_md = None;
+    let mut failure_report = None;
     let mut help = false;
 
     let mut iter = env::args().skip(1);
@@ -77,6 +84,14 @@ fn parse_args() -> Result<Args, String> {
                 let val = iter.next().ok_or("missing value for --out")?;
                 out = Some(val);
             }
+            "--summary-md" => {
+                let val = iter.next().ok_or("missing value for --summary-md")?;
+                summary_md = Some(val);
+            }
+            "--failure-report" => {
+                let val = iter.next().ok_or("missing value for --failure-report")?;
+                failure_report = Some(val);
+            }
             "--help" | "-h" => {
                 help = true;
             }
@@ -89,6 +104,8 @@ fn parse_args() -> Result<Args, String> {
         seeds,
         threads,
         out,
+        summary_md,
+        failure_report,
         help,
     })
 }
@@ -184,6 +201,18 @@ fn format_report_json(summary: &ReportSummary<'_>) -> String {
     w.push_raw(&format!("{:.2}", summary.elapsed_secs));
     w.push_raw(",\n  \"total_failures\": ");
     w.push_u64(u64::try_from(summary.total_failures).unwrap_or(u64::MAX));
+    w.push_raw(",\n  \"first_failure\": ");
+    if let Some(fail) = summary.first_failure {
+        w.push_raw("{\"workload\": ");
+        w.push_str(fail.workload);
+        w.push_raw(", \"seed\": ");
+        w.push_u64(fail.seed);
+        w.push_raw(", \"message\": ");
+        w.push_str(&fail.message);
+        w.push_raw("}");
+    } else {
+        w.push_raw("null");
+    }
     w.push_raw(",\n  \"total_distinct_vm_runs\": ");
     w.push_u64(summary.total_vm_runs);
     w.push_raw(",\n  \"usage_model_runs_per_day\": 1000");
@@ -235,6 +264,108 @@ fn format_report_json(summary: &ReportSummary<'_>) -> String {
     w.into_string()
 }
 
+fn format_summary_md(summary: &ReportSummary<'_>) -> String {
+    let status = if summary.total_failures == 0 {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+    let end_seed = summary.args.start.saturating_add(summary.args.seeds);
+    let mut out = String::new();
+    let _ = writeln!(out, "## Morrow DST Soak Summary ({status})\n");
+    let _ = writeln!(
+        out,
+        "- **Seed range:** `{}..{}` (`{}` seeds per workload across `{}` threads in `{:.2}s`)",
+        summary.args.start,
+        end_seed,
+        summary.args.seeds,
+        summary.args.threads,
+        summary.elapsed_secs
+    );
+    let _ = writeln!(
+        out,
+        "- **Simulated volume:** `{}` distinct VM runs (`{:.2}` years at 1,000 runs/day)",
+        summary.total_vm_runs, summary.simulated_years
+    );
+    let _ = writeln!(out, "- **Failures:** `{}`\n", summary.total_failures);
+    let _ = writeln!(out, "| Workload | Metric | Count | Failures |");
+    let _ = writeln!(out, "| --- | --- | ---: | ---: |");
+    let _ = writeln!(
+        out,
+        "| Workload 1 (oracle + `FastPlan` + faults) | Oracle agreed / Fault injections / VM runs | {} / {} / {} | {} |",
+        summary.w1.oracle_agreed,
+        summary.w1.fault_injections,
+        summary.w1.vm_runs,
+        summary.w1.failures.len()
+    );
+    let _ = writeln!(
+        out,
+        "| Workload 2 (bytecode mutation fuzzer) | Mutated images / Executed exports | {} / {} | {} |",
+        summary.w2.iterations,
+        summary.w2.exports_run,
+        summary.w2.failures.len()
+    );
+    let _ = writeln!(
+        out,
+        "| Workload 3 (slicing + cancel) | Single-step slices / Host calls / Cancels | {} / {} / {} | {} |",
+        summary.w3.single_step_slices,
+        summary.w3.provided,
+        summary.w3.cancelled_mid_run,
+        summary.w3.failures.len()
+    );
+    out
+}
+
+fn format_failure_report(
+    w1: &[DstFailure],
+    w2: &[DstFailure],
+    w3: &[DstFailure],
+    total: usize,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "### Simulation failures ({total} total)\n");
+    for (idx, failure) in w1
+        .iter()
+        .chain(w2.iter())
+        .chain(w3.iter())
+        .take(10)
+        .enumerate()
+    {
+        let _ = writeln!(
+            out,
+            "#### Failure {}: `{}` (seed `{}`)\n",
+            idx.saturating_add(1),
+            failure.workload,
+            failure.seed
+        );
+        let _ = writeln!(out, "```sh");
+        let _ = writeln!(
+            out,
+            "MORROW_DST_SEED_START={} MORROW_DST_SEEDS=1 cargo test --release -p morrow-conformance --test dst_tests -- --nocapture",
+            failure.seed
+        );
+        let _ = writeln!(out, "```\n");
+        let _ = writeln!(out, "```text\n{}\n```\n", failure.message);
+        if let Some(src) = &failure.source {
+            let _ = writeln!(
+                out,
+                "<details>\n<summary>Generated Morrow source</summary>\n\n```morrow\n{src}```\n</details>\n"
+            );
+        }
+    }
+    out
+}
+
+fn write_file_creating_parents(path: &str, content: &str) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create directory `{}`: {e}", parent.display()))?;
+    }
+    fs::write(path, content).map_err(|e| format!("failed to write `{path}`: {e}"))
+}
+
 fn u64_to_f64_lossy(v: u64) -> f64 {
     let hi = f64::from(u32::try_from(v >> 32).unwrap_or(u32::MAX));
     let lo = f64::from(u32::try_from(v & 0xFFFF_FFFF).unwrap_or(u32::MAX));
@@ -247,25 +378,8 @@ fn print_failures(failures: &[DstFailure]) {
     }
 }
 
-fn main() -> ExitCode {
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if args.help {
-        println!(
-            "Usage: morrow-soak [--start N] [--seeds N] [--threads N] [--out PATH]\n\
-             Default: --start 0 --seeds {DEFAULT_SOAK_SEEDS} --threads <num_cpus>"
-        );
-        return ExitCode::SUCCESS;
-    }
-
-    let started = Instant::now();
+fn run_parallel_soak(args: &Args) -> Result<(Workload1Stats, Workload2Stats, Workload3Stats), ()> {
     let chunks = chunk_configs(args.start, args.seeds, args.threads);
-
     let results: Result<Vec<(Workload1Stats, Workload2Stats, Workload3Stats)>, ()> =
         thread::scope(|scope| {
             let mut handles = Vec::with_capacity(chunks.len());
@@ -289,10 +403,7 @@ fn main() -> ExitCode {
             Ok(out)
         });
 
-    let Ok(results) = results else {
-        return ExitCode::FAILURE;
-    };
-
+    let results = results?;
     let mut w1 = Workload1Stats::default();
     let mut w2 = Workload2Stats::default();
     let mut w3 = Workload3Stats::default();
@@ -301,12 +412,31 @@ fn main() -> ExitCode {
         merge_w2(&mut w2, p2);
         merge_w3(&mut w3, p3);
     }
+    Ok((w1, w2, w3))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if args.help {
+        println!(
+            "Usage: morrow-soak [--start N] [--seeds N] [--threads N] [--out PATH] [--summary-md PATH] [--failure-report PATH]\n\
+             Default: --start 0 --seeds {DEFAULT_SOAK_SEEDS} --threads <num_cpus>"
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let started = Instant::now();
+    let Ok((w1, w2, w3)) = run_parallel_soak(&args) else {
+        return ExitCode::FAILURE;
+    };
 
     let elapsed_secs = started.elapsed().as_secs_f64();
-    // Distinct VM executions:
-    // - Workload 1 counts every baseline + fault-injection run (each also verified against FastPlan).
-    // - Workload 2 counts every decoded mutated export run.
-    // - Workload 3 executes 5 runs per program (blocking, single-step, random-slice, cancel, reuse).
     let total_vm_runs = w1
         .vm_runs
         .saturating_add(w2.exports_run)
@@ -317,8 +447,13 @@ fn main() -> ExitCode {
         .len()
         .saturating_add(w2.failures.len())
         .saturating_add(w3.failures.len());
+    let first_failure = w1
+        .failures
+        .first()
+        .or_else(|| w2.failures.first())
+        .or_else(|| w3.failures.first());
 
-    let report = format_report_json(&ReportSummary {
+    let summary = ReportSummary {
         args: &args,
         elapsed_secs,
         w1: &w1,
@@ -327,18 +462,35 @@ fn main() -> ExitCode {
         total_vm_runs,
         simulated_years,
         total_failures,
-    });
+        first_failure,
+    };
 
+    let report = format_report_json(&summary);
     println!("{report}");
 
     if let Some(path) = &args.out
-        && let Err(err) = fs::write(path, &report)
+        && let Err(err) = write_file_creating_parents(path, &report)
     {
-        eprintln!("error writing `{path}`: {err}");
+        eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
 
+    if let Some(path) = &args.summary_md {
+        let md = format_summary_md(&summary);
+        if let Err(err) = write_file_creating_parents(path, &md) {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
     if total_failures > 0 {
+        if let Some(path) = &args.failure_report {
+            let md =
+                format_failure_report(&w1.failures, &w2.failures, &w3.failures, total_failures);
+            if let Err(err) = write_file_creating_parents(path, &md) {
+                eprintln!("error: {err}");
+            }
+        }
         eprintln!("SOAK FAILED with {total_failures} failure(s):");
         print_failures(&w1.failures);
         print_failures(&w2.failures);

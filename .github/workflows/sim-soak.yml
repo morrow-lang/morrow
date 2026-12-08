@@ -1,0 +1,99 @@
+name: Scheduled DST Soak Campaign
+
+on:
+  schedule:
+    # Nightly batch of 25,000 fresh simulation seeds (~360,000+ VM runs, ~1 simulated year per night).
+    - cron: "27 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Number of simulation seeds per workload"
+        required: false
+        default: "25000"
+        type: string
+      start_seed:
+        description: "Explicit starting seed (leave empty for date-derived rotating seed)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: dst-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: Rotating DST soak campaign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compute rotating seed range
+        id: range
+        run: |
+          seeds="${{ inputs.seeds || '25000' }}"
+          start_seed="${{ inputs.start_seed }}"
+          if [ -z "$start_seed" ]; then
+            day=$(date -u +%Y%m%d)
+            start_seed=$(( day * 100000 ))
+          fi
+          echo "seeds=$seeds" >> "$GITHUB_OUTPUT"
+          echo "start_seed=$start_seed" >> "$GITHUB_OUTPUT"
+          echo "Running $seeds DST seeds per workload starting at $start_seed"
+      - name: Run DST soak campaign
+        id: run_soak
+        continue-on-error: true
+        run: |
+          cargo run --locked --release -p morrow-conformance --bin morrow-soak -- \
+            --start "${{ steps.range.outputs.start_seed }}" \
+            --seeds "${{ steps.range.outputs.seeds }}" \
+            --out dist/soak/summary.json \
+            --summary-md dist/soak/summary.md \
+            --failure-report dist/soak/failure-report.md
+      - name: Publish soak summary
+        if: always() && hashFiles('dist/soak/summary.md') != ''
+        run: cat dist/soak/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload soak artifacts
+        if: always() && hashFiles('dist/soak/summary.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dst-soak-${{ steps.range.outputs.start_seed }}-${{ github.run_id }}
+          path: dist/soak
+          retention-days: 30
+      - name: File or update GitHub issue on simulation failure
+        if: steps.run_soak.outcome != 'success' && hashFiles('dist/soak/failure-report.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create dst-soak --description "Failure found by scheduled DST soak campaign" --color B60205 --force || true
+          first_seed=$(jq -r '.first_failure.seed // "unknown"' dist/soak/summary.json)
+          first_workload=$(jq -r '.first_failure.workload // "dst"' dist/soak/summary.json)
+          title="DST soak failure (${first_workload}, seed ${first_seed})"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            printf 'Automated failure report from the scheduled deterministic simulation soak campaign.\n\n'
+            printf -- '- **Commit:** `%s`\n' "$GITHUB_SHA"
+            printf -- '- **Workflow run:** %s\n' "$run_url"
+            printf -- '- **Batch:** `%s` seeds per workload starting at `%s`\n\n' "${{ steps.range.outputs.seeds }}" "${{ steps.range.outputs.start_seed }}"
+            cat dist/soak/failure-report.md
+          } > dist/soak/issue-body.md
+
+          existing=$(gh issue list --label dst-soak --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file dist/soak/issue-body.md
+          else
+            gh issue create --title "$title" --label dst-soak --label bug --body-file dist/soak/issue-body.md
+          fi
+      - name: Fail job when soak found failures
+        if: steps.run_soak.outcome != 'success'
+        run: exit 1
