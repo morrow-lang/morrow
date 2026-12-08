@@ -22,6 +22,7 @@ pub enum Sub {
     Bindgen,
     Config,
     Repl,
+    Skills,
     Lsp,
 }
 
@@ -42,6 +43,7 @@ impl Sub {
             "bindgen" => Some(Self::Bindgen),
             "config" => Some(Self::Config),
             "repl" => Some(Self::Repl),
+            "skills" => Some(Self::Skills),
             "lsp" => Some(Self::Lsp),
             _ => None,
         }
@@ -63,6 +65,7 @@ impl Sub {
             Self::Bindgen => "bindgen",
             Self::Config => "config",
             Self::Repl => "repl",
+            Self::Skills => "skills",
             Self::Lsp => "lsp",
         }
     }
@@ -105,6 +108,9 @@ impl Sub {
             Self::Repl => {
                 "morrow repl [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>]"
             }
+            Self::Skills => {
+                "morrow skills list|show|install [options] (see `morrow skills --help`)"
+            }
             Self::Lsp => "morrow lsp [--stdio]",
         }
     }
@@ -125,6 +131,7 @@ impl Sub {
             Self::Bindgen => BINDGEN_HELP,
             Self::Config => CONFIG_HELP,
             Self::Repl => REPL_HELP,
+            Self::Skills => SKILLS_HELP,
             Self::Lsp => LSP_HELP,
         }
     }
@@ -151,6 +158,7 @@ Commands:
   bindgen   Generate typed Rust host bindings and a contract verifier
   config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
   repl      Start an interactive type-checked Morrow shell
+  skills    List, inspect, or install bundled AI agent skills
   lsp       Run the Morrow language server over stdio
 
 Options:
@@ -478,6 +486,30 @@ Options:
 Inside the REPL, type :help for meta-commands (:type, :fuel, :reach, :load, :reset, :quit).
 ";
 
+const SKILLS_HELP: &str = "\
+List, print, or install bundled AI agent skills shipped inside the `morrow` binary.
+
+Usage:
+  morrow skills list [--dir <path> | --user] [--json]
+  morrow skills show <name>[/<ref>] [--json]
+  morrow skills install [names...] [--dir <path> | --user] [--check] [--dry-run] [--force] [--json]
+
+Bundled skills:
+  morrow-language    Write, test, format, and debug Morrow (.mr) scripts and std.* modules
+  morrow-embedding   Embed Morrow in Rust, C ABI v1 (15 languages), or JS/TS WASM
+                     (references: rust, c-abi, wasm)
+  morrow-config      Author, render, diff, and generate JSON Schema for typed Morrow configs
+
+Options:
+  --dir <path>   Base directory for `.agents/skills` and `.claude/skills` (default: cwd)
+  --user         Install into your home directory (`$HOME/.agents/skills` and `$HOME/.claude/skills`)
+  --check        Verify installed skills match this binary without writing (exits 1 on drift)
+  --dry-run      Show planned changes without writing files
+  --force        Overwrite modified or unmanaged skill directories
+  --json         Emit structured JSON output
+  -h, --help     Print help
+";
+
 const LSP_HELP: &str = "\
 Run the Morrow language server (LSP) over stdin and stdout.
 
@@ -787,6 +819,42 @@ pub struct ReplArgs {
     pub limits: LimitArgs,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillsListArgs {
+    pub dir: Option<PathBuf>,
+    pub user: bool,
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillsShowArgs {
+    pub target: String,
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillsInstallMode {
+    Apply { force: bool },
+    DryRun { force: bool },
+    Check,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillsInstallArgs {
+    pub names: Vec<String>,
+    pub dir: Option<PathBuf>,
+    pub user: bool,
+    pub mode: SkillsInstallMode,
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillsArgs {
+    List(SkillsListArgs),
+    Show(SkillsShowArgs),
+    Install(SkillsInstallArgs),
+}
+
 /// Fully parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -806,6 +874,7 @@ pub enum Command {
     Bindgen(BindgenArgs),
     Config(ConfigArgs),
     Repl(ReplArgs),
+    Skills(SkillsArgs),
     Lsp,
 }
 
@@ -822,6 +891,9 @@ impl Command {
             Self::Replay(a) => a.json,
             Self::Fix(a) => a.json,
             Self::Config(ConfigArgs::Diff(a)) => a.json,
+            Self::Skills(SkillsArgs::List(a)) => a.json,
+            Self::Skills(SkillsArgs::Show(a)) => a.json,
+            Self::Skills(SkillsArgs::Install(a)) => a.json,
             Self::Config(ConfigArgs::Eval(_) | ConfigArgs::Schema(_))
             | Self::Help(_)
             | Self::Version
@@ -1026,6 +1098,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Bindgen => parse_bindgen(&mut tokens),
         Sub::Config => parse_config(&mut tokens),
         Sub::Repl => parse_repl(&mut tokens),
+        Sub::Skills => parse_skills(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
     }
 }
@@ -1728,6 +1801,161 @@ fn parse_repl(t: &mut Tokens) -> Result<Command, UsageError> {
         }
     }
     Ok(Command::Repl(ReplArgs { libs, limits }))
+}
+
+fn parse_skills(t: &mut Tokens) -> Result<Command, UsageError> {
+    let Some(first) = t.next_arg() else {
+        return Ok(Command::Help(Some(Sub::Skills)));
+    };
+    let action = match first {
+        Arg::Flag { name, .. } if name == "-h" || name == "--help" => {
+            return Ok(Command::Help(Some(Sub::Skills)));
+        }
+        Arg::Flag { name, .. } => return Err(t.unknown(&name)),
+        Arg::Positional(action) => action,
+    };
+    match action.as_str() {
+        "list" => parse_skills_list(t),
+        "show" => parse_skills_show(t),
+        "install" => parse_skills_install(t),
+        _ => Err(UsageError::new(
+            t.sub,
+            format!("unknown skills subcommand `{action}` (expected `list`, `show`, or `install`)"),
+        )),
+    }
+}
+
+fn parse_skills_list(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut dir = None;
+    let mut user = false;
+    let mut json = false;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--dir" => dir = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--user" => {
+                    t.switch(&name, inline.as_ref())?;
+                    user = true;
+                }
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Skills))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                return Err(UsageError::new(
+                    t.sub,
+                    format!("unexpected argument `{value}`"),
+                ));
+            }
+        }
+    }
+    if dir.is_some() && user {
+        return Err(UsageError::new(
+            t.sub,
+            "`--dir` and `--user` cannot be used together",
+        ));
+    }
+    Ok(Command::Skills(SkillsArgs::List(SkillsListArgs {
+        dir,
+        user,
+        json,
+    })))
+}
+
+fn parse_skills_show(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut target = None;
+    let mut json = false;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Skills))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => {
+                if target.is_some() {
+                    return Err(UsageError::new(
+                        t.sub,
+                        format!("unexpected argument `{value}`"),
+                    ));
+                }
+                target = Some(value);
+            }
+        }
+    }
+    let target = target.ok_or_else(|| {
+        UsageError::new(t.sub, "missing skill name (for example `morrow-language`)")
+    })?;
+    Ok(Command::Skills(SkillsArgs::Show(SkillsShowArgs {
+        target,
+        json,
+    })))
+}
+
+fn parse_skills_install(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut names = Vec::new();
+    let mut dir = None;
+    let mut user = false;
+    let mut check = false;
+    let mut dry_run = false;
+    let mut force = false;
+    let mut json = false;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--dir" => dir = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--user" => {
+                    t.switch(&name, inline.as_ref())?;
+                    user = true;
+                }
+                "--check" => {
+                    t.switch(&name, inline.as_ref())?;
+                    check = true;
+                }
+                "--dry-run" => {
+                    t.switch(&name, inline.as_ref())?;
+                    dry_run = true;
+                }
+                "--force" => {
+                    t.switch(&name, inline.as_ref())?;
+                    force = true;
+                }
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Skills))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => names.push(value),
+        }
+    }
+    if dir.is_some() && user {
+        return Err(UsageError::new(
+            t.sub,
+            "`--dir` and `--user` cannot be used together",
+        ));
+    }
+    let mode = if check {
+        SkillsInstallMode::Check
+    } else if dry_run {
+        SkillsInstallMode::DryRun { force }
+    } else {
+        SkillsInstallMode::Apply { force }
+    };
+    Ok(Command::Skills(SkillsArgs::Install(SkillsInstallArgs {
+        names,
+        dir,
+        user,
+        mode,
+        json,
+    })))
 }
 
 fn parse_lsp(t: &mut Tokens) -> Result<Command, UsageError> {

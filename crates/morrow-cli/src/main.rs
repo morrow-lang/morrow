@@ -10,6 +10,7 @@ mod explain;
 mod fix;
 mod repl;
 mod report;
+mod skills;
 mod sys;
 
 use std::process::ExitCode;
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
         Command::Bindgen(a) => bindgen::bindgen(a),
         Command::Config(a) => config_cmd::config(a),
         Command::Repl(a) => repl::repl(a),
+        Command::Skills(a) => skills::skills(a),
         Command::Lsp => commands::lsp(),
     };
     match result {
