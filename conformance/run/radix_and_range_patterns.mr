@@ -1,0 +1,27 @@
+//! call: main()
+//! expect: value "ok:client:server:neg:hex:774"
+// Hex, binary, and octal integer literals plus inclusive/exclusive integer range patterns.
+
+fn classify(code: Int) -> String {
+    match code {
+        200..300 => "ok",
+        400..500 => "client",
+        500..=599 => "server",
+        -10..=-1 | -99..-50 => "neg",
+        0x1000..=0x1FFF => "hex",
+        _ => "other",
+    }
+}
+
+pub fn main() -> String {
+    let hex = 0xFF + 0X01
+    let bin = 0b1010_0101
+    let oct = 0o755
+    let sum = hex + bin + oct - 140
+    let a = classify(204)
+    let b = classify(404)
+    let c = classify(599)
+    let d = classify(-75)
+    let e = classify(0x1234)
+    f"{a}:{b}:{c}:{d}:{e}:{sum}"
+}

@@ -188,6 +188,11 @@ pub enum HirPatternKind {
     Binding(u32),
     Bool(bool),
     Int(i64),
+    IntRange {
+        start: i64,
+        end: i64,
+        inclusive: bool,
+    },
     String(String),
     Variant {
         type_id: TypeId,

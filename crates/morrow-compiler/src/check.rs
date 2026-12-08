@@ -5004,6 +5004,21 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 }
                 mk(HirPatternKind::Int(*n))
             }
+            PatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => {
+                if *ty != TypeRef::Int {
+                    self.pattern_mismatch(span, "`Int`", ty);
+                    return None;
+                }
+                mk(HirPatternKind::IntRange {
+                    start: *start,
+                    end: *end,
+                    inclusive: *inclusive,
+                })
+            }
             PatternKind::String(s) => {
                 if *ty != TypeRef::String {
                     self.pattern_mismatch(span, "`String`", ty);
@@ -5481,6 +5496,7 @@ fn first_binding(pattern: &Pattern) -> Option<&str> {
         | PatternKind::Binding(_)
         | PatternKind::Bool(_)
         | PatternKind::Int(_)
+        | PatternKind::IntRange { .. }
         | PatternKind::String(_) => None,
     }
 }
@@ -5674,6 +5690,7 @@ enum Pat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LitKey {
     Int(i64),
+    IntRange(i64, i64, bool),
     Str(String),
 }
 
@@ -5706,6 +5723,11 @@ impl PatSpace<'_, '_> {
             HirPatternKind::Wildcard | HirPatternKind::Binding(_) => Pat::Wild,
             HirPatternKind::Bool(b) => Pat::Ctor(u16::from(*b), Vec::new()),
             HirPatternKind::Int(n) => Pat::Lit(LitKey::Int(*n)),
+            HirPatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => Pat::Lit(LitKey::IntRange(*start, *end, *inclusive)),
             HirPatternKind::String(s) => Pat::Lit(LitKey::Str(s.clone())),
             HirPatternKind::Variant {
                 variant_idx, args, ..

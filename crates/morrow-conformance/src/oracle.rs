@@ -1239,6 +1239,20 @@ fn pattern_matches(pat: &Pattern, v: &Val, binds: &mut Vec<(String, Val)>) -> bo
         }
         (PatternKind::Bool(b), Val::Bool(x)) => b == x,
         (PatternKind::Int(n), Val::Int(x)) => n == x,
+        (
+            PatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            },
+            Val::Int(x),
+        ) => {
+            if *inclusive {
+                x >= start && x <= end
+            } else {
+                x >= start && x < end
+            }
+        }
         (PatternKind::String(s), Val::Str(x)) => s == x,
         (
             PatternKind::Variant {
@@ -1255,6 +1269,7 @@ fn pattern_matches(pat: &Pattern, v: &Val, binds: &mut Vec<(String, Val)>) -> bo
                     .zip(fields)
                     .all(|(p, f)| pattern_matches(p, f, binds))
         }
+        (PatternKind::Or(alts), _) => alts.iter().any(|p| pattern_matches(p, v, binds)),
         _ => false,
     }
 }

@@ -2103,45 +2103,78 @@ impl<'d> Parser<'d> {
         })
     }
 
+    fn parse_pattern_int(&mut self) -> Option<i64> {
+        let start = self.peek_span();
+        match self.peek().clone() {
+            T::Int(v) => {
+                self.bump();
+                Some(v)
+            }
+            T::IntMinMagnitude => {
+                self.int_min_error(start);
+                None
+            }
+            T::Minus => {
+                self.bump();
+                let value = match self.peek() {
+                    T::Int(v) => v.saturating_neg(),
+                    T::IntMinMagnitude => i64::MIN,
+                    _ => {
+                        self.error_expected("an integer literal after `-` in pattern");
+                        return None;
+                    }
+                };
+                self.bump();
+                Some(value)
+            }
+            _ => {
+                self.error_expected("an integer literal in range pattern");
+                None
+            }
+        }
+    }
+
     fn parse_single_pattern(&mut self) -> Option<Pattern> {
         self.guarded(|p| {
             let start = p.peek_span();
             p.grow(start)?;
             let kind = match p.peek().clone() {
-                T::True => PatternKind::Bool(true),
-                T::False => PatternKind::Bool(false),
-                T::Int(v) => PatternKind::Int(v),
-                T::String(s) => PatternKind::String(s),
-                T::IntMinMagnitude => {
-                    p.int_min_error(start);
-                    return None;
-                }
-                T::Minus => {
+                T::True => {
                     p.bump();
-                    let value = match p.peek() {
-                        T::Int(v) => v.saturating_neg(),
-                        T::IntMinMagnitude => i64::MIN,
-                        _ => {
-                            p.error_expected("an integer literal after `-` in pattern");
-                            return None;
+                    PatternKind::Bool(true)
+                }
+                T::False => {
+                    p.bump();
+                    PatternKind::Bool(false)
+                }
+                T::String(s) => {
+                    p.bump();
+                    PatternKind::String(s)
+                }
+                T::Int(_) | T::IntMinMagnitude | T::Minus => {
+                    let lo = p.parse_pattern_int()?;
+                    if matches!(p.peek(), T::DotDot | T::DotDotEq) {
+                        let inclusive = matches!(p.peek(), T::DotDotEq);
+                        p.bump();
+                        let hi = p.parse_pattern_int()?;
+                        PatternKind::IntRange {
+                            start: lo,
+                            end: hi,
+                            inclusive,
                         }
-                    };
-                    PatternKind::Int(value)
+                    } else {
+                        PatternKind::Int(lo)
+                    }
                 }
                 T::Ident(name) => {
                     p.bump();
-                    let kind = p.parse_ident_pattern(name, start)?;
-                    return Some(Pattern {
-                        kind,
-                        span: p.span_from(start),
-                    });
+                    p.parse_ident_pattern(name, start)?
                 }
                 _ => {
                     p.error_expected("a pattern");
                     return None;
                 }
             };
-            p.bump();
             Some(Pattern {
                 kind,
                 span: p.span_from(start),

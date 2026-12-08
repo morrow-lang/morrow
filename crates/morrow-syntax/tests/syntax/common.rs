@@ -173,6 +173,17 @@ pub fn pattern_sexpr(p: &Pattern) -> String {
         PatternKind::Binding(name) => format!("${name}"),
         PatternKind::Bool(b) => b.to_string(),
         PatternKind::Int(v) => v.to_string(),
+        PatternKind::IntRange {
+            start,
+            end,
+            inclusive,
+        } => {
+            if *inclusive {
+                format!("{start}..={end}")
+            } else {
+                format!("{start}..{end}")
+            }
+        }
         PatternKind::String(s) => format!("{s:?}"),
         PatternKind::Variant {
             module,

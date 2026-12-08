@@ -1423,6 +1423,15 @@ impl Formatter<'_> {
                 let text = self.number_text(pattern.span, || v.to_string());
                 self.push(&text);
             }
+            PatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => {
+                let sep = if *inclusive { "..=" } else { ".." };
+                let text = self.number_text(pattern.span, || format!("{start}{sep}{end}"));
+                self.push(&text);
+            }
             PatternKind::String(s) => {
                 let text = self.string_text(pattern.span, s);
                 self.push(&text);

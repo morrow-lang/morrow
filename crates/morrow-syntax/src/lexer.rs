@@ -308,7 +308,79 @@ impl Lexer<'_, '_> {
         }
     }
 
+    /// Consume digits in `radix` (`2`, `8`, `10`, or `16`) and `_` separators.
+    fn radix_digits(&mut self, radix: u32) -> bool {
+        let is_digit = |c: char| c.is_digit(radix);
+        let mut saw_digit = false;
+        while let Some(c) = self.peek() {
+            if is_digit(c) {
+                saw_digit = true;
+                self.bump();
+            } else if c == '_' {
+                let at = self.pos;
+                self.bump();
+                if !self.peek().is_some_and(|n| is_digit(n) || n == '_') {
+                    self.error(
+                        "E0017",
+                        at,
+                        self.pos,
+                        "`_` in a numeric literal must be followed by a digit",
+                    );
+                }
+            } else {
+                break;
+            }
+        }
+        saw_digit
+    }
+
     fn number(&mut self, start: usize) {
+        if self.peek() == Some('0')
+            && let Some(prefix) = self.peek_at(1)
+            && let Some(radix) = match prefix {
+                'x' | 'X' => Some(16),
+                'b' | 'B' => Some(2),
+                'o' | 'O' => Some(8),
+                _ => None,
+            }
+        {
+            self.bump();
+            self.bump();
+            let digits_start = self.pos;
+            let saw_digit = self.radix_digits(radix);
+            if self.peek().is_some_and(is_ident_continue) {
+                let suffix_start = self.pos;
+                while self.peek().is_some_and(is_ident_continue) {
+                    self.bump();
+                }
+                self.error(
+                    "E0017",
+                    suffix_start,
+                    self.pos,
+                    "invalid digit or suffix in integer literal",
+                );
+                self.push(TokenKind::Int(0), start);
+                return;
+            }
+            if !saw_digit {
+                self.error(
+                    "E0017",
+                    start,
+                    self.pos,
+                    "expected at least one digit after radix prefix",
+                );
+                self.push(TokenKind::Int(0), start);
+                return;
+            }
+            let clean: String = self
+                .slice(digits_start, self.pos)
+                .chars()
+                .filter(|c| *c != '_')
+                .collect();
+            let kind = self.int_value_radix(&clean, radix, start);
+            self.push(kind, start);
+            return;
+        }
         let mut is_float = false;
         self.digits();
         if self.peek() == Some('.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
@@ -381,11 +453,16 @@ impl Lexer<'_, '_> {
     }
 
     fn int_value(&mut self, clean: &str, start: usize) -> TokenKind {
+        self.int_value_radix(clean, 10, start)
+    }
+
+    fn int_value_radix(&mut self, clean: &str, radix: u32, start: usize) -> TokenKind {
+        let base = u64::from(radix);
         let mut value: Option<u64> = Some(0);
         for c in clean.chars() {
-            let digit = c.to_digit(10).map(u64::from);
+            let digit = c.to_digit(radix).map(u64::from);
             value = value
-                .and_then(|v| v.checked_mul(10))
+                .and_then(|v| v.checked_mul(base))
                 .and_then(|v| digit.and_then(|d| v.checked_add(d)));
         }
         if value == Some(INT_MIN_MAGNITUDE) {

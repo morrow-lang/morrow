@@ -371,6 +371,11 @@ pub enum PatternKind {
     Binding(String),
     Bool(bool),
     Int(i64),
+    IntRange {
+        start: i64,
+        end: i64,
+        inclusive: bool,
+    },
     String(String),
     /// Enum variant pattern: `Some(x)`, `None`, `Ok(v)`, `Err(e)`, `Kind::Branch`, `mod.Kind::Branch(a, b)`.
     Variant {

@@ -513,6 +513,7 @@ module.exports = grammar({
       $.wildcard_pattern,
       $.integer,
       $.negative_literal,
+      $.range_pattern,
       $.float,
       $.boolean,
       $.string,
@@ -525,6 +526,12 @@ module.exports = grammar({
     wildcard_pattern: _ => '_',
 
     negative_literal: $ => seq('-', choice($.integer, $.float)),
+
+    range_pattern: $ => seq(
+      field('start', choice($.integer, $.negative_literal)),
+      field('operator', choice('..', '..=')),
+      field('end', choice($.integer, $.negative_literal)),
+    ),
 
     or_pattern: $ => prec.left(seq($._pattern, '|', $._pattern)),
 
@@ -560,7 +567,12 @@ module.exports = grammar({
 
     boolean: _ => choice('true', 'false'),
 
-    integer: _ => /[0-9][0-9_]*/,
+    integer: _ => token(choice(
+      /0[xX][0-9a-fA-F][0-9a-fA-F_]*/,
+      /0[bB][01][01_]*/,
+      /0[oO][0-7][0-7_]*/,
+      /[0-9][0-9_]*/,
+    )),
 
     float: _ => token(choice(
       /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?/,
