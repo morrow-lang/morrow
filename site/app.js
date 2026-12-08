@@ -1,45 +1,47 @@
 (() => {
   "use strict";
 
+  // Hero code panel. Every displayed line stays within 62 columns, the width the panel
+  // holds at desktop sizes, so nothing is cut off mid-token.
   const HERO_SNIPPETS = {
     completer: {
       code: `<span class="tok-kw">import</span> zdeck
-<span class="tok-kw">import</span> std.path
 
-<span class="tok-cm">/// Rank git branches for a shell completer plugin.</span>
 <span class="tok-kw">pub fn</span> <span class="tok-fn">complete</span>(ctx: zdeck.<span class="tok-ty">Context</span>) -&gt; <span class="tok-ty">List</span>&lt;zdeck.<span class="tok-ty">Candidate</span>&gt; {
     <span class="tok-kw">let</span> <span class="tok-ty">Some</span>(<span class="tok-str">"git"</span>) = ctx.words.<span class="tok-fn">first</span>() <span class="tok-kw">else</span> { <span class="tok-kw">return</span> [] }
-    <span class="tok-kw">let</span> default_branch = zdeck.<span class="tok-fn">env</span>(<span class="tok-str">"GIT_DEFAULT_BRANCH"</span>).<span class="tok-fn">unwrap_or</span>(<span class="tok-str">"main"</span>)
-    <span class="tok-kw">let</span> pattern = ctx.current + <span class="tok-str">"**"</span>
-
+    <span class="tok-kw">let</span> default_branch = zdeck.<span class="tok-fn">env</span>(<span class="tok-str">"GIT_DEFAULT_BRANCH"</span>)
+        .<span class="tok-fn">unwrap_or</span>(<span class="tok-str">"main"</span>)
     zdeck.<span class="tok-fn">git_branches</span>(ctx.cwd)
-        .<span class="tok-fn">filter</span>(|b| b.<span class="tok-fn">matches_glob</span>(pattern))
-        .<span class="tok-fn">map</span>(|b| branch_row(b, default_branch))
-        .<span class="tok-fn">sort_by_key</span>(|c| -c.weight)
-        .<span class="tok-fn">slice</span>(<span class="tok-num">0</span>, <span class="tok-num">12</span>)
+        .<span class="tok-fn">filter</span>(|b| b.<span class="tok-fn">matches_glob</span>(ctx.current + <span class="tok-str">"**"</span>))
+        .<span class="tok-fn">map</span>(|b| <span class="tok-fn">branch_row</span>(b, default_branch))
+        .<span class="tok-fn">sort_by_key</span>(|c| -c.weight).<span class="tok-fn">slice</span>(<span class="tok-num">0</span>, <span class="tok-num">12</span>)
 }
 
 <span class="tok-kw">test</span> <span class="tok-str">"default branch ranks first"</span> {
-    <span class="tok-kw">mock</span> zdeck.git_branches = |_| [<span class="tok-str">"feat/login"</span>, <span class="tok-str">"trunk"</span>, <span class="tok-str">"fix-typo"</span>]
+    <span class="tok-kw">mock</span> zdeck.git_branches = |_| [<span class="tok-str">"feat/login"</span>, <span class="tok-str">"trunk"</span>]
     <span class="tok-kw">mock</span> zdeck.env = |_| <span class="tok-ty">Some</span>(<span class="tok-str">"trunk"</span>)
-    <span class="tok-kw">let</span> rows = <span class="tok-fn">complete</span>(zdeck.<span class="tok-ty">Context</span>(words: [<span class="tok-str">"git"</span>, <span class="tok-str">"switch"</span>], current: <span class="tok-str">""</span>, cwd: <span class="tok-str">"/repo"</span>))
-    <span class="tok-fn">assert_eq</span>(rows.<span class="tok-fn">map</span>(|r| r.value), [<span class="tok-str">"trunk"</span>, <span class="tok-str">"fix-typo"</span>, <span class="tok-str">"feat/login"</span>])
+    <span class="tok-kw">let</span> rows = <span class="tok-fn">complete</span>(<span class="tok-fn">at</span>([<span class="tok-str">"git"</span>, <span class="tok-str">"switch"</span>], <span class="tok-str">""</span>))
+    <span class="tok-fn">assert_eq</span>(rows.<span class="tok-fn">map</span>(|r| r.value), [<span class="tok-str">"trunk"</span>, <span class="tok-str">"feat/login"</span>])
 }`,
       raw: `import zdeck
-import std.path
 
 pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
     let Some("git") = ctx.words.first() else { return [] }
-    let default_branch = zdeck.env("GIT_DEFAULT_BRANCH").unwrap_or("main")
-    let pattern = ctx.current + "**"
-
+    let default_branch = zdeck.env("GIT_DEFAULT_BRANCH")
+        .unwrap_or("main")
     zdeck.git_branches(ctx.cwd)
-        .filter(|b| b.matches_glob(pattern))
+        .filter(|b| b.matches_glob(ctx.current + "**"))
         .map(|b| branch_row(b, default_branch))
-        .sort_by_key(|c| -c.weight)
-        .slice(0, 12)
+        .sort_by_key(|c| -c.weight).slice(0, 12)
+}
+
+test "default branch ranks first" {
+    mock zdeck.git_branches = |_| ["feat/login", "trunk"]
+    mock zdeck.env = |_| Some("trunk")
+    let rows = complete(at(["git", "switch"], ""))
+    assert_eq(rows.map(|r| r.value), ["trunk", "feat/login"])
 }`,
-      outputLabel: "$ morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr",
+      outputLabel: "$ morrow test --lib zdeck=zdeck.mr zdeck_completer.mr",
       output: `<span class="tok-ok">test</span> subcommands complete from a prefix ... <span class="tok-ok">ok</span>
 <span class="tok-ok">test</span> branches rank the default branch first ... <span class="tok-ok">ok</span>
 <span class="tok-ok">test</span> push completes remotes first ... <span class="tok-ok">ok</span>
@@ -56,8 +58,8 @@ test result: <span class="tok-ok">ok</span>. 6 passed; 0 failed  <span class="to
     musl: <span class="tok-ty">Bool</span> = <span class="tok-kw">false</span>,
 }
 
-<span class="tok-kw">pub fn</span> <span class="tok-fn">fingerprint</span>(raw_json: <span class="tok-ty">String</span>) -&gt; <span class="tok-ty">Result</span>&lt;<span class="tok-ty">String</span>, <span class="tok-ty">String</span>&gt; {
-    <span class="tok-kw">let</span> parsed: <span class="tok-ty">Result</span>&lt;<span class="tok-ty">Config</span>, <span class="tok-ty">String</span>&gt; = raw_json.<span class="tok-fn">parse_json</span>()
+<span class="tok-kw">pub fn</span> <span class="tok-fn">fingerprint</span>(raw: <span class="tok-ty">String</span>) -&gt; <span class="tok-ty">Result</span>&lt;<span class="tok-ty">String</span>, <span class="tok-ty">String</span>&gt; {
+    <span class="tok-kw">let</span> parsed: <span class="tok-ty">Result</span>&lt;<span class="tok-ty">Config</span>, <span class="tok-ty">String</span>&gt; = raw.<span class="tok-fn">parse_json</span>()
     <span class="tok-kw">let</span> cfg = parsed.<span class="tok-fn">context</span>(<span class="tok-str">"invalid config"</span>)?
     <span class="tok-kw">let</span> ver = semver.<span class="tok-fn">parse</span>(cfg.version)?
     <span class="tok-kw">if</span> !semver.<span class="tok-fn">satisfies</span>(ver, <span class="tok-str">"^14.0"</span>)? {
@@ -76,8 +78,8 @@ pub record Config {
     musl: Bool = false,
 }
 
-pub fn fingerprint(raw_json: String) -> Result<String, String> {
-    let parsed: Result<Config, String> = raw_json.parse_json()
+pub fn fingerprint(raw: String) -> Result<String, String> {
+    let parsed: Result<Config, String> = raw.parse_json()
     let cfg = parsed.context("invalid config")?
     let ver = semver.parse(cfg.version)?
     if !semver.satisfies(ver, "^14.0")? {
@@ -87,8 +89,10 @@ pub fn fingerprint(raw_json: String) -> Result<String, String> {
     Ok(plan.digest())
 }`,
       outputLabel: "Built-in typed parse_json() + canonical SHA-256 digest()",
-      output: `<span class="tok-ok">Ok</span>(<span class="tok-str">"ef36afaa2837a904fe9d709ecb95b68081c32bdd9d45a7d5bd11ccfc6bf82abe"</span>)
-<span class="tok-dim">1.86 us p50 (26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, 2.6x faster than Rhai)</span>`
+      output: `<span class="tok-ok">Ok</span>(<span class="tok-str">"ef36afaa2837a904fe9d709ecb95b680</span>
+    <span class="tok-str">81c32bdd9d45a7d5bd11ccfc6bf82abe"</span>)
+<span class="tok-dim">1.86 us p50: 26.8x faster than Lua 5.5,</span>
+<span class="tok-dim">3.0x faster than LuaJIT, 2.6x faster than Rhai</span>`
     },
     errors: {
       code: `<span class="tok-kw">pub fn</span> <span class="tok-fn">count_positive</span>(xs: <span class="tok-ty">List</span>&lt;<span class="tok-ty">Int</span>&gt;) -&gt; <span class="tok-ty">Int</span> {
@@ -117,24 +121,29 @@ pub fn fingerprint(raw_json: String) -> Result<String, String> {
    |             ^^^^^ cannot mutate immutable binding
  2 |     let total = 0
    |         ----- binding declared immutable here
-   = <span class="tok-ok">fix</span> (machine_applicable): make \`total\` mutable (\`let mut total\`)`
+   = <span class="tok-ok">fix</span> (machine_applicable): make \`total\` mutable
+     (\`let mut total\`)`
     },
     audit: {
-      code: `<span class="tok-cm"># 1. Inspect every host capability before running a single instruction</span>
-$ morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+      code: `<span class="tok-cm"># 1. List every host capability before running anything</span>
+$ morrow reach --lib zdeck=examples/zdeck.mr \\
+    examples/zdeck_completer.mr
 
 <span class="tok-cm"># 2. Export machine-readable schema + bytecode SHA-256</span>
-$ morrow schema --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+$ morrow schema --json --lib zdeck=examples/zdeck.mr \\
+    examples/zdeck_completer.mr
 
-<span class="tok-cm"># 3. Record any production run and verify exact offline replay</span>
+<span class="tok-cm"># 3. Record a production run, then replay it offline</span>
 $ morrow run --record trace.json examples/hello.mr
 $ morrow replay examples/hello.mr trace.json`,
       raw: `morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
+morrow schema --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 morrow run --record trace.json examples/hello.mr
 morrow replay examples/hello.mr trace.json`,
       outputLabel: "Static capability audit + bit-for-bit flight-recorder replay",
       output: `complete: <span class="tok-ty">zdeck.env</span>, <span class="tok-ty">zdeck.git_branches</span>, <span class="tok-ty">zdeck.git_remotes</span>
-<span class="tok-ok">replay ok</span>: \`main\` reproduced exact value with 0 host calls, <span class="tok-kw">fuel_used=504 mem_peak=1194</span>`
+<span class="tok-ok">replay ok</span>: \`main\` reproduced exact value with 0 host calls,
+           <span class="tok-kw">fuel_used=504 mem_peak=1194</span>`
     }
   };
 
@@ -162,7 +171,7 @@ morrow replay examples/hello.mr trace.json`,
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 0.6", cls: "bar-morrow" },
+    morrow: { name: "Morrow 0.7", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -968,6 +977,12 @@ cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };
 
+  // One-line commands for the install bar in the hero. The full list is INSTALL_SNIPPETS.
+  const INSTALL_QUICK = {
+    brew: "brew install niklas-heer/tap/morrow",
+    nix: "nix profile install github:morrow-lang/morrow"
+  };
+
   if (typeof module === "object" && module && module.exports) {
     module.exports.SCENARIOS = SCENARIOS;
     module.exports.BENCH_RESULTS = BENCH_RESULTS;
@@ -999,6 +1014,8 @@ cd morrow && cargo build --release -p morrow-cli
     if (!item) return;
     heroCode.innerHTML = item.code;
     heroOutLabel.textContent = item.outputLabel;
+    // Labels that show a literal shell command keep their case.
+    heroOutLabel.classList.toggle("cmd", item.outputLabel.startsWith("$"));
     heroOut.innerHTML = item.output;
     document.querySelectorAll("[data-hero-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.heroTab === key);
@@ -1009,6 +1026,55 @@ cd morrow && cargo build --release -p morrow-cli
   });
   wireCopy(document.getElementById("copy-hero"), () => HERO_SNIPPETS[activeHero].raw);
   renderHero("completer");
+
+  // Hero install bar: brew / nix switch and copy
+  let activeQuick = "brew";
+  const quickCmd = document.getElementById("qi-cmd");
+  function renderQuick(key) {
+    if (!INSTALL_QUICK[key] || !quickCmd) return;
+    activeQuick = key;
+    quickCmd.textContent = INSTALL_QUICK[key];
+    quickCmd.scrollLeft = 0;
+    document.querySelectorAll("[data-quick]").forEach((b) => {
+      const on = b.dataset.quick === key;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+  document.querySelectorAll("[data-quick]").forEach((btn) => {
+    btn.addEventListener("click", () => renderQuick(btn.dataset.quick));
+  });
+  wireCopy(document.getElementById("copy-quick"), () => INSTALL_QUICK[activeQuick]);
+  renderQuick("brew");
+
+  // Launch film. Without this script the video keeps its native controls. With it, a
+  // play overlay covers the poster until playback starts, then the controls take over.
+  const filmVideo = document.getElementById("film-video");
+  const filmPlay = document.getElementById("film-play");
+  const filmFrame = document.getElementById("film-frame");
+  function playFilm() {
+    if (!filmVideo) return;
+    const started = filmVideo.play();
+    if (started && typeof started.catch === "function") started.catch(() => {});
+  }
+  if (filmVideo && filmPlay) {
+    filmVideo.controls = false;
+    filmPlay.hidden = false;
+    filmPlay.addEventListener("click", playFilm);
+    filmVideo.addEventListener("play", () => {
+      filmPlay.hidden = true;
+      filmVideo.controls = true;
+    });
+  }
+  const watchFilm = document.getElementById("watch-film");
+  if (watchFilm && filmVideo && filmFrame) {
+    watchFilm.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      filmFrame.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
+      playFilm();
+    });
+  }
 
   // Benchmark explorer, built from BENCH_RESULTS
   const benchBars = document.getElementById("bench-bars");
@@ -1120,7 +1186,7 @@ cd morrow && cargo build --release -p morrow-cli
   function renderScenario(id) {
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
-    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.6", s.morrow);
+    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.7", s.morrow);
     vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsPills.querySelectorAll("[data-vs]").forEach((b) => {

@@ -21,24 +21,26 @@
 <body>
   <header class="nav">
     <div class="container nav-inner">
-      <a class="brand" href="/">
-        <img src="/assets/morrow-logo-dark.svg" alt="Morrow logo">
-        <span>Morrow</span>
-        <span class="version-pill">v0.7.0</span>
-      </a>
+      <div class="nav-brand">
+        <a class="brand" href="/">
+          <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
+          <span>Morrow</span>
+        </a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.7.0 changelog">v0.7.0</a>
+      </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
-        <a href="/" class="active" aria-current="page">Home</a>
+        <a href="/playground.html">Playground</a>
         <a href="/scenarios.html">Scenarios</a>
-        <a href="/playground.html" class="nav-hot">Playground</a>
-        <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
+        <a href="/config.html">Config</a>
         <a href="/changelog.html">Changelog</a>
-        <a href="/#install">Install</a>
+        <a class="nav-menu-only" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
       </nav>
       <div class="nav-actions">
-        <a class="nav-cta" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">
-          GitHub &rarr;
+        <a class="nav-icon" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener" aria-label="Morrow on GitHub">
+          <svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
         </a>
+        <a class="btn btn-primary nav-install" href="#install">Install</a>
         <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
           <span></span><span></span><span></span>
         </button>
@@ -55,21 +57,31 @@
             <span class="eyebrow-dot"></span>
             Prove &middot; Pause &middot; Replay
           </div>
-          <h1>A tiny sandboxed language <span class="hero-accent">you can check before you run.</span></h1>
+          <h1>A tiny sandboxed language<br><span class="hero-accent">you can check before you run.</span></h1>
           <p class="hero-lead">
-            Embed Morrow in your app for user plugins, customer rules, or typed configs. Every script runs inside a strict instruction and memory budget, cannot touch files or the network unless you allow it, and replays identically offline. Works in 17 host languages, interactive REPL, and standalone shell scripts.
+            Embed Morrow in 17 host languages for user plugins, customer rules, and typed configs. Every script runs inside an instruction and memory budget, touches only what you allow, and replays identically offline.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
-            <a class="btn btn-secondary" href="/scenarios.html">6 Real-World Scenarios</a>
-            <span class="hero-actions-break" aria-hidden="true"></span>
-            <a class="btn btn-ghost" href="/docs.html">Read the Docs &rarr;</a>
-            <a class="btn btn-ghost" href="#install">Install v0.7.0 &rarr;</a>
+            <a class="btn btn-secondary" id="watch-film" href="#film">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M3.5 1.8v12.4a.6.6 0 0 0 .92.5l9.6-6.2a.6.6 0 0 0 0-1L4.42 1.3a.6.6 0 0 0-.92.5Z"/></svg>
+              Watch the 1-minute film
+            </a>
           </div>
-          <a class="release-strip" href="#testing">
-            <span class="release-tag">v0.7.0</span>
-            <span>Beats Lua 5.5 on cold plugin calls &middot; 20.6 simulated years of soak testing (0 failures) &middot; Homebrew, Arch, and Nix</span>
-          </a>
+          <div class="quick-install">
+            <div class="qi-bar">
+              <span class="qi-prompt" aria-hidden="true">$</span>
+              <code class="qi-cmd" id="qi-cmd" tabindex="0" aria-label="Install command">brew install niklas-heer/tap/morrow</code>
+              <button class="copy-btn" id="copy-quick" type="button">Copy</button>
+            </div>
+            <div class="qi-meta">
+              <div class="qi-chips" role="group" aria-label="Package manager">
+                <button class="qi-chip active" data-quick="brew" type="button" aria-pressed="true">brew</button>
+                <button class="qi-chip" data-quick="nix" type="button" aria-pressed="false">nix</button>
+              </div>
+              <a class="qi-more" href="#install">Arch, binaries, source &rarr;</a>
+            </div>
+          </div>
         </div>
 
         <div class="code-window" aria-label="Interactive Morrow code examples">
@@ -104,6 +116,29 @@
             <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="section section-tight" id="film">
+      <div class="container">
+        <h2 class="sr-only">Launch film</h2>
+        <figure class="film">
+          <div class="film-frame" id="film-frame">
+            <video id="film-video" controls playsinline preload="none" width="1920" height="1080" poster="/assets/morrow-v0.7-launch-poster.jpg">
+              <source src="/assets/morrow-v0.7-launch.mp4" type="video/mp4">
+              <a href="https://youtu.be/9JIc2WyvFcQ">Watch the Morrow v0.7 launch film on YouTube</a>
+            </video>
+            <button class="film-play" id="film-play" type="button" aria-label="Play the Morrow v0.7 launch film" hidden>
+              <span class="film-play-disc">
+                <svg viewBox="0 0 16 16" width="30" height="30" fill="currentColor" aria-hidden="true"><path d="M3.5 1.8v12.4a.6.6 0 0 0 .92.5l9.6-6.2a.6.6 0 0 0 0-1L4.42 1.3a.6.6 0 0 0-.92.5Z"/></svg>
+              </span>
+            </button>
+          </div>
+          <figcaption>
+            <span>The Morrow v0.7 launch film. 56 seconds, with sound.</span>
+            <a class="card-link" href="https://youtu.be/9JIc2WyvFcQ" target="_blank" rel="noopener">Watch on YouTube &rarr;</a>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
@@ -187,6 +222,58 @@ $ morrow replay app.mr trace.json</div>
       </div>
     </section>
 
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-header">
+          <h2>Install Morrow v0.7.0</h2>
+          <p>Install through Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive. Each package includes the <code>morrow</code> CLI (compiler, stdlib, and LSP), C/C++ headers, FFI libraries, and <code>std/*.mr</code>.</p>
+        </div>
+
+        <div class="install-box">
+          <div class="window-bar">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-install-tab="homebrew" type="button">Homebrew</button>
+              <button class="tab-btn" data-install-tab="arch" type="button">Arch / Omarchy</button>
+              <button class="tab-btn" data-install-tab="nix" type="button">Nix</button>
+              <button class="tab-btn" data-install-tab="linux_x64" type="button">Linux x86_64</button>
+              <button class="tab-btn" data-install-tab="macos_arm" type="button">macOS ARM64</button>
+              <button class="tab-btn" data-install-tab="windows" type="button">Windows</button>
+              <button class="tab-btn" data-install-tab="cargo" type="button">From source</button>
+            </div>
+            <button class="copy-btn" id="copy-install" type="button">Copy</button>
+          </div>
+          <pre class="code-body" id="install-code"></pre>
+        </div>
+
+        <div class="release-links">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz">
+            <strong>Linux x86_64</strong>
+            <span>morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz">
+            <strong>Linux ARM64</strong>
+            <span>morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz">
+            <strong>macOS Apple Silicon</strong>
+            <span>morrow-0.7.0-aarch64-apple-darwin.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-apple-darwin.tar.gz">
+            <strong>macOS Intel</strong>
+            <span>morrow-0.7.0-x86_64-apple-darwin.tar.gz</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-pc-windows-msvc.zip">
+            <strong>Windows x64</strong>
+            <span>morrow-0.7.0-x86_64-pc-windows-msvc.zip</span>
+          </a>
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">
+            <strong>VS Code Extension</strong>
+            <span>.vsix on the v0.7.0 release page</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="why">
       <div class="container">
         <div class="section-header">
@@ -199,37 +286,89 @@ $ morrow replay app.mr trace.json</div>
           <p class="vs-note" id="vs-tradeoff"></p>
           <a class="btn btn-primary btn-sm" id="vs-try" href="/playground.html">Try this live in Playground &rarr;</a>
         </div>
-      </div>
-    </section>
-
-    <section class="section" id="new">
-      <div class="container">
-        <div class="section-header">
-          <h2>New in v0.7.0</h2>
-          <p>Run standalone capability-gated scripts from the shell, embed Morrow in C#, Java/Kotlin, and JS/TS, and record deterministic transcripts over the C ABI.</p>
-        </div>
-        <div class="new-grid">
-          <article class="card">
-            <span class="card-tag tag-amber">Standalone scripts</span>
-            <h3>Auditable CLI scripting</h3>
-            <p>Write executable scripts with <code>#!/usr/bin/env morrow</code>, inspect capabilities before execution with <code>--plan</code>, evaluate quick expressions with <code>-e</code>, and grant opt-in <code>sys</code> permissions with <code>--allow-*</code> flags.</p>
-            <a class="card-link" href="/docs.html#standalone">Read the scripting guide &rarr;</a>
-          </article>
-          <article class="card">
-            <span class="card-tag tag-cyan">10 host ecosystems</span>
-            <h3>C#, Java 22+ FFM, and JS/TS</h3>
-            <p>Ship zero-dependency bindings for .NET 8 / Godot / Unity (<code>Morrow</code>), Java 22+ / Kotlin via FFM with no JNI (<code>org.morrowlang</code>), and Node, Bun, Deno, and browsers (<code>@morrow-lang/morrow</code> over zero-import WASM).</p>
-            <a class="card-link" href="/docs.html#csharp">Read the embedding docs &rarr;</a>
-          </article>
-          <article class="card">
-            <span class="card-tag tag-green">Record &amp; replay</span>
-            <h3>Universal C ABI flight recorder</h3>
-            <p>Record and replay deterministic JSON transcripts across Rust, C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ FFM, and <code>0600</code> CLI script runs.</p>
-            <a class="card-link" href="/docs.html#replay">Read about replay &rarr;</a>
-          </article>
-        </div>
-        <div class="callout">
-          <strong>Morrow as a configuration language.</strong> Typed records with defaults, <code>..base</code> overrides, units from <code>std.duration</code> and <code>std.size</code>, CIDRs from <code>std.net</code>, embedded tests, and a canonical SHA-256 per output. <a class="card-link" href="/config.html">Read the config guide &rarr;</a>
+        <div class="cmp-block" id="compare">
+          <h3>How Morrow compares to other embeddable runtimes</h3>
+          <p>Pick the right tool for your host. Use LuaJIT for heavy numeric kernels, Rhai for dynamic scripting tightly bound to Rust types, or Wasm for polyglot guests. Choose Morrow for fast, tiny, statically audited plugins and configs.</p>
+          <div class="table-wrap">
+            <table class="cmp">
+              <thead>
+                <tr>
+                  <th>Capability</th>
+                  <th class="col-morrow">Morrow 0.7</th>
+                  <th>Lua / Luau</th>
+                  <th>Starlark</th>
+                  <th>Rhai</th>
+                  <th>Wasmtime</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Static types &amp; exhaustive match</td>
+                  <td class="col-morrow"><span class="yes">Yes</span></td>
+                  <td class="partial">Optional (Luau)</td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td class="partial">Guest compiler</td>
+                </tr>
+                <tr>
+                  <td>Deterministic by default</td>
+                  <td class="col-morrow"><span class="yes">Yes</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="yes">Yes</span></td>
+                  <td><span class="no">No</span></td>
+                  <td class="partial">With care</td>
+                </tr>
+                <tr>
+                  <td>Exact fuel &amp; logical memory caps</td>
+                  <td class="col-morrow"><span class="yes">Yes</span></td>
+                  <td class="partial">Partial</td>
+                  <td class="partial">Partial</td>
+                  <td class="partial">Ops limit</td>
+                  <td><span class="yes">Yes</span></td>
+                </tr>
+                <tr>
+                  <td>Resumable slices &amp; mid-run cancel</td>
+                  <td class="col-morrow"><span class="yes">Yes</span></td>
+                  <td class="partial">Coroutines</td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td class="partial">Epoch / async</td>
+                </tr>
+                <tr>
+                  <td>Static host capability audit</td>
+                  <td class="col-morrow"><span class="yes">Yes (reach)</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td class="partial">Imports only</td>
+                </tr>
+                <tr>
+                  <td>Runs in the browser with 0 imports</td>
+                  <td class="col-morrow"><span class="yes">Yes (WASM)</span></td>
+                  <td class="partial">Via Emscripten</td>
+                  <td class="partial">Via ports</td>
+                  <td class="partial">WASM build</td>
+                  <td><span class="no">No</span></td>
+                </tr>
+                <tr>
+                  <td>Built-in test, mock, replay &amp; LSP</td>
+                  <td class="col-morrow"><span class="yes">Yes</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                  <td><span class="no">No</span></td>
+                </tr>
+                <tr>
+                  <td>Incremental stripped VM footprint</td>
+                  <td class="col-morrow">255 KiB</td>
+                  <td>294 KiB (liblua 5.5)</td>
+                  <td>~1-3 MiB</td>
+                  <td>1,585 KiB (measured)</td>
+                  <td>~5-15 MiB</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -267,8 +406,8 @@ $ morrow replay app.mr trace.json</div>
               <button class="tab-btn" data-bench-tab="json" type="button">JSON + SHA-256</button>
               <button class="tab-btn" data-bench-tab="footprint" type="button">Binary Footprint</button>
               <button class="tab-btn" data-bench-tab="completer" type="button">50-Branch Plugin</button>
-              <button class="tab-btn" data-bench-tab="compute" type="button">Sieve (Honest)</button>
-              <button class="tab-btn" data-bench-tab="fib" type="button">fib(22) (Honest)</button>
+              <button class="tab-btn" data-bench-tab="compute" type="button">Sieve (Morrow loses)</button>
+              <button class="tab-btn" data-bench-tab="fib" type="button">fib(22) (Morrow loses)</button>
             </div>
             <label class="bench-toggle"><input type="checkbox" id="bench-log"> Log scale</label>
           </div>
@@ -419,47 +558,49 @@ $ morrow replay app.mr trace.json</div>
             <div class="card-intro">
               <span class="card-tag tag-amber">Pure Standard Library</span>
               <h3>Twenty-six zero-I/O <code>std.*</code> modules</h3>
-              <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only when imported and dead-function pruned, so VM-only hosts pay nothing. Enable individual Cargo features or <code>stdlib</code> for all 26.</p>
+              <p>Written in pure Morrow with zero <code>extern fn</code>s. Compiled only when imported and dead-function pruned, so VM-only hosts pay nothing. Enable individual Cargo features or <code>stdlib</code> for all 26. Each name links to its reference.</p>
             </div>
-            <div class="std-group">
-              <h4>Data &amp; Formats <small>8</small></h4>
-              <div class="std-grid">
-                <div class="std-mod"><code>std.data</code><span>Shared event model, JSON Pointers, typed lookups</span></div>
-                <div class="std-mod"><code>std.json</code><span>Validate, pretty, pointer get, merge patch</span></div>
-                <div class="std-mod"><code>std.yaml</code><span>YAML to JSON and back, multi-document</span></div>
-                <div class="std-mod"><code>std.toml</code><span>Parse, <code>to_json()</code>, and a TOML writer</span></div>
-                <div class="std-mod"><code>std.kdl</code><span>KDL parse, emit, and JSON bridges</span></div>
-                <div class="std-mod"><code>std.csv</code> <span class="badge-new">new</span><span>RFC 4180 CSV &amp; TSV parser and writer</span></div>
-                <div class="std-mod"><code>std.ini</code><span>INI and <code>.git/config</code> parsing</span></div>
-                <div class="std-mod"><code>std.template</code> <span class="badge-new">new</span><span>Safe Mustache templates + HTML escaping</span></div>
+            <div class="std-groups">
+              <div class="std-row">
+                <h4>Data &amp; Formats <small>8</small></h4>
+                <div class="std-chips">
+                  <a class="std-chip" href="/docs.html#std-data" title="Shared event model, JSON Pointers, typed lookups">std.data</a>
+                  <a class="std-chip" href="/docs.html#std-json" title="Validate, pretty, pointer get, merge patch">std.json</a>
+                  <a class="std-chip" href="/docs.html#std-yaml" title="YAML to JSON and back, multi-document">std.yaml</a>
+                  <a class="std-chip" href="/docs.html#std-toml" title="Parse, to_json(), and a TOML writer">std.toml</a>
+                  <a class="std-chip" href="/docs.html#std-kdl" title="KDL parse, emit, and JSON bridges">std.kdl</a>
+                  <a class="std-chip" href="/docs.html#std-csv" title="RFC 4180 CSV and TSV parser and writer">std.csv</a>
+                  <a class="std-chip" href="/docs.html#std-ini" title="INI and .git/config parsing">std.ini</a>
+                  <a class="std-chip" href="/docs.html#std-template" title="Safe Mustache templates and HTML escaping">std.template</a>
+                </div>
               </div>
-            </div>
-            <div class="std-group">
-              <h4>Time, Crypto &amp; Simulation <small>7</small></h4>
-              <div class="std-grid">
-                <div class="std-mod"><code>std.time</code> <span class="badge-new">new</span><span>Pure calendar dates, RFC 3339, Unix epochs</span></div>
-                <div class="std-mod"><code>std.cron</code> <span class="badge-new">new</span><span>5-field cron parse, match, and next run</span></div>
-                <div class="std-mod"><code>std.crypto</code> <span class="badge-new">new</span><span>SHA-256, HMAC-SHA256, constant-time eq, UUID</span></div>
-                <div class="std-mod"><code>std.rand</code> <span class="badge-new">new</span><span>Seeded deterministic PRNG, range, shuffle</span></div>
-                <div class="std-mod"><code>std.bits</code> <span class="badge-new">new</span><span>Bitwise ops, flags, popcount, hex/bin/oct</span></div>
-                <div class="std-mod"><code>std.duration</code><span><code>"30s"</code>, <code>"1h30m"</code> to milliseconds and back</span></div>
-                <div class="std-mod"><code>std.size</code><span><code>"512MiB"</code> to bytes, IEC and SI output</span></div>
+              <div class="std-row">
+                <h4>Time, Crypto &amp; Simulation <small>7</small></h4>
+                <div class="std-chips">
+                  <a class="std-chip" href="/docs.html#std-time" title="Pure calendar dates, RFC 3339, Unix epochs">std.time</a>
+                  <a class="std-chip" href="/docs.html#std-cron" title="5-field cron parse, match, and next run">std.cron</a>
+                  <a class="std-chip" href="/docs.html#std-crypto" title="SHA-256, HMAC-SHA256, constant-time eq, UUID">std.crypto</a>
+                  <a class="std-chip" href="/docs.html#std-rand" title="Seeded deterministic PRNG, range, shuffle">std.rand</a>
+                  <a class="std-chip" href="/docs.html#std-bits" title="Bitwise ops, flags, popcount, hex/bin/oct">std.bits</a>
+                  <a class="std-chip" href="/docs.html#std-duration" title="30s and 1h30m to milliseconds and back">std.duration</a>
+                  <a class="std-chip" href="/docs.html#std-size" title="512MiB to bytes, IEC and SI output">std.size</a>
+                </div>
               </div>
-            </div>
-            <div class="std-group">
-              <h4>Networking, CLI &amp; Core <small>11</small></h4>
-              <div class="std-grid">
-                <div class="std-mod"><code>std.net</code><span>IPv4/IPv6, CIDR contains and overlaps</span></div>
-                <div class="std-mod"><code>std.url</code><span>Parse, join, percent-encode, query pairs</span></div>
-                <div class="std-mod"><code>std.semver</code><span>SemVer 2.0, Cargo-style <code>^</code> and <code>~</code> ranges</span></div>
-                <div class="std-mod"><code>std.regex</code><span>Linear-time NFA, fuel charged up front</span></div>
-                <div class="std-mod"><code>std.glob</code> <span class="badge-new">new</span><span><code>.gitignore</code>-style multi-pattern rules</span></div>
-                <div class="std-mod"><code>std.diff</code> <span class="badge-new">new</span><span>Line LCS diff and unified diff output</span></div>
-                <div class="std-mod"><code>std.args</code> <span class="badge-new">new</span><span>Pure CLI flag parser + help formatter</span></div>
-                <div class="std-mod"><code>std.math</code><span>Checked arithmetic, clamp, pow, gcd, isqrt</span></div>
-                <div class="std-mod"><code>std.text</code><span>split_once, pad, indent, dedent, levenshtein</span></div>
-                <div class="std-mod"><code>std.path</code><span>Lexical join, normalize, basename, extension</span></div>
-                <div class="std-mod"><code>std.encoding</code><span>Hex and Base64 with offset-bearing errors</span></div>
+              <div class="std-row">
+                <h4>Networking, CLI &amp; Core <small>11</small></h4>
+                <div class="std-chips">
+                  <a class="std-chip" href="/docs.html#std-net" title="IPv4/IPv6, CIDR contains and overlaps">std.net</a>
+                  <a class="std-chip" href="/docs.html#std-url" title="Parse, join, percent-encode, query pairs">std.url</a>
+                  <a class="std-chip" href="/docs.html#std-semver" title="SemVer 2.0, Cargo-style ^ and ~ ranges">std.semver</a>
+                  <a class="std-chip" href="/docs.html#std-regex" title="Linear-time NFA, fuel charged up front">std.regex</a>
+                  <a class="std-chip" href="/docs.html#std-glob" title=".gitignore-style multi-pattern rules">std.glob</a>
+                  <a class="std-chip" href="/docs.html#std-diff" title="Line LCS diff and unified diff output">std.diff</a>
+                  <a class="std-chip" href="/docs.html#std-args" title="Pure CLI flag parser and help formatter">std.args</a>
+                  <a class="std-chip" href="/docs.html#std-math" title="Checked arithmetic, clamp, pow, gcd, isqrt">std.math</a>
+                  <a class="std-chip" href="/docs.html#std-text" title="split_once, pad, indent, dedent, levenshtein">std.text</a>
+                  <a class="std-chip" href="/docs.html#std-path" title="Lexical join, normalize, basename, extension">std.path</a>
+                  <a class="std-chip" href="/docs.html#std-encoding" title="Hex and Base64 with offset-bearing errors">std.encoding</a>
+                </div>
               </div>
             </div>
           </div>
@@ -497,143 +638,13 @@ $ morrow replay app.mr trace.json</div>
       </div>
     </section>
 
-    <section class="section" id="compare">
+    <section class="section cta-band" id="start">
       <div class="container">
-        <div class="section-header">
-          <h2>How Morrow compares</h2>
-          <p>Pick the right tool for your host. Use LuaJIT for heavy numeric kernels, Rhai for dynamic scripting tightly bound to Rust types, or Wasm for polyglot guests. Choose Morrow for fast, tiny, statically audited plugins and configs.</p>
-        </div>
-        <div class="table-wrap">
-          <table class="cmp">
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th class="col-morrow">Morrow 0.7</th>
-                <th>Lua / Luau</th>
-                <th>Starlark</th>
-                <th>Rhai</th>
-                <th>Wasmtime</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Static types &amp; exhaustive match</td>
-                <td class="col-morrow"><span class="yes">Yes</span></td>
-                <td class="partial">Optional (Luau)</td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td class="partial">Guest compiler</td>
-              </tr>
-              <tr>
-                <td>Deterministic by default</td>
-                <td class="col-morrow"><span class="yes">Yes</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="yes">Yes</span></td>
-                <td><span class="no">No</span></td>
-                <td class="partial">With care</td>
-              </tr>
-              <tr>
-                <td>Exact fuel &amp; logical memory caps</td>
-                <td class="col-morrow"><span class="yes">Yes</span></td>
-                <td class="partial">Partial</td>
-                <td class="partial">Partial</td>
-                <td class="partial">Ops limit</td>
-                <td><span class="yes">Yes</span></td>
-              </tr>
-              <tr>
-                <td>Resumable slices &amp; mid-run cancel</td>
-                <td class="col-morrow"><span class="yes">Yes</span></td>
-                <td class="partial">Coroutines</td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td class="partial">Epoch / async</td>
-              </tr>
-              <tr>
-                <td>Static host capability audit</td>
-                <td class="col-morrow"><span class="yes">Yes (reach)</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td class="partial">Imports only</td>
-              </tr>
-              <tr>
-                <td>Runs in the browser with 0 imports</td>
-                <td class="col-morrow"><span class="yes">Yes (WASM)</span></td>
-                <td class="partial">Via Emscripten</td>
-                <td class="partial">Via ports</td>
-                <td class="partial">WASM build</td>
-                <td><span class="no">No</span></td>
-              </tr>
-              <tr>
-                <td>Built-in test, mock, replay &amp; LSP</td>
-                <td class="col-morrow"><span class="yes">Yes</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-                <td><span class="no">No</span></td>
-              </tr>
-              <tr>
-                <td>Incremental stripped VM footprint</td>
-                <td class="col-morrow">255 KiB</td>
-                <td>294 KiB (liblua 5.5)</td>
-                <td>~1-3 MiB</td>
-                <td>1,585 KiB (measured)</td>
-                <td>~5-15 MiB</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="install">
-      <div class="container">
-        <div class="section-header">
-          <h2>Install Morrow v0.7.0</h2>
-          <p>Install through Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive. Each package includes the <code>morrow</code> CLI (compiler, stdlib, and LSP), C/C++ headers, FFI libraries, and <code>std/*.mr</code>.</p>
-        </div>
-
-        <div class="install-box">
-          <div class="window-bar">
-            <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-install-tab="homebrew" type="button">Homebrew</button>
-              <button class="tab-btn" data-install-tab="arch" type="button">Arch / Omarchy</button>
-              <button class="tab-btn" data-install-tab="nix" type="button">Nix</button>
-              <button class="tab-btn" data-install-tab="linux_x64" type="button">Linux x86_64</button>
-              <button class="tab-btn" data-install-tab="macos_arm" type="button">macOS ARM64</button>
-              <button class="tab-btn" data-install-tab="windows" type="button">Windows</button>
-              <button class="tab-btn" data-install-tab="cargo" type="button">From source</button>
-            </div>
-            <button class="copy-btn" id="copy-install" type="button">Copy</button>
-          </div>
-          <pre class="code-body" id="install-code"></pre>
-        </div>
-
-        <div class="release-links">
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz">
-            <strong>Linux x86_64</strong>
-            <span>morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz</span>
-          </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz">
-            <strong>Linux ARM64</strong>
-            <span>morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz</span>
-          </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz">
-            <strong>macOS Apple Silicon</strong>
-            <span>morrow-0.7.0-aarch64-apple-darwin.tar.gz</span>
-          </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-apple-darwin.tar.gz">
-            <strong>macOS Intel</strong>
-            <span>morrow-0.7.0-x86_64-apple-darwin.tar.gz</span>
-          </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-pc-windows-msvc.zip">
-            <strong>Windows x64</strong>
-            <span>morrow-0.7.0-x86_64-pc-windows-msvc.zip</span>
-          </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">
-            <strong>VS Code Extension</strong>
-            <span>.vsix on the v0.7.0 release page</span>
-          </a>
+        <h2>Check it before you run it.</h2>
+        <p>Install Morrow with one command, or try it in your browser with nothing to install.</p>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="#install">Install</a>
+          <a class="btn btn-secondary" href="/playground.html">Open Playground</a>
         </div>
       </div>
     </section>

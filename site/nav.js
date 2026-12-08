@@ -19,7 +19,7 @@
 
   toggle.addEventListener("click", () => setOpen(!header.classList.contains("open")));
 
-  // Same-page links such as /#install should not leave the menu covering the target.
+  // Following a link closes the menu, so it never covers a same-page target.
   links.addEventListener("click", (ev) => {
     if (ev.target.closest("a")) setOpen(false);
   });

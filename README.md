@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://morrow-lang.org">Website</a> ·
+  <a href="https://youtu.be/9JIc2WyvFcQ">1-Minute Film</a> ·
   <a href="https://morrow-lang.org/scenarios.html">Scenarios</a> ·
   <a href="https://morrow-lang.org/playground.html">Playground</a> ·
   <a href="https://morrow-lang.org/docs.html">Docs</a> ·
@@ -22,6 +23,14 @@
 Morrow lets you run user plugins, customer business rules, or typed configs safely inside your own app. It compiles scripts to compact 32-bit bytecode and runs them on a zero-dependency virtual machine.
 
 Scripts cannot touch files, environment variables, clocks, randomness, or the network unless you explicitly allow it. Every run enforces hard instruction and memory caps, can pause or cancel mid-flight, and replays bit-for-bit offline from a JSON trace.
+
+<p align="center">
+  <a href="https://youtu.be/9JIc2WyvFcQ">
+    <img src="docs/assets/morrow-v0.7-launch-poster.jpg" alt="Watch the Morrow v0.7.0 1-minute launch film on YouTube" width="760">
+  </a>
+  <br>
+  <sub>Watch the 1-minute launch film on <a href="https://youtu.be/9JIc2WyvFcQ">YouTube</a> or at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>.</sub>
+</p>
 
 ## Install
 
