@@ -89,7 +89,9 @@ impl Sub {
             }
             Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Reach => {
-                "morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]"
+                "morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]\n       \
+                 morrow reach --diff [--export <name>] [--json] [--fail-on added|any] \
+                 [--exit-code] [--lib|--old-lib|--new-lib <name>=<path>]... <old> <new>"
             }
             Self::Replay => {
                 "morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> \
@@ -319,10 +321,12 @@ computed from bytecode alone; no code runs.
 ";
 
 const REACH_HELP: &str = "\
-List the host functions an export may call, found statically from bytecode.
+List the host functions an export may call, found statically from bytecode, or
+compare the capabilities of two versions of a program.
 
 Usage:
   morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]
+  morrow reach --diff [options] <old.mr|old.mrb|old.json> <new.mr|new.mrb>
 
 Options:
   --json                Print the result as JSON on stdout
@@ -330,7 +334,23 @@ Options:
                         overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
-Without [export], every export is listed.
+Diff options:
+  --diff                Compare OLD with NEW by qualified names
+  --export <name>       Compare only this export
+  --fail-on <what>      Exit 1 when capabilities changed: `added` (a new export ->
+                        extern edge or a reachable extern signature change) or
+                        `any` (any difference, including removals)
+  --exit-code           Same as `--fail-on any`
+  --old-lib <name>=<path>
+                        Add a module to OLD only (repeatable)
+  --new-lib <name>=<path>
+                        Add a module to NEW only (repeatable)
+
+Without [export], every export is listed. `--json` without an export prints a
+snapshot (exports, extern signatures, program hash) that can be committed and
+passed back as OLD, so CI does not have to rebuild the old revision. Diffs are a
+static upper bound on reachable externs. Exit codes for --diff: 0 when clean or
+the gate passed, 1 when --fail-on triggered, 2 for usage or load errors.
 ";
 
 const REPLAY_HELP: &str = "\
@@ -387,12 +407,14 @@ const BINDGEN_HELP: &str = "\
 Generate typed host bindings for a Morrow host interface module.
 
 Usage:
-  morrow bindgen [--lang rust] --interface [<name>=]<iface.mr>
+  morrow bindgen [--lang rust|contract] --interface [<name>=]<iface.mr>
                  [--exports <contract.mr>] [--mode both|stepped|blocking] [--serde]
                  [--lib <name>=<path>]... [--out <path.rs>]
 
 Options:
-  --lang <lang>             Target language (default and only choice: rust)
+  --lang <lang>             Target: `rust` (default) or `contract`, the canonical
+                            contract JSON any host can check a plugin against with
+                            `morrow_program_verify_contract_json`
   --interface [<name>=]<path>
                             Host interface module with the `pub record`, `pub enum`,
                             and `pub extern fn` items plugins import (required).
@@ -684,8 +706,29 @@ pub struct SchemaArgs {
 pub struct ReachArgs {
     pub json: bool,
     pub libs: Vec<Lib>,
+    /// The program, or OLD with `--diff`.
     pub input: PathBuf,
     pub export: Option<String>,
+    /// Set by `--diff`.
+    pub diff: Option<ReachDiffArgs>,
+}
+
+/// `morrow reach --diff` settings beyond the shared ones in [`ReachArgs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachDiffArgs {
+    pub new: PathBuf,
+    pub old_libs: Vec<Lib>,
+    pub new_libs: Vec<Lib>,
+    pub fail_on: Option<FailOn>,
+}
+
+/// When `morrow reach --diff` exits 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailOn {
+    /// A new capability edge or a reachable extern signature change.
+    Added,
+    /// Any difference at all.
+    Any,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -714,6 +757,9 @@ pub enum ExplainArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindgenLang {
     Rust,
+    /// The canonical contract JSON checked by `morrow::verify_contract` and the C ABI's
+    /// `morrow_program_verify_contract_json`.
+    Contract,
 }
 
 /// Which host styles `morrow bindgen` generates code for.
@@ -1417,10 +1463,11 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
                     let value = t.value(&name, inline)?;
                     lang = match value.as_str() {
                         "rust" => BindgenLang::Rust,
+                        "contract" => BindgenLang::Contract,
                         _ => {
                             return Err(UsageError::new(
                                 t.sub,
-                                format!("unsupported `--lang {value}` (supported: rust)"),
+                                format!("unsupported `--lang {value}` (supported: rust, contract)"),
                             ));
                         }
                     };
@@ -2048,25 +2095,128 @@ fn parse_schema(t: &mut Tokens) -> Result<Command, UsageError> {
     Ok(Command::Schema(SchemaArgs { json, libs, input }))
 }
 
+/// Flags of `morrow reach`, including the `--diff` ones.
+#[derive(Default)]
+struct ReachFlags {
+    json: bool,
+    diff: bool,
+    libs: Vec<Lib>,
+    old_libs: Vec<Lib>,
+    new_libs: Vec<Lib>,
+    export: Option<String>,
+    fail_on: Option<FailOn>,
+    /// Diff-only flags seen, to reject them without `--diff`.
+    diff_only: Vec<String>,
+}
+
+impl ReachFlags {
+    fn flag(
+        &mut self,
+        t: &mut Tokens,
+        name: String,
+        inline: Option<String>,
+    ) -> Result<(), UsageError> {
+        match name.as_str() {
+            "--json" | "--diff" => {
+                t.switch(&name, inline.as_ref())?;
+                if name == "--json" {
+                    self.json = true;
+                } else {
+                    self.diff = true;
+                }
+                return Ok(());
+            }
+            "--lib" => {
+                self.libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?);
+                return Ok(());
+            }
+            "--exit-code" => {
+                t.switch(&name, inline.as_ref())?;
+                self.fail_on = Some(FailOn::Any);
+            }
+            "--old-lib" => self
+                .old_libs
+                .push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+            "--new-lib" => self
+                .new_libs
+                .push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+            "--export" => self.export = Some(t.value(&name, inline)?),
+            "--fail-on" => {
+                let value = t.value(&name, inline)?;
+                let parsed = match value.as_str() {
+                    "added" => FailOn::Added,
+                    "any" => FailOn::Any,
+                    _ => {
+                        return Err(UsageError::new(
+                            t.sub,
+                            format!("unsupported `--fail-on {value}` (supported: added, any)"),
+                        ));
+                    }
+                };
+                // `--exit-code` is `--fail-on any`; the stricter gate wins.
+                if self.fail_on != Some(FailOn::Any) {
+                    self.fail_on = Some(parsed);
+                }
+            }
+            _ => return Err(t.unknown(&name)),
+        }
+        self.diff_only.push(name);
+        Ok(())
+    }
+}
+
 fn parse_reach(t: &mut Tokens) -> Result<Command, UsageError> {
-    let (json, libs, positionals) = match parse_inspect(t, Sub::Reach)? {
-        Ok(parsed) => parsed,
-        Err(help) => return Ok(help),
-    };
+    let mut flags = ReachFlags::default();
+    let mut positionals = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, .. } if name == "-h" || name == "--help" => {
+                return Ok(Command::Help(Some(Sub::Reach)));
+            }
+            Arg::Flag { name, inline } => flags.flag(t, name, inline)?,
+            Arg::Positional(value) => positionals.push(value),
+        }
+    }
     let mut items = positionals.into_iter();
     let input = t.require_input(items.next().map(PathBuf::from))?;
-    let export = items.next();
+    let (export, diff) = if flags.diff {
+        let new = items
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| UsageError::new(t.sub, "`--diff` needs an OLD and a NEW program"))?;
+        let diff = ReachDiffArgs {
+            new,
+            old_libs: flags.old_libs,
+            new_libs: flags.new_libs,
+            fail_on: flags.fail_on,
+        };
+        (flags.export, Some(diff))
+    } else {
+        if let Some(flag) = flags.diff_only.first() {
+            return Err(UsageError::new(
+                t.sub,
+                format!("`{flag}` applies only with `--diff`"),
+            ));
+        }
+        (items.next(), None)
+    };
     if let Some(extra) = items.next() {
+        let hint = if diff.is_some() {
+            " (use `--export <name>` to pick an export)"
+        } else {
+            ""
+        };
         return Err(UsageError::new(
             t.sub,
-            format!("unexpected argument `{extra}`"),
+            format!("unexpected argument `{extra}`{hint}"),
         ));
     }
     Ok(Command::Reach(ReachArgs {
-        json,
-        libs,
+        json: flags.json,
+        libs: flags.libs,
         input,
         export,
+        diff,
     }))
 }
 
@@ -2304,6 +2454,46 @@ mod tests {
         };
         assert_eq!(reach.export.as_deref(), Some("complete"));
         assert!(parse(argv(&["reach", "a.mr", "x", "y"])).is_err());
+        assert!(parse(argv(&["reach", "--exit-code", "a.mr"])).is_err());
+        assert!(parse(argv(&["reach", "--diff", "a.mr"])).is_err());
+        assert!(parse(argv(&["reach", "--diff", "--fail-on", "x", "a", "b"])).is_err());
+        let cmd = parse(argv(&[
+            "reach",
+            "--diff",
+            "--export",
+            "main",
+            "--fail-on=added",
+            "--old-lib",
+            "h=old.mr",
+            "--new-lib",
+            "h=new.mr",
+            "reach.json",
+            "b.mr",
+        ]))
+        .unwrap();
+        let Command::Reach(reach) = cmd else {
+            panic!("expected reach, got {cmd:?}");
+        };
+        assert_eq!(reach.export.as_deref(), Some("main"));
+        let diff = reach.diff.unwrap();
+        assert_eq!(diff.fail_on, Some(FailOn::Added));
+        assert_eq!(diff.new, PathBuf::from("b.mr"));
+        assert_eq!(diff.old_libs.len(), 1);
+        assert_eq!(diff.new_libs.len(), 1);
+        let cmd = parse(argv(&[
+            "reach",
+            "--diff",
+            "--exit-code",
+            "--fail-on",
+            "added",
+            "a",
+            "b",
+        ]))
+        .unwrap();
+        let Command::Reach(reach) = cmd else {
+            panic!("expected reach, got {cmd:?}");
+        };
+        assert_eq!(reach.diff.unwrap().fail_on, Some(FailOn::Any));
 
         let cmd = parse(argv(&["replay", "--json", "a.mr", "t.json"])).unwrap();
         let Command::Replay(replay) = cmd else {

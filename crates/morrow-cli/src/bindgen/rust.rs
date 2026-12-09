@@ -46,9 +46,6 @@ const RESERVED_FNS: &[&str] = &[
     "bindgen_check_signature",
     "bindgen_from",
     "bindgen_host_error",
-    "bindgen_render_def",
-    "bindgen_render_signature",
-    "bindgen_render_type",
     "decode_pending_call",
     "deferred_linker",
     "instantiate",
@@ -142,7 +139,8 @@ const CHECK_CONSTS: &str = r"    for &(name, expected, optional) in BINDGEN_CONS
     }
 ";
 
-/// Private helpers behind the generated `verify`: the runtime twin of `super::contract`.
+/// Private helper behind the generated `verify`. The structural comparison itself lives in
+/// `morrow::check_signature`, the verifier every host language shares.
 const SIGNATURE_HELPERS: &str = "/// Compare a program's signature with the contract by structure.
 fn bindgen_check_signature(
     kind: &str,
@@ -150,149 +148,15 @@ fn bindgen_check_signature(
     types: &::morrow::TypeTable,
     sig: &::morrow::FnSig,
 ) -> ::std::result::Result<(), VerifyError> {
-    let mut defs = ::std::collections::BTreeMap::new();
-    let found = bindgen_render_signature(types, sig, &mut defs);
-    if found != expected.signature {
-        return ::std::result::Result::Err(VerifyError {
-            message: ::std::format!(
-                \"{kind} `{}` has signature `{found}`, but the contract expects `{}`\",
-                expected.name, expected.signature
-            ),
-        });
-    }
-    for (name, def) in expected.types {
-        match defs.get(*name) {
-            ::std::option::Option::Some(found) if found.as_str() == *def => {}
-            ::std::option::Option::Some(found) => {
-                return ::std::result::Result::Err(VerifyError {
-                    message: ::std::format!(
-                        \"type `{name}` of {kind} `{}` is `{found}`, but the contract expects `{def}`\",
-                        expected.name
-                    ),
-                });
-            }
-            ::std::option::Option::None => {
-                return ::std::result::Result::Err(VerifyError {
-                    message: ::std::format!(
-                        \"{kind} `{}` does not use type `{name}`, which the contract expects\",
-                        expected.name
-                    ),
-                });
-            }
-        }
-    }
-    ::std::result::Result::Ok(())
-}
-
-/// Canonical structural form of `sig`, collecting every reached type into `defs`.
-fn bindgen_render_signature(
-    types: &::morrow::TypeTable,
-    sig: &::morrow::FnSig,
-    defs: &mut ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
-) -> ::std::string::String {
-    let mut out = ::std::string::String::from(\"(\");
-    for (i, param) in sig.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(\", \");
-        }
-        bindgen_render_type(types, param, defs, &mut out);
-    }
-    out.push_str(\") -> \");
-    bindgen_render_type(types, &sig.ret, defs, &mut out);
-    out
-}
-
-fn bindgen_render_type(
-    types: &::morrow::TypeTable,
-    ty: &::morrow::TypeRef,
-    defs: &mut ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
-    out: &mut ::std::string::String,
-) {
-    match ty {
-        ::morrow::TypeRef::Unit => out.push_str(\"Unit\"),
-        ::morrow::TypeRef::Bool => out.push_str(\"Bool\"),
-        ::morrow::TypeRef::Int => out.push_str(\"Int\"),
-        ::morrow::TypeRef::Float => out.push_str(\"Float\"),
-        ::morrow::TypeRef::String => out.push_str(\"String\"),
-        ::morrow::TypeRef::List(inner) => {
-            out.push_str(\"List<\");
-            bindgen_render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        ::morrow::TypeRef::Map(key, value) => {
-            out.push_str(match key {
-                ::morrow::MapKeyType::Int => \"Map<Int, \",
-                ::morrow::MapKeyType::String => \"Map<String, \",
-            });
-            bindgen_render_type(types, value, defs, out);
-            out.push('>');
-        }
-        ::morrow::TypeRef::Option(inner) => {
-            out.push_str(\"Option<\");
-            bindgen_render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        ::morrow::TypeRef::Result(ok, err) => {
-            out.push_str(\"Result<\");
-            bindgen_render_type(types, ok, defs, out);
-            out.push_str(\", \");
-            bindgen_render_type(types, err, defs, out);
-            out.push('>');
-        }
-        ::morrow::TypeRef::Record(id) | ::morrow::TypeRef::Enum(id) => {
-            let ::std::option::Option::Some(def) = types.get(*id) else {
-                out.push_str(\"<unknown type>\");
-                return;
-            };
-            let name = def.name();
-            out.push_str(name);
-            if defs.contains_key(name) {
-                return;
-            }
-            defs.insert(name.to_owned(), ::std::string::String::new());
-            let text = bindgen_render_def(types, def, defs);
-            defs.insert(name.to_owned(), text);
-        }
-    }
-}
-
-fn bindgen_render_def(
-    types: &::morrow::TypeTable,
-    def: &::morrow::TypeDef,
-    defs: &mut ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
-) -> ::std::string::String {
-    let mut out = ::std::string::String::new();
-    match def {
-        ::morrow::TypeDef::Record { fields, .. } => {
-            out.push_str(\"record {\");
-            for (i, field) in fields.iter().enumerate() {
-                out.push_str(if i == 0 { \" \" } else { \", \" });
-                out.push_str(&field.name);
-                out.push_str(\": \");
-                bindgen_render_type(types, &field.ty, defs, &mut out);
-            }
-            out.push_str(if fields.is_empty() { \"}\" } else { \" }\" });
-        }
-        ::morrow::TypeDef::Enum { variants, .. } => {
-            out.push_str(\"enum {\");
-            for (i, variant) in variants.iter().enumerate() {
-                out.push_str(if i == 0 { \" \" } else { \", \" });
-                out.push_str(&variant.name);
-                if !variant.payload.is_empty() {
-                    out.push('(');
-                    for (j, ty) in variant.payload.iter().enumerate() {
-                        if j > 0 {
-                            out.push_str(\", \");
-                        }
-                        bindgen_render_type(types, ty, defs, &mut out);
-                    }
-                    out.push(')');
-                }
-            }
-            out.push_str(if variants.is_empty() { \"}\" } else { \" }\" });
-        }
-    }
-    out
+    ::morrow::check_signature(
+        kind,
+        expected.name,
+        expected.signature,
+        expected.types,
+        types,
+        sig,
+    )
+    .map_err(|message| VerifyError { message })
 }
 
 ";

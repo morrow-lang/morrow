@@ -338,6 +338,65 @@ fn bindgen_rejects_bad_usage() {
 }
 
 #[test]
+fn bindgen_contract_json_drives_the_shared_verifier() {
+    let zdeck = example("zdeck.mr");
+    let completer = example("zdeck_completer.mr");
+    let out = morrow(&["bindgen", "--lang", "contract", "--interface", path(&zdeck)]);
+    assert_exit(&out, 0);
+    let json = text(&out.stdout);
+    assert!(
+        json.starts_with(
+            "{\"schema_version\":1,\"interface\":\"zdeck\",\"exports\":[{\"name\":\"complete\","
+        ),
+        "{json}"
+    );
+    assert!(json.contains("\"contract_sha256\":\""), "{json}");
+    let contract = morrow::ContractManifest::from_json(&json).unwrap();
+    assert!(contract.externs.iter().any(|e| e.name == "zdeck.env"));
+
+    let mut sources = morrow::SourceSet::new();
+    sources
+        .add("zdeck_completer", fs::read_to_string(&completer).unwrap())
+        .unwrap();
+    sources
+        .add("zdeck", fs::read_to_string(&zdeck).unwrap())
+        .unwrap();
+    let plugin = morrow::compile(
+        &sources,
+        "zdeck_completer",
+        &morrow::CompileLimits::default(),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(morrow::verify_contract(&plugin, &json), Ok(()));
+
+    // A plugin built against a drifted interface is rejected with the shared message.
+    let drifted = fs::read_to_string(&zdeck).unwrap().replace(
+        "pub extern fn env(name: String) -> Option<String>",
+        "pub extern fn env(name: String) -> String",
+    );
+    assert_ne!(
+        drifted,
+        fs::read_to_string(&zdeck).unwrap(),
+        "fixture changed"
+    );
+    let mut sources = morrow::SourceSet::new();
+    sources
+        .add(
+            "plugin",
+            "import zdeck\npub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> { [] }\n",
+        )
+        .unwrap();
+    sources.add("zdeck", drifted).unwrap();
+    let plugin = morrow::compile(&sources, "plugin", &morrow::CompileLimits::default())
+        .unwrap_or_else(|err| panic!("{err}"));
+    let errors = morrow::verify_contract(&plugin, &json).unwrap_err();
+    assert!(
+        errors.contains(&"extern `zdeck.env` has signature `(String) -> String`, but the contract expects `(String) -> Option<String>`".to_owned()),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn bindgen_output_is_deterministic_and_complete() {
     let dir = scratch("deterministic");
     let nested = dir.join("a/b/zdeck_bindings.rs");

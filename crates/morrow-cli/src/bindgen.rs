@@ -6,9 +6,10 @@
 //! with `expect`. An optional contract module can supply additional guest exports.
 //!
 //! Each signature is also rendered into a canonical structural form (nominal names plus the
-//! ordered fields and variants of every type it reaches). The generated `verify` renders a
-//! plugin's signatures with the same algorithm and compares the text, so programs are matched
-//! by structure and never by their program-local numeric `TypeId`s.
+//! ordered fields and variants of every type it reaches) by `morrow::CanonicalSignature`. The
+//! generated `verify` checks a plugin through `morrow::check_signature`, the same renderer and
+//! verifier the C ABI and every other host language use, so programs are matched by structure
+//! and never by their program-local numeric `TypeId`s.
 
 mod rust;
 
@@ -18,8 +19,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use morrow::{
-    Analysis, CompileLimits, CompileOptions, FnSig, MapKeyType, Program, SourceSet, SymbolKind,
-    TypeDef, TypeRef, TypeTable,
+    Analysis, CanonicalSignature, CompileLimits, CompileOptions, ContractConst, ContractItem,
+    ContractManifest, FnSig, MapKeyType, Program, SourceSet, SymbolKind, TypeDef, TypeRef,
+    TypeTable,
 };
 
 use crate::args::{BindgenArgs, BindgenLang, Lib};
@@ -33,10 +35,37 @@ pub fn bindgen(args: &BindgenArgs) -> Result<(), Failure> {
     let model = build_model(args)?;
     let text = match args.lang {
         BindgenLang::Rust => rust::render(&model, args.mode, args.serde),
+        BindgenLang::Contract => {
+            let mut json = contract_manifest(&model).to_json();
+            json.push('\n');
+            json
+        }
     };
     args.out
         .as_ref()
         .map_or_else(|| report::stdout(&text), |path| write_output(path, &text))
+}
+
+/// The model's exports, externs, and constants as the shared canonical contract.
+fn contract_manifest(model: &Model) -> ContractManifest {
+    let item = |f: &Function| ContractItem {
+        name: f.name.clone(),
+        signature: f.contract.clone(),
+    };
+    ContractManifest::new(
+        Some(model.interface.clone()),
+        model.exports.iter().map(item).collect(),
+        model.externs.iter().map(item).collect(),
+        model
+            .consts
+            .iter()
+            .map(|c| ContractConst {
+                name: c.name.clone(),
+                ty: c.ty.morrow().to_owned(),
+                optional: c.optional,
+            })
+            .collect(),
+    )
 }
 
 fn write_output(path: &Path, text: &str) -> Result<(), Failure> {
@@ -248,123 +277,13 @@ pub struct Param {
 }
 
 /// Canonical structural form of one signature, compared verbatim by the generated `verify`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Contract {
-    /// `(zdeck.Context) -> List<zdeck.Candidate>`.
-    pub signature: String,
-    /// Every nominal type the signature reaches, by name: `record { value: String, ... }`.
-    pub types: BTreeMap<String, String>,
-}
-
-// ----- canonical structural rendering -----------------------------------------------------
-//
-// Keep in sync with the `bindgen_render_*` functions emitted by `rust.rs`: the generated
-// `verify` compares its rendering of a plugin against these strings.
+///
+/// Rendered by `morrow::CanonicalSignature`, the single renderer every host language and the
+/// generated `verify` share (through `morrow::check_signature`).
+pub type Contract = CanonicalSignature;
 
 pub fn contract(types: &TypeTable, sig: &FnSig) -> Contract {
-    let mut defs = BTreeMap::new();
-    let mut out = String::from("(");
-    for (i, param) in sig.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        render_type(types, param, &mut defs, &mut out);
-    }
-    out.push_str(") -> ");
-    render_type(types, &sig.ret, &mut defs, &mut out);
-    Contract {
-        signature: out,
-        types: defs,
-    }
-}
-
-fn render_type(
-    types: &TypeTable,
-    ty: &TypeRef,
-    defs: &mut BTreeMap<String, String>,
-    out: &mut String,
-) {
-    match ty {
-        TypeRef::Unit => out.push_str("Unit"),
-        TypeRef::Bool => out.push_str("Bool"),
-        TypeRef::Int => out.push_str("Int"),
-        TypeRef::Float => out.push_str("Float"),
-        TypeRef::String => out.push_str("String"),
-        TypeRef::List(inner) => {
-            out.push_str("List<");
-            render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        TypeRef::Map(key, value) => {
-            out.push_str(match key {
-                MapKeyType::Int => "Map<Int, ",
-                MapKeyType::String => "Map<String, ",
-            });
-            render_type(types, value, defs, out);
-            out.push('>');
-        }
-        TypeRef::Option(inner) => {
-            out.push_str("Option<");
-            render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        TypeRef::Result(ok, err) => {
-            out.push_str("Result<");
-            render_type(types, ok, defs, out);
-            out.push_str(", ");
-            render_type(types, err, defs, out);
-            out.push('>');
-        }
-        TypeRef::Record(id) | TypeRef::Enum(id) => {
-            let Some(def) = types.get(*id) else {
-                out.push_str("<unknown type>");
-                return;
-            };
-            let name = def.name();
-            out.push_str(name);
-            if defs.contains_key(name) {
-                return;
-            }
-            defs.insert(name.to_owned(), String::new());
-            let text = render_def(types, def, defs);
-            defs.insert(name.to_owned(), text);
-        }
-    }
-}
-
-fn render_def(types: &TypeTable, def: &TypeDef, defs: &mut BTreeMap<String, String>) -> String {
-    let mut out = String::new();
-    match def {
-        TypeDef::Record { fields, .. } => {
-            out.push_str("record {");
-            for (i, field) in fields.iter().enumerate() {
-                out.push_str(if i == 0 { " " } else { ", " });
-                out.push_str(&field.name);
-                out.push_str(": ");
-                render_type(types, &field.ty, defs, &mut out);
-            }
-            out.push_str(if fields.is_empty() { "}" } else { " }" });
-        }
-        TypeDef::Enum { variants, .. } => {
-            out.push_str("enum {");
-            for (i, variant) in variants.iter().enumerate() {
-                out.push_str(if i == 0 { " " } else { ", " });
-                out.push_str(&variant.name);
-                if !variant.payload.is_empty() {
-                    out.push('(');
-                    for (j, ty) in variant.payload.iter().enumerate() {
-                        if j > 0 {
-                            out.push_str(", ");
-                        }
-                        render_type(types, ty, defs, &mut out);
-                    }
-                    out.push(')');
-                }
-            }
-            out.push_str(if variants.is_empty() { "}" } else { " }" });
-        }
-    }
-    out
+    CanonicalSignature::of(types, sig)
 }
 
 // ----- loading ----------------------------------------------------------------------------
@@ -778,8 +697,7 @@ fn needed_types<'a>(
     let mut order = Vec::new();
     for program in programs {
         for def in program.types.defs() {
-            let mut defs = BTreeMap::new();
-            let canonical = render_def(&program.types, def, &mut defs);
+            let canonical = morrow::canonical_type_def(&program.types, def);
             if let Some((_, existing)) = known.get(def.name()) {
                 if *existing != canonical {
                     return Err(Failure::Error(format!(

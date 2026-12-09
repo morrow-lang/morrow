@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use morrow::{
     CompileLimits, CompileOptions, Host, HostValue, Limits, Outcome, Program, PublicConstValue,
-    SourceSet, Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
+    ReachSnapshot, SourceSet, Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
 };
 use morrow_core::json::JsonWriter;
 use morrow_project::{LimitKeys, Manifest};
 
 use crate::args::{
-    CheckArgs, CompileArgs, DisasmArgs, FmtArgs, FmtMode, Lib, Permissions, ReachArgs, ReplayArgs,
-    RunArgs, RunSource, SchemaArgs, TestArgs,
+    CheckArgs, CompileArgs, DisasmArgs, FailOn, FmtArgs, FmtMode, Lib, Permissions, ReachArgs,
+    ReachDiffArgs, ReplayArgs, RunArgs, RunSource, SchemaArgs, TestArgs,
 };
 use crate::report::{self, Failure, Stream, json_str};
 use crate::sys::{self, Capability, Plan, SysHost};
@@ -829,6 +829,9 @@ fn missing_export(program: &Program, export: &str) -> Failure {
 }
 
 pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
+    if let Some(diff) = &args.diff {
+        return reach_diff(args, diff);
+    }
     let loaded = load_program(&args.input, &args.libs, args.json)?;
     let program = &*loaded.program;
     if let Some(export) = &args.export {
@@ -848,16 +851,9 @@ pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
     }
     let exports = export_names(program);
     if args.json {
-        let mut w = JsonWriter::new();
-        w.push_raw("{\"exports\":[");
-        for (i, export) in exports.iter().enumerate() {
-            if i > 0 {
-                w.push_char(',');
-            }
-            w.push_raw(&morrow::export_reaches_json(program, export).unwrap_or_default());
-        }
-        w.push_raw("]}\n");
-        return report::stdout(w.as_str());
+        let mut text = ReachSnapshot::from_program(program).to_json();
+        text.push('\n');
+        return report::stdout(&text);
     }
     let mut out = String::new();
     for export in &exports {
@@ -865,6 +861,99 @@ pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
         let _ = writeln!(out, "{export}: {}", may_call_text(&names));
     }
     report::stdout(&out)
+}
+
+/// `morrow reach --diff OLD NEW`: exit 0 when clean or the gate passed, 1 when `--fail-on`
+/// triggered, 2 for usage or load errors.
+fn reach_diff(args: &ReachArgs, diff: &ReachDiffArgs) -> Result<(), Failure> {
+    let sides = reach_side(&args.input, &args.libs, &diff.old_libs, args.json).and_then(|old| {
+        reach_side(&diff.new, &args.libs, &diff.new_libs, args.json).map(|new| (old, new))
+    });
+    let (old, new) = sides.map_err(|failure| load_failure(failure, args.json))?;
+    if let Some(export) = &args.export
+        && old.export(export).is_none()
+        && new.export(export).is_none()
+    {
+        let message = format!("export `{export}` is in neither OLD nor NEW");
+        return Err(load_failure(Failure::Error(message), args.json));
+    }
+    let result = morrow::reach_diff(&old, &new, args.export.as_deref());
+    if args.json {
+        let mut text = result.to_json();
+        text.push('\n');
+        report::stdout(&text)?;
+    } else {
+        report::stdout(&result.render_text())?;
+    }
+    let failed = match diff.fail_on {
+        Some(FailOn::Added) => result.widens(),
+        Some(FailOn::Any) => result.has_any_change(),
+        None => false,
+    };
+    if failed {
+        Err(Failure::Exit(1))
+    } else {
+        Ok(())
+    }
+}
+
+/// Report a load failure of `reach --diff` and turn it into exit code 2.
+fn load_failure(failure: Failure, json: bool) -> Failure {
+    match failure {
+        Failure::Exit(code) => Failure::Exit(code),
+        Failure::Reported => Failure::Exit(2),
+        Failure::Error(message) => {
+            if json {
+                let _ = report::stdout(&report::error_json(&message));
+            } else {
+                report::stderr(&format!("error: {message}\n"));
+            }
+            Failure::Exit(2)
+        }
+    }
+}
+
+/// One side of a reach diff: a saved `reach --json` snapshot, `.mrb` bytecode, or `.mr`
+/// source compiled with the shared `--lib` modules plus this side's own.
+fn reach_side(
+    path: &Path,
+    shared: &[Lib],
+    own: &[Lib],
+    json: bool,
+) -> Result<ReachSnapshot, Failure> {
+    let bytes = read_bytes(path)?;
+    let looks_json = path.extension().is_some_and(|ext| ext == "json")
+        || bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
+    let source = !looks_json && !is_bytecode(path, &bytes);
+    if !source && !own.is_empty() {
+        return Err(Failure::Error(format!(
+            "`--old-lib`/`--new-lib` apply only to .mr sources, not `{}`",
+            path.display()
+        )));
+    }
+    if looks_json {
+        let text = String::from_utf8(bytes)
+            .map_err(|_| Failure::Error(format!("`{}` is not valid UTF-8", path.display())))?;
+        return ReachSnapshot::from_json(&text).map_err(|err| {
+            Failure::Error(format!(
+                "invalid reach snapshot `{}`: {err}",
+                path.display()
+            ))
+        });
+    }
+    let mut libs: Vec<Lib> = shared
+        .iter()
+        .filter(|lib| !own.iter().any(|o| o.name == lib.name))
+        .cloned()
+        .collect();
+    if source {
+        libs.extend(own.iter().cloned());
+    } else {
+        // Bytecode already contains every module; shared `--lib`s are for the source side.
+        libs.clear();
+    }
+    let loaded = load_program(path, &libs, json)?;
+    Ok(ReachSnapshot::from_program(&loaded.program))
 }
 
 pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {

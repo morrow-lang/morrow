@@ -649,10 +649,17 @@ fn reach_lists_host_functions_per_export() {
 
     let out = morrow(&["reach", "--json", "--lib", &lib, &pkg]);
     assert_exit(&out, 0);
-    assert_eq!(
-        stdout(&out),
-        "{\"exports\":[{\"export\":\"package\",\"may_call\":[\"lithra.log\",\"lithra.read_config\",\"lithra.resolve_dep\"]}]}\n"
+    // The original `exports` array is unchanged; extern signatures, the program hash, and
+    // the version follow so the output doubles as a `reach --diff` lockfile.
+    let json = stdout(&out);
+    assert!(
+        json.starts_with(
+            "{\"exports\":[{\"export\":\"package\",\"may_call\":[\"lithra.log\",\"lithra.read_config\",\"lithra.resolve_dep\"]}],\"externs\":[{\"name\":\"lithra.log\",\"signature\":\"(String) -> Unit\",\"types\":{}},"
+        ),
+        "{json}"
     );
+    assert!(json.contains(",\"program_sha256\":\""), "{json}");
+    assert!(json.ends_with(",\"schema_version\":1}\n"), "{json}");
 
     let out = morrow(&["reach", &example("hello.mr")]);
     assert_exit(&out, 0);
@@ -664,6 +671,249 @@ fn reach_lists_host_functions_per_export() {
         stdout(&out),
         "{\"ok\":false,\"error\":\"export `nope` not found; available exports: package\"}\n"
     );
+}
+
+const REACH_HOST: &str = "\
+pub record Req { url: String }
+pub extern fn log(msg: String) -> Unit
+pub extern fn fetch(req: Req) -> Int
+pub extern fn now() -> Int
+";
+
+const REACH_V1: &str = "import host\n\
+pub fn main() -> Int {\n    host.log(\"start\")\n    host.now()\n}\n";
+
+/// Write `(name, text)` files into a fresh scratch directory.
+fn reach_files(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = scratch(test);
+    for (name, text) in files {
+        fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn reach_diff_of_identical_programs_is_clean() {
+    let dir = reach_files(
+        "reach_diff_clean",
+        &[("host.mr", REACH_HOST), ("v1.mr", REACH_V1)],
+    );
+    let lib = format!("host={}", dir.join("host.mr").display());
+    let v1 = dir.join("v1.mr").display().to_string();
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--fail-on",
+        "any",
+        "--lib",
+        &lib,
+        &v1,
+        &v1,
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out), "no capability changes\n");
+
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--json",
+        "--exit-code",
+        "--lib",
+        &lib,
+        &v1,
+        &v1,
+    ]);
+    assert_exit(&out, 0);
+    let json = stdout(&out);
+    assert!(
+        json.starts_with("{\"schema_version\":1,\"widened\":false,\"changed\":false,"),
+        "{json}"
+    );
+    assert!(json.contains("\"note\":\"static upper bound"), "{json}");
+}
+
+#[test]
+fn reach_diff_gates_on_added_capabilities() {
+    let v2 = "import host\n\
+        pub fn main() -> Int {\n    host.log(\"start\")\n    host.now() + host.fetch(host.Req(url: \"x\"))\n}\n\
+        pub fn audit() -> Int { host.now() }\n";
+    let v3 = "import host\npub fn main() -> Int { host.now() }\n";
+    let dir = reach_files(
+        "reach_diff_gate",
+        &[
+            ("host.mr", REACH_HOST),
+            ("v1.mr", REACH_V1),
+            ("v2.mr", v2),
+            ("v3.mr", v3),
+        ],
+    );
+    let lib = format!("host={}", dir.join("host.mr").display());
+    let path = |name: &str| dir.join(name).display().to_string();
+
+    // A new host call and a new export: widened.
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--lib",
+        &lib,
+        &path("v1.mr"),
+        &path("v2.mr"),
+    ]);
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "+ export audit\n+ audit -> host.now\n+ main -> host.fetch\n\
+         capabilities widened: 2 new edge(s), 0 signature change(s)\n"
+    );
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--fail-on",
+        "added",
+        "--json",
+        "--lib",
+        &lib,
+        &path("v1.mr"),
+        &path("v2.mr"),
+    ]);
+    assert_exit(&out, 1);
+    let json = stdout(&out);
+    assert!(json.contains("\"widened\":true,\"changed\":true"), "{json}");
+    assert!(
+        json.contains("\"added_edges\":[{\"export\":\"audit\",\"extern\":\"host.now\"},{\"export\":\"main\",\"extern\":\"host.fetch\"}]"),
+        "{json}"
+    );
+    // `--export` narrows the comparison.
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--export",
+        "main",
+        "--lib",
+        &lib,
+        &path("v1.mr"),
+        &path("v2.mr"),
+    ]);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).starts_with("+ main -> host.fetch\n"));
+
+    // Removing a host call only narrows: `added` passes, `any` and `--exit-code` fail.
+    let removed = [
+        "reach",
+        "--diff",
+        "--lib",
+        &lib,
+        &path("v1.mr"),
+        &path("v3.mr"),
+    ];
+    let out = morrow(&[&removed[..], &["--fail-on", "added"]].concat());
+    assert_exit(&out, 0);
+    assert_eq!(
+        stdout(&out),
+        "- main -> host.log\ncapabilities not widened (only removals or pure exports changed)\n"
+    );
+    let out = morrow(&[&removed[..], &["--fail-on", "any"]].concat());
+    assert_exit(&out, 1);
+    let out = morrow(&[&removed[..], &["--exit-code", "--json"]].concat());
+    assert_exit(&out, 1);
+    assert!(stdout(&out).contains("\"widened\":false,\"changed\":true"));
+}
+
+#[test]
+fn reach_diff_uses_a_saved_lockfile_and_reports_signature_changes() {
+    let host2 = REACH_HOST.replace("{ url: String }", "{ url: String, body: String }");
+    let v1 = "import host\npub fn main() -> Int { host.fetch(host.Req(url: \"x\")) }\n";
+    let v2 = "import host\npub fn main() -> Int { host.fetch(host.Req(url: \"x\", body: \"\")) }\n";
+    let dir = reach_files(
+        "reach_diff_lockfile",
+        &[
+            ("host.mr", REACH_HOST),
+            ("host2.mr", &host2),
+            ("v1.mr", v1),
+            ("v2.mr", v2),
+        ],
+    );
+    let path = |name: &str| dir.join(name).display().to_string();
+    let lib1 = format!("host={}", path("host.mr"));
+    let lib2 = format!("host={}", path("host2.mr"));
+
+    let out = morrow(&["reach", "--json", "--lib", &lib1, &path("v1.mr")]);
+    assert_exit(&out, 0);
+    let lock = dir.join("reach.json");
+    fs::write(&lock, stdout(&out)).unwrap();
+    let lock = lock.display().to_string();
+
+    // The lockfile against the same source is clean.
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--exit-code",
+        "--lib",
+        &lib1,
+        &lock,
+        &path("v1.mr"),
+    ]);
+    assert_exit(&out, 0);
+
+    // A structural field change of a reachable extern's record widens.
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--fail-on",
+        "added",
+        "--new-lib",
+        &lib2,
+        &lock,
+        &path("v2.mr"),
+    ]);
+    assert_exit(&out, 1);
+    assert_eq!(
+        stdout(&out),
+        "~ host.fetch: `(host.Req) -> Int where host.Req = record { url: String }` -> \
+         `(host.Req) -> Int where host.Req = record { url: String, body: String }`\n\
+         capabilities widened: 0 new edge(s), 1 signature change(s)\n"
+    );
+
+    // Bytecode works on either side.
+    let mrb = dir.join("v1.mrb").display().to_string();
+    let out = morrow(&["compile", "--lib", &lib1, &path("v1.mr"), "-o", &mrb]);
+    assert_exit(&out, 0);
+    let out = morrow(&[
+        "reach",
+        "--diff",
+        "--exit-code",
+        "--lib",
+        &lib1,
+        &mrb,
+        &path("v1.mr"),
+    ]);
+    assert_exit(&out, 0);
+}
+
+#[test]
+fn reach_diff_reports_load_and_usage_errors_with_exit_2() {
+    let dir = reach_files(
+        "reach_diff_errors",
+        &[("bad.mr", BAD_SCRIPT), ("junk.json", "{\"exports\":3}")],
+    );
+    let path = |name: &str| dir.join(name).display().to_string();
+    let hello = example("hello.mr");
+
+    let out = morrow(&["reach", "--diff", &path("missing.mr"), &hello]);
+    assert_exit(&out, 2);
+    assert!(stderr(&out).contains("cannot read"));
+    let out = morrow(&["reach", "--diff", &path("bad.mr"), &hello]);
+    assert_exit(&out, 2);
+    let out = morrow(&["reach", "--diff", "--json", &path("junk.json"), &hello]);
+    assert_exit(&out, 2);
+    assert!(stdout(&out).starts_with("{\"ok\":false,\"error\":\"invalid reach snapshot"));
+    let out = morrow(&["reach", "--diff", "--export", "nope", &hello, &hello]);
+    assert_exit(&out, 2);
+    assert!(stderr(&out).contains("export `nope` is in neither OLD nor NEW"));
+    let out = morrow(&["reach", "--diff", &hello]);
+    assert_exit(&out, 2);
+    let out = morrow(&["reach", "--fail-on", "any", &hello]);
+    assert_exit(&out, 2);
 }
 
 #[test]
