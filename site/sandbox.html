@@ -74,7 +74,8 @@
 
     <section class="pg-section">
       <div class="container">
-        <div class="lab-tabs" id="sb-attacks" role="tablist" aria-label="Attack presets"></div>
+        <div class="lab-tabs sb-tabs" id="sb-attacks" role="tablist" aria-label="Attack presets"></div>
+        <p class="sb-progress" id="sb-progress" data-contained="0" aria-live="polite">0 / 6 attacks contained</p>
 
         <p class="pg-blurb" id="sb-blurb"></p>
 
@@ -88,7 +89,7 @@
                 <button class="copy-btn" id="sb-copy" type="button">Copy</button>
               </div>
             </div>
-            <div class="pg-editor">
+            <div class="pg-editor sb-editor">
               <pre class="pg-gutter" id="sb-gutter" aria-hidden="true"></pre>
               <div class="pg-stack">
                 <pre class="pg-hl" id="sb-hl" aria-hidden="true"></pre>
@@ -119,16 +120,66 @@
                   <button class="btn btn-secondary btn-sm" id="sb-stop" type="button" disabled>Stop</button>
                   <button class="btn btn-secondary btn-sm" id="sb-share" type="button">Share Challenge</button>
                 </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Fuel</span><span id="sb-fuel-text">0 fuel</span></div>
-                  <div class="meter-track"><div class="meter-fill fuel" id="sb-fuel-bar"></div></div>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Peak memory</span><span id="sb-mem-text">0 B peak</span></div>
-                  <div class="meter-track"><div class="meter-fill mem" id="sb-mem-bar"></div></div>
-                </div>
               </div>
-              <div class="pg-panel-body" aria-live="polite">
+              <div class="pg-panel-body sb-live" id="sb-live" data-playback="idle" data-mode="visual">
+                <div class="sb-live-head">
+                  <h3 class="lab-h">Containment pipeline</h3>
+                  <div class="sb-speed" role="group" aria-label="How a finished run is shown">
+                    <button class="sb-speed-btn" type="button" data-mode="visual" aria-pressed="true" title="Replay each run slowly from its recorded telemetry">Visual</button>
+                    <button class="sb-speed-btn" type="button" data-mode="instant" aria-pressed="false" title="Show the final state right away">Instant</button>
+                  </div>
+                </div>
+                <ol class="sb-pipeline" id="sb-pipeline" aria-label="The three walls every script must pass, in order">
+                  <li class="sb-gate" data-stage="compile" data-state="pending">
+                    <span class="sb-gate-mark" aria-hidden="true"></span>
+                    <span class="sb-gate-num">Stage 1</span>
+                    <strong class="sb-gate-name">Compile</strong>
+                    <span class="sb-gate-status">Waiting</span>
+                    <span class="sb-gate-detail"></span>
+                  </li>
+                  <li class="sb-gate" data-stage="audit" data-state="pending">
+                    <span class="sb-gate-mark" aria-hidden="true"></span>
+                    <span class="sb-gate-num">Stage 2</span>
+                    <strong class="sb-gate-name">Capability Audit</strong>
+                    <span class="sb-gate-status">Waiting</span>
+                    <span class="sb-gate-detail"></span>
+                  </li>
+                  <li class="sb-gate" data-stage="vm" data-state="pending">
+                    <span class="sb-gate-mark" aria-hidden="true"></span>
+                    <span class="sb-gate-num">Stage 3</span>
+                    <strong class="sb-gate-name">Bounded VM</strong>
+                    <span class="sb-gate-status">Waiting</span>
+                    <span class="sb-gate-detail"></span>
+                  </li>
+                </ol>
+                <div class="meter sb-meter">
+                  <div class="meter-head"><span>Fuel</span><span id="sb-fuel-text">0 fuel</span></div>
+                  <div class="meter-track">
+                    <div class="sb-meter-run"><div class="meter-fill fuel" id="sb-fuel-bar"></div><div class="sb-meter-refused"></div></div>
+                    <span class="sb-meter-limit" aria-hidden="true">LIMIT</span>
+                  </div>
+                </div>
+                <div class="meter sb-meter">
+                  <div class="meter-head"><span>Peak memory</span><span id="sb-mem-text">0 B peak</span></div>
+                  <div class="meter-track">
+                    <div class="sb-meter-run"><div class="meter-fill mem" id="sb-mem-bar"></div><div class="sb-meter-refused"></div></div>
+                    <span class="sb-meter-limit" aria-hidden="true">LIMIT</span>
+                  </div>
+                </div>
+                <div class="meter sb-meter">
+                  <div class="meter-head"><span>Call depth</span><span id="sb-depth-text">0 frames</span></div>
+                  <div class="meter-track">
+                    <div class="sb-meter-run"><div class="meter-fill depth" id="sb-depth-bar"></div><div class="sb-meter-refused"></div></div>
+                    <span class="sb-meter-limit" aria-hidden="true">LIMIT</span>
+                  </div>
+                </div>
+                <div class="sb-stage" id="sb-stage"></div>
+              </div>
+              <div class="pg-panel-body sb-outcome" id="sb-outcome" aria-live="polite">
+                <div class="sb-what" id="sb-what" hidden>
+                  <p class="sb-what-text"><strong>What happened.</strong> <span id="sb-what-text"></span></p>
+                  <button class="btn btn-secondary btn-sm" id="sb-replay" type="button" disabled>Replay</button>
+                </div>
                 <div class="pg-summary" id="sb-summary"></div>
                 <div class="sb-results" id="sb-results"></div>
                 <p class="callout sb-watchdog" id="sb-watchdog" hidden></p>

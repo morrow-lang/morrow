@@ -3,19 +3,24 @@
 // The page is the host. It vets every script before load, runs each zero-argument
 // export in fuel slices, answers host calls, and keeps a watchdog on the worker. The
 // frame meter runs on the main thread the whole time to show that it never blocks.
+//
+// A run is over in about a millisecond, so the page records it and then replays the
+// recording slowly (labs/sandbox-stage.js). "Instant" skips the replay.
 
 import { $, $$, badge, code, h, meta, put, tok } from "./labs/dom.js";
 import { createEditor } from "./labs/editor.js";
-import { clampInt, copyText, fmtBytes, fmtInt, fmtMs, plural } from "./labs/format.js";
+import { clampInt, copyText, fmtInt, fmtMs, plural } from "./labs/format.js";
 import { ATTACKS, CAPABILITIES, HOST_INTERFACE, LIMIT_RANGE } from "./labs/attacks.js";
-import { WorkerStuck, fingerprint, runExport, vet } from "./labs/sandbox-run.js";
+import { WorkerStuck, deniedLines, explain, isContained, runVerified, vet } from "./labs/sandbox-run.js";
+import { createStage } from "./labs/sandbox-stage.js";
 import { decodeShare, encodeShare, isShareHash, shareInt, shareText, shareUrl } from "./labs/share.js";
 import { errorPre, highlightSource } from "./labs/syntax.js";
 import { RuntimeWorker } from "./labs/worker-client.js";
 
 const WATCHDOG_MS = 3000;
 const INIT_TIMEOUT_MS = 30000;
-const REPEAT_BELOW_FUEL = 10000000;
+// A run that took longer than this was already watched live, so it is not replayed.
+const WATCHED_LIVE_MS = 300;
 const ISSUES_URL = "https://github.com/morrow-lang/morrow/issues";
 
 const editor = createEditor({ input: $("#sb-input"), hl: $("#sb-hl"), gutter: $("#sb-gutter") });
@@ -29,20 +34,39 @@ const watchdogEl = $("#sb-watchdog");
 const runBtn = $("#sb-run");
 const stopBtn = $("#sb-stop");
 const shareBtn = $("#sb-share");
-const fuelBar = $("#sb-fuel-bar");
-const fuelText = $("#sb-fuel-text");
-const memBar = $("#sb-mem-bar");
-const memText = $("#sb-mem-text");
+const replayBtn = $("#sb-replay");
+const liveEl = $("#sb-live");
+const outcomeEl = $("#sb-outcome");
+const whatEl = $("#sb-what");
+const progressEl = $("#sb-progress");
 const toolbarMsg = $("#sb-toolbar-msg");
+const stage = createStage({
+  root: liveEl,
+  pipeline: $("#sb-pipeline"),
+  view: $("#sb-stage"),
+  meters: {
+    fuel: { bar: $("#sb-fuel-bar"), text: $("#sb-fuel-text") },
+    memory: { bar: $("#sb-mem-bar"), text: $("#sb-mem-text") },
+    depth: { bar: $("#sb-depth-bar"), text: $("#sb-depth-text") },
+  },
+});
 
 let worker = null;
 let ready = false;
+// True from the start of a run until its replay has settled.
 let running = false;
+// True only while the VM is really working, which is what the frame meter times.
+let executing = false;
 let stopRequested = false;
 let rerun = false;
 let settledRuns = 0;
 let attack = ATTACKS[0];
 let runSeq = 0;
+// The last finished run, kept so Replay can show it again.
+let shown = null;
+// Visitors who ask for less motion start in Instant mode. Choosing Visual overrides that.
+let mode = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "visual";
+const contained = new Set();
 
 function flash(text, kind) {
   toolbarMsg.textContent = text;
@@ -72,7 +96,7 @@ function onFrame(now) {
   frames.last = now;
   if (delta > 0 && delta < 1000) {
     frames.smoothed += (1000 / delta - frames.smoothed) * 0.1;
-    if (running) frames.worstInRun = Math.max(frames.worstInRun, delta);
+    if (executing) frames.worstInRun = Math.max(frames.worstInRun, delta);
   }
   if (!frames.still) {
     const phase = (now % 2400) / 2400;
@@ -82,7 +106,7 @@ function onFrame(now) {
   if (now - frames.painted > 250) {
     frames.painted = now;
     frames.now.textContent = String(Math.round(frames.smoothed));
-    if (running) frames.worst.textContent = `${frames.worstInRun.toFixed(1)} ms`;
+    if (executing) frames.worst.textContent = `${frames.worstInRun.toFixed(1)} ms`;
   }
   requestAnimationFrame(onFrame);
 }
@@ -127,6 +151,7 @@ async function recoverFromStuckWorker() {
     h("a", { class: "card-link", href: ISSUES_URL, target: "_blank", rel: "noopener" }, "open an issue"),
     " and paste the script from the editor.");
   put(verdictEl, badge("Worker restarted", "err"));
+  stage.idle();
   await startWorker();
 }
 
@@ -165,6 +190,8 @@ function selectAttack(next, keepHash) {
     button.tabIndex = active ? 0 : -1;
   });
   $("#sb-blurb").textContent = next.blurb;
+  shown = null;
+  replayBtn.disabled = true;
   editor.clearMarks();
   editor.set(next.source);
   setLimits(next.limits);
@@ -176,15 +203,6 @@ function selectAttack(next, keepHash) {
 // ---------------------------------------------------------------------------------
 // Running and rendering
 // ---------------------------------------------------------------------------------
-
-function meters(fuelUsed, memPeak, limits) {
-  const fuelPct = Math.min(100, (fuelUsed / limits.fuel) * 100);
-  fuelBar.style.width = `${fuelPct.toFixed(2)}%`;
-  fuelBar.classList.toggle("hot", fuelPct >= 100);
-  fuelText.textContent = `${fmtInt(fuelUsed)} / ${fmtInt(limits.fuel)} fuel`;
-  memBar.style.width = `${Math.min(100, (memPeak / limits.memory) * 100).toFixed(2)}%`;
-  memText.textContent = `${fmtInt(memPeak)} B peak / ${fmtBytes(limits.memory)}`;
-}
 
 function edgePill(edge) {
   const kind = edge.status === "granted" ? "pure" : "denied";
@@ -243,15 +261,22 @@ function resultCard(result, limits, repeat) {
   return card;
 }
 
-function renderRejection(vetted) {
-  const reasons = [];
-  if (vetted.stage === "compiler") {
+// Mark the lines a run was stopped on. A replay of a script that has been edited since
+// marks nothing, because its line numbers no longer match the editor.
+function markLines(outcome, lines) {
+  if (editor.value !== outcome.source) return;
+  editor.markErrors(lines);
+}
+
+function renderRejection(outcome) {
+  const { vetted } = outcome;
+  if (outcome.kind === "compiler") {
     put(verdictEl, badge("Rejected by the compiler", "err"));
     put(summaryEl, badge("0 instructions executed", "ok"), meta(" The script never became a program."));
     put(resultsEl, errorPre(vetted.rendered));
-    put(proofEl);
     return;
   }
+  const reasons = [];
   for (const edge of vetted.denied) {
     reasons.push(edge.status === "withheld"
       ? [code(`${edge.export}()`), " may reach ", code(edge.name), ", which this host withholds."]
@@ -264,89 +289,167 @@ function renderRejection(vetted) {
   put(resultsEl, h("article", { class: "sb-result", dataset: { state: "rejected", fuel: "0" } },
     h("div", { class: "sb-result-head" }, code("load"), badge("Rejected statically", "err")),
     h("ul", { class: "sb-facts" }, reasons.map((reason) => h("li", null, reason)))));
-  renderProof(vetted);
 }
 
-async function run() {
-  if (!ready) return;
+function renderRuns(outcome) {
+  const { runs, limits, skipped } = outcome;
+  put(resultsEl, runs.map((run) => resultCard(run.result, limits, run.repeat)));
+  const traps = runs.map((run) => run.result).filter((result) => result.state === "trap");
+  if (outcome.kind === "empty") {
+    put(verdictEl, badge("Nothing to run", "warn"));
+    put(summaryEl, meta("Add a zero-argument `pub fn`. The challenge runner calls every one it finds."));
+  } else if (outcome.stopped) {
+    put(verdictEl, badge("Stopped by the host", "warn"));
+    put(summaryEl);
+  } else if (traps.length) {
+    put(verdictEl, badge(traps.length === 1 ? `Trapped: ${traps[0].trap}` : `${traps.length} exports trapped`, "err"));
+    put(summaryEl, badge("Host unharmed", "ok"),
+      meta(` Each run ended with a clean, typed trap. Worst main-thread frame during the run: ${outcome.worstFrameMs.toFixed(1)} ms.`));
+  } else {
+    put(verdictEl, badge("Finished inside its limits", "ok"));
+    put(summaryEl, meta("No limit was hit. Tighten a ceiling or make the script greedier."));
+  }
+  if (skipped) summaryEl.append(meta(` Skipped ${plural(skipped, "export")} that take arguments.`));
+}
+
+function renderProgress() {
+  $$("[data-attack]").forEach((button) => {
+    const done = contained.has(button.dataset.attack);
+    button.dataset.contained = String(done);
+    $(".sb-tab-dot", button).title = done ? "Contained" : "Not run yet";
+    $(".sb-tab-note", button).textContent = done ? " (contained)" : "";
+  });
+  progressEl.dataset.contained = String(contained.size);
+  progressEl.textContent = `${contained.size} / ${ATTACKS.length} attacks contained`;
+}
+
+// The end of a run or a replay: verdict, the plain-words callout, and the result cards.
+function settle(outcome) {
+  if (outcome.kind === "compiler" || outcome.kind === "load") renderRejection(outcome);
+  else renderRuns(outcome);
+  $("#sb-what-text").textContent = explain(outcome);
+  whatEl.dataset.contained = String(isContained(outcome));
+  whatEl.hidden = false;
+  outcomeEl.style.minHeight = "";
+  if (isContained(outcome) && !contained.has(outcome.attack)) {
+    contained.add(outcome.attack);
+    renderProgress();
+  }
+}
+
+// Do the real work: vet the script, then run every zero-argument export twice.
+async function execute() {
+  const limits = readLimits();
+  const source = editor.value;
+  const base = {
+    attack: attack.id, source, limits, runs: [], skipped: 0, stopped: false, worstFrameMs: 0,
+  };
+  executing = true;
+  frames.worstInRun = 0;
+  stage.begin(limits);
+  editor.markErrors([]);
+  put(verdictEl, badge("Running", "warn"));
+  // Hold the height of the old result while the new one plays, so the page does not jump.
+  outcomeEl.style.minHeight = `${outcomeEl.offsetHeight}px`;
+  whatEl.hidden = true;
+  put(summaryEl);
+  put(resultsEl);
+  const began = performance.now();
+  try {
+    const vetted = await vet(call, source, grantedSet());
+    const vetMs = performance.now() - began;
+    if (vetted.stage === "compiler") {
+      put(proofEl);
+      return { ...base, kind: "compiler", vetted, vetMs };
+    }
+    renderProof(vetted);
+    if (!vetted.ok) return { ...base, kind: "load", vetted, vetMs, denied: deniedLines(source, vetted.denied) };
+    const runnable = vetted.reach.filter((row) => row.params.length === 0);
+    const control = { stop: () => stopRequested, onProgress: (res) => stage.progress(res.fuel_used, res.mem_peak) };
+    const runs = [];
+    for (const row of runnable) {
+      stage.running(vetted, row.export);
+      runs.push(await runVerified(call, vetted.handle, row.export, limits, control));
+      if (stopRequested) break;
+    }
+    await call("drop", { handle: vetted.handle });
+    return {
+      ...base, kind: runnable.length ? "ran" : "empty", vetted, vetMs, runs,
+      skipped: vetted.reach.length - runnable.length, stopped: stopRequested, worstFrameMs: frames.worstInRun,
+    };
+  } finally {
+    executing = false;
+    frames.worst.textContent = `${frames.worstInRun.toFixed(1)} ms`;
+  }
+}
+
+// Show a finished run: slowly when `animate` is set, otherwise all at once.
+function present(outcome, animate) {
+  if (animate) put(verdictEl, badge("Slow replay", "warn"));
+  return stage.play(outcome, {
+    animate,
+    mark: (lines) => markLines(outcome, lines),
+    settle: () => settle(outcome),
+  });
+}
+
+// Run the script in the editor, or with `replay` show the last run again.
+async function run(replay = false) {
+  if (!ready || (replay && !shown)) return;
   if (running) {
+    if (replay) return;
     // Finish the current run early, then start over with the new script or limits.
     stopRequested = true;
     rerun = true;
+    stage.cancel();
     return;
   }
   const mine = ++runSeq;
   running = true;
   stopRequested = false;
-  frames.worstInRun = 0;
   runBtn.disabled = true;
   stopBtn.disabled = false;
+  replayBtn.disabled = true;
   watchdogEl.hidden = true;
-  const limits = readLimits();
-  meters(0, 0, limits);
-  put(verdictEl, badge("Running", "warn"));
-  put(summaryEl);
-  put(resultsEl);
   try {
-    const vetted = await vet(call, editor.value, grantedSet());
-    editor.markErrors(vetted.errorLines || []);
-    if (!vetted.ok) {
-      renderRejection(vetted);
-      return;
-    }
-    renderProof(vetted);
-    const runnable = vetted.reach.filter((row) => row.params.length === 0);
-    const skipped = vetted.reach.length - runnable.length;
-    const cards = [];
-    let worst = null;
-    for (const row of runnable) {
-      const control = { stop: () => stopRequested, onProgress: (res) => meters(res.fuel_used, res.mem_peak, limits) };
-      const result = await runExport(call, vetted.handle, row.export, limits, control);
-      meters(result.fuel_used, result.mem_peak, limits);
-      let repeat = null;
-      if (result.state !== "stopped" && result.state !== "error" && result.fuel_used <= REPEAT_BELOW_FUEL) {
-        const again = await runExport(call, vetted.handle, row.export, limits, { stop: () => stopRequested });
-        if (again.state !== "stopped") repeat = { same: fingerprint(again) === fingerprint(result) };
-      }
-      cards.push(resultCard(result, limits, repeat));
-      put(resultsEl, cards);
-      if (!worst || result.state === "trap") worst = result;
-      if (stopRequested) break;
-    }
-    await call("drop", { handle: vetted.handle });
-    const trapped = cards.filter((card) => card.dataset.state === "trap").length;
-    if (!runnable.length) {
-      put(verdictEl, badge("Nothing to run", "warn"));
-      put(summaryEl, meta("Add a zero-argument `pub fn`. The challenge runner calls every one it finds."));
-    } else if (stopRequested) {
-      put(verdictEl, badge("Stopped by the host", "warn"));
-    } else if (trapped) {
-      put(verdictEl, badge(trapped === 1 ? `Trapped: ${worst.trap}` : `${trapped} exports trapped`, "err"));
-      put(summaryEl, badge("Host unharmed", "ok"),
-        meta(` Each run ended with a clean, typed trap. Worst main-thread frame during the run: ${frames.worstInRun.toFixed(1)} ms.`));
+    if (replay) {
+      await present(shown, true);
     } else {
-      put(verdictEl, badge("Finished inside its limits", "ok"));
-      put(summaryEl, meta("No limit was hit. Tighten a ceiling or make the script greedier."));
+      shown = null;
+      const began = performance.now();
+      const outcome = await execute();
+      const watchedLive = performance.now() - began > WATCHED_LIVE_MS;
+      shown = outcome;
+      // A newer click is already waiting, so skip straight to it.
+      if (!rerun) await present(outcome, mode === "visual" && !document.hidden && !watchedLive);
     }
-    if (skipped) summaryEl.append(meta(` Skipped ${plural(skipped, "export")} that take arguments.`));
   } catch (err) {
     if (!(err instanceof WorkerStuck)) throw err;
+    shown = null;
+    outcomeEl.style.minHeight = "";
     await recoverFromStuckWorker();
   } finally {
     if (mine === runSeq) {
       running = false;
       runBtn.disabled = !ready;
       stopBtn.disabled = true;
-      frames.worst.textContent = `${frames.worstInRun.toFixed(1)} ms`;
+      replayBtn.disabled = !shown;
     }
     if (rerun) {
       rerun = false;
       run();
-    } else {
+    } else if (!replay) {
       // Counts finished runs, so a check can wait for the one it started.
       verdictEl.dataset.runs = String(++settledRuns);
     }
   }
+}
+
+function setMode(next) {
+  mode = next;
+  liveEl.dataset.mode = next;
+  $$(".sb-speed-btn").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.mode === next)));
+  if (next === "instant") stage.finish();
 }
 
 // ---------------------------------------------------------------------------------
@@ -402,7 +505,9 @@ function route() {
 
 put($("#sb-attacks"), ATTACKS.map((item, i) => h("button", {
   class: "lab-tab", type: "button", role: "tab", "aria-selected": "false", tabindex: "-1", dataset: { attack: item.id },
-}, h("span", { class: "num" }, String(i + 1).padStart(2, "0")), h("strong", null, item.title), h("span", { class: "desc" }, item.desc))));
+}, h("span", { class: "sb-tab-dot", title: "Not run yet" }),
+  h("span", { class: "num" }, String(i + 1).padStart(2, "0")), h("strong", null, item.title),
+  h("span", { class: "sr-only sb-tab-note" }), h("span", { class: "desc" }, item.desc))));
 $$("[data-attack]").forEach((button, i, all) => {
   button.addEventListener("click", () => selectAttack(ATTACKS[i], false));
   button.addEventListener("keydown", (event) => {
@@ -419,8 +524,18 @@ put($("#sb-grants"), CAPABILITIES.map((cap) => h("label", { class: "ck-check" },
   h("input", { type: "checkbox", dataset: { grant: cap.name } }), code(cap.name), ` ${cap.note}`)));
 put($("#sb-libs-code"), highlightSource(HOST_INTERFACE));
 
-runBtn.addEventListener("click", run);
-stopBtn.addEventListener("click", () => { stopRequested = true; });
+runBtn.addEventListener("click", () => run());
+replayBtn.addEventListener("click", () => run(true));
+// Stop cancels the VM between slices. During a replay it skips to the end.
+stopBtn.addEventListener("click", () => {
+  stopRequested = true;
+  stage.finish();
+});
+$$(".sb-speed-btn").forEach((button) => button.addEventListener("click", () => setMode(button.dataset.mode)));
+// An edit makes the marked lines stale, so clear them.
+editor.onChange = () => {
+  if (editor.errLines.size) editor.markErrors([]);
+};
 $("#sb-reset").addEventListener("click", () => { selectAttack(attack, false); flash("Attack restored", "ok"); });
 $("#sb-copy").addEventListener("click", (event) => copyText(event.currentTarget, editor.value));
 shareBtn.addEventListener("click", async () => {
@@ -429,8 +544,8 @@ shareBtn.addEventListener("click", async () => {
   const copied = await copyText(shareBtn, shareUrl(hash));
   flash(copied ? "Challenge link copied" : "Challenge link is in the address bar", "ok");
 });
-for (const input of Object.values(inputs)) input.addEventListener("change", run);
-$$("[data-grant]").forEach((box) => box.addEventListener("change", run));
+for (const input of Object.values(inputs)) input.addEventListener("change", () => run());
+$$("[data-grant]").forEach((box) => box.addEventListener("change", () => run()));
 editor.input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
@@ -438,6 +553,8 @@ editor.input.addEventListener("keydown", (event) => {
   }
 });
 
+setMode(mode);
+renderProgress();
 selectAttack(ATTACKS[0], true);
 route();
 window.addEventListener("hashchange", route);
