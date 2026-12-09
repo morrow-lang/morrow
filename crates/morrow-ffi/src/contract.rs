@@ -58,7 +58,7 @@ pub unsafe extern "C" fn morrow_program_reach_diff_json(
 /// be valid for writes.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn morrow_program_verify_contract_json(
+pub unsafe extern "C" fn morrow_program_verify_contract_report_json(
     program: *const morrow_program,
     contract_json: *const c_char,
     contract_len: usize,

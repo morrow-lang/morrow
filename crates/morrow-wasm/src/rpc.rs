@@ -6,10 +6,9 @@ use std::sync::Arc;
 use morrow::{
     ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
     Outcome, PendingCall, Program, ReachSnapshot, RenderOptions, RestoredState, RunStats,
-    SourceSet, Step,
-    Transcript, Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
-    export_output_type, format_value, install_std, json_schema_for_type, program_schema_json,
-    replay_transcript, value_sha256, value_to_typed_json,
+    SourceSet, Step, Transcript, Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode,
+    eval_pure_value, export_output_type, format_value, install_std, json_schema_for_type,
+    program_schema_json, replay_transcript, value_sha256, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -128,7 +127,17 @@ impl Store {
             "config_eval" => config_eval(request),
             "config_diff" => config_diff(request),
             "reach_diff" => reach_diff(request),
-            "verify_contract" => self.verify_contract(request),
+            "verify_contract" => {
+                if request.0.get("contract").is_some() {
+                    let contract = request.text("contract")?;
+                    let compiled = self.program(request.id("handle")?)?;
+                    morrow::contract::verify_contract_json(&compiled.program, contract)
+                        .map_err(|err| err.message)?;
+                    Ok(Response::new(true).finish())
+                } else {
+                    self.verify_contract(request)
+                }
+            }
             "bench_sandboxes" => bench_sandboxes(request),
             op => Err(format!("unknown operation `{op}`")),
         }

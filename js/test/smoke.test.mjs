@@ -340,7 +340,7 @@ test("diffs static capabilities and verifies plugins against a canonical contrac
   });
   const program = runtime.compile({ main: v2, host });
   try {
-    const result = program.verifyContract(contract);
+    const result = program.verifyContractReport(contract);
     assert.equal(result.valid, false);
     assert.deepEqual(result.errors, [
       "plugin imports extern `host.fetch`, which the `host` interface does not declare",

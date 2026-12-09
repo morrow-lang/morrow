@@ -480,6 +480,17 @@ public final class Program {
         return takeBufferString(buf)
     }
 
+    /// Checks the program against a `morrow bindgen` contract manifest
+    /// (its `contractJson`). Throws `MorrowError.status(.link, _)` naming the
+    /// first violation, or `.invalidArgument` for a malformed manifest.
+    public func verifyContract(_ contractJson: String) throws {
+        let status = withMorrowStr(contractJson) { morrow_program_verify_contract_json(handle, $0) }
+        if status != MORROW_OK {
+            let detail = swiftString(morrow_last_error())
+            throw MorrowError.status(Status(status), detail.isEmpty ? "verify contract" : detail)
+        }
+    }
+
     /// Replays a recorded JSON transcript offline against this program and
     /// returns the JSON replay report. Throws `MorrowError.status(.badState, _)` on divergence.
     public func replayJson(_ transcriptJson: String) throws -> String {

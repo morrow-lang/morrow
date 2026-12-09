@@ -801,8 +801,8 @@ fn record(
 
 /// Write `text` to `path`, readable and writable only by the owner on Unix.
 fn write_private(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
-    let bytes = bytes.as_ref();
     use std::io::Write as _;
+    let bytes = bytes.as_ref();
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

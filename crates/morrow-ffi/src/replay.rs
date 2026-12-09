@@ -129,3 +129,32 @@ pub unsafe extern "C" fn morrow_replay_json(
         Ok(())
     })
 }
+
+/// Check `program` against a contract manifest written by `morrow bindgen`.
+///
+/// Returns `MORROW_OK` when the program matches, `MORROW_ERR_LINK` when it violates the
+/// contract, and `MORROW_ERR_INVALID_ARG` for a malformed manifest. On failure
+/// [`morrow_last_error`] describes the first violation.
+///
+/// # Safety
+///
+/// `program` must be NULL or a live handle, and `contract_json` must be a valid view.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_program_verify_contract_json(
+    program: *const morrow_program,
+    contract_json: morrow_str,
+) -> morrow_status {
+    run_with_error(|| {
+        // SAFETY: the caller guarantees the program handle and string view are valid.
+        let (program, text) = unsafe { (handle_ref(program)?, str_arg(contract_json)?) };
+        let contract = morrow::contract::Contract::from_json(text).map_err(|error| {
+            LAST_ERROR.with(|slot| *slot.borrow_mut() = error.message);
+            morrow_status::MORROW_ERR_INVALID_ARG
+        })?;
+        contract.verify(program.program()).map_err(|error| {
+            LAST_ERROR.with(|slot| *slot.borrow_mut() = error.message);
+            morrow_status::MORROW_ERR_LINK
+        })
+    })
+}

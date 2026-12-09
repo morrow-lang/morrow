@@ -283,7 +283,7 @@ Morrow ships a native `#![no_std]` Rust core plus zero-dependency bindings for s
 
 ### Rust
 
-Generate typed bindings from one interface file with `morrow bindgen --interface examples/zdeck.mr --out src/bindings.rs`, or call the API directly:
+Generate typed bindings from one interface file with `morrow bindgen --interface examples/zdeck.mr --out src/bindings.rs`, or call the API directly. Pass `--lang go|ts|python|swift|csharp|zig` to generate the same typed records, host interface, and exports for another host wrapper. Every generated file embeds the contract hash and verifies it at load time, and `morrow bindgen --check` fails when a checked-in file drifts from its interface:
 
 ```rust
 use morrow::{

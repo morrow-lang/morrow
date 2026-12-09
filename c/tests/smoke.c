@@ -716,7 +716,7 @@ static void test_deferred_host_calls(void) {
         static const char contract[] =
             "{\"schema_version\":1,\"interface\":\"host\",\"exports\":[{\"name\":\"sum\","
             "\"signature\":\"(String, String) -> Int\",\"types\":{}}],\"externs\":[],\"consts\":[]}";
-        CHECK_OK(morrow_program_verify_contract_json(program, contract, sizeof contract - 1, &buf));
+        CHECK_OK(morrow_program_verify_contract_report_json(program, contract, sizeof contract - 1, &buf));
         morrow_bytes bytes = morrow_buffer_bytes(buf);
         morrow_str json;
         json.ptr = (const char *)bytes.ptr;

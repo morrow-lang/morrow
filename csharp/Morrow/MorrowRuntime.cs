@@ -107,6 +107,20 @@ public sealed class Program : IDisposable
                 new Native.Slice(pointer, bytes.Length), out var buffer), buffer);
     }
 
+    /// <summary>
+    /// Check the program against a <c>morrow bindgen</c> contract manifest (its <c>ContractJson</c>).
+    /// Throws a <see cref="MorrowException"/> with status <see cref="MorrowStatus.Link"/> naming the
+    /// first violation, or <see cref="MorrowStatus.InvalidArgument"/> for a malformed manifest.
+    /// </summary>
+    public unsafe void VerifyContract(string contractJson)
+    {
+        var bytes = Native.Encode(contractJson ?? throw new ArgumentNullException(nameof(contractJson)));
+        using var program = Borrow();
+        fixed (byte* pointer = bytes)
+            MorrowException.Check(Native.morrow_program_verify_contract_json(program.Pointer,
+                new Native.Slice(pointer, bytes.Length)), flightRecorder: true);
+    }
+
     public unsafe string ReplayJson(string transcriptJson)
     {
         var bytes = Native.Encode(transcriptJson);

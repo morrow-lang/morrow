@@ -12,9 +12,10 @@
 
 pub mod cache;
 pub mod config;
-pub mod fuzz;
+pub mod contract;
 #[cfg(feature = "debug")]
 pub mod debug;
+pub mod fuzz;
 mod json_read;
 pub mod linker;
 pub mod schema;
@@ -39,12 +40,12 @@ pub use config::{
     eval_pure, eval_pure_value, export_output_type, format_value, json_schema_for_params,
     json_schema_for_type, parse_typed_json_arg, value_sha256, value_to_typed_json,
 };
-pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
 #[cfg(feature = "debug")]
 pub use debug::{
     Breakpoint, DebugError, DebugOptions, DebugSession, NamedValue, StopFrame, StopReason,
     StopState, TimelinePoint,
 };
+pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DebugSidecar, DecodeError, LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc,
@@ -65,13 +66,13 @@ pub use morrow_core::{
     format_float_canonical, render_diagnostic, render_diagnostics, render_trap, sha256,
     sort_diagnostics,
 };
-#[cfg(feature = "debug")]
-pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
 #[cfg(feature = "snapshot")]
 pub use morrow_vm::{
     CHECKPOINT_FORMAT_VERSION, CHECKPOINT_HEADER_LEN, CHECKPOINT_MAGIC, CheckpointError,
     MAX_CHECKPOINT_NESTING, RestoredState,
 };
+#[cfg(feature = "debug")]
+pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{
     CONTRACT_VERSION, CanonicalSignature, ContractConst, ContractItem, ContractManifest,
