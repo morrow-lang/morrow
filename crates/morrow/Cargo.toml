@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
 
 [features]
-default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug"]
+default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot"]
 compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
 stdlib = ["std-any", "morrow-std/all"]
 # Enables `morrow-std` for any `std-*` feature; each one bundles just its modules.
@@ -38,6 +38,8 @@ analysis = ["compiler", "morrow-compiler/analysis"]
 regex = ["morrow-vm/regex", "morrow-std?/regex"]
 # Replay-backed time-travel debugging (`DebugSession`).
 debug = ["morrow-vm/inspect"]
+# MRCK v1 execution checkpoints: `Vm::snapshot`, `Vm::restore`, and the `Instance` helpers.
+snapshot = ["morrow-vm/snapshot"]
 
 [dependencies]
 morrow-bytecode.workspace = true

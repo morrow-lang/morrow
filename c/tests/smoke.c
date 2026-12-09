@@ -769,6 +769,54 @@ static void test_deferred_host_calls(void) {
     morrow_value_free(result);
     result = NULL;
 
+    /* Freeze a run waiting on a host call to bytes and thaw it into a second VM. */
+    CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, &default_limits, NULL));
+    CHECK_OK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK_OK(morrow_vm_snapshot(vm, &buf));
+    morrow_vm_cancel(vm);
+    {
+        morrow_buffer *none = NULL;
+        morrow_vm *thawed = morrow_vm_new();
+        CHECK(morrow_vm_snapshot(vm, &none) == MORROW_ERR_INVALID_ARG);
+        CHECK(none == NULL);
+        morrow_bytes ck = morrow_buffer_bytes(buf);
+        CHECK(ck.len > 48 && memcmp(ck.ptr, "MRCK", 4) == 0);
+        CHECK_OK(morrow_vm_restore(thawed, instance, ck.ptr, ck.len, &default_limits, &kind));
+        CHECK(kind == MORROW_STEP_HOST_CALL);
+        CHECK_OK(morrow_vm_pending_call(thawed, &name, &call_args, &call_argc));
+        CHECK(str_eq(name, "host.log"));
+        CHECK_OK(morrow_vm_provide(thawed, morrow_value_unit(), 0));
+        for (;;) {
+            status = morrow_vm_resume(thawed, 1000, &kind, &result, &trap, &stats);
+            CHECK(status == MORROW_OK);
+            if (status != MORROW_OK || kind == MORROW_STEP_DONE) {
+                break;
+            }
+            if (kind == MORROW_STEP_YIELDED) {
+                continue;
+            }
+            CHECK_OK(morrow_vm_pending_call(thawed, &name, &call_args, &call_argc));
+            CHECK_OK(morrow_value_as_str(call_args[0], &key));
+            CHECK_OK(morrow_vm_provide(thawed, morrow_value_int(str_eq(key, "a") ? 10 : 32), 0));
+        }
+        CHECK(canonical_eq(result, "42"));
+        morrow_value_free(result);
+        result = NULL;
+        /* A damaged checkpoint is refused and leaves the VM idle. */
+        CHECK(morrow_vm_restore(thawed, instance, ck.ptr, ck.len - 1, NULL, &kind) ==
+              MORROW_ERR_CHECKPOINT);
+        CHECK(str_contains(morrow_last_error(), "declares"));
+        CHECK(morrow_vm_pending_call(thawed, &name, &call_args, &call_argc) ==
+              MORROW_ERR_INVALID_ARG);
+        morrow_vm_free(thawed);
+        morrow_buffer_free(buf);
+        buf = NULL;
+    }
+    morrow_instance_free(instance);
+    instance = NULL;
+
     /* `provide_error` ends the run; the next resume reports the HostError trap. */
     CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
     CHECK_OK(morrow_vm_start(vm, instance, str_of("sum"), args, 2, NULL, NULL));

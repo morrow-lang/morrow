@@ -655,7 +655,8 @@ fn describe_diags(diags: &[Diagnostic]) -> String {
     out
 }
 
-fn source_set(main: &str, libs: &[(String, String)]) -> Result<SourceSet, String> {
+/// `SourceSet` of a case: its own source as module `main` plus its library modules.
+pub fn source_set(main: &str, libs: &[(String, String)]) -> Result<SourceSet, String> {
     let mut sources = SourceSet::new();
     sources
         .add(ROOT_MODULE, main)

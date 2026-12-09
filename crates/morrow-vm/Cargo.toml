@@ -13,6 +13,9 @@ regex = []
 # Side-effect-free run inspection, postmortem trap snapshots, and `Clone` checkpoints
 # for debuggers.
 inspect = []
+# MRCK v1 execution checkpoints (`Vm::snapshot` / `Vm::restore`). Off by default so a
+# stripped embedding keeps the VM minimal.
+snapshot = []
 
 [dependencies]
 morrow-bytecode.workspace = true

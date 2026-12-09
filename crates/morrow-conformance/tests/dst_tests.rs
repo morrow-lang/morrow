@@ -3,6 +3,8 @@
 //! Seed count defaults to 250 per workload; raise it for soak runs with
 //! `MORROW_DST_SEEDS=5000` and shift the range with `MORROW_DST_SEED_START`.
 
+use morrow_conformance::checkpoint::run_workload4;
+use morrow_conformance::corpus::default_corpus_root;
 use morrow_conformance::dst::{DstConfig, run_workload1, run_workload2, run_workload3};
 
 fn report(failures: &[morrow_conformance::dst::DstFailure]) -> String {
@@ -72,6 +74,32 @@ fn dst_workload3_stepped_slicing_and_cancellation() {
         assert!(
             stats.single_step_slices > stats.random_slices,
             "single-instruction slicing did not split runs"
+        );
+    }
+}
+
+#[test]
+fn dst_workload4_checkpoint_freeze_and_thaw() {
+    let config = DstConfig::from_env();
+    let root = default_corpus_root();
+    let stats = run_workload4(config, Some(&root));
+    println!("seed range {}..+{}: {stats}", config.start, config.seeds);
+    assert!(
+        stats.failures.is_empty(),
+        "{} workload4 failure(s); first ones:\n{}",
+        stats.failures.len(),
+        report(&stats.failures)
+    );
+    assert_eq!(stats.seeds, config.seeds);
+    assert!(stats.corpus_cases > 30, "too few corpus cases ran");
+    if config.seeds >= 20 {
+        assert!(
+            stats.yielded_roundtrips > 0,
+            "no yielded run was checkpointed"
+        );
+        assert!(
+            stats.pending_roundtrips > 0,
+            "no run waiting on a host call was checkpointed"
         );
     }
 }

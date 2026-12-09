@@ -517,14 +517,14 @@ impl Vm {
             if let Some(post) = &self.postmortem {
                 return post.clone();
             }
-            return self.snapshot(program, max_nodes, VmStatus::Finished, false);
+            return self.capture_inspection(program, max_nodes, VmStatus::Finished, false);
         }
         let status = if self.run.pending_extern.is_some() {
             VmStatus::HostCall
         } else {
             VmStatus::Yielded
         };
-        self.snapshot(program, max_nodes, status, false)
+        self.capture_inspection(program, max_nodes, status, false)
     }
 
     /// Capture a postmortem inspection (budget `max_nodes`) whenever a later run traps,
@@ -558,10 +558,10 @@ impl Vm {
     }
 
     pub(crate) fn inspect_at_trap(&self, program: &Program, max_nodes: usize) -> VmInspection {
-        self.snapshot(program, max_nodes, VmStatus::Trapped, true)
+        self.capture_inspection(program, max_nodes, VmStatus::Trapped, true)
     }
 
-    fn snapshot(
+    fn capture_inspection(
         &self,
         program: &Program,
         max_nodes: usize,

@@ -23,6 +23,7 @@ Status :: enum c.int {
 	Utf8         = 9,
 	Non_Finite   = 10,
 	Bad_State    = 11,
+	Checkpoint   = 12,
 	Internal     = 255,
 }
 

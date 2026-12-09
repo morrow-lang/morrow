@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use morrow::{
     CompileLimits, CompileOptions, FuzzOptions, Host, HostValue, Limits, Outcome, Program,
-    PublicConstValue, ReachSnapshot, SourceSet, TestCaseResult, TestReport, Transcript, Trap,
-    TrapKind, TypeDef, TypeRef, Vm,
+    PublicConstValue, ReachSnapshot, RestoredState, SourceSet, Step, TestCaseResult, TestReport,
+    Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
 };
 use morrow_core::json::JsonWriter;
 use morrow_project::{LimitKeys, Manifest};
 
 use crate::args::{
-    CheckArgs, CompileArgs, DisasmArgs, FailOn, FmtArgs, FmtMode, Lib, Permissions, ReachArgs,
-    ReachDiffArgs, ReplayArgs, RunArgs, RunSource, SchemaArgs, SeedArg, TestArgs,
+    CheckArgs, CompileArgs, DisasmArgs, FailOn, FmtArgs, FmtMode, Lib, PauseArgs, Permissions,
+    ReachArgs, ReachDiffArgs, ReplayArgs, ResumeArgs, RunArgs, RunSource, SchemaArgs, SeedArg,
+    TestArgs,
 };
 use crate::report::{self, Failure, Stream, json_str};
 use crate::sys::{self, Capability, Plan, SysHost};
@@ -325,13 +326,36 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
         limits.memory_bytes,
     )?;
     let mut vm = Vm::new();
-    let result = match &args.record {
-        None => match program.find_export(&args.export) {
-            Some((export_idx, _)) => vm.call(program, &mut host, export_idx, &call_args, limits),
-            None => return Err(missing_export(program, &args.export)),
-        },
-        Some(path) => record(&mut vm, program, &mut host, args, &call_args, limits, path)?,
+    let result = match (&args.record, &args.pause) {
+        (Some(path), _) => record(&mut vm, program, &mut host, args, &call_args, limits, path)?,
+        (None, pause) => {
+            let Some((export_idx, _)) = program.find_export(&args.export) else {
+                return Err(missing_export(program, &args.export));
+            };
+            match pause {
+                None => vm.call(program, &mut host, export_idx, &call_args, limits),
+                Some(pause) => match vm.start(program, export_idx, &call_args, limits) {
+                    Ok(()) => {
+                        match run_stepped(&mut vm, program, &mut host, Some(pause), args.json)? {
+                            Stepped::Finished(result) => result,
+                            Stepped::Paused => return Ok(()),
+                        }
+                    }
+                    Err(trap) => Err(trap),
+                },
+            }
+        }
     };
+    report_result(args, &loaded, &host, result)
+}
+
+/// Print a finished run's value, or its trap or `sys.exit` code.
+fn report_result(
+    args: &RunArgs,
+    loaded: &Loaded,
+    host: &SysHost,
+    result: Result<Outcome, Trap>,
+) -> Result<(), Failure> {
     match result {
         Ok(outcome) => {
             if args.json {
@@ -374,6 +398,149 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
             }
             Err(Failure::Reported)
         }
+    }
+}
+
+/// How a stepped run ended: finished, or paused into a checkpoint that was saved.
+enum Stepped {
+    Finished(Result<Outcome, Trap>),
+    Paused,
+}
+
+/// Drive a started or restored run. With `pause`, stop once at least `pause.after` fuel
+/// is used in total, write the checkpoint, and report where it went.
+fn run_stepped(
+    vm: &mut Vm,
+    program: &Program,
+    host: &mut SysHost,
+    pause: Option<&PauseArgs>,
+    json: bool,
+) -> Result<Stepped, Failure> {
+    loop {
+        let used = vm.stats().fuel_used;
+        let slice = match pause {
+            Some(pause) if used >= pause.after => {
+                return save_checkpoint(vm, program, pause, json).map(|()| Stepped::Paused);
+            }
+            Some(pause) => pause.after.saturating_sub(used),
+            None => u64::MAX,
+        };
+        let finished = match vm.resume(program, host, slice) {
+            Ok(Step::Yielded) => continue,
+            Ok(Step::Done(outcome)) => Ok(outcome),
+            Err(trap) => Err(trap),
+            Ok(Step::HostCall(call)) => {
+                vm.cancel();
+                return Err(Failure::Error(format!(
+                    "host function #{} deferred its reply, which `morrow run` does not support",
+                    call.extern_idx
+                )));
+            }
+        };
+        if let Some(pause) = pause {
+            let stats = finished
+                .as_ref()
+                .map_or_else(|trap| trap.stats, |done| done.stats);
+            report::stderr(&format!(
+                "note: the run ended after {} fuel, before --pause-after {}; no checkpoint was \
+                 written\n",
+                stats.fuel_used, pause.after
+            ));
+        }
+        return Ok(Stepped::Finished(finished));
+    }
+}
+
+fn save_checkpoint(
+    vm: &mut Vm,
+    program: &Program,
+    pause: &PauseArgs,
+    json: bool,
+) -> Result<(), Failure> {
+    let bytes = vm
+        .snapshot(program, None)
+        .map_err(|err| Failure::Error(format!("cannot save checkpoint: {err}")))?;
+    let stats = vm.stats();
+    vm.cancel();
+    let path = &pause.checkpoint;
+    write_private(path, &bytes)
+        .map_err(|err| Failure::Error(format!("cannot write `{}`: {err}", path.display())))?;
+    let shown = path.display().to_string();
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if json {
+        let mut w = JsonWriter::new();
+        w.push_raw("{\"ok\":true,\"paused\":true,\"checkpoint\":");
+        w.push_str(&shown);
+        w.push_raw(",\"checkpoint_bytes\":");
+        w.push_u64(size);
+        w.push_raw(",\"fuel_used\":");
+        w.push_u64(stats.fuel_used);
+        w.push_raw(",\"mem_peak\":");
+        w.push_u64(stats.mem_peak);
+        w.push_raw("}\n");
+        report::stdout(w.as_str())
+    } else {
+        report::stderr(&format!(
+            "paused after {} fuel; checkpoint saved to {shown} ({size} bytes)\n\
+             continue with `morrow resume {shown} <program>`\n",
+            stats.fuel_used
+        ));
+        Ok(())
+    }
+}
+
+/// `morrow resume`: thaw a checkpoint over the same program and finish (or pause) the run.
+pub fn resume(args: &ResumeArgs) -> Result<(), Failure> {
+    let run = &args.run;
+    let loaded = load_run_program(run)?;
+    let program = &loaded.program;
+    let Some((export_idx, _)) = program.find_export(&run.export) else {
+        return Err(missing_export(program, &run.export));
+    };
+    let plan = sys::plan(program, &run.export, &run.permissions, run.json)?;
+    if !plan.missing.is_empty() {
+        return Err(Failure::Error(plan.refusal(&run.export)));
+    }
+    let ceilings = run_limits(run, &loaded, plan.uses_sys());
+    let bytes = read_bytes(&args.checkpoint)?;
+    let mut vm = Vm::new();
+    let restored = vm.restore(program, &bytes, ceilings).map_err(|err| {
+        Failure::Error(format!(
+            "cannot resume `{}`: {err}",
+            args.checkpoint.display()
+        ))
+    })?;
+    if vm.suspended_export() != Some(export_idx) {
+        let started = vm
+            .suspended_export()
+            .and_then(|idx| usize::try_from(idx).ok())
+            .and_then(|idx| program.funcs.get(idx))
+            .map_or("another export", |func| func.name.as_str());
+        vm.cancel();
+        return Err(Failure::Error(format!(
+            "checkpoint was taken in export `{started}`, not `{}`; pass `--fn {started}`",
+            run.export
+        )));
+    }
+    if let RestoredState::HostCall(call) = restored {
+        vm.cancel();
+        return Err(Failure::Error(format!(
+            "checkpoint waits on a reply from host function #{}, which `morrow resume` \
+             cannot provide",
+            call.extern_idx
+        )));
+    }
+    let limits = vm.suspended_limits().unwrap_or(ceilings);
+    let mut host = SysHost::new(
+        program,
+        &run.permissions,
+        run.json,
+        run.script_args.clone(),
+        limits.memory_bytes,
+    )?;
+    match run_stepped(&mut vm, program, &mut host, run.pause.as_ref(), run.json)? {
+        Stepped::Finished(result) => report_result(run, &loaded, &host, result),
+        Stepped::Paused => Ok(()),
     }
 }
 
@@ -627,13 +794,14 @@ fn record(
             .map_err(|err| Failure::Error(err.to_string()))?;
     let mut text = transcript.to_json();
     text.push('\n');
-    write_private(path, &text)
+    write_private(path, text.as_bytes())
         .map_err(|err| Failure::Error(format!("cannot write `{}`: {err}", path.display())))?;
     Ok(result)
 }
 
 /// Write `text` to `path`, readable and writable only by the owner on Unix.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let bytes = bytes.as_ref();
     use std::io::Write as _;
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -644,11 +812,11 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         let mut file = options.open(path)?;
         // `mode` applies only to new files; tighten an existing one too.
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(text.as_bytes())
+        file.write_all(bytes)
     }
     #[cfg(not(unix))]
     {
-        options.open(path)?.write_all(text.as_bytes())
+        options.open(path)?.write_all(bytes)
     }
 }
 

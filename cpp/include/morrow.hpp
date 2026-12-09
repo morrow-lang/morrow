@@ -82,6 +82,7 @@ inline const char *status_name(morrow_status status) noexcept {
     case MORROW_ERR_UTF8: return "invalid UTF-8";
     case MORROW_ERR_NON_FINITE: return "non-finite float";
     case MORROW_ERR_BAD_STATE: return "bad state";
+    case MORROW_ERR_CHECKPOINT: return "invalid checkpoint";
     case MORROW_ERR_INTERNAL: return "internal error";
     }
     return "unknown status";

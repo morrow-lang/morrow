@@ -17,6 +17,7 @@ pub enum Sub {
     Schema,
     Reach,
     Replay,
+    Resume,
     Fix,
     Explain,
     Bindgen,
@@ -39,6 +40,7 @@ impl Sub {
             "schema" => Some(Self::Schema),
             "reach" => Some(Self::Reach),
             "replay" => Some(Self::Replay),
+            "resume" => Some(Self::Resume),
             "fix" => Some(Self::Fix),
             "explain" => Some(Self::Explain),
             "bindgen" => Some(Self::Bindgen),
@@ -62,6 +64,7 @@ impl Sub {
             Self::Schema => "schema",
             Self::Reach => "reach",
             Self::Replay => "replay",
+            Self::Resume => "resume",
             Self::Fix => "fix",
             Self::Explain => "explain",
             Self::Bindgen => "bindgen",
@@ -83,7 +86,8 @@ impl Sub {
             Self::Run => {
                 "morrow run [--json] [--plan] [--allow-*]... [--lib <name>=<path>]... \
                  [--fn <export>] [--fuel <N>] [--memory <N>] [--depth <N>] \
-                 [--record <transcript.json>] (<file.mr|file.mrb> [--] [args...] | -e <expr>)"
+                 [--record <transcript.json>] [--pause-after <N> --save-checkpoint <path>] \
+                 (<file.mr|file.mrb> [--] [args...] | -e <expr>)"
             }
             Self::Disasm => "morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Test => {
@@ -100,6 +104,12 @@ impl Sub {
             Self::Replay => {
                 "morrow replay [--json | --debug [--source <file.mr>]] [--tests] \
                  [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>"
+            }
+            Self::Resume => {
+                "morrow resume [--json] [--allow-*]... [--lib <name>=<path>]... [--fn <export>] \
+                 [--max-fuel <N>] [--max-memory <N>] [--max-depth <N>] \
+                 [--pause-after <N> --save-checkpoint <path>] <checkpoint.mrck> \
+                 <file.mr|file.mrb> [--] [args...]"
             }
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
             Self::Explain => "morrow explain [--list] <CODE>",
@@ -133,6 +143,7 @@ impl Sub {
             Self::Schema => SCHEMA_HELP,
             Self::Reach => REACH_HELP,
             Self::Replay => REPLAY_HELP,
+            Self::Resume => RESUME_HELP,
             Self::Fix => FIX_HELP,
             Self::Explain => EXPLAIN_HELP,
             Self::Bindgen => BINDGEN_HELP,
@@ -161,6 +172,7 @@ Commands:
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
             (`--debug` steps through it forwards and backwards)
+  resume    Continue a run from a checkpoint saved by `morrow run --pause-after`
   disasm    Print a deterministic disassembly of a .mr or .mrb file
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
@@ -246,6 +258,11 @@ Options:
                         or 33554432 for scripts that use `sys`)
   --depth <N>           Maximum call depth (default: [limits] or 64)
   --record <path>       Write a replayable transcript of the run to <path> (mode 0600)
+  --pause-after <N>     Stop once the run has used at least <N> fuel and save a
+                        checkpoint (requires --save-checkpoint; continue it with
+                        `morrow resume`)
+  --save-checkpoint <path>
+                        Where --pause-after writes the MRCK checkpoint (mode 0600)
   --json                Print the value or trap as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
@@ -276,6 +293,35 @@ nothing; one returning `Result` prints `Ok` values (except `()`) and reports `Er
 Bytecode is detected by the `MRBC` magic or the .mrb extension. Host functions other
 than `sys` are not bound, so calling one traps with HostError. Replay a recorded run
 offline with `morrow replay <file> <transcript.json>`.
+";
+
+const RESUME_HELP: &str = "\
+Continue a run from an MRCK checkpoint saved by `morrow run --pause-after`.
+
+Usage:
+  morrow resume [options] <checkpoint.mrck> <file.mr|file.mrb> [--] [args...]
+
+Options:
+  --fn <export>         Export the checkpointed run was started with (default: main)
+  --max-fuel <N>        Highest fuel budget the checkpoint may carry (default: the
+                        limit `morrow run` would use for this program)
+  --max-memory <N>      Highest memory budget the checkpoint may carry (same default)
+  --max-depth <N>       Highest call depth limit the checkpoint may carry (same default)
+  --pause-after <N>     Pause again once the run has used at least <N> fuel in total
+                        (requires --save-checkpoint)
+  --save-checkpoint <path>
+                        Where --pause-after writes the next checkpoint (mode 0600)
+  --json                Print the value or trap as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
+                        overrides a `morrow.toml` lib of the same name)
+  --allow-*, -A         Grant `sys` permissions exactly as for `morrow run`
+  -h, --help            Print help
+
+The checkpoint keeps the run's fuel, memory, and depth limits; a checkpoint whose
+limits exceed the --max-* ceilings is rejected, never lowered. The program must be
+the exact program the checkpoint was taken from. Host state is not part of the
+checkpoint: pass the same script arguments and permissions again, and output that
+was printed before the pause is not repeated.
 ";
 
 const DISASM_HELP: &str = "\
@@ -731,6 +777,24 @@ pub struct RunArgs {
     pub plan: bool,
     /// Arguments after the script, for `sys.args()` and `main(args: List<String>)`.
     pub script_args: Vec<String>,
+    /// Pause into a checkpoint (`--pause-after` with `--save-checkpoint`).
+    pub pause: Option<PauseArgs>,
+}
+
+/// `--pause-after <N> --save-checkpoint <path>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseArgs {
+    /// Total fuel used at which the run pauses.
+    pub after: u64,
+    pub checkpoint: PathBuf,
+}
+
+/// `morrow resume`: the run options plus the checkpoint to continue from. `run.limits`
+/// holds the `--max-*` ceilings and `run.source` the program file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeArgs {
+    pub checkpoint: PathBuf,
+    pub run: RunArgs,
 }
 
 /// `--seed` of `morrow test`.
@@ -981,6 +1045,7 @@ pub enum Command {
     Schema(SchemaArgs),
     Reach(ReachArgs),
     Replay(ReplayArgs),
+    Resume(ResumeArgs),
     Fix(FixArgs),
     Explain(ExplainArgs),
     Bindgen(BindgenArgs),
@@ -1002,6 +1067,7 @@ impl Command {
             Self::Schema(a) => a.json,
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
+            Self::Resume(a) => a.run.json,
             Self::Fix(a) => a.json,
             Self::Config(ConfigArgs::Diff(a)) => a.json,
             Self::Skills(SkillsArgs::List(a)) => a.json,
@@ -1207,6 +1273,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Schema => parse_schema(&mut tokens),
         Sub::Reach => parse_reach(&mut tokens),
         Sub::Replay => parse_replay(&mut tokens),
+        Sub::Resume => parse_resume(&mut tokens),
         Sub::Fix => parse_fix(&mut tokens),
         Sub::Explain => parse_explain(&mut tokens),
         Sub::Bindgen => parse_bindgen(&mut tokens),
@@ -1335,6 +1402,7 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut allow_all = false;
     let mut plan = false;
     let mut script_args = Vec::new();
+    let mut pause = PauseFlags::default();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -1359,30 +1427,13 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
                     set_limit(t.sub, &mut limits, &name, &value)?;
                 }
                 "--record" => record = Some(PathBuf::from(t.value(&name, inline)?)),
-                "-A" | "--allow-all" => {
-                    t.switch(&name, inline.as_ref())?;
-                    allow_all = true;
-                }
-                "--allow-stdin" => {
-                    t.switch(&name, inline.as_ref())?;
-                    permissions.stdin = true;
-                }
-                "--allow-clock" => {
-                    t.switch(&name, inline.as_ref())?;
-                    permissions.clock = true;
-                }
-                "--allow-read" | "--allow-write" | "--allow-env" | "--allow-exec" => {
-                    let value = scope_value(t.sub, &name, inline)?;
-                    let grant = match name.as_str() {
-                        "--allow-read" => &mut permissions.read,
-                        "--allow-write" => &mut permissions.write,
-                        "--allow-env" => &mut permissions.env,
-                        _ => &mut permissions.exec,
-                    };
-                    grant.add(value);
-                }
+                "--pause-after" | "--save-checkpoint" => pause.set(t, &name, inline)?,
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Run))),
-                _ => return Err(t.unknown(&name)),
+                _ => {
+                    if !permission_flag(t, &name, inline, &mut permissions, &mut allow_all)? {
+                        return Err(t.unknown(&name));
+                    }
+                }
             },
             Arg::Positional(value) if eval.is_some() => script_args.push(value),
             Arg::Positional(value) => {
@@ -1395,6 +1446,24 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     }
     if allow_all {
         permissions = Permissions::all();
+    }
+    let pause = pause.finish(t.sub)?;
+    if pause.is_some() {
+        let conflict = if record.is_some() {
+            Some("--record")
+        } else if plan {
+            Some("--plan")
+        } else if eval.is_some() {
+            Some("-e")
+        } else {
+            None
+        };
+        if let Some(flag) = conflict {
+            return Err(UsageError::new(
+                t.sub,
+                format!("`--pause-after` cannot be combined with `{flag}`"),
+            ));
+        }
     }
     // A positional after `-e` is a script argument, so `input` and `eval` never both exist.
     let source = match (input, eval) {
@@ -1417,6 +1486,152 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
         permissions,
         plan,
         script_args,
+        pause,
+    }))
+}
+
+/// `--pause-after` and `--save-checkpoint`, which only make sense together.
+#[derive(Default)]
+struct PauseFlags {
+    after: Option<u64>,
+    checkpoint: Option<PathBuf>,
+}
+
+impl PauseFlags {
+    fn set(
+        &mut self,
+        t: &mut Tokens,
+        flag: &str,
+        inline: Option<String>,
+    ) -> Result<(), UsageError> {
+        let value = t.value(flag, inline)?;
+        if flag == "--pause-after" {
+            self.after = Some(parse_number(t.sub, flag, &value)?);
+        } else {
+            self.checkpoint = Some(PathBuf::from(value));
+        }
+        Ok(())
+    }
+
+    fn finish(self, sub: Option<Sub>) -> Result<Option<PauseArgs>, UsageError> {
+        match (self.after, self.checkpoint) {
+            (Some(after), Some(checkpoint)) => Ok(Some(PauseArgs { after, checkpoint })),
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(UsageError::new(
+                sub,
+                "`--pause-after` requires `--save-checkpoint <path>`",
+            )),
+            (None, Some(_)) => Err(UsageError::new(
+                sub,
+                "`--save-checkpoint` requires `--pause-after <N>`",
+            )),
+        }
+    }
+}
+
+/// Handle a `sys` permission flag; `false` when `flag` is not one.
+fn permission_flag(
+    t: &Tokens,
+    flag: &str,
+    inline: Option<String>,
+    permissions: &mut Permissions,
+    allow_all: &mut bool,
+) -> Result<bool, UsageError> {
+    match flag {
+        "-A" | "--allow-all" => {
+            t.switch(flag, inline.as_ref())?;
+            *allow_all = true;
+        }
+        "--allow-stdin" => {
+            t.switch(flag, inline.as_ref())?;
+            permissions.stdin = true;
+        }
+        "--allow-clock" => {
+            t.switch(flag, inline.as_ref())?;
+            permissions.clock = true;
+        }
+        "--allow-read" | "--allow-write" | "--allow-env" | "--allow-exec" => {
+            let value = scope_value(t.sub, flag, inline)?;
+            let grant = match flag {
+                "--allow-read" => &mut permissions.read,
+                "--allow-write" => &mut permissions.write,
+                "--allow-env" => &mut permissions.env,
+                _ => &mut permissions.exec,
+            };
+            grant.add(value);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_resume(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut libs = Vec::new();
+    let mut export = String::from("main");
+    let mut limits = LimitArgs::default();
+    let mut permissions = Permissions::default();
+    let mut allow_all = false;
+    let mut pause = PauseFlags::default();
+    let mut checkpoint: Option<PathBuf> = None;
+    let mut input: Option<PathBuf> = None;
+    let mut script_args = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fn" => export = t.value(&name, inline)?,
+                "--max-fuel" | "--max-memory" | "--max-depth" => {
+                    let value = t.value(&name, inline)?;
+                    let limit = name.replacen("--max-", "--", 1);
+                    set_limit(t.sub, &mut limits, &limit, &value)?;
+                }
+                "--pause-after" | "--save-checkpoint" => pause.set(t, &name, inline)?,
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Resume))),
+                _ => {
+                    if !permission_flag(t, &name, inline, &mut permissions, &mut allow_all)? {
+                        return Err(t.unknown(&name));
+                    }
+                }
+            },
+            Arg::Positional(value) if checkpoint.is_none() => {
+                checkpoint = Some(PathBuf::from(value));
+            }
+            Arg::Positional(value) => {
+                input = Some(PathBuf::from(value));
+                script_args = t.rest();
+                break;
+            }
+        }
+    }
+    if allow_all {
+        permissions = Permissions::all();
+    }
+    let checkpoint = checkpoint.ok_or_else(|| UsageError::new(t.sub, "missing checkpoint file"))?;
+    let input = input.ok_or_else(|| {
+        UsageError::new(
+            t.sub,
+            "missing program file (the .mr or .mrb the checkpoint was taken from)",
+        )
+    })?;
+    Ok(Command::Resume(ResumeArgs {
+        checkpoint,
+        run: RunArgs {
+            json,
+            libs,
+            source: RunSource::File(input),
+            export,
+            limits,
+            record: None,
+            permissions,
+            plan: false,
+            script_args,
+            pause: pause.finish(t.sub)?,
+        },
     }))
 }
 

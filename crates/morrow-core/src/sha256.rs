@@ -180,10 +180,14 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 /// Compute lowercase 64-character hexadecimal SHA-256 digest.
 pub fn sha256_hex(data: &[u8]) -> String {
+    digest_hex(&sha256(data))
+}
+
+/// Render a 32-byte digest as 64 lowercase hexadecimal characters.
+pub fn digest_hex(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = sha256(data);
     let mut out = String::with_capacity(64);
-    for byte in digest {
+    for &byte in digest {
         let hi = usize::from(byte >> 4);
         let lo = usize::from(byte & 0x0f);
         out.push(char::from(HEX.get(hi).copied().unwrap_or(b'0')));

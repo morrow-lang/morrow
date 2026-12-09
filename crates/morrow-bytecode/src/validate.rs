@@ -361,6 +361,20 @@ fn validate_funcs(program: &Program) -> Result<(), DecodeError> {
     Ok(())
 }
 
+/// Verified operand-stack height before each instruction of function `func_idx`.
+///
+/// Entry `pc` holds the exact number of operand-stack values the verifier proved are live
+/// when instruction `pc` is about to execute, or `None` when no path reaches `pc`. Heights
+/// count only the function's own operand stack, never its locals. Fails exactly when
+/// [`validate`] would reject the function's frame or body.
+pub fn stack_heights(program: &Program, func_idx: usize) -> Result<Vec<Option<u32>>, DecodeError> {
+    let func = program
+        .funcs
+        .get(func_idx)
+        .ok_or_else(|| err(alloc::format!("function f{func_idx} does not exist")))?;
+    validate_func_body(program, func)
+}
+
 /// Stack effect of one instruction for the abstract verifier.
 #[derive(Clone, Copy)]
 struct Effect {
@@ -389,7 +403,8 @@ const fn effect(pops: u32, pushes: u32) -> Effect {
     }
 }
 
-fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<(), DecodeError> {
+/// Verify one function body and return the stack height at every reachable instruction.
+fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u32>>, DecodeError> {
     let name = &func.name;
     let fail = |msg: &dyn Display| err(alloc::format!("function `{name}`: {msg}"));
 
@@ -489,7 +504,7 @@ fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<(), DecodeEr
             }
         }
     }
-    Ok(())
+    Ok(heights)
 }
 
 /// Stack effect `(pops, pushes)` of instructions whose operand must be `0`.

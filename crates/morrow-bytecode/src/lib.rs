@@ -10,7 +10,7 @@ pub mod sidecar;
 pub mod validate;
 
 pub use codec::required_versions;
-pub use codec::{decode, encode};
+pub use codec::{decode, encode, program_sha256};
 pub use disasm::{disassemble, instruction_text};
 pub use opcode::{
     BUILTIN_TABLE_V2, BUILTIN_TABLE_V3, BUILTIN_TABLE_VERSION, BuiltinId, FORMAT_VERSION,
@@ -22,4 +22,4 @@ pub use program::{
     PublicConst, PublicConstValue, TestDesc,
 };
 pub use sidecar::{DebugSidecar, LocalSymbol};
-pub use validate::validate;
+pub use validate::{stack_heights, validate};

@@ -2221,7 +2221,7 @@ const CANCEL_FOLLOWUP: &str = "pub fn main() -> List<String> {
 ";
 
 /// Compile `src` as module `main` next to the standard `testhost` interface module.
-fn compile_with_testhost(src: &str) -> Result<std::sync::Arc<Program>, String> {
+pub fn compile_with_testhost(src: &str) -> Result<std::sync::Arc<Program>, String> {
     let mut sources = SourceSet::new();
     sources
         .add("main", src)

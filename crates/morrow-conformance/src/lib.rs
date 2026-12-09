@@ -4,8 +4,11 @@
 //! - [`oracle`] is an independent naive AST interpreter used for differential testing.
 //! - [`dst`] generates seeded well-typed programs, compares the VM against the oracle,
 //!   injects exact resource-boundary faults, and fuzzes encoded bytecode images.
+//! - [`checkpoint`] freezes stepped runs to `MRCK` bytes at random suspension points, thaws
+//!   them into fresh VMs, and requires bit-for-bit agreement with the uninterrupted run.
 //! - [`testhost`] holds the standard deterministic host stubs bound by `//! host: testhost`.
 
+pub mod checkpoint;
 pub mod corpus;
 pub mod dst;
 pub mod json;

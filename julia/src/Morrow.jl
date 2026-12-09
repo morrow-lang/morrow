@@ -75,6 +75,7 @@ module Status
     const UTF8         = Int32(9)
     const NON_FINITE   = Int32(10)
     const BAD_STATE    = Int32(11)
+    const CHECKPOINT   = Int32(12)
     const INTERNAL     = Int32(255)
 
     function name_for(code::Integer)::String
@@ -91,6 +92,7 @@ module Status
         c == UTF8         && return "utf8"
         c == NON_FINITE   && return "non_finite"
         c == BAD_STATE    && return "bad_state"
+        c == CHECKPOINT   && return "checkpoint"
         return "internal"
     end
 end

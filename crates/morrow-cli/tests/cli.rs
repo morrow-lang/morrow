@@ -1664,3 +1664,210 @@ fn sys_is_available_to_check_test_and_reach_but_not_as_a_lib() {
         stderr(&out)
     );
 }
+
+const CHECKPOINT_SCRIPT: &str = "\
+import sys
+
+fn spin(n: Int) -> Int {
+    let mut i = 0
+    let mut total = 0
+    while i < n {
+        total += i
+        i += 1
+    }
+    total
+}
+
+pub fn main(args: List<String>) -> Int {
+    let mut round = 0
+    let mut acc = [args.len()]
+    while round < 4 {
+        sys.println(f\"round {round}: {spin(50 + round)}\")
+        acc.push(spin(round))
+        round += 1
+    }
+    acc.len() + spin(30)
+}
+";
+
+#[test]
+fn run_pause_then_resume_in_a_new_process() {
+    let dir = scratch("run_pause_then_resume_in_a_new_process");
+    let script = dir.join("count.mr");
+    fs::write(&script, CHECKPOINT_SCRIPT).unwrap();
+    let script = script.display().to_string();
+    let plain = morrow(&["run", &script, "x", "y"]);
+    assert_exit(&plain, 0);
+    assert!(stdout(&plain).ends_with("440\n"), "{}", stdout(&plain));
+
+    let first = dir.join("first.mrck").display().to_string();
+    let paused = morrow(&[
+        "run",
+        "--pause-after",
+        "1500",
+        "--save-checkpoint",
+        &first,
+        &script,
+        "x",
+        "y",
+    ]);
+    assert_exit(&paused, 0);
+    assert!(
+        stderr(&paused).contains("checkpoint saved to"),
+        "{}",
+        stderr(&paused)
+    );
+    let bytes = fs::read(&first).unwrap();
+    assert_eq!(&bytes[..4], b"MRCK");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&first).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // Pause again partway through the resumed run, then finish from the second checkpoint.
+    let second = dir.join("second.mrck").display().to_string();
+    let middle = morrow(&[
+        "resume",
+        "--pause-after",
+        "3000",
+        "--save-checkpoint",
+        &second,
+        &first,
+        &script,
+        "x",
+        "y",
+    ]);
+    assert_exit(&middle, 0);
+    let last = morrow(&["resume", &second, &script, "x", "y"]);
+    assert_exit(&last, 0);
+    assert_eq!(
+        format!("{}{}{}", stdout(&paused), stdout(&middle), stdout(&last)),
+        stdout(&plain)
+    );
+    assert!(!stdout(&paused).is_empty() && !stdout(&middle).is_empty());
+
+    // A checkpoint is reusable: resuming the first one again gives the same remainder.
+    let again = morrow(&["resume", &first, &script, "x", "y"]);
+    assert_exit(&again, 0);
+    assert_eq!(
+        format!("{}{}", stdout(&paused), stdout(&again)),
+        stdout(&plain)
+    );
+
+    // `--json` reports the same fuel and memory as the uninterrupted run.
+    let compute = dir.join("compute.mr");
+    fs::write(
+        &compute,
+        CHECKPOINT_SCRIPT.replace(
+            "sys.println(f\"round {round}: {spin(50 + round)}\")",
+            "let _ = spin(50 + round)",
+        ),
+    )
+    .unwrap();
+    let compute = compute.display().to_string();
+    let plain = morrow(&["run", "--json", &compute]);
+    assert_exit(&plain, 0);
+    let frozen = dir.join("compute.mrck").display().to_string();
+    let paused = morrow(&[
+        "run",
+        "--json",
+        "--pause-after",
+        "700",
+        "--save-checkpoint",
+        &frozen,
+        &compute,
+    ]);
+    assert_exit(&paused, 0);
+    assert!(
+        stdout(&paused).contains("\"paused\":true"),
+        "{}",
+        stdout(&paused)
+    );
+    let resumed = morrow(&["resume", "--json", &frozen, &compute]);
+    assert_exit(&resumed, 0);
+    assert_eq!(stdout(&resumed), stdout(&plain));
+}
+
+#[test]
+fn resume_rejects_corrupted_foreign_and_over_limit_checkpoints() {
+    let dir = scratch("resume_rejects_corrupted_foreign_and_over_limit_checkpoints");
+    let script = dir.join("count.mr");
+    fs::write(&script, CHECKPOINT_SCRIPT).unwrap();
+    let script = script.display().to_string();
+    let checkpoint = dir.join("good.mrck");
+    let path = checkpoint.display().to_string();
+    let out = morrow(&[
+        "run",
+        "--fuel",
+        "50000000",
+        "--pause-after",
+        "1000",
+        "--save-checkpoint",
+        &path,
+        &script,
+    ]);
+    assert_exit(&out, 0);
+    let bytes = fs::read(&checkpoint).unwrap();
+
+    let reject = |name: &str, bytes: &[u8], extra: &[&str], needle: &str| {
+        let file = dir.join(name);
+        fs::write(&file, bytes).unwrap();
+        let file = file.display().to_string();
+        let mut args = vec!["resume"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&[file.as_str(), script.as_str()]);
+        let out = morrow(&args);
+        assert_exit(&out, 1);
+        assert!(stdout(&out).is_empty(), "{name}: {}", stdout(&out));
+        assert!(stderr(&out).contains(needle), "{name}: {}", stderr(&out));
+    };
+    let mut flipped = bytes.clone();
+    flipped[20] ^= 1;
+    reject("flipped.mrck", &flipped, &[], "different program");
+    reject("truncated.mrck", &bytes[..bytes.len() - 3], &[], "declares");
+    reject("garbage.mrck", b"not a checkpoint at all", &[], "MRCK");
+    // The run was started with --fuel 50000000, above the 10000000 `sys` default ceiling.
+    let ceiling = morrow(&["resume", &path, &script]);
+    assert_exit(&ceiling, 1);
+    assert!(stderr(&ceiling).contains("exceeds"), "{}", stderr(&ceiling));
+    let raised = morrow(&["resume", "--max-fuel", "50000000", &path, &script]);
+    assert_exit(&raised, 0);
+
+    // A different program is refused.
+    let other = dir.join("other.mr");
+    fs::write(&other, CHECKPOINT_SCRIPT.replace("spin(30)", "spin(31)")).unwrap();
+    let out = morrow(&[
+        "resume",
+        "--max-fuel",
+        "50000000",
+        &path,
+        &other.display().to_string(),
+    ]);
+    assert_exit(&out, 1);
+    assert!(
+        stderr(&out).contains("different program"),
+        "{}",
+        stderr(&out)
+    );
+
+    // Usage errors.
+    let out = morrow(&["run", "--pause-after", "10", &script]);
+    assert_exit(&out, 2);
+    assert!(stderr(&out).contains("--save-checkpoint"));
+    let out = morrow(&[
+        "run",
+        "--pause-after",
+        "10",
+        "--save-checkpoint",
+        &path,
+        "--record",
+        &path,
+        &script,
+    ]);
+    assert_exit(&out, 2);
+    let out = morrow(&["resume", &path]);
+    assert_exit(&out, 2);
+    assert!(stdout(&morrow(&["resume", "--help"])).contains("--max-fuel"));
+}

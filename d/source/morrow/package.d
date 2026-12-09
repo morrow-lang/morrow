@@ -35,6 +35,7 @@ enum Status : int {
     utf8 = morrow_status.MORROW_ERR_UTF8,
     nonFinite = morrow_status.MORROW_ERR_NON_FINITE,
     badState = morrow_status.MORROW_ERR_BAD_STATE,
+    checkpoint = morrow_status.MORROW_ERR_CHECKPOINT,
     internal = morrow_status.MORROW_ERR_INTERNAL,
 }
 
@@ -194,6 +195,7 @@ private string statusName(Status s) @nogc nothrow {
         case Status.utf8: return "invalid UTF-8";
         case Status.nonFinite: return "non-finite float";
         case Status.badState: return "bad state";
+        case Status.checkpoint: return "invalid checkpoint";
         case Status.internal: return "internal error";
     }
 }

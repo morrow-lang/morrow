@@ -167,6 +167,24 @@ impl Meter {
             mem_peak: self.mem_peak,
         }
     }
+
+    /// Rebuild a meter from checkpointed counters and the recomputed live byte total.
+    #[cfg(feature = "snapshot")]
+    pub(crate) const fn restored(
+        fuel_limit: u64,
+        fuel_used: u64,
+        mem_limit: u64,
+        mem_live: u64,
+        mem_peak: u64,
+    ) -> Self {
+        Self {
+            fuel_limit,
+            fuel_used,
+            mem_limit,
+            mem_live,
+            mem_peak,
+        }
+    }
 }
 
 /// Reference-counted copy-on-write arena heap with exact logical byte accounting.
@@ -204,6 +222,37 @@ impl Heap {
 
     pub const fn live_objects(&self) -> u64 {
         self.live_objects
+    }
+
+    /// Number of arena slots, live or free. Every live `HeapRef` index is below it.
+    #[cfg(feature = "snapshot")]
+    pub(crate) const fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Rebuild an arena from restored objects and their exact reference counts.
+    ///
+    /// Object `i` becomes `HeapRef(i)`; the arena has no free slots. `meter` must already
+    /// account for every object's logical bytes.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn restored(objects: Vec<(HeapObj, u32)>, meter: Meter) -> Self {
+        let live_objects = u64::try_from(objects.len()).unwrap_or(u64::MAX);
+        let slots = objects
+            .into_iter()
+            .map(|(obj, rc)| {
+                Some(Slot {
+                    rc,
+                    logical_bytes: obj.logical_bytes(),
+                    obj,
+                })
+            })
+            .collect();
+        Self {
+            slots,
+            free_list: Vec::new(),
+            live_objects,
+            meter,
+        }
     }
 
     pub const fn live_bytes(&self) -> u64 {

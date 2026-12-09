@@ -116,3 +116,41 @@ Traps are terminal and uncatchable in v0.1. Every `Trap` carries:
 - `Step::Yielded` — soft fuel slice reached between instructions; run remains suspended and can be resumed or cancelled.
 - `Step::HostCall(PendingCall)` — an `extern fn` returned `HostReply::Pending`; the host supplies the answer asynchronously via `Vm::provide` or cancels the run via `Vm::cancel`.
 - **Slicing invariance:** Executing any program with any positive `slice_fuel` (down to `1`) and any mix of synchronous and deferred host replies yields bit-for-bit identical output, trap, `fuel_used`, and `mem_peak`.
+
+## 7. Execution Checkpoints (`MRCK` v1)
+
+A suspended run (after `Vm::start`, `Step::Yielded`, or `Step::HostCall`) can be frozen into an `MRCK` checkpoint with `Vm::snapshot(program, pending)` and thawed with `Vm::restore(program, bytes, max_limits)` in another process, on another architecture, or in WASM. Continuing a restored run is bit for bit identical to continuing the original: same output or trap, `fuel_used`, and `mem_peak`. The feature sits behind the `snapshot` cargo feature of `morrow-vm` (on by default in `morrow`).
+
+### Layout
+
+All integers are fixed-width little-endian. A checkpoint is exactly `total_len` bytes.
+
+| Section | Contents |
+|---|---|
+| header (48 bytes) | `"MRCK"`, `u16` format `1`, `u16` fuel schedule version, `u16` builtin table version, `u16` flags (bit 0: a host call is pending; other bits must be 0), `u32` total_len, `[u8; 32]` SHA-256 of the canonical `MRBC` encoding of the program |
+| state | `u64` fuel_limit, `u64` fuel_used, `u64` mem_limit, `u64` mem_peak, `u32` call_depth_limit, `u32` export function index |
+| frames | `u32` count, then per frame from the root: `u32` func_idx, `u32` pc, `u32` operand stack length |
+| heap | `u32` count, then each live object; object `i` refers only to objects `j < i` |
+| values | per frame from the root: the function's `local_count` locals, then its operand stack values bottom first |
+| pending | only when flags bit 0 is set: `u32` extern_idx, `u32` argc, then argc typed host values |
+
+A **value** is a `u8` tag and its payload: `0` Unit, `1` Bool (`u8` 0 or 1), `2` Int (`i64`), `3` Float (`f64` bits), `4` program string (`u32` string index), `5` payload-free variant (`u16` type id, `u8` variant index), `6` heap reference (`u32` object index).
+
+A **heap object** is a `u8` tag and its payload: `0` String (`u32` byte length, UTF-8), `1` List (`u32` length, values), `2` Map (`u32` entry count, key then value per entry), `3` Record (`u16` type id, `u32` field count, values), `4` Variant (`u16` type id, `u8` variant index, `u32` field count, values). Writers emit objects in post-order of a depth-first walk from the frames' locals and stacks, so the encoding of a given state is canonical.
+
+A **pending argument** is a `u8` kind tag that must match the extern's declared parameter type, then: `0` Unit, `1` Bool (`u8`), `2` Int (`i64`), `3` Float (`f64` bits), `4` String (`u32` length, bytes), `5` List (`u32` length, items), `6` Map (`u32` entries, each key as `i64` or `u32` length plus bytes, then the value), `7` Record (`u32` field count, fields), `8` Variant (`u8` variant index, `u32` field count, fields). Type and variant names come from the program, not the checkpoint.
+
+Reference counts, free lists, and derived frame fields are not stored; restore recomputes them.
+
+### Restore validation
+
+Restore treats the bytes as hostile and validates everything before touching the VM. On any error the VM is left unchanged and a `CheckpointError` is returned (`MORROW_ERR_CHECKPOINT` over the C ABI). It rejects:
+
+- wrong magic, format, fuel schedule, or builtin table version; unknown flags; a `total_len` that differs from the input length; a program digest that differs from the program it is restored over; truncated input or trailing bytes;
+- recorded limits above the host's `max_limits` ceilings or the hard maximums (rejected, never clamped), `fuel_used` above `fuel_limit`, `mem_peak` above `mem_limit`, more frames than `call_depth_limit`, and an export index that is not an export;
+- frames that do not form a real call chain: the root frame must run the export; every caller (and a frame waiting on a host call) must sit just after a `Call` of the next frame's function (or `CallHost` of the pending extern) at a pc the verifier reached, with exactly the verifier's stack height there minus the call's arguments; a yielded top frame must hold exactly the verifier's height at its pc;
+- heap graphs with forward or self references (cycles), dangling or unreachable objects, nesting deeper than 64, invalid UTF-8, non-finite floats or `-0.0`, map keys that are not all `Int` or all `String` or not strictly ascending, records and variants that do not match their nominal type, and heap variants without a payload;
+- logical memory above `mem_limit` or above the recorded `mem_peak`, charged before each allocation;
+- a pending section whose extern is not the one called at the top frame's call site, whose argument count differs, or whose arguments do not match the declared parameter types.
+
+Restore cannot tell a forged but well-formed state from a genuine one. Hosts that keep checkpoints in untrusted storage must authenticate them, for example with an HMAC. Host state is not part of a checkpoint: hosts restore their own state and re-bind their functions.

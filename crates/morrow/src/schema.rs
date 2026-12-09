@@ -14,9 +14,9 @@ mod reach;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use morrow_bytecode::{Program, PublicConstValue, encode};
+use morrow_bytecode::{Program, PublicConstValue};
 use morrow_core::json::JsonWriter;
-use morrow_core::sha256::sha256_hex;
+use morrow_core::sha256::digest_hex;
 use morrow_core::{FnSig, Limits, MapKeyType, TypeDef, TypeRef, TypeTable, format_float_canonical};
 
 use crate::json_read::Json;
@@ -38,8 +38,10 @@ pub use reach::{
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Lowercase hex SHA-256 of the canonical `MRBC` encoding of `program`.
+///
+/// Delegates to [`morrow_bytecode::program_sha256`], the one definition of program identity.
 pub fn program_sha256(program: &Program) -> String {
-    sha256_hex(&encode(program))
+    digest_hex(&morrow_bytecode::program_sha256(program))
 }
 
 // ----- canonical structural signatures ----------------------------------------------------

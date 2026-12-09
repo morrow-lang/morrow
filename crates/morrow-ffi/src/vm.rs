@@ -4,11 +4,14 @@ use core::cell::{Cell, UnsafeCell};
 use core::ptr;
 use std::sync::Arc;
 
-use morrow::{HostError, HostValue, Limits, Outcome, Recorder, Step, Transcript, Trap, Vm};
+use morrow::{
+    HostError, HostValue, Limits, Outcome, PendingCall, Program, Recorder, RestoredState, Step,
+    Transcript, Trap, Vm,
+};
 
 use crate::buffer::morrow_buffer;
 use crate::link::{FfiInstance, morrow_instance};
-use crate::replay::run_with_error;
+use crate::replay::{run_with_error, set_last_error};
 use crate::trap::morrow_trap;
 use crate::types::{morrow_limits, morrow_stats, morrow_status, morrow_step_kind, morrow_str};
 use crate::util::{
@@ -79,6 +82,7 @@ impl RunRecorder {
 /// A deferred host call waiting for `morrow_vm_provide`.
 struct PendingReply {
     name: String,
+    extern_idx: u32,
     /// Owned arguments. `arg_ptrs` borrows into this vector's heap buffer, which never
     /// moves or changes while the reply is pending.
     args: Vec<HostValue>,
@@ -86,11 +90,17 @@ struct PendingReply {
 }
 
 impl PendingReply {
-    fn new(name: String, args: Vec<HostValue>) -> Self {
-        let arg_ptrs = args.iter().map(value::borrow_ptr).collect();
+    fn new(program: &Program, call: PendingCall) -> Self {
+        let name = usize::try_from(call.extern_idx)
+            .ok()
+            .and_then(|idx| program.externs.get(idx))
+            .map(|ext| ext.qualified_name.clone())
+            .unwrap_or_default();
+        let arg_ptrs = call.args.iter().map(value::borrow_ptr).collect();
         Self {
             name,
-            args,
+            extern_idx: call.extern_idx,
+            args: call.args,
             arg_ptrs,
         }
     }
@@ -543,12 +553,7 @@ pub unsafe extern "C" fn morrow_vm_resume(
                 Ok(())
             }
             Ok(Step::HostCall(call)) => {
-                let name = usize::try_from(call.extern_idx)
-                    .ok()
-                    .and_then(|idx| instance.program().externs.get(idx))
-                    .map(|ext| ext.qualified_name.clone())
-                    .unwrap_or_default();
-                active.pending = Some(PendingReply::new(name, call.args));
+                active.pending = Some(PendingReply::new(instance.program(), call));
                 *out_kind = morrow_step_kind::MORROW_STEP_HOST_CALL;
                 Ok(())
             }
@@ -728,4 +733,134 @@ pub unsafe extern "C" fn morrow_vm_cancel(vm: *mut morrow_vm) {
             state.failed = None;
         }
     });
+}
+
+/// Freeze the suspended stepped run into an `MRCK` v1 checkpoint.
+///
+/// Works after `morrow_vm_start`, after `morrow_vm_resume` reported `MORROW_STEP_YIELDED`, and
+/// while a host call is pending (`MORROW_STEP_HOST_CALL`); the pending request travels with
+/// the checkpoint. The run is left untouched and may continue on this VM. The caller owns
+/// `*out_checkpoint` on success.
+///
+/// Only the VM's state is captured. Host state (userdata, files, sockets) and an active
+/// recording do not travel.
+///
+/// Returns `MORROW_ERR_INVALID_ARG` when no run is suspended (idle, finished, or trapped VM),
+/// `MORROW_ERR_REENTRANT` from a host callback running on the same `vm`, and
+/// `MORROW_ERR_CHECKPOINT` when the run cannot be encoded (see `morrow_last_error`).
+///
+/// # Safety
+///
+/// `vm` must be `NULL` or a live handle; `out_checkpoint` must be `NULL` or valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_snapshot(
+    vm: *const morrow_vm,
+    out_checkpoint: *mut *mut morrow_buffer,
+) -> morrow_status {
+    run_with_error(|| {
+        // SAFETY: the caller guarantees the output slot is NULL or writable.
+        let out = unsafe { out_slot(out_checkpoint, ptr::null_mut())? };
+        // SAFETY: only a shared reference is created (see `morrow_vm`).
+        let handle = unsafe { handle_ref(vm)? };
+        if handle.in_call.get() {
+            return Err(morrow_status::MORROW_ERR_REENTRANT);
+        }
+        // SAFETY: no entry point is running on this VM (`in_call` is false), so nothing
+        // holds a mutable borrow of the state; this shared borrow ends before returning.
+        let state = unsafe { &*handle.state.get() };
+        let active = state
+            .run
+            .as_ref()
+            .ok_or(morrow_status::MORROW_ERR_INVALID_ARG)?;
+        let pending = active.pending.as_ref().map(|p| PendingCall {
+            extern_idx: p.extern_idx,
+            args: p.args.clone(),
+        });
+        let bytes = state
+            .vm
+            .snapshot(active.instance.program(), pending.as_ref())
+            .map_err(|err| {
+                set_last_error(&err.to_string());
+                morrow_status::MORROW_ERR_CHECKPOINT
+            })?;
+        *out = into_handle(morrow_buffer::new(bytes));
+        Ok(())
+    })
+}
+
+/// Thaw an `MRCK` v1 checkpoint of `instance`'s program into the idle `vm`.
+///
+/// `bytes` are borrowed only during the call and validated completely before anything
+/// changes; on any error the VM is left exactly as it was. `max_limits` are ceilings (`NULL` for the default limits):
+/// a checkpoint whose recorded fuel, memory, or call-depth limit exceeds them is rejected.
+/// Checkpoints from untrusted storage should be authenticated by the host (for example with
+/// an HMAC) before they are restored.
+///
+/// On success `*out_kind` is `MORROW_STEP_YIELDED` (continue with `morrow_vm_resume`) or
+/// `MORROW_STEP_HOST_CALL`: then `morrow_vm_pending_call` returns the restored request, to be
+/// answered with `morrow_vm_provide` or `morrow_vm_provide_error` before resuming. The VM
+/// keeps its own reference to `instance`. Host state is the host's to restore, and the
+/// restored run is not recorded even when recording is enabled.
+///
+/// Returns `MORROW_ERR_REENTRANT` when a run is already active or a host callback on the same
+/// `vm` is running, and `MORROW_ERR_CHECKPOINT` for a malformed, foreign, or over-limit
+/// checkpoint (see `morrow_last_error` for the reason).
+///
+/// # Safety
+///
+/// `vm` and `instance` must be `NULL` or live handles; `bytes` must point to `len` readable
+/// bytes (or be anything when `len` is 0); `max_limits` must be `NULL` or readable;
+/// `out_kind` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_vm_restore(
+    vm: *mut morrow_vm,
+    instance: *const morrow_instance,
+    bytes: *const u8,
+    len: usize,
+    max_limits: *const morrow_limits,
+    out_kind: *mut morrow_step_kind,
+) -> morrow_status {
+    run_with_error(|| {
+        // SAFETY: the caller guarantees `out_kind` is NULL or writable.
+        let out_kind = unsafe { out_slot(out_kind, morrow_step_kind::MORROW_STEP_YIELDED)? };
+        // SAFETY: the caller guarantees `vm` is NULL or a live handle.
+        let (_guard, state) = unsafe { enter(vm)? };
+        if state.run.is_some() {
+            return Err(morrow_status::MORROW_ERR_REENTRANT);
+        }
+        // SAFETY: the caller guarantees the handle, byte range, and limits pointer are valid.
+        let (instance, bytes, max_limits) = unsafe {
+            (
+                handle_ref(instance)?,
+                slice_arg(bytes, len)?,
+                limits_arg(max_limits),
+            )
+        };
+        let restored = state
+            .vm
+            .restore(instance.program(), bytes, max_limits)
+            .map_err(|err| {
+                set_last_error(&err.to_string());
+                morrow_status::MORROW_ERR_CHECKPOINT
+            })?;
+        state.failed = None;
+        let pending = match restored {
+            RestoredState::Yielded => {
+                *out_kind = morrow_step_kind::MORROW_STEP_YIELDED;
+                None
+            }
+            RestoredState::HostCall(call) => {
+                *out_kind = morrow_step_kind::MORROW_STEP_HOST_CALL;
+                Some(PendingReply::new(instance.program(), call))
+            }
+        };
+        state.run = Some(ActiveRun {
+            instance: instance.shared(),
+            pending,
+            recorder: None,
+        });
+        Ok(())
+    })
 }

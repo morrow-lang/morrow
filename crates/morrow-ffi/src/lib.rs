@@ -72,8 +72,9 @@ pub use value::{
 };
 pub use vm::{
     morrow_vm, morrow_vm_call, morrow_vm_cancel, morrow_vm_free, morrow_vm_new,
-    morrow_vm_pending_call, morrow_vm_provide, morrow_vm_provide_error, morrow_vm_resume,
-    morrow_vm_set_recording, morrow_vm_start, morrow_vm_take_transcript_json,
+    morrow_vm_pending_call, morrow_vm_provide, morrow_vm_provide_error, morrow_vm_restore,
+    morrow_vm_resume, morrow_vm_set_recording, morrow_vm_snapshot, morrow_vm_start,
+    morrow_vm_take_transcript_json,
 };
 
 /// ABI version implemented by this library (`MORROW_ABI_VERSION`).

@@ -17,6 +17,7 @@ type
     msErrUtf8 = 9
     msErrNonFinite = 10
     msErrBadState = 11
+    msErrCheckpoint = 12
     msErrInternal = 255
 
   MorrowTrapKind* {.size: sizeof(cint).} = enum

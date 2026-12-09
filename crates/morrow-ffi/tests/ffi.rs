@@ -149,6 +149,7 @@ fn abi_version_and_layout_match_header() {
     assert_eq!(morrow_status::MORROW_ERR_INTERNAL as u32, 255);
     assert_eq!(morrow_status::MORROW_ERR_NON_FINITE as u32, 10);
     assert_eq!(morrow_status::MORROW_ERR_BAD_STATE as u32, 11);
+    assert_eq!(morrow_status::MORROW_ERR_CHECKPOINT as u32, 12);
     assert_eq!(morrow_trap_kind::MORROW_TRAP_BAD_BYTECODE as u32, 11);
     assert_eq!(morrow_value_kind::MORROW_VAL_VARIANT as u32, 8);
 }
@@ -195,6 +196,8 @@ fn header_declares_every_exported_symbol() {
         "morrow_vm_provide",
         "morrow_vm_provide_error",
         "morrow_vm_cancel",
+        "morrow_vm_snapshot",
+        "morrow_vm_restore",
         "morrow_vm_free",
         "morrow_trap_kind_get",
         "morrow_trap_message",
@@ -2478,6 +2481,110 @@ fn reach_diff_json_reports_widening() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Execution checkpoints
+// ---------------------------------------------------------------------------
+
+/// Snapshot `vm` into an owned byte vector.
+unsafe fn snapshot(vm: *const morrow_vm) -> Vec<u8> {
+    unsafe {
+        let mut buffer = ptr::null_mut();
+        assert_eq!(
+            morrow_vm_snapshot(vm, &raw mut buffer),
+            morrow_status::MORROW_OK
+        );
+        let view = morrow_buffer_bytes(buffer);
+        let bytes = core::slice::from_raw_parts(view.ptr, view.len).to_vec();
+        morrow_buffer_free(buffer);
+        bytes
+    }
+}
+
+unsafe fn restore(
+    vm: *mut morrow_vm,
+    instance: *const morrow_instance,
+    bytes: &[u8],
+    max_limits: Option<morrow_limits>,
+) -> (morrow_status, morrow_step_kind) {
+    let limits_ptr = max_limits.as_ref().map_or(ptr::null(), ptr::from_ref);
+    let mut kind = morrow_step_kind::MORROW_STEP_DONE;
+    let status = unsafe {
+        morrow_vm_restore(
+            vm,
+            instance,
+            bytes.as_ptr(),
+            bytes.len(),
+            limits_ptr,
+            &raw mut kind,
+        )
+    };
+    (status, kind)
+}
+
+#[test]
+fn checkpoint_round_trips_a_yielded_run_into_a_new_vm() {
+    unsafe {
+        let program = compile(&[("main", LIMITS_SRC)], "main");
+        let linker = morrow_linker_new();
+        let instance = instantiate(linker, program);
+        let arg = morrow_value_int(40);
+        let vm = morrow_vm_new();
+        let blocking = call(vm, instance, "grow", &[arg], Some(DEFAULT_LIMITS));
+        assert_eq!(blocking.status, morrow_status::MORROW_OK);
+
+        // Idle VMs have nothing to freeze.
+        let mut buffer = ptr::null_mut();
+        assert_eq!(
+            morrow_vm_snapshot(vm, &raw mut buffer),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert!(buffer.is_null());
+        assert_eq!(
+            morrow_vm_snapshot(vm, ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+
+        let (status, _) = start(vm, instance, "grow", &[arg], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        for _ in 0..5 {
+            let out = step(vm, 13);
+            assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_YIELDED);
+        }
+        let bytes = snapshot(vm);
+        assert_eq!(&bytes[..4], b"MRCK");
+        morrow_vm_free(vm);
+
+        // Thaw into a fresh VM, using an instance from a separate link of the same program.
+        let linker2 = morrow_linker_new();
+        let instance2 = instantiate(linker2, program);
+        morrow_instance_free(instance);
+        let vm2 = morrow_vm_new();
+        let (status, kind) = restore(vm2, instance2, &bytes, None);
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(kind, morrow_step_kind::MORROW_STEP_YIELDED);
+        assert_eq!(morrow_last_error().len, 0);
+        // A second restore into the now busy VM is rejected.
+        let (status, _) = restore(vm2, instance2, &bytes, None);
+        assert_eq!(status, morrow_status::MORROW_ERR_REENTRANT);
+        // Re-freezing the restored run reproduces the same bytes.
+        assert_eq!(snapshot(vm2), bytes);
+
+        let (out, _) = drive(vm2, 13);
+        assert_eq!(out.status, morrow_status::MORROW_OK);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        assert_eq!(canonical(out.result), canonical(blocking.result));
+        assert_eq!(out.stats, blocking.stats);
+        morrow_value_free(out.result);
+        morrow_value_free(blocking.result);
+        morrow_value_free(arg);
+        morrow_vm_free(vm2);
+        morrow_instance_free(instance2);
+        morrow_linker_free(linker);
+        morrow_linker_free(linker2);
+        morrow_program_free(program);
+    }
+}
+
 #[test]
 fn verify_contract_json_checks_structure() {
     unsafe {
@@ -2571,5 +2678,188 @@ fn verify_contract_json_checks_structure() {
         );
         morrow_program_free(subset);
         morrow_program_free(changed);
+    }
+}
+
+#[test]
+fn checkpoint_carries_a_pending_host_call_across_vms() {
+    unsafe {
+        let program = compile(&[("host", HOST_IFACE), ("plugin", HOST_PLUGIN)], "plugin");
+        let sync_linker = morrow_linker_new();
+        let state = Box::into_raw(Box::new(HostState {
+            calls: 0,
+            drops: Box::leak(Box::new(AtomicUsize::new(0))),
+        }));
+        morrow_linker_bind(
+            sync_linker,
+            s("host.lookup"),
+            Some(lookup_cb),
+            state.cast(),
+            Some(drop_state),
+        );
+        morrow_linker_bind(
+            sync_linker,
+            s("host.fail"),
+            Some(fail_cb),
+            ptr::null_mut(),
+            None,
+        );
+        morrow_linker_bind(
+            sync_linker,
+            s("host.burn"),
+            Some(burn_cb),
+            ptr::null_mut(),
+            None,
+        );
+        let sync_instance = instantiate(sync_linker, program);
+        let linker = morrow_linker_new();
+        for name in ["host.lookup", "host.fail", "host.burn"] {
+            morrow_linker_defer(linker, s(name));
+        }
+        let instance = instantiate(linker, program);
+
+        let vm = morrow_vm_new();
+        let a = string_value("a");
+        let b = string_value("b");
+        let blocking = call(vm, sync_instance, "sum", &[a, b], Some(DEFAULT_LIMITS));
+        assert_eq!(blocking.status, morrow_status::MORROW_OK);
+
+        let (status, _) = start(vm, instance, "sum", &[a, b], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        let (out, _) = drive(vm, 2);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_HOST_CALL);
+        let bytes = snapshot(vm);
+        // The original keeps working; abandon it as a crashed process would.
+        morrow_vm_cancel(vm);
+
+        let vm2 = morrow_vm_new();
+        let (status, kind) = restore(vm2, instance, &bytes, Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(kind, morrow_step_kind::MORROW_STEP_HOST_CALL);
+        let (name, args) = pending(vm2);
+        assert_eq!(name, "host.lookup");
+        assert_eq!(args, ["\"a\""]);
+        // Resuming before answering the restored request is rejected.
+        assert_eq!(step(vm2, 1).status, morrow_status::MORROW_ERR_INVALID_ARG);
+        assert_eq!(
+            morrow_vm_provide(vm2, morrow_value_int(10), 0),
+            morrow_status::MORROW_OK
+        );
+        let (out, _) = drive(vm2, 2);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_HOST_CALL);
+        assert_eq!(pending(vm2).1, ["\"b\""]);
+        assert_eq!(
+            morrow_vm_provide(vm2, morrow_value_int(32), 0),
+            morrow_status::MORROW_OK
+        );
+        let (out, _) = drive(vm2, 2);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        assert_eq!(canonical(out.result), "42");
+        assert_eq!(out.stats, blocking.stats);
+
+        morrow_value_free(out.result);
+        morrow_value_free(blocking.result);
+        morrow_value_free(a);
+        morrow_value_free(b);
+        morrow_vm_free(vm);
+        morrow_vm_free(vm2);
+        morrow_instance_free(instance);
+        morrow_instance_free(sync_instance);
+        morrow_linker_free(linker);
+        morrow_linker_free(sync_linker);
+        morrow_program_free(program);
+    }
+}
+
+#[test]
+fn corrupted_or_over_limit_checkpoints_return_err_checkpoint() {
+    unsafe {
+        let program = compile(&[("main", LIMITS_SRC)], "main");
+        let linker = morrow_linker_new();
+        let instance = instantiate(linker, program);
+        let arg = morrow_value_int(30);
+        let vm = morrow_vm_new();
+        let (status, _) = start(vm, instance, "grow", &[arg], Some(DEFAULT_LIMITS));
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(step(vm, 50).kind, morrow_step_kind::MORROW_STEP_YIELDED);
+        let good = snapshot(vm);
+        morrow_vm_cancel(vm);
+
+        let reject = |bytes: &[u8], limits: Option<morrow_limits>| {
+            let (status, _) = restore(vm, instance, bytes, limits);
+            assert_eq!(status, morrow_status::MORROW_ERR_CHECKPOINT);
+            let message = view(morrow_last_error());
+            // The VM stays idle: nothing to freeze, nothing pending.
+            let mut buffer = ptr::null_mut();
+            assert_eq!(
+                morrow_vm_snapshot(vm, &raw mut buffer),
+                morrow_status::MORROW_ERR_INVALID_ARG
+            );
+            message
+        };
+
+        let mut flipped = good.clone();
+        flipped[20] ^= 0x04; // inside the program digest
+        let message = reject(&flipped, None);
+        assert!(message.contains("different program"), "{message}");
+        assert!(reject(&good[..good.len() - 3], None).contains("declares"));
+        assert!(reject(b"not a checkpoint", None).contains("not an MRCK"));
+        assert!(reject(&[], None).contains("not an MRCK"));
+        let stingy = morrow_limits {
+            fuel: 10,
+            ..DEFAULT_LIMITS
+        };
+        assert!(reject(&good, Some(stingy)).contains("fuel limit"));
+
+        // A checkpoint of another program is refused.
+        let other = compile(&[("main", "pub fn grow(n: Int) -> Int { n }")], "main");
+        let other_instance = instantiate(linker, other);
+        let (status, _) = restore(vm, other_instance, &good, None);
+        assert_eq!(status, morrow_status::MORROW_ERR_CHECKPOINT);
+
+        // NULL pointers are argument errors, not checkpoint errors.
+        let mut kind = morrow_step_kind::MORROW_STEP_DONE;
+        assert_eq!(
+            morrow_vm_restore(vm, instance, ptr::null(), 4, ptr::null(), &raw mut kind),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_vm_restore(
+                vm,
+                ptr::null(),
+                good.as_ptr(),
+                good.len(),
+                ptr::null(),
+                &raw mut kind
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_vm_restore(
+                vm,
+                instance,
+                good.as_ptr(),
+                good.len(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+
+        // The genuine checkpoint still restores afterwards.
+        let (status, kind) = restore(vm, instance, &good, None);
+        assert_eq!(status, morrow_status::MORROW_OK);
+        assert_eq!(kind, morrow_step_kind::MORROW_STEP_YIELDED);
+        let (out, _) = drive(vm, u64::MAX);
+        assert_eq!(out.kind, morrow_step_kind::MORROW_STEP_DONE);
+        morrow_value_free(out.result);
+
+        morrow_value_free(arg);
+        morrow_vm_free(vm);
+        morrow_instance_free(instance);
+        morrow_instance_free(other_instance);
+        morrow_linker_free(linker);
+        morrow_program_free(program);
+        morrow_program_free(other);
     }
 }

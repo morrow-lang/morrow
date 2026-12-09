@@ -4,6 +4,7 @@
 
 #![deny(unsafe_code)]
 
+mod base64;
 mod compiler;
 mod debug;
 mod json;

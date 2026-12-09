@@ -234,6 +234,36 @@ impl<S> Instance<S> {
         vm.cancel();
     }
 
+    /// Freeze the run suspended on `vm` into `MRCK` v1 checkpoint bytes.
+    ///
+    /// Pass the `PendingCall` from `Step::HostCall` while the run waits on a deferred host
+    /// call, and `None` after `start` or `Step::Yielded`. The run itself is untouched. Host
+    /// state `S` does not travel with the checkpoint.
+    #[cfg(feature = "snapshot")]
+    pub fn snapshot(
+        &self,
+        vm: &Vm,
+        pending: Option<&morrow_vm::PendingCall>,
+    ) -> Result<Vec<u8>, morrow_vm::CheckpointError> {
+        vm.snapshot(&self.program, pending)
+    }
+
+    /// Thaw checkpoint `bytes` of this instance's program into the idle `vm`.
+    ///
+    /// Rejects checkpoints whose recorded limits exceed `max_limits`, and leaves `vm`
+    /// untouched on any error. Continue a `RestoredState::Yielded` run with
+    /// [`Instance::resume`]; answer a `RestoredState::HostCall` with [`Instance::provide`]
+    /// first.
+    #[cfg(feature = "snapshot")]
+    pub fn restore(
+        &self,
+        vm: &mut Vm,
+        bytes: &[u8],
+        max_limits: Limits,
+    ) -> Result<morrow_vm::RestoredState, morrow_vm::CheckpointError> {
+        vm.restore(&self.program, bytes, max_limits)
+    }
+
     /// Host adapter dispatching to this instance's bindings with `state`.
     pub(crate) fn host<'a>(&'a self, state: &'a mut S) -> InstanceHost<'a, S> {
         InstanceHost {

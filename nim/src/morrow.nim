@@ -150,6 +150,7 @@ proc statusName(s: MorrowStatus): string =
   of msErrUtf8: "invalid UTF-8"
   of msErrNonFinite: "non-finite float"
   of msErrBadState: "bad state"
+  of msErrCheckpoint: "invalid checkpoint"
   of msErrInternal: "internal error"
 
 proc raiseStatus(status: MorrowStatus, context: string) {.noreturn.} =

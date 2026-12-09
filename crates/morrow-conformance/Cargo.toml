@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Shared conformance suite, reference AST oracle, and deterministic simulation tests for Morrow"
 
 [dependencies]
-morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex"] }
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex", "snapshot"] }
 morrow-bytecode.workspace = true
 morrow-core.workspace = true
 morrow-syntax = { workspace = true, features = ["fmt"] }

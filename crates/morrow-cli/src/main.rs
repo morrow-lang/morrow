@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         Command::Schema(a) => commands::schema(a),
         Command::Reach(a) => commands::reach(a),
         Command::Replay(a) => commands::replay(a),
+        Command::Resume(a) => commands::resume(a),
         Command::Fix(a) => fix::fix(a),
         Command::Explain(a) => explain::explain(a),
         Command::Bindgen(a) => bindgen::bindgen(a),

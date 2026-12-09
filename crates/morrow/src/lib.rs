@@ -1,10 +1,12 @@
 //! Public Rust embedding facade for Morrow.
 //!
 //! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
-//! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), static
-//! capability diffs ([`reach_diff`]), a shared load-time contract verifier ([`verify_contract`]),
-//! flight-recorder transcripts with exact offline replay ([`record_run`], [`replay_transcript`]),
-//! a sandboxed test runner ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
+//! ([`Instance::start`]), binary execution checkpoints that freeze a paused run to bytes and
+//! resume it in another process ([`Instance::snapshot`], [`Instance::restore`]), a static
+//! capability manifest ([`program_schema_json`]), static capability diffs ([`reach_diff`]),
+//! a shared load-time contract verifier ([`verify_contract`]), flight-recorder transcripts with
+//! exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test runner
+//! ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
 //! and a fingerprinted bytecode cache envelope ([`cache`]).
 
@@ -46,7 +48,7 @@ pub use debug::{
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DebugSidecar, DecodeError, LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc,
-    decode, disassemble, encode, validate,
+    decode, disassemble, encode, stack_heights, validate,
 };
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
@@ -65,6 +67,11 @@ pub use morrow_core::{
 };
 #[cfg(feature = "debug")]
 pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
+#[cfg(feature = "snapshot")]
+pub use morrow_vm::{
+    CHECKPOINT_FORMAT_VERSION, CHECKPOINT_HEADER_LEN, CHECKPOINT_MAGIC, CheckpointError,
+    MAX_CHECKPOINT_NESTING, RestoredState,
+};
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{
     CONTRACT_VERSION, CanonicalSignature, ContractConst, ContractItem, ContractManifest,
