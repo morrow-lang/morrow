@@ -1625,13 +1625,28 @@ fn ffi_shared_library() -> Option<PathBuf> {
     ))
 }
 
+/// Canonicalize `p` and strip Windows' `\\?\` verbatim prefix so Go (`cgo`),
+/// TypeScript, and Zig receive ordinary drive-letter paths.
+fn canonical(p: &Path) -> PathBuf {
+    let abs = p.canonicalize().unwrap();
+    #[cfg(windows)]
+    {
+        if let Some(s) = abs.to_str()
+            && let Some(stripped) = s.strip_prefix(r"\\?\")
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    abs
+}
+
 #[test]
 fn go_bindings_vet_and_run() {
     let Some(go) = tool("go", "go", &["version"]) else {
         return;
     };
     let dir = scratch("go");
-    let replace = repo().join("go").canonicalize().unwrap();
+    let replace = canonical(&repo().join("go"));
     fs::write(
         dir.join("go.mod"),
         format!(
@@ -1733,7 +1748,7 @@ fn typescript_bindings_type_check_and_run() {
     ] {
         write_kitchen("ts", mode, &[], &dir.join(file));
     }
-    let types = repo().join("js/src/morrow.d.ts").canonicalize().unwrap();
+    let types = canonical(&repo().join("js/src/morrow.d.ts"));
     fs::write(
         dir.join("tsconfig.json"),
         format!(
@@ -1774,11 +1789,7 @@ fn run_typescript(dir: &Path) {
     }
     let modules = dir.join("node_modules/@morrow-lang");
     fs::create_dir_all(&modules).unwrap();
-    std::os::unix::fs::symlink(
-        repo().join("js").canonicalize().unwrap(),
-        modules.join("morrow"),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(canonical(&repo().join("js")), modules.join("morrow")).unwrap();
     fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
     fs::copy(kitchen("ts/kitchen.test.ts"), dir.join("kitchen.test.ts")).unwrap();
     run_in(
@@ -1913,7 +1924,7 @@ fn zig_bindings_format_build_and_run() {
     let Some(lib) = built("libmorrow_ffi.a") else {
         return;
     };
-    let repo_flag = format!("-Drepo={}", path(&repo().canonicalize().unwrap()));
+    let repo_flag = format!("-Drepo={}", path(&canonical(&repo())));
     let lib_flag = format!("-Dmorrow-lib={}", path(&lib));
     for file in ["kitchen_blocking.zig", "kitchen_stepped.zig"] {
         let bindings = format!("-Dbindings={file}");
