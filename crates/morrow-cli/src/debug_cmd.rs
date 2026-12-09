@@ -57,6 +57,16 @@ pub fn load_target(
     libs: &[Lib],
     source: Option<&Path>,
 ) -> Result<DebugTarget, Failure> {
+    load_target_with(input, libs, source, false)
+}
+
+/// Compile `input` (optionally including `test` blocks via `runnable_view`) or decode it as `.mrb`.
+pub fn load_target_with(
+    input: &Path,
+    libs: &[Lib],
+    source: Option<&Path>,
+    include_tests: bool,
+) -> Result<DebugTarget, Failure> {
     let bytes = std::fs::read(input)
         .map_err(|err| Failure::Error(format!("cannot read `{}`: {err}", input.display())))?;
     let is_bytecode = bytes.starts_with(b"MRBC") || input.extension().is_some_and(|e| e == "mrb");
@@ -64,6 +74,11 @@ pub fn load_target(
         let program = morrow::load_program(&bytes).map_err(|err| {
             Failure::Error(format!("invalid bytecode `{}`: {err}", input.display()))
         })?;
+        let program = if include_tests {
+            Arc::new(morrow::runnable_view(&program))
+        } else {
+            program
+        };
         let mut root = None;
         let mut sources = None;
         if let Some(path) = source {
@@ -93,9 +108,20 @@ pub fn load_target(
     let text = String::from_utf8(bytes)
         .map_err(|_| Failure::Error(format!("`{}` is not valid UTF-8", input.display())))?;
     let (set, root_name, _) = discover(input, &text, libs)?;
-    let (program, sources, sidecar) =
-        morrow::compile_with_debug_sidecar(&set, &root_name, &CompileOptions::default())
+    let options = CompileOptions {
+        include_tests,
+        ..CompileOptions::default()
+    };
+    let (program, sources, mut sidecar) =
+        morrow::compile_with_debug_sidecar(&set, &root_name, &options)
             .map_err(|err| Failure::Error(err.render(RenderOptions::plain())))?;
+    let program = if include_tests {
+        let view = morrow::runnable_view(&program);
+        sidecar.program_sha256 = morrow::program_sha256(&view);
+        Arc::new(view)
+    } else {
+        program
+    };
     Ok(DebugTarget {
         program,
         sources: Some(sources),
@@ -119,7 +145,7 @@ pub fn open_session(target: &DebugTarget, path: &Path) -> Result<DebugSession, F
 
 /// `morrow replay --debug`.
 pub fn replay_debug(args: &ReplayArgs) -> Result<(), Failure> {
-    let target = load_target(&args.input, &args.libs, args.source.as_deref())?;
+    let target = load_target_with(&args.input, &args.libs, args.source.as_deref(), args.tests)?;
     let mut session = open_session(&target, &args.transcript)?;
     let color = io::stdout().is_terminal();
     let stdin = io::stdin().lock();
