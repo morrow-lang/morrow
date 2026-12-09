@@ -702,6 +702,31 @@ static void test_deferred_host_calls(void) {
         morrow_buffer_free(buf);
     }
 
+    /* A program never widens against itself; it satisfies its own derived contract. */
+    CHECK_OK(morrow_program_reach_diff_json(program, program, &buf));
+    {
+        morrow_bytes bytes = morrow_buffer_bytes(buf);
+        morrow_str json;
+        json.ptr = (const char *)bytes.ptr;
+        json.len = bytes.len;
+        CHECK(str_contains(json, "\"widened\":false,\"changed\":false"));
+        morrow_buffer_free(buf);
+    }
+    {
+        static const char contract[] =
+            "{\"schema_version\":1,\"interface\":\"host\",\"exports\":[{\"name\":\"sum\","
+            "\"signature\":\"(String, String) -> Int\",\"types\":{}}],\"externs\":[],\"consts\":[]}";
+        CHECK_OK(morrow_program_verify_contract_json(program, contract, sizeof contract - 1, &buf));
+        morrow_bytes bytes = morrow_buffer_bytes(buf);
+        morrow_str json;
+        json.ptr = (const char *)bytes.ptr;
+        json.len = bytes.len;
+        /* The program imports host.log and host.lookup, which this contract omits. */
+        CHECK(str_contains(json, "{\"ok\":false,\"errors\":["));
+        CHECK(str_contains(json, "\"plugin imports extern `host.log`, which the `host` interface"));
+        morrow_buffer_free(buf);
+    }
+
     /* Every extern is deferred: no C callbacks at all. */
     CHECK_OK(morrow_linker_defer(linker, str_of("host.lookup")));
     CHECK_OK(morrow_linker_defer(linker, str_of("host.log")));

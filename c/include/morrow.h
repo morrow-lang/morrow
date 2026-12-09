@@ -140,6 +140,41 @@ morrow_status morrow_program_reaches_json(
     morrow_str export_name,
     morrow_buffer **out_buf
 );
+/* Static capability diff of two programs, compared by qualified names. Always returns
+ * MORROW_OK for valid handles, whether or not the programs differ; the caller owns
+ * *out_json:
+ *   {"schema_version":1,"widened":bool,"changed":bool,
+ *    "old_program_sha256":"<hex>","new_program_sha256":"<hex>","export":null,
+ *    "added_exports":["name",..],"removed_exports":[..],
+ *    "added_edges":[{"export":"main","extern":"host.read"},..],"removed_edges":[..],
+ *    "signature_changes":[{"extern":"host.read","old":"<sig>","new":"<sig>"},..],
+ *    "note":"static upper bound: .."}
+ * "widened" is true when an (export, extern) edge was added (a new export adds all of
+ * its edges) or a reachable extern's canonical structural signature changed. "changed"
+ * is true for any difference. Reachability is a static upper bound. */
+morrow_status morrow_program_reach_diff_json(
+    const morrow_program *old_program,
+    const morrow_program *new_program,
+    morrow_buffer **out_json
+);
+/* Check a program against a canonical contract (from `morrow bindgen --lang contract`):
+ * every contract export present with a structurally equal signature, every
+ * non-optional `pub const` present with the right type, and every extern the program
+ * imports (within the contract's "interface" module, or all externs when it is null)
+ * declared by the contract with a structurally equal signature. A plugin may import a
+ * subset of the contract's externs.
+ * contract_json points to contract_len UTF-8 bytes (NULL allowed when contract_len is 0).
+ * Returns MORROW_OK with *out_errors_json set to {"ok":true,"errors":[]} or
+ * {"ok":false,"errors":["<message>",..]}; a malformed or tampered contract (a
+ * "contract_sha256" that does not match) is one error starting with "invalid contract:".
+ * Returns MORROW_ERR_UTF8 for invalid UTF-8 and MORROW_ERR_INVALID_ARG for NULL
+ * handles or outputs, leaving *out_errors_json NULL. The caller owns *out_errors_json. */
+morrow_status morrow_program_verify_contract_json(
+    const morrow_program *program,
+    const char *contract_json,
+    size_t contract_len,
+    morrow_buffer **out_errors_json
+);
 /* Replay offline with recorded host replies. Invalid JSON or transcript versions return
  * MORROW_ERR_INVALID_ARG. Divergence returns MORROW_ERR_BAD_STATE. On success, the
  * caller owns *out_report_json. On failure it is NULL. */

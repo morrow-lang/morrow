@@ -213,6 +213,10 @@ pub unsafe extern "C" fn morrow_program_logical_size(program: *const morrow_prog
 }
 
 /// Version of the manifest produced by `morrow_program_schema_json`.
+///
+/// This manifest predates the shared canonical forms and keeps its published shape
+/// (`"returns"`, display type names). Structural comparisons use the canonical documents
+/// instead: `morrow_program_reach_diff_json` and `morrow_program_verify_contract_json`.
 const SCHEMA_VERSION: u32 = 1;
 
 /// Capability and type manifest of `program` as canonical JSON.
@@ -457,7 +461,7 @@ fn push_str_array<S: AsRef<str>>(out: &mut String, items: impl IntoIterator<Item
 }
 
 /// Append `text` as an RFC 8259 JSON string.
-fn push_json_str(out: &mut String, text: &str) {
+pub fn push_json_str(out: &mut String, text: &str) {
     out.push('"');
     for ch in text.chars() {
         match ch {

@@ -29,6 +29,7 @@
 
 mod buffer;
 mod compile;
+mod contract;
 mod link;
 mod replay;
 mod trap;
@@ -45,6 +46,7 @@ pub use compile::{
     morrow_program_schema_json, morrow_sources, morrow_sources_add, morrow_sources_free,
     morrow_sources_new,
 };
+pub use contract::{morrow_program_reach_diff_json, morrow_program_verify_contract_json};
 pub use link::{
     morrow_call, morrow_call_charge_fuel, morrow_call_set_error, morrow_drop_fn, morrow_host_fn,
     morrow_instance, morrow_instance_free, morrow_linker, morrow_linker_bind, morrow_linker_defer,

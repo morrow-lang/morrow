@@ -169,6 +169,8 @@ fn header_declares_every_exported_symbol() {
         "morrow_program_logical_size",
         "morrow_program_schema_json",
         "morrow_program_reaches_json",
+        "morrow_program_reach_diff_json",
+        "morrow_program_verify_contract_json",
         "morrow_replay_json",
         "morrow_last_error",
         "morrow_program_free",
@@ -2390,5 +2392,184 @@ fn callbacks_inside_stepped_runs() {
         morrow_instance_free(instance);
         morrow_linker_free(linker);
         morrow_program_free(program);
+    }
+}
+
+const DIFF_HOST: &str = "\
+pub record Req { url: String }
+pub extern fn log(msg: String) -> Unit
+pub extern fn fetch(req: Req) -> Int
+";
+
+#[test]
+fn reach_diff_json_reports_widening() {
+    unsafe {
+        let v1 = compile(
+            &[
+                (
+                    "app",
+                    "import host\npub fn main() -> Int { host.log(\"a\")\n 1 }\n",
+                ),
+                ("host", DIFF_HOST),
+            ],
+            "app",
+        );
+        let v2 = compile(
+            &[
+                (
+                    "app",
+                    "import host\npub fn main() -> Int { host.log(\"a\")\n host.fetch(host.Req(url: \"x\")) }\n",
+                ),
+                ("host", DIFF_HOST),
+            ],
+            "app",
+        );
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reach_diff_json(v1, v1, &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        let json = buffer_text(buf);
+        assert!(
+            json.starts_with("{\"schema_version\":1,\"widened\":false,\"changed\":false,"),
+            "{json}"
+        );
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reach_diff_json(v1, v2, &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        let json = buffer_text(buf);
+        assert!(json.contains("\"widened\":true,\"changed\":true"), "{json}");
+        assert!(
+            json.contains("\"added_edges\":[{\"export\":\"main\",\"extern\":\"host.fetch\"}]"),
+            "{json}"
+        );
+
+        // Narrowing is a change but not a widening.
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reach_diff_json(v2, v1, &raw mut buf),
+            morrow_status::MORROW_OK
+        );
+        let json = buffer_text(buf);
+        assert!(
+            json.contains("\"widened\":false,\"changed\":true"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"removed_edges\":[{\"export\":\"main\",\"extern\":\"host.fetch\"}]")
+        );
+
+        let mut buf = ptr::null_mut();
+        assert_eq!(
+            morrow_program_reach_diff_json(ptr::null(), v1, &raw mut buf),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert!(buf.is_null());
+        assert_eq!(
+            morrow_program_reach_diff_json(v1, v2, ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        morrow_program_free(v1);
+        morrow_program_free(v2);
+    }
+}
+
+#[test]
+fn verify_contract_json_checks_structure() {
+    unsafe {
+        let reference = compile(
+            &[
+                (
+                    "app",
+                    "import host\npub fn main(r: host.Req) -> Int { host.log(\"a\")\n host.fetch(r) }\n",
+                ),
+                ("host", DIFF_HOST),
+            ],
+            "app",
+        );
+        let contract =
+            morrow::ContractManifest::from_program((*reference).program(), Some("host")).to_json();
+        morrow_program_free(reference);
+
+        let verify = |program: *const morrow_program, contract: &str| {
+            let mut buf = ptr::null_mut();
+            assert_eq!(
+                morrow_program_verify_contract_json(
+                    program,
+                    contract.as_ptr().cast(),
+                    contract.len(),
+                    &raw mut buf
+                ),
+                morrow_status::MORROW_OK
+            );
+            buffer_text(buf)
+        };
+
+        // A plugin whose interface copy declares only a subset of the externs is accepted.
+        let subset = compile(
+            &[
+                (
+                    "app",
+                    "import host\npub fn main(r: host.Req) -> Int { 1 }\n",
+                ),
+                (
+                    "host",
+                    "pub record Req { url: String }\npub extern fn log(msg: String) -> Unit\n",
+                ),
+            ],
+            "app",
+        );
+        assert_eq!(verify(subset, &contract), "{\"ok\":true,\"errors\":[]}");
+
+        // A structural record change is rejected for both the export and the extern.
+        let changed = compile(
+            &[
+                (
+                    "app",
+                    "import host\npub fn main(r: host.Req) -> Int { host.fetch(r) }\n",
+                ),
+                (
+                    "host",
+                    &DIFF_HOST.replace("{ url: String }", "{ url: Int }"),
+                ),
+            ],
+            "app",
+        );
+        assert_eq!(
+            verify(changed, &contract),
+            "{\"ok\":false,\"errors\":[\
+             \"type `host.Req` of export `main` is `record { url: Int }`, but the contract expects `record { url: String }`\",\
+             \"type `host.Req` of extern `host.fetch` is `record { url: Int }`, but the contract expects `record { url: String }`\"]}"
+        );
+
+        // Malformed contracts are reported, not trapped.
+        assert!(verify(subset, "{").starts_with("{\"ok\":false,\"errors\":[\"invalid contract:"));
+        assert!(verify(subset, "").starts_with("{\"ok\":false,\"errors\":[\"invalid contract:"));
+
+        let mut buf = ptr::null_mut();
+        let bad = [0xff_u8];
+        assert_eq!(
+            morrow_program_verify_contract_json(subset, bad.as_ptr().cast(), 1, &raw mut buf),
+            morrow_status::MORROW_ERR_UTF8
+        );
+        assert!(buf.is_null());
+        assert_eq!(
+            morrow_program_verify_contract_json(subset, ptr::null(), 4, &raw mut buf),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_verify_contract_json(ptr::null(), ptr::null(), 0, &raw mut buf),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_verify_contract_json(subset, ptr::null(), 0, ptr::null_mut()),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        morrow_program_free(subset);
+        morrow_program_free(changed);
     }
 }
