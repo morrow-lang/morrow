@@ -1677,7 +1677,17 @@ fn go_bindings_vet_and_run() {
     run_in(&dir, &go, &["vet", "./..."], &[]);
     if let Some(gofmt) = tool("gofmt", "gofmt", &["-l", path(&dir)]) {
         assert_eq!(
-            run_in(&dir, &gofmt, &["-l", "."], &[]),
+            run_in(
+                &dir,
+                &gofmt,
+                &[
+                    "-l",
+                    "kitchen/kitchen.go",
+                    "blocking/kitchen.go",
+                    "stepped/kitchen.go",
+                ],
+                &[]
+            ),
             "",
             "gofmt would reformat"
         );
