@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Try to Break the Morrow Sandbox: six real attacks in your browser</title>
+  <meta name="description" content="Six real attacks against the Morrow VM, running in a Web Worker on your machine: an infinite loop, a memory bomb, a stack overflow, poisoned numbers, an out-of-bounds read, and a capability escape. Edit any attack and move the limits.">
+  <meta property="og:title" content="Try to Break the Morrow Sandbox">
+  <meta property="og:description" content="Six real attacks against the Morrow VM in your browser. Each one ends in a clean trap or a static rejection.">
+  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:url" content="https://morrow-lang.org/sandbox.html">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
+  <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <div class="nav-brand">
+        <a class="brand" href="/">
+          <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
+          <span>Morrow</span>
+        </a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.7.0 changelog">v0.7.0</a>
+      </div>
+      <nav class="nav-links" id="nav-links" aria-label="Primary">
+        <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html" class="active" aria-current="page">Sandbox</a>
+        <a href="/scenarios.html">Scenarios</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/config.html">Config</a>
+        <a href="/changelog.html">Changelog</a>
+        <a class="nav-menu-only" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-icon" href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener" aria-label="Morrow on GitHub">
+          <svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+        </a>
+        <a class="btn btn-primary nav-install" href="/#install">Install</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open navigation menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+  <script src="/nav.js"></script>
+
+  <main>
+    <section class="page-hero pg-hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          Sandbox challenge
+        </div>
+        <h1>Try to break the sandbox. <span class="hero-accent">Every attack here is real.</span></h1>
+        <p class="hero-lead">
+          Six classic ways to take down or escape a scripting host, aimed at the real Morrow VM in a Web Worker on your machine. Edit any attack, move the fuel, memory, and depth ceilings, and watch where the VM stops it.
+        </p>
+
+        <div class="wasm-bar" aria-live="polite">
+          <div class="ws-pills" id="sb-wasm-status">
+            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
+          </div>
+          <div class="fps" title="Measured with requestAnimationFrame on the page's main thread. The VM runs in a separate worker.">
+            <div class="fps-track" aria-hidden="true"><span class="fps-dot" id="sb-fps-dot"></span></div>
+            <span class="fps-text">Main thread: <strong id="sb-fps-now">60</strong> fps &middot; worst frame in last run: <strong id="sb-fps-worst">no run yet</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <div class="container">
+        <div class="lab-tabs" id="sb-attacks" role="tablist" aria-label="Attack presets"></div>
+
+        <p class="pg-blurb" id="sb-blurb"></p>
+
+        <div class="pg-split">
+          <div class="code-window pg-editor-win">
+            <div class="window-bar">
+              <span class="pg-file"><span class="pg-file-dot"></span>attack.mr</span>
+              <div class="pg-tools">
+                <span class="pg-toolbar-msg" id="sb-toolbar-msg" aria-live="polite"></span>
+                <button class="copy-btn" id="sb-reset" type="button">Reset</button>
+                <button class="copy-btn" id="sb-copy" type="button">Copy</button>
+              </div>
+            </div>
+            <div class="pg-editor">
+              <pre class="pg-gutter" id="sb-gutter" aria-hidden="true"></pre>
+              <div class="pg-stack">
+                <pre class="pg-hl" id="sb-hl" aria-hidden="true"></pre>
+                <textarea class="pg-input" id="sb-input" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Attack script editor"></textarea>
+              </div>
+            </div>
+            <details class="pg-libs">
+              <summary>Host interface: host.mr (read only)</summary>
+              <pre class="code-body" id="sb-libs-code"></pre>
+            </details>
+          </div>
+
+          <div class="pg-side">
+            <div class="code-window pg-panel">
+              <div class="window-bar">
+                <span class="pg-panel-title">The host's limits and grants</span>
+                <span id="sb-verdict"><span class="pg-badge">Waiting for WASM</span></span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="st-controls">
+                  <label>Fuel limit <input type="number" id="sb-fuel" min="1" max="50000000" step="1000"></label>
+                  <label>Memory cap (bytes) <input type="number" id="sb-memory" min="64" max="67108864" step="1024"></label>
+                  <label>Call depth <input type="number" id="sb-depth" min="1" max="256" step="1"></label>
+                </div>
+                <div class="sb-grants" id="sb-grants" role="group" aria-label="Capabilities this host grants"></div>
+                <div class="pg-actions">
+                  <button class="btn btn-primary btn-sm" id="sb-run" type="button" disabled>Run Attack</button>
+                  <button class="btn btn-secondary btn-sm" id="sb-stop" type="button" disabled>Stop</button>
+                  <button class="btn btn-secondary btn-sm" id="sb-share" type="button">Share Challenge</button>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Fuel</span><span id="sb-fuel-text">0 fuel</span></div>
+                  <div class="meter-track"><div class="meter-fill fuel" id="sb-fuel-bar"></div></div>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Peak memory</span><span id="sb-mem-text">0 B peak</span></div>
+                  <div class="meter-track"><div class="meter-fill mem" id="sb-mem-bar"></div></div>
+                </div>
+              </div>
+              <div class="pg-panel-body" aria-live="polite">
+                <div class="pg-summary" id="sb-summary"></div>
+                <div class="sb-results" id="sb-results"></div>
+                <p class="callout sb-watchdog" id="sb-watchdog" hidden></p>
+              </div>
+              <div class="pg-panel-body sb-proof" id="sb-proof"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout sb-note">
+          <strong>What this page can and cannot show:</strong> the traps, counters, and static rejections come from the same compiler and VM that ship to native hosts, compiled to a WebAssembly module with zero imports. The page plays the host, so <code>host.log</code> and <code>host.net_fetch</code> are simulated in JavaScript. If you find a script that hangs the worker, leaks a value, or changes its result between runs, that is a real bug: <a class="card-link" href="https://github.com/morrow-lang/morrow/issues" target="_blank" rel="noopener">open an issue &rarr;</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>Morrow v0.7.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/scenarios.html">Scenarios</a>
+        <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
+        <a href="/config.html">Config</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/changelog.html">Changelog</a>
+        <a href="https://github.com/morrow-lang/morrow" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/sandbox.js"></script>
+</body>
+</html>
