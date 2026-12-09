@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
 
 [features]
-default = ["compiler", "stdlib", "fmt", "analysis", "regex"]
+default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug"]
 compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
 stdlib = ["std-any", "morrow-std/all"]
 # Enables `morrow-std` for any `std-*` feature; each one bundles just its modules.
@@ -36,6 +36,8 @@ std-diff = ["std-any", "morrow-std/std-diff"]
 fmt = ["dep:morrow-syntax", "morrow-syntax/fmt"]
 analysis = ["compiler", "morrow-compiler/analysis"]
 regex = ["morrow-vm/regex", "morrow-std?/regex"]
+# Replay-backed time-travel debugging (`DebugSession`).
+debug = ["morrow-vm/inspect"]
 
 [dependencies]
 morrow-bytecode.workspace = true

@@ -24,6 +24,7 @@ pub enum Sub {
     Repl,
     Skills,
     Lsp,
+    Dap,
 }
 
 impl Sub {
@@ -45,6 +46,7 @@ impl Sub {
             "repl" => Some(Self::Repl),
             "skills" => Some(Self::Skills),
             "lsp" => Some(Self::Lsp),
+            "dap" => Some(Self::Dap),
             _ => None,
         }
     }
@@ -67,6 +69,7 @@ impl Sub {
             Self::Repl => "repl",
             Self::Skills => "skills",
             Self::Lsp => "lsp",
+            Self::Dap => "dap",
         }
     }
 
@@ -95,8 +98,8 @@ impl Sub {
                  [--exit-code] [--lib|--old-lib|--new-lib <name>=<path>]... <old> <new>"
             }
             Self::Replay => {
-                "morrow replay [--json] [--tests] [--lib <name>=<path>]... <file.mr|file.mrb> \
-                 <transcript.json>"
+                "morrow replay [--json | --debug [--source <file.mr>]] [--tests] \
+                 [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>"
             }
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
             Self::Explain => "morrow explain [--list] <CODE>",
@@ -115,6 +118,7 @@ impl Sub {
                 "morrow skills list|show|install [options] (see `morrow skills --help`)"
             }
             Self::Lsp => "morrow lsp [--stdio]",
+            Self::Dap => "morrow dap",
         }
     }
 
@@ -136,6 +140,7 @@ impl Sub {
             Self::Repl => REPL_HELP,
             Self::Skills => SKILLS_HELP,
             Self::Lsp => LSP_HELP,
+            Self::Dap => DAP_HELP,
         }
     }
 }
@@ -155,6 +160,7 @@ Commands:
   schema    Print the capability manifest: exports, externs, and types
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
+            (`--debug` steps through it forwards and backwards)
   disasm    Print a deterministic disassembly of a .mr or .mrb file
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
@@ -163,6 +169,7 @@ Commands:
   repl      Start an interactive type-checked Morrow shell
   skills    List, inspect, or install bundled AI agent skills
   lsp       Run the Morrow language server over stdio
+  dap       Run the time-travel debug adapter (DAP) over stdio
 
 Options:
   -h, --help      Print help (also `morrow <command> --help`)
@@ -373,11 +380,17 @@ Replay a recorded transcript offline and verify it reproduces bit for bit.
 
 Usage:
   morrow replay [--json] [--tests] [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>
+  morrow replay --debug [--tests] [--source <file.mr>] [--lib <name>=<path>]... \
+      <file.mr|file.mrb> <transcript.json>
 
 Options:
   --json                Print the result as JSON on stdout
   --tests               Compile the source with its `test` blocks and replay a test
                         transcript (from `morrow test --fuzz-out`)
+  --debug               Open an interactive time-travel debugger on the replayed run
+                        (step, back, next, seek <fuel>, break <line>, continue,
+                        reverse-continue, frames, locals, calls; `help` lists all)
+  --source <file.mr>    Source of a .mrb program, for line excerpts while debugging
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
@@ -547,6 +560,22 @@ Options:
   --force        Overwrite modified or unmanaged skill directories
   --json         Emit structured JSON output
   -h, --help     Print help
+";
+
+const DAP_HELP: &str = "\
+Run the Morrow time-travel debug adapter (Debug Adapter Protocol) over stdio.
+
+Usage:
+  morrow dap
+
+Options:
+  -h, --help   Print help
+
+Editors start this command themselves. A `launch` request names `program`
+(.mr or .mrb), `transcript` (a recorded run), and optionally `source` (the
+.mr source of a .mrb program) and `stopOnEntry` (default true). The adapter
+replays the run offline and supports stepping, breakpoints, `stepBack`, and
+`reverseContinue`.
 ";
 
 const LSP_HELP: &str = "\
@@ -767,6 +796,10 @@ pub struct ReplayArgs {
     pub json: bool,
     /// `--tests`: replay against the test runnable view of the source.
     pub tests: bool,
+    /// Open the interactive time-travel debugger instead of verifying.
+    pub debug: bool,
+    /// Source text of a `.mrb` program, for excerpts while debugging.
+    pub source: Option<PathBuf>,
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     pub transcript: PathBuf,
@@ -955,6 +988,7 @@ pub enum Command {
     Repl(ReplArgs),
     Skills(SkillsArgs),
     Lsp,
+    Dap,
 }
 
 impl Command {
@@ -981,7 +1015,8 @@ impl Command {
             | Self::Explain(_)
             | Self::Bindgen(_)
             | Self::Repl(_)
-            | Self::Lsp => false,
+            | Self::Lsp
+            | Self::Dap => false,
         }
     }
 }
@@ -1179,6 +1214,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Repl => parse_repl(&mut tokens),
         Sub::Skills => parse_skills(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
+        Sub::Dap => parse_dap(&mut tokens),
     }
 }
 
@@ -2077,6 +2113,22 @@ fn parse_seed(sub: Option<Sub>, value: &str) -> Result<SeedArg, UsageError> {
     })
 }
 
+fn parse_dap(t: &mut Tokens) -> Result<Command, UsageError> {
+    if let Some(arg) = t.next_arg() {
+        return match arg {
+            Arg::Flag { name, .. } if name == "-h" || name == "--help" => {
+                Ok(Command::Help(Some(Sub::Dap)))
+            }
+            Arg::Flag { name, .. } => Err(t.unknown(&name)),
+            Arg::Positional(value) => Err(UsageError::new(
+                t.sub,
+                format!("unexpected argument `{value}`"),
+            )),
+        };
+    }
+    Ok(Command::Dap)
+}
+
 fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut libs = Vec::new();
@@ -2296,6 +2348,8 @@ fn parse_reach(t: &mut Tokens) -> Result<Command, UsageError> {
 fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut tests = false;
+    let mut debug = false;
+    let mut source = None;
     let mut libs = Vec::new();
     let mut positionals = Vec::new();
     while let Some(arg) = t.next_arg() {
@@ -2309,12 +2363,29 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     tests = true;
                 }
+                "--debug" => {
+                    t.switch(&name, inline.as_ref())?;
+                    debug = true;
+                }
+                "--source" => source = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Replay))),
                 _ => return Err(t.unknown(&name)),
             },
             Arg::Positional(value) => positionals.push(value),
         }
+    }
+    if json && debug {
+        return Err(UsageError::new(
+            t.sub,
+            "`--debug` is interactive and cannot be combined with `--json`",
+        ));
+    }
+    if source.is_some() && !debug {
+        return Err(UsageError::new(
+            t.sub,
+            "`--source` applies only with `--debug`",
+        ));
     }
     let mut items = positionals.into_iter();
     let input = t.require_input(items.next().map(PathBuf::from))?;
@@ -2331,6 +2402,8 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     Ok(Command::Replay(ReplayArgs {
         json,
         tests,
+        debug,
+        source,
         libs,
         input,
         transcript,
@@ -2630,6 +2703,18 @@ mod tests {
         };
         assert!(replay.tests);
         assert!(parse(argv(&["replay", "a.mr"])).is_err());
+        let Command::Replay(debug) = parse(argv(&[
+            "replay", "--debug", "a.mrb", "t.json", "--source", "a.mr",
+        ]))
+        .unwrap() else {
+            panic!("expected replay");
+        };
+        assert!(debug.debug && !debug.json);
+        assert_eq!(debug.source, Some(PathBuf::from("a.mr")));
+        assert!(parse(argv(&["replay", "--debug", "--json", "a.mr", "t.json"])).is_err());
+        assert!(parse(argv(&["replay", "--source", "a.mr", "a.mrb", "t.json"])).is_err());
+        assert_eq!(parse(argv(&["dap"])).unwrap(), Command::Dap);
+        assert!(parse(argv(&["dap", "x"])).is_err());
 
         let cmd = parse(argv(&["run", "--record", "t.json", "a.mr"])).unwrap();
         let Command::Run(run) = cmd else {

@@ -35,8 +35,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use morrow_bytecode::{
-    BuiltinId, ConstValue, DebugEntry, FuncDesc, Op, Program, PublicConst, PublicConstValue,
-    TestDesc, encode_inst, pack_variant,
+    BuiltinId, ConstValue, DebugEntry, FuncDesc, LocalSymbol, Op, Program, PublicConst,
+    PublicConstValue, TestDesc, encode_inst, pack_variant,
 };
 use morrow_core::{
     OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeRef, canonicalize_float,
@@ -87,6 +87,35 @@ fn reachable_funcs(hir: &HirProgram) -> Vec<Option<u32>> {
             })
         })
         .collect()
+}
+
+/// Named-local tables of the functions [`emit`] keeps, indexed by emitted function index.
+///
+/// Locals whose slot does not fit in `u16` are left out (frames hold at most
+/// `MAX_FRAME_SLOTS` slots, far below that).
+pub fn local_tables(hir: &HirProgram) -> Vec<Vec<LocalSymbol>> {
+    let remap = reachable_funcs(hir);
+    let mut tables: Vec<Vec<LocalSymbol>> = Vec::new();
+    for (func, mapped) in hir.funcs.iter().zip(&remap) {
+        if mapped.is_none() {
+            continue;
+        }
+        let mut locals: Vec<LocalSymbol> = func
+            .locals
+            .iter()
+            .filter_map(|l| {
+                Some(LocalSymbol {
+                    slot: u16::try_from(l.slot).ok()?,
+                    name: l.name.clone(),
+                    scope_start: l.scope_start,
+                    scope_end: l.scope_end,
+                })
+            })
+            .collect();
+        locals.sort_by_key(|l| l.slot);
+        tables.push(locals);
+    }
+    tables
 }
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.

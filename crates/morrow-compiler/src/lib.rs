@@ -11,6 +11,9 @@ pub mod resolve;
 
 use alloc::vec::Vec;
 use morrow_bytecode::Program;
+use morrow_bytecode::encode;
+pub use morrow_bytecode::{DebugSidecar, LocalSymbol};
+use morrow_core::sha256::sha256_hex;
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet, sort_diagnostics};
 
 #[cfg(feature = "analysis")]
@@ -18,7 +21,7 @@ pub use analysis::{
     Analysis, ExpectConstInfo, ExpectExportInfo, ExprTypeInfo, ImportInfo, ModuleAnalysis, RefInfo,
     SymbolInfo, SymbolKind, TestSymbolInfo, analyze,
 };
-pub use hir::HirProgram;
+pub use hir::{HirLocal, HirProgram};
 
 /// Compilation options controlling limits and whether `test "..."` blocks are emitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,4 +87,29 @@ pub fn compile_sources_with_options(
     let hir = check_sources_with_options(sources, root_module, options)?;
     let program = emit::emit(&hir, sources);
     Ok(program)
+}
+
+/// Compile like [`compile_sources_with_options`] and also return a [`DebugSidecar`] naming
+/// every function's local slots with their lexical scopes.
+///
+/// The `Program` is byte-for-byte the one [`compile_sources_with_options`] produces, so its
+/// `MRBC` encoding and digest are unchanged; the sidecar lives beside it.
+pub fn compile_with_debug_sidecar(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<(Program, DebugSidecar), Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    let hir = check::check_with_debug_locals(sources, root_module, options, &mut diags);
+    sort_diagnostics(&mut diags);
+    if diags.iter().any(|d| d.severity == Severity::Error) {
+        return Err(diags);
+    }
+    let hir = hir.ok_or(diags)?;
+    let program = emit::emit(&hir, sources);
+    let sidecar = DebugSidecar {
+        program_sha256: sha256_hex(&encode(&program)),
+        funcs: emit::local_tables(&hir),
+    };
+    Ok((program, sidecar))
 }

@@ -11,6 +11,8 @@
 pub mod cache;
 pub mod config;
 pub mod fuzz;
+#[cfg(feature = "debug")]
+pub mod debug;
 mod json_read;
 pub mod linker;
 pub mod schema;
@@ -36,10 +38,15 @@ pub use config::{
     json_schema_for_type, parse_typed_json_arg, value_sha256, value_to_typed_json,
 };
 pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
+#[cfg(feature = "debug")]
+pub use debug::{
+    Breakpoint, DebugError, DebugOptions, DebugSession, NamedValue, StopFrame, StopReason,
+    StopState, TimelinePoint,
+};
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
-    DecodeError, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
-    validate,
+    DebugSidecar, DecodeError, LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc,
+    decode, disassemble, encode, validate,
 };
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
@@ -56,6 +63,8 @@ pub use morrow_core::{
     format_float_canonical, render_diagnostic, render_diagnostics, render_trap, sha256,
     sort_diagnostics,
 };
+#[cfg(feature = "debug")]
+pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{
     CONTRACT_VERSION, CanonicalSignature, ContractConst, ContractItem, ContractManifest,
@@ -203,6 +212,34 @@ pub fn compile_with_sources(
         return Err(CompileError::new(vec![diag], augmented));
     }
     Ok((Arc::new(program), augmented))
+}
+
+/// Compile like [`compile_with_sources`] and also return a [`DebugSidecar`] naming every
+/// function's local slots with their lexical scopes, for debuggers.
+///
+/// The `Program` (and so its `MRBC` bytes and [`program_sha256`]) is identical to the one
+/// [`compile_with_sources`] returns; the sidecar travels next to it.
+#[cfg(feature = "compiler")]
+pub fn compile_with_debug_sidecar(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<(Arc<Program>, SourceSet, DebugSidecar), CompileError> {
+    let augmented = prepare_sources(sources)?;
+    let (program, sidecar) =
+        match morrow_compiler::compile_with_debug_sidecar(&augmented, root_module, options) {
+            Ok(compiled) => compiled,
+            Err(diags) => return Err(CompileError::new(diags, augmented)),
+        };
+    if let Err(err) = validate(&program) {
+        let diag = Diagnostic::error(
+            "E0900",
+            Span::new(SourceId(0), 0, 0),
+            format!("internal bytecode validation failed: {err}"),
+        );
+        return Err(CompileError::new(vec![diag], augmented));
+    }
+    Ok((Arc::new(program), augmented, sidecar))
 }
 
 /// Compile a single named Morrow source module with default compile limits.

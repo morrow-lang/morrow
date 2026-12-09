@@ -1180,6 +1180,9 @@ fn reach_side(
 }
 
 pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
+    if args.debug {
+        return crate::debug_cmd::replay_debug(args);
+    }
     let loaded = load_program_with(&args.input, &args.libs, args.json, args.tests)?;
     // Test transcripts start a test function, which only the runnable view exports.
     let view = args.tests.then(|| morrow::runnable_view(&loaded.program));

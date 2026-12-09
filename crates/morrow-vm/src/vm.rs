@@ -38,18 +38,18 @@ const BUILTIN_LIST_IS_EMPTY: u32 = BuiltinId::ListIsEmpty.id();
 /// One active call frame. Locals and operand stack live in shared vectors; the frame records
 /// where its segment starts.
 #[derive(Debug, Clone, Copy)]
-struct Frame {
-    func_idx: u32,
+pub(crate) struct Frame {
+    pub(crate) func_idx: u32,
     /// Next instruction to execute.
-    pc: u32,
+    pub(crate) pc: u32,
     /// Instruction currently (or most recently) executing; reported in traps.
-    last_pc: u32,
-    code_start: usize,
+    pub(crate) last_pc: u32,
+    pub(crate) code_start: usize,
     code_end: usize,
     code_len: u32,
-    locals_base: usize,
-    local_count: usize,
-    stack_base: usize,
+    pub(crate) locals_base: usize,
+    pub(crate) local_count: usize,
+    pub(crate) stack_base: usize,
     max_stack: usize,
     bytes: u64,
 }
@@ -57,14 +57,15 @@ struct Frame {
 /// Everything a suspended run needs to continue: frames, locals, operand stack, and the
 /// host call it may be waiting on. Heap values referenced here are owned by the run.
 #[derive(Debug, Default)]
-struct RunState {
-    frames: Vec<Frame>,
-    stack: Vec<Value>,
-    locals: Vec<Value>,
+#[cfg_attr(feature = "inspect", derive(Clone))]
+pub(crate) struct RunState {
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) stack: Vec<Value>,
+    pub(crate) locals: Vec<Value>,
     call_depth_limit: u32,
     export_idx: u32,
     /// Extern index of a deferred host call awaiting `Vm::provide`.
-    pending_extern: Option<u32>,
+    pub(crate) pending_extern: Option<u32>,
 }
 
 impl RunState {
@@ -84,12 +85,23 @@ impl RunState {
 /// [`Vm::start`], [`Vm::resume`], [`Vm::provide`], and [`Vm::cancel`]. Slicing a run at any
 /// fuel interval, or deferring host calls, yields exactly the same value or trap, fuel use,
 /// and peak memory as a blocking call.
+///
+/// With the `inspect` feature the VM is also `Clone` (a deep copy of a paused run, used by
+/// debuggers as an in-memory checkpoint) and can be inspected without side effects; see
+/// [`Vm::inspect`].
 #[derive(Debug, Default)]
+#[cfg_attr(feature = "inspect", derive(Clone))]
 pub struct Vm {
-    heap: Heap,
+    pub(crate) heap: Heap,
     /// `true` between a successful `start` and the end of that run.
-    active: bool,
-    run: RunState,
+    pub(crate) active: bool,
+    pub(crate) run: RunState,
+    /// Node budget for the postmortem inspection captured when a run traps (`None`: off).
+    #[cfg(feature = "inspect")]
+    pub(crate) postmortem_nodes: Option<usize>,
+    /// State of the most recent run at the moment it trapped, before unwinding.
+    #[cfg(feature = "inspect")]
+    pub(crate) postmortem: Option<crate::inspect::VmInspection>,
 }
 
 /// Trap for API misuse that never touches the current run (if any).
@@ -128,6 +140,10 @@ impl Vm {
                 export_idx: 0,
                 pending_extern: None,
             },
+            #[cfg(feature = "inspect")]
+            postmortem_nodes: None,
+            #[cfg(feature = "inspect")]
+            postmortem: None,
         }
     }
 
@@ -171,6 +187,10 @@ impl Vm {
 
     /// Build a trap from the current run, release everything it owns, and end the run.
     fn abort(&mut self, program: &Program, fault: Fault) -> Trap {
+        #[cfg(feature = "inspect")]
+        if let Some(max_nodes) = self.postmortem_nodes {
+            self.postmortem = Some(self.inspect_at_trap(program, max_nodes));
+        }
         let mut interp = self.interp(program);
         let trap = interp.trap(fault);
         interp.unwind();
@@ -200,6 +220,10 @@ impl Vm {
         };
         self.heap.reset(limits);
         self.run.clear();
+        #[cfg(feature = "inspect")]
+        {
+            self.postmortem = None;
+        }
         self.run.call_depth_limit = limits.call_depth;
         self.run.export_idx = export_idx;
         let started = self.interp(program).start(export_idx, args);

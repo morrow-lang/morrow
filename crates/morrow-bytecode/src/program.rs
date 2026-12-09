@@ -78,6 +78,36 @@ pub struct DebugEntry {
     pub col: u32,
 }
 
+/// Resolved source location of one instruction (see [`Program::lookup_debug_location`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugLocation<'a> {
+    /// Index into `Program::debug_sources`.
+    pub source_id: u32,
+    /// Source (module) name, when `source_id` is in range.
+    pub source_name: Option<&'a str>,
+    pub span_start: u32,
+    pub span_end: u32,
+    pub line: u32,
+    pub col: u32,
+}
+
+impl<'a> DebugLocation<'a> {
+    /// Resolve `entry` against `program`'s source names.
+    pub fn from_entry(program: &'a Program, entry: &DebugEntry) -> Self {
+        Self {
+            source_id: entry.source_id,
+            source_name: usize::try_from(entry.source_id)
+                .ok()
+                .and_then(|i| program.debug_sources.get(i))
+                .map(String::as_str),
+            span_start: entry.byte_start,
+            span_end: entry.byte_end,
+            line: entry.line,
+            col: entry.col,
+        }
+    }
+}
+
 /// Bytecode decode / validation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeError {
@@ -224,6 +254,19 @@ impl Program {
                 .map(String::as_str);
             (src, e.line, e.col)
         })
+    }
+
+    /// Full source location for `(func_idx, pc)`: like [`Program::lookup_debug`] (the latest
+    /// entry at or before `pc`), but also returning the source name and byte span.
+    pub fn lookup_debug_location(&self, func_idx: u32, pc: u32) -> Option<DebugLocation<'_>> {
+        let mut best: Option<&DebugEntry> = None;
+        for entry in &self.debug_entries {
+            if entry.func_idx == func_idx && entry.pc <= pc && best.is_none_or(|b| entry.pc >= b.pc)
+            {
+                best = Some(entry);
+            }
+        }
+        best.map(|e| DebugLocation::from_entry(self, e))
     }
 
     /// Compute the sorted list of `extern` indices transitively reachable from `func_idx`.

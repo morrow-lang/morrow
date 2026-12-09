@@ -52,6 +52,18 @@ pub struct HirFn {
     pub local_count: u32,
     pub body: HirBlock,
     pub span: Span,
+    /// Named local bindings with their lexical scopes. Empty unless the checker was asked
+    /// to collect debug locals (see [`crate::compile_with_debug_sidecar`]).
+    pub locals: Vec<HirLocal>,
+}
+
+/// A named local binding and the source byte range in which it is in scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirLocal {
+    pub slot: u32,
+    pub name: String,
+    pub scope_start: u32,
+    pub scope_end: u32,
 }
 
 #[derive(Debug, Clone)]
