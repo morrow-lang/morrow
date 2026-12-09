@@ -55,6 +55,9 @@ pub struct MockDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestDecl {
     pub name: String,
+    /// Typed parameters of a property test (`test "name"(xs: List<Int>) { ... }`); empty for
+    /// a plain test. `morrow test` generates their values and shrinks failing inputs.
+    pub params: Vec<Param>,
     pub mocks: Vec<MockDecl>,
     pub body: Block,
     pub span: Span,

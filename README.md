@@ -141,7 +141,7 @@ test "branches rank the default branch first" {
 }
 ```
 
-Tests strip out of production bytecode by default and run in-process without an external test framework.
+Tests strip out of production bytecode by default and run in-process without an external test framework. A test with typed parameters, such as `test "sorts"(xs: List<Int>) { ... }`, is a property test: `morrow test --fuzz` runs it on deterministic generated inputs and shrinks any failure to a minimal, replayable counterexample.
 
 ### Errors as values and structured fixes
 

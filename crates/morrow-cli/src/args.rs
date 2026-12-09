@@ -85,14 +85,15 @@ impl Sub {
             Self::Disasm => "morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Test => {
                 "morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
-                 [--depth <N>] <file.mr>"
+                 [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>] \
+                 [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>"
             }
             Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Reach => {
                 "morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]"
             }
             Self::Replay => {
-                "morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> \
+                "morrow replay [--json] [--tests] [--lib <name>=<path>]... <file.mr|file.mrb> \
                  <transcript.json>"
             }
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
@@ -285,20 +286,34 @@ Run every `test \"...\"` block of a script in the sandbox.
 
 Usage:
   morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>]
-              [--depth <N>] <file.mr>
+              [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>]
+              [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>
 
 Options:
-  --fuel <N>            Fuel budget per test (default: [limits] or 100000)
-  --memory <N>          Memory budget per test in bytes (default: [limits] or 1048576)
+  --fuel <N>            Fuel budget per test run (default: [limits] or 100000)
+  --memory <N>          Memory budget per test run in bytes (default: [limits] or 1048576)
   --depth <N>           Maximum call depth (default: [limits] or 64)
+  --fuzz                Run property tests with the full case budget (256 cases)
+  --cases <N>           Cases per property test (default: 16, or 256 with --fuzz)
+  --seed <N|random>     Seed for property tests, decimal or 0x hex (default: 0x5EED0007);
+                        `random` picks one from OS entropy and prints it
+  --shrink-limit <N>    Maximum shrink steps for a failing property (default: 200)
+  --fuzz-out <dir>      Save each failing property's minimized arguments (JSON),
+                        replayable transcript, and runnable .mrb test image in <dir>
   --json                Print the test report as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
 
 Each test runs on a fresh VM. A test's `mock` lambdas answer the host calls it
-makes; calling any other `extern fn` fails the test with HostError. Exit code 1
-if any test fails.
+makes; calling any other `extern fn` fails the test with HostError.
+
+A property test takes typed parameters, `test \"sorts\"(xs: List<Int>) { ... }`, and
+runs once per generated case. The first failing case is shrunk to a minimal
+counterexample with the same failure. The same seed always generates the same
+cases, so failures reproduce; replay a saved transcript with
+`morrow replay --tests <file.mr> <transcript.json>`. Exit code 1 if any test
+fails.
 ";
 
 const SCHEMA_HELP: &str = "\
@@ -337,10 +352,12 @@ const REPLAY_HELP: &str = "\
 Replay a recorded transcript offline and verify it reproduces bit for bit.
 
 Usage:
-  morrow replay [--json] [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>
+  morrow replay [--json] [--tests] [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>
 
 Options:
   --json                Print the result as JSON on stdout
+  --tests               Compile the source with its `test` blocks and replay a test
+                        transcript (from `morrow test --fuzz-out`)
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
   -h, --help            Print help
@@ -665,12 +682,26 @@ pub struct RunArgs {
     pub script_args: Vec<String>,
 }
 
+/// `--seed` of `morrow test`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedArg {
+    Fixed(u64),
+    /// Pick a seed from OS entropy (in the CLI only) and print it.
+    Random,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestArgs {
     pub json: bool,
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     pub limits: LimitArgs,
+    /// `--fuzz`: the full case budget for property tests.
+    pub fuzz: bool,
+    pub cases: Option<u64>,
+    pub seed: Option<SeedArg>,
+    pub shrink_limit: Option<u64>,
+    pub fuzz_out: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -691,6 +722,8 @@ pub struct ReachArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayArgs {
     pub json: bool,
+    /// `--tests`: replay against the test runnable view of the source.
+    pub tests: bool,
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     pub transcript: PathBuf,
@@ -1977,11 +2010,36 @@ fn parse_lsp(t: &mut Tokens) -> Result<Command, UsageError> {
     Ok(Command::Lsp)
 }
 
+fn parse_seed(sub: Option<Sub>, value: &str) -> Result<SeedArg, UsageError> {
+    if value == "random" {
+        return Ok(SeedArg::Random);
+    }
+    let digits = value.replace('_', "");
+    let parsed = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+        .map_or_else(
+            || digits.parse::<u64>().ok(),
+            |hex| u64::from_str_radix(hex, 16).ok(),
+        );
+    parsed.map(SeedArg::Fixed).ok_or_else(|| {
+        UsageError::new(
+            sub,
+            format!("`--seed` expects an unsigned 64-bit integer (decimal or 0x hex) or `random`, got `{value}`"),
+        )
+    })
+}
+
 fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut libs = Vec::new();
     let mut input = None;
     let mut limits = LimitArgs::default();
+    let mut fuzz = false;
+    let mut cases = None;
+    let mut seed = None;
+    let mut shrink_limit = None;
+    let mut fuzz_out = None;
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -1989,6 +2047,16 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     json = true;
                 }
+                "--fuzz" => {
+                    t.switch(&name, inline.as_ref())?;
+                    fuzz = true;
+                }
+                "--cases" => cases = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?),
+                "--shrink-limit" => {
+                    shrink_limit = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?);
+                }
+                "--seed" => seed = Some(parse_seed(t.sub, &t.value(&name, inline)?)?),
+                "--fuzz-out" => fuzz_out = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fuel" | "--memory" | "--depth" => {
                     let value = t.value(&name, inline)?;
@@ -2006,6 +2074,11 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
         libs,
         input,
         limits,
+        fuzz,
+        cases,
+        seed,
+        shrink_limit,
+        fuzz_out,
     }))
 }
 
@@ -2071,10 +2144,28 @@ fn parse_reach(t: &mut Tokens) -> Result<Command, UsageError> {
 }
 
 fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
-    let (json, libs, positionals) = match parse_inspect(t, Sub::Replay)? {
-        Ok(parsed) => parsed,
-        Err(help) => return Ok(help),
-    };
+    let mut json = false;
+    let mut tests = false;
+    let mut libs = Vec::new();
+    let mut positionals = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--tests" => {
+                    t.switch(&name, inline.as_ref())?;
+                    tests = true;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Replay))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => positionals.push(value),
+        }
+    }
     let mut items = positionals.into_iter();
     let input = t.require_input(items.next().map(PathBuf::from))?;
     let transcript = items
@@ -2089,6 +2180,7 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     }
     Ok(Command::Replay(ReplayArgs {
         json,
+        tests,
         libs,
         input,
         transcript,
@@ -2297,6 +2389,37 @@ mod tests {
         assert!(test.json);
         assert_eq!(test.limits.fuel, Some(500));
         assert_eq!(test.limits.memory, None);
+        assert!(!test.fuzz);
+        assert_eq!(test.seed, None);
+
+        let cmd = parse(argv(&[
+            "test",
+            "--fuzz",
+            "--cases",
+            "1_000",
+            "--seed",
+            "0x2A",
+            "--shrink-limit=50",
+            "--fuzz-out",
+            "out",
+            "a.mr",
+        ]))
+        .unwrap();
+        let Command::Test(test) = cmd else {
+            panic!("expected test, got {cmd:?}");
+        };
+        assert!(test.fuzz);
+        assert_eq!(test.cases, Some(1000));
+        assert_eq!(test.seed, Some(SeedArg::Fixed(42)));
+        assert_eq!(test.shrink_limit, Some(50));
+        assert_eq!(test.fuzz_out, Some(PathBuf::from("out")));
+        let cmd = parse(argv(&["test", "--seed", "random", "a.mr"])).unwrap();
+        let Command::Test(test) = cmd else {
+            panic!("expected test, got {cmd:?}");
+        };
+        assert_eq!(test.seed, Some(SeedArg::Random));
+        assert!(parse(argv(&["test", "--seed", "-1", "a.mr"])).is_err());
+        assert!(parse(argv(&["test", "--seed", "soon", "a.mr"])).is_err());
 
         let cmd = parse(argv(&["reach", "a.mr", "complete"])).unwrap();
         let Command::Reach(reach) = cmd else {
@@ -2310,6 +2433,12 @@ mod tests {
             panic!("expected replay, got {cmd:?}");
         };
         assert_eq!(replay.transcript, PathBuf::from("t.json"));
+        assert!(!replay.tests);
+        let cmd = parse(argv(&["replay", "--tests", "a.mr", "t.json"])).unwrap();
+        let Command::Replay(replay) = cmd else {
+            panic!("expected replay, got {cmd:?}");
+        };
+        assert!(replay.tests);
         assert!(parse(argv(&["replay", "a.mr"])).is_err());
 
         let cmd = parse(argv(&["run", "--record", "t.json", "a.mr"])).unwrap();

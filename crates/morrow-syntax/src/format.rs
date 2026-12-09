@@ -526,6 +526,9 @@ impl Formatter<'_> {
     fn test_decl(&mut self, d: &TestDecl) {
         self.push("test ");
         self.push(&quoted(&d.name));
+        if !d.params.is_empty() {
+            self.params(&d.params, d.span.start, d.body.span.start);
+        }
         self.push(" ");
         if d.mocks.is_empty() {
             self.block(&d.body, 0, false);

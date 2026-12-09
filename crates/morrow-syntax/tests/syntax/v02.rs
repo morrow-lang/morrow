@@ -8,7 +8,7 @@ use morrow_syntax::{ExprKind, Item, PatternKind, StmtKind, TokenKind as T};
 use crate::common::{
     SRC, block_sexpr, codes, expr_sexpr, expr_sexpr_with, fn_body, format_ok, kinds, lex_all,
     mock_sexpr, module_sexpr, parse_errs, parse_ok, parse_with, pattern_sexpr, sexpr, slice,
-    span_of, stmt_sexpr,
+    span_of, stmt_sexpr, type_sexpr,
 };
 use crate::corpus::V02;
 
@@ -700,6 +700,74 @@ fn test_items_without_mocks_and_contextual_words() {
         block_sexpr(&t.body),
         "{let mock = 1; (call mock mock); => mock}"
     );
+}
+
+#[test]
+fn parameterized_tests_parse_typed_params() {
+    let src = "test \"reverse is an involution\"(xs: List<Int>, s: String) {\n\
+               mock now = || 1\n\
+               assert_eq(xs.reverse().reverse(), xs)\n\
+               }\n\
+               test \"plain\" { 1 }\n\
+               test \"no params\"() {}\n";
+    let module = parse_ok(src);
+    let tests: Vec<_> = module
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Test(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tests.len(), 3);
+    let params: Vec<String> = tests[0]
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, type_sexpr(&p.ty)))
+        .collect();
+    assert_eq!(params, vec!["xs: List<Int>", "s: String"]);
+    assert_eq!(slice(src, tests[0].params[1].span), "s: String");
+    assert_eq!(tests[0].mocks.len(), 1);
+    assert_eq!(tests[1].params, Vec::new());
+    assert_eq!(tests[2].params, Vec::new());
+    for (src, code) in [
+        ("test \"x\"(a) {}", "E0030"),
+        ("test \"x\"(a: Int {}", "E0030"),
+        ("test \"x\"(a: Int)", "E0030"),
+    ] {
+        assert_eq!(codes(&parse_errs(src)), vec![code], "{src}");
+    }
+}
+
+#[test]
+fn parameterized_tests_format_losslessly() {
+    let input = "test  \"adds\"( a:Int,b : Map<String,List<Int>> ){\nassert_eq(a,a)\n}\n\
+                 test \"mocked\"(x: Int) {\nmock now = || x\n\n// keep\nassert(x == x)\n}\n\
+                 test \"wide\"(\n    first: Int,\n    // why\n    second: String,\n) {}\n";
+    let expected = "test \"adds\"(a: Int, b: Map<String, List<Int>>) {\n    assert_eq(a, a)\n}\n\n\
+                    test \"mocked\"(x: Int) {\n    mock now = || x\n\n    // keep\n    assert(x == x)\n}\n\n\
+                    test \"wide\"(\n    first: Int,\n    // why\n    second: String,\n) {}\n";
+    let formatted = format_ok(input);
+    assert_eq!(formatted, expected);
+    assert_eq!(format_ok(&formatted), formatted);
+    // Formatting keeps the parsed parameters.
+    let before = parse_ok(input);
+    let after = parse_ok(&formatted);
+    let names = |m: &morrow_syntax::Module| -> Vec<Vec<String>> {
+        m.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Test(t) => Some(
+                    t.params
+                        .iter()
+                        .map(|p| format!("{}: {}", p.name, type_sexpr(&p.ty)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(names(&before), names(&after));
 }
 
 #[test]

@@ -48,8 +48,9 @@ use morrow_core::{
     RESULT_TYPE_ID, Severity, SourceId, SourceSet, Span, TypeDef, TypeId, TypeRef, VariantDef,
 };
 use morrow_syntax::{
-    AssignOp, BinOp, Block, ConstLit, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Pattern,
-    PatternKind, RecordUpdateExpr, Stmt, StmtKind, StringPart, TypeExpr, UnaryOp, WhileLetStmt,
+    AssignOp, BinOp, Block, ConstLit, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Param,
+    Pattern, PatternKind, RecordUpdateExpr, Stmt, StmtKind, StringPart, TypeExpr, UnaryOp,
+    WhileLetStmt,
 };
 
 use crate::CompileOptions;
@@ -248,9 +249,15 @@ pub(crate) fn analyze_bodies(
                 let Item::Test(test) = item else {
                     continue;
                 };
+                let params = test_param_types(g, d, root, &test.params);
                 let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
                 fcx.rec = Some(Recorder::default());
+                fcx.scopes.push(BTreeMap::new());
+                if let Some(params) = &params {
+                    fcx.bind_params(&test.params, params);
+                }
                 let _ = fcx.block_against(&test.body, &TypeRef::Unit);
+                fcx.scopes.pop();
                 let rec = fcx.rec.take().unwrap_or_default();
                 out.push(BodyFacts {
                     module: root,
@@ -483,8 +490,14 @@ fn check_tests(
                 format!("test `{}` is defined more than once", test.name),
             );
         }
+        let Some(params) = test_param_types(g, d, root, &test.params) else {
+            continue;
+        };
         let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
+        fcx.scopes.push(BTreeMap::new());
+        fcx.bind_params(&test.params, &params);
         let body = fcx.block_against(&test.body, &TypeRef::Unit);
+        fcx.scopes.pop();
         let local_count = fcx.next_slot;
         let Some((body, _)) = body else {
             continue;
@@ -497,7 +510,7 @@ fn check_tests(
             name: format!("test {}", test.name),
             is_export: false,
             sig: FnSig {
-                params: Vec::new(),
+                params,
                 ret: TypeRef::Unit,
             },
             local_count,
@@ -533,6 +546,26 @@ fn check_tests(
             mocks,
         });
     }
+}
+
+/// Resolve the parameter types of a property test (`test "name"(x: Int) { ... }`).
+///
+/// Every Morrow value type can be generated, so any resolvable annotation is accepted.
+fn test_param_types(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    module: usize,
+    params: &[Param],
+) -> Option<Vec<TypeRef>> {
+    let mut out = Vec::with_capacity(params.len());
+    let mut ok = true;
+    for param in params {
+        match g.resolve_annotation(module, &param.ty, d) {
+            Some(ty) => out.push(ty),
+            None => ok = false,
+        }
+    }
+    ok.then_some(out)
 }
 
 /// Check `mock [module.]ext = |params| body` against the extern's signature.
@@ -1039,11 +1072,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
 
     // ----- functions ----------------------------------------------------------------------
 
-    fn check_fn(&mut self, entry: &FnEntry<'_>) -> Option<HirFn> {
-        let decl = entry.decl;
-        self.scopes.push(BTreeMap::new());
+    /// Bind function or property-test parameters in the current scope, reporting duplicates.
+    fn bind_params(&mut self, params: &[Param], tys: &[TypeRef]) {
         let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
-        for (param, ty) in decl.params.iter().zip(entry.sig.params.iter()) {
+        for (param, ty) in params.iter().zip(tys.iter()) {
             if param.name != "_" {
                 if let Some(prev) = seen.get(param.name.as_str()) {
                     self.d.report(
@@ -1065,6 +1097,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 BindSite::Param(param.span),
             );
         }
+    }
+
+    fn check_fn(&mut self, entry: &FnEntry<'_>) -> Option<HirFn> {
+        let decl = entry.decl;
+        self.scopes.push(BTreeMap::new());
+        self.bind_params(&decl.params, &entry.sig.params);
         self.ret_span = decl.ret_ty.as_ref().map(|t| t.span);
         let ret = entry.sig.ret.clone();
         let start = self.d.len();

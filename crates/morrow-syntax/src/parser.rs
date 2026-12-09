@@ -973,7 +973,7 @@ impl<'d> Parser<'d> {
         })
     }
 
-    /// Parse `test "name" { mock ... stmts }`; the current token is `test`.
+    /// Parse `test "name"[(params)] { mock ... stmts }`; the current token is `test`.
     fn parse_test(&mut self, start: Span) -> Option<TestDecl> {
         self.bump();
         let name = match self.bump().kind {
@@ -981,6 +981,11 @@ impl<'d> Parser<'d> {
             _ => String::new(),
         };
         self.guarded(|p| {
+            let params = if p.eat(&T::LParen) {
+                p.parse_params()?
+            } else {
+                Vec::new()
+            };
             p.skip_newlines_before_brace();
             let open = p.expect(&T::LBrace, "`{` after test name")?;
             p.grow(open.span)?;
@@ -989,6 +994,7 @@ impl<'d> Parser<'d> {
                 let body = p.block_body(open.span)?;
                 Some(TestDecl {
                     name,
+                    params,
                     mocks,
                     body,
                     span: p.span_from(start),
@@ -1036,10 +1042,8 @@ impl<'d> Parser<'d> {
         }
     }
 
-    /// Parse `NAME ( params ) [-> Type]`.
-    fn parse_signature(&mut self) -> Option<(String, Vec<Param>, Option<TypeExpr>)> {
-        let (name, _) = self.expect_ident("function name")?;
-        self.expect(&T::LParen, "`(`")?;
+    /// Parse `name: Type, ...)` after an opening `(`, through the closing `)`.
+    fn parse_params(&mut self) -> Option<Vec<Param>> {
         let (params, _) = self.comma_list(&T::RParen, "`)`", |p| {
             let (name, name_span) = p.expect_ident("parameter name")?;
             p.expect(&T::Colon, "`:`")?;
@@ -1050,6 +1054,14 @@ impl<'d> Parser<'d> {
                 span: p.span_from(name_span),
             })
         })?;
+        Some(params)
+    }
+
+    /// Parse `NAME ( params ) [-> Type]`.
+    fn parse_signature(&mut self) -> Option<(String, Vec<Param>, Option<TypeExpr>)> {
+        let (name, _) = self.expect_ident("function name")?;
+        self.expect(&T::LParen, "`(`")?;
+        let params = self.parse_params()?;
         let ret_ty = if self.eat(&T::Arrow) {
             Some(self.parse_type()?)
         } else {

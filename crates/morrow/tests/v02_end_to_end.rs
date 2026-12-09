@@ -855,7 +855,7 @@ pub fn timed() -> Int {
 #[test]
 fn example_tests_pass_in_the_sandbox() {
     for (modules, root, count) in [
-        (vec![("hello", HELLO)], "hello", 4),
+        (vec![("hello", HELLO)], "hello", 5),
         (
             vec![("zdeck_completer", ZDECK_COMPLETER), ("zdeck", ZDECK)],
             "zdeck_completer",

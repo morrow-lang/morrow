@@ -1,8 +1,9 @@
 /// A short tour of Morrow: records with defaults, enums, `match`, lambdas, pipelines,
-/// f-strings, lists, maps, and built-in tests.
+/// f-strings, lists, maps, and built-in tests, including a property test.
 ///
 ///     morrow run examples/hello.mr
 ///     morrow test examples/hello.mr
+///     morrow test --fuzz examples/hello.mr
 
 const GREETING = "Hello"
 
@@ -69,6 +70,12 @@ test "moons default to zero" {
     let mercury = Planet(name: "Mercury", kind: Kind::Rocky)
     assert_eq(mercury.moons, 0)
     assert_eq(Planet(..mercury, moons: 2).moons, 2)
+}
+
+test "every kind of world has a label"(kind: Kind, moons: Int) {
+    let world = Planet(name: "X", moons: moons, kind: kind)
+    assert(!label(world.kind).is_empty())
+    assert_eq(Planet(..world, moons: 0).kind, kind)
 }
 
 test "worlds with moons, smallest first" {
