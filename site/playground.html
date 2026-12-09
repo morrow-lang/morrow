@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Playground: the real compiler and VM in your browser</title>
-  <meta name="description" content="Break, pause, and audit Morrow scripts live. The real Morrow 0.7 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, fuel slicing, capability audits, and embedded tests.">
+  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 0.7 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, a time-travel debugger, checkpoint handoff between workers, capability diffs, and embedded tests.">
   <meta property="og:title" content="Morrow Playground">
   <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -13,9 +13,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -30,6 +28,7 @@
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html" class="active" aria-current="page">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/docs.html">Docs</a>
         <a href="/config.html">Config</a>
@@ -56,7 +55,7 @@
           <span class="eyebrow-dot"></span>
           Live WASM sandbox
         </div>
-        <h1>Break it, pause it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
+        <h1>Break it, rewind it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
         <p class="hero-lead">
           This page runs the real Morrow 0.7 compiler, standard library, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
         </p>
@@ -70,26 +69,30 @@
             <span class="ws-bench-out" id="wasm-bench-out">Creates 1,000 fresh VMs and runs a function in each.</span>
           </div>
         </div>
+        <p class="pg-hero-note">Rather attack it than debug it? <a class="card-link" href="/sandbox.html">Try to Break the Sandbox &rarr;</a></p>
       </div>
     </section>
 
     <section class="pg-section">
       <div class="container">
         <div class="lab-tabs" role="tablist" aria-label="Playground labs">
-          <button class="lab-tab active" id="break-it-tab" data-lab="break-it" role="tab" aria-selected="true" type="button">
-            <span class="num">01</span><strong>Break It</strong><span class="desc">vs Lua &amp; Rhai</span>
+          <button class="lab-tab active" id="diagnostics-tab" data-lab="diagnostics" role="tab" aria-selected="true" type="button">
+            <span class="num">01</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
           </button>
           <button class="lab-tab" id="config-tab" data-lab="config" role="tab" aria-selected="false" tabindex="-1" type="button">
             <span class="num">02</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
           </button>
-          <button class="lab-tab" id="stepper-tab" data-lab="stepper" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">03</span><strong>Fuel Stepper</strong><span class="desc">slices &amp; loop trap</span>
+          <button class="lab-tab" id="time-travel-tab" data-lab="time-travel" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">03</span><strong>Time Travel</strong><span class="desc">scrub every instruction</span>
+          </button>
+          <button class="lab-tab" id="checkpoint-tab" data-lab="checkpoint" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">04</span><strong>Checkpoint Handoff</strong><span class="desc">Worker A to Worker B</span>
           </button>
           <button class="lab-tab" id="capabilities-tab" data-lab="capabilities" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">04</span><strong>Capability Audit</strong><span class="desc">reach &amp; host pause</span>
+            <span class="num">05</span><strong>Capability Audit</strong><span class="desc">reach diff &amp; host pause</span>
           </button>
           <button class="lab-tab" id="tests-tab" data-lab="tests" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">05</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
+            <span class="num">06</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
           </button>
         </div>
 
@@ -120,8 +123,8 @@
           </div>
 
           <div class="pg-side">
-            <!-- 01 Break It -->
-            <div class="code-window pg-panel" data-lab-panel="break-it">
+            <!-- 01 Compiler Diagnostics -->
+            <div class="code-window pg-panel" data-lab-panel="diagnostics">
               <div class="window-bar">
                 <span class="pg-panel-title">Live <code>morrow check</code> as you type</span>
                 <button class="btn btn-primary btn-sm" id="bi-fix" type="button" disabled>Apply Quick Fix</button>
@@ -175,52 +178,120 @@
               </div>
             </div>
 
-            <!-- 03 Fuel Stepper -->
-            <div class="code-window pg-panel" data-lab-panel="stepper" hidden>
+            <!-- 03 Time Travel Debugger -->
+            <div class="code-window pg-panel" data-lab-panel="time-travel" hidden>
               <div class="window-bar">
-                <span class="pg-panel-title">Stepped VM: <code>start</code> / <code>step</code> / <code>cancel</code></span>
-                <span class="pg-badge" id="st-state">Idle</span>
+                <span class="pg-panel-title">Time travel: <code>debug_open</code> / <code>debug_seek</code></span>
+                <span class="pg-badge" id="tt-state">Idle</span>
               </div>
               <div class="pg-panel-body">
-                <div class="st-controls">
-                  <label>Fuel budget <input type="number" id="st-fuel" value="2000" min="1" step="100"></label>
-                  <label>Slice
-                    <select id="st-slice">
-                      <option value="25">25 fuel</option>
-                      <option value="100" selected>100 fuel</option>
-                      <option value="500">500 fuel</option>
-                    </select>
-                  </label>
-                  <label>Memory cap
-                    <select id="st-mem">
-                      <option value="2048">2 KiB</option>
-                      <option value="4096" selected>4 KiB</option>
-                      <option value="65536">64 KiB</option>
-                    </select>
-                  </label>
+                <div class="cap-run-row">
+                  <label>Export <select id="tt-export"></select></label>
+                  <label class="grow">Args (JSON) <input type="text" id="tt-args" spellcheck="false" autocomplete="off"></label>
+                  <label>Fuel limit <input type="number" id="tt-fuel" min="1" max="200000" step="1000"></label>
                 </div>
+                <label class="lab-field">Host replies (JSON: each extern maps to a list of replies, one per call)
+                  <textarea id="tt-replies" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                </label>
                 <div class="pg-actions">
-                  <button class="btn btn-secondary btn-sm" id="st-start" type="button">Start</button>
-                  <button class="btn btn-secondary btn-sm" id="st-step" type="button" disabled>Step Slice</button>
-                  <button class="btn btn-primary btn-sm" id="st-run" type="button" disabled>Run to End</button>
-                  <button class="btn btn-secondary btn-sm" id="st-cancel" type="button" disabled>Cancel</button>
-                  <button class="btn btn-danger btn-sm" id="st-loop" type="button">Inject while true {}</button>
+                  <button class="btn btn-primary btn-sm" id="tt-run" type="button">Record Run</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-share" type="button" disabled>Copy Shareable Bug Link</button>
                 </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Fuel</span><span id="st-fuel-text">0 / 2,000 fuel</span></div>
-                  <div class="meter-track"><div class="meter-fill fuel" id="st-fuel-bar"></div></div>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Peak memory</span><span id="st-mem-text">0 B peak</span></div>
-                  <div class="meter-track"><div class="meter-fill mem" id="st-mem-bar"></div></div>
-                </div>
-                <div class="pg-meta">Slices run: <strong id="st-slices">0</strong></div>
               </div>
-              <ol class="step-log" id="st-log"></ol>
-              <pre class="pg-pre is-error" id="st-trap" hidden></pre>
+              <div class="pg-panel-body">
+                <svg class="tt-spark" id="tt-spark" viewBox="0 0 600 56" preserveAspectRatio="none" role="img" aria-label="Live memory (filled) and call depth (line) across the recording"></svg>
+                <input class="tt-range" type="range" id="tt-range" min="0" max="0" value="0" step="1" aria-label="Timeline scrubber: one stop per executed instruction" disabled>
+                <div class="meter-head tt-pos"><span id="tt-pos">step 0 / 0</span><span id="tt-result"></span></div>
+                <div class="pg-actions tt-steps">
+                  <button class="btn btn-secondary btn-sm" id="tt-back-line" type="button" disabled>Back Line</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-back" type="button" disabled>Step Back</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-forward" type="button" disabled>Step Forward</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-next-line" type="button" disabled>Next Line</button>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Fuel</span><span id="tt-fuel-text">0 fuel</span></div>
+                  <div class="meter-track"><div class="meter-fill fuel" id="tt-fuel-bar"></div></div>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Memory</span><span id="tt-mem-text">0 B live</span></div>
+                  <div class="meter-track"><div class="meter-fill mem" id="tt-mem-bar"></div></div>
+                </div>
+              </div>
+              <div class="pg-panel-body tt-inspect">
+                <div>
+                  <h3 class="lab-h">Call stack</h3>
+                  <ol class="tt-frames" id="tt-frames"></ol>
+                </div>
+                <div>
+                  <h3 class="lab-h" id="tt-locals-title">Locals</h3>
+                  <dl class="tt-locals" id="tt-locals"></dl>
+                </div>
+              </div>
+              <div class="pg-panel-body">
+                <h3 class="lab-h" id="tt-calls-title">Host calls so far</h3>
+                <ol class="tt-calls" id="tt-calls"></ol>
+              </div>
+              <pre class="pg-pre is-error" id="tt-error" hidden></pre>
             </div>
 
-            <!-- 04 Capability Audit -->
+            <!-- 04 Checkpoint Handoff -->
+            <div class="code-window pg-panel" data-lab-panel="checkpoint" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title">Handoff: <code>vm_snapshot</code> to <code>vm_restore</code></span>
+                <span class="pg-badge" id="ck-state">Idle</span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="cap-run-row">
+                  <label class="grow">Args (JSON) <input type="text" id="ck-args" spellcheck="false" autocomplete="off"></label>
+                  <label>Slice
+                    <select id="ck-slice">
+                      <option value="10">10 fuel</option>
+                      <option value="25" selected>25 fuel</option>
+                      <option value="100">100 fuel</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="lab-field">Host replies (JSON: each extern maps to a list of replies, one per call)
+                  <textarea id="ck-replies" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                </label>
+              </div>
+              <div class="pg-panel-body ck-workers">
+                <section class="ck-worker" aria-label="Worker A">
+                  <header><strong>Worker A</strong><span id="ck-a-state"><span class="pg-badge">not started</span></span></header>
+                  <div class="ck-stats"><span>fuel <strong id="ck-a-fuel">0</strong></span><span>peak <strong id="ck-a-mem">0 B</strong></span><span>host calls <strong id="ck-a-calls">0</strong></span></div>
+                  <div class="pg-actions">
+                    <button class="btn btn-secondary btn-sm" id="ck-start" type="button">Start Worker A</button>
+                    <button class="btn btn-secondary btn-sm" id="ck-step" type="button" disabled>Step</button>
+                    <button class="btn btn-danger btn-sm" id="ck-freeze" type="button" disabled>Freeze &amp; Terminate Worker A</button>
+                  </div>
+                  <ol class="step-log" id="ck-a-log"></ol>
+                </section>
+                <section class="ck-worker" aria-label="Worker B">
+                  <header><strong>Worker B</strong><span id="ck-b-state"><span class="pg-badge">not spawned</span></span></header>
+                  <div class="ck-stats"><span>fuel <strong id="ck-b-fuel">0</strong></span><span>peak <strong id="ck-b-mem">0 B</strong></span><span>host calls <strong id="ck-b-calls">0</strong></span></div>
+                  <div class="pg-actions">
+                    <button class="btn btn-primary btn-sm" id="ck-thaw" type="button" disabled>Thaw &amp; Finish in Fresh Worker B</button>
+                  </div>
+                  <ol class="step-log" id="ck-b-log"></ol>
+                </section>
+              </div>
+              <div class="pg-panel-body">
+                <div class="ck-wire-head"><h3 class="lab-h">Checkpoint on the wire</h3><span class="pg-meta" id="ck-bytes">no checkpoint yet</span></div>
+                <dl class="ck-header" id="ck-header"></dl>
+                <textarea class="ck-b64" id="ck-b64" rows="4" spellcheck="false" autocomplete="off" aria-label="Base64 text of the MRCK checkpoint" disabled></textarea>
+                <div class="cap-run-row ck-tamper">
+                  <label class="grow">Flip one bit in the
+                    <select id="ck-flip-target"></select>
+                  </label>
+                  <button class="btn btn-danger btn-sm" id="ck-flip" type="button" disabled>Flip 1 Bit (Corrupt Checkpoint)</button>
+                </div>
+                <label class="ck-check"><input type="checkbox" id="ck-low-ceiling"> Worker B allows only half the fuel (ceiling below the checkpoint)</label>
+                <p class="pg-meta" id="ck-flip-note"></p>
+              </div>
+              <div class="pg-panel-body ck-verify" id="ck-verify" aria-live="polite"></div>
+            </div>
+
+            <!-- 05 Capability Audit -->
             <div class="code-window pg-panel" data-lab-panel="capabilities" hidden>
               <div class="window-bar">
                 <span class="pg-panel-title">Static <code>morrow reach</code></span>
@@ -229,6 +300,16 @@
               <div class="pg-panel-body">
                 <div class="pg-summary" id="cap-meta"><span class="pg-badge">Waiting for WASM</span></div>
                 <div class="cap-list" id="cap-exports"></div>
+              </div>
+              <div class="pg-panel-body pg-diff-head">
+                <div>
+                  <strong>Capability diff</strong> <span class="pg-meta">against the approved preset</span>
+                </div>
+                <span id="cap-diff-badge"><span class="pg-badge">Waiting for WASM</span></span>
+              </div>
+              <div class="terminal-out">
+                <span class="terminal-label">reach_diff approved current</span>
+                <pre id="cap-diff"></pre>
               </div>
               <div class="pg-panel-body cap-run">
                 <strong>Run stepped, every host call deferred</strong>
@@ -251,7 +332,7 @@
               <ol class="step-log" id="cap-log"></ol>
             </div>
 
-            <!-- 05 Tests -->
+            <!-- 06 Tests + Mocks -->
             <div class="code-window pg-panel" data-lab-panel="tests" hidden>
               <div class="window-bar">
                 <span class="pg-panel-title"><code>morrow test</code> in the browser</span>
@@ -266,8 +347,8 @@
           </div>
         </div>
 
-        <!-- Break It: the same plugin in Lua and Rhai -->
-        <div class="pg-extra" data-lab-extra="break-it">
+        <!-- Compiler Diagnostics: the same plugin in Lua and Rhai -->
+        <div class="pg-extra" data-lab-extra="diagnostics">
           <div class="section-header">
             <h2>The same plugin in Lua 5.5 and Rhai 1.27</h2>
             <p>Both load the typo without complaint. The bug waits until a user reaches that line in production.</p>
@@ -334,6 +415,7 @@ fn complete(ctx) {
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/changelog.html">Changelog</a>
@@ -343,6 +425,6 @@ fn complete(ctx) {
   </footer>
 
   <script src="/highlight.js"></script>
-  <script src="/playground.js"></script>
+  <script type="module" src="/playground.js"></script>
 </body>
 </html>

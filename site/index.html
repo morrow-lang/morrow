@@ -13,9 +13,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -30,6 +28,7 @@
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/docs.html">Docs</a>
         <a href="/config.html">Config</a>
@@ -116,6 +115,15 @@
             <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
           </div>
         </div>
+        <nav class="new-strip" aria-label="New since v0.7.0">
+          <span class="new-strip-label">New since v0.7.0</span>
+          <a class="new-chip" href="/playground.html#checkpoint"><strong>Checkpoints</strong><span>freeze a run, finish it elsewhere</span></a>
+          <a class="new-chip" href="/playground.html#time-travel"><strong>Time-Travel Debugger + DAP</strong><span>step any recorded run backwards</span></a>
+          <a class="new-chip" href="/changelog.html#next"><strong>Shrinking Fuzzing</strong><span>property tests, minimal counterexamples</span></a>
+          <a class="new-chip" href="/playground.html#capabilities"><strong>Static Permission Diffs</strong><span>fail CI when access widens</span></a>
+          <a class="new-chip" href="/docs.html#reach-diff"><strong>Bindgen Contracts</strong><span>one verifier for every host language</span></a>
+          <a class="new-chip new-chip-cta" href="/sandbox.html"><strong>Try to Break the Sandbox &rarr;</strong><span>six real attacks, live in your browser</span></a>
+        </nav>
       </div>
     </section>
 
@@ -645,6 +653,7 @@ $ morrow replay app.mr trace.json</div>
         <div class="cta-actions">
           <a class="btn btn-primary" href="#install">Install</a>
           <a class="btn btn-secondary" href="/playground.html">Open Playground</a>
+          <a class="btn btn-secondary" href="/sandbox.html">Try to Break the Sandbox</a>
         </div>
       </div>
     </section>
@@ -657,6 +666,7 @@ $ morrow replay app.mr trace.json</div>
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/changelog.html">Changelog</a>

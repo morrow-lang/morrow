@@ -29,7 +29,7 @@
           "Authors write unit tests right inside the plugin file and mock host functions without building your app.",
         ],
       },
-      playgroundLink: "/playground.html#stepper",
+      playgroundLink: "/playground.html#checkpoint",
       runLabel: "Run plugin tests + capability audit in WASM",
       mode: "tests_and_audit",
       libs: {
@@ -104,7 +104,7 @@ test "prefix glob skips unrelated branches" {
           "Record any live run to JSON and replay it on a developer laptop to reproduce the exact value, error, and instruction count.",
         ],
       },
-      playgroundLink: "/playground.html#break-it",
+      playgroundLink: "/playground.html#diagnostics",
       runLabel: "Run webhook classifier in WASM",
       mode: "call",
       exportName: "classify_batch",
@@ -220,7 +220,7 @@ pub fn main() -> Result<Service, String> {
           "One C99 ABI powers C++20 (-fno-exceptions -fno-rtti), C# (.NET 8, Godot, Unity NativeAOT), and Zig, all with built-in replay.",
         ],
       },
-      playgroundLink: "/playground.html#stepper",
+      playgroundLink: "/playground.html#time-travel",
       runLabel: "Run deterministic tile simulation in WASM",
       mode: "call",
       exportName: "simulate_zone",
@@ -272,7 +272,8 @@ pub fn simulate_zone() -> List<TileReport> {
           "std.regex runs in guaranteed linear time and charges fuel up front, so regex filters cannot hang.",
         ],
       },
-      playgroundLink: "/playground.html#capabilities",
+      playgroundLink: "/sandbox.html#capability-escape",
+      playgroundLabel: "Try to Break It",
       runLabel: "Audit capabilities + run regex filter in WASM",
       mode: "audit_and_call",
       exportName: "screen_prompt",
@@ -379,7 +380,7 @@ pub fn quote_order() -> Result<Quote, String> {
   }
 
   function escHtml(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function highlightMorrow(code) {
@@ -430,7 +431,7 @@ pub fn quote_order() -> Result<Quote, String> {
         if (!res.ok) throw new Error(res.error || "failed to initialize WASM");
         const pill = document.getElementById("sc-wasm-status");
         if (pill) {
-          pill.innerHTML = `<span class="ws-pill ok"><span class="ws-dot"></span>Morrow ${escHtml(res.version)} WASM ready (${Math.round(res.wasmBytes / 1024)} KiB, ${res.importsCount} imports)</span>`;
+          pill.innerHTML = `<span class="ws-pill ok"><span class="ws-dot"></span>Morrow ${escHtml(res.version)} WASM ready (${Math.round(Number(res.wasmBytes) / 1024)} KiB, ${Number(res.importsCount)} imports)</span>`;
         }
         return res;
       });
@@ -564,7 +565,7 @@ pub fn quote_order() -> Result<Quote, String> {
             </div>
             <div class="scenario-code-actions">
               <button class="btn btn-primary btn-sm" type="button" data-run-scenario="${sc.id}">${escHtml(sc.runLabel)} &rarr;</button>
-              <a class="copy-btn" href="${sc.playgroundLink}">Open Playground</a>
+              <a class="copy-btn" href="${escHtml(sc.playgroundLink)}">${escHtml(sc.playgroundLabel || "Open Playground")}</a>
             </div>
           </div>
           <pre class="code-body">${highlightMorrow(sc.source.trim())}</pre>

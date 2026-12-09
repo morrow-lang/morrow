@@ -13,9 +13,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -30,6 +28,7 @@
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/docs.html" class="active" aria-current="page">Docs</a>
         <a href="/config.html">Config</a>
@@ -643,6 +642,7 @@ test "branches rank the default branch first" {
 }
 </pre>
         <p><code>assert(cond)</code> and <code>assert_eq(a, b)</code> trap with <code>AssertionFailed</code>. A test that calls a host function without a mock fails with <code>HostError</code>. The editor runs tests as you type and shows the result above each block.</p>
+        <p>A test with typed parameters, such as <code>test "sorts"(xs: List&lt;Int&gt;) { ... }</code>, is a property test. <code>morrow test --fuzz</code> runs it on deterministic generated inputs and shrinks any failure to a minimal counterexample you can replay.</p>
 
         <h3 id="builtins">Built-in methods</h3>
         <p>Methods are resolved at compile time by receiver type.</p>
@@ -709,6 +709,7 @@ test "branches rank the default branch first" {
             </tbody>
           </table>
         </div>
+        <p>Trigger them yourself in the browser: <a class="card-link" href="/sandbox.html">Try to Break the Sandbox &rarr;</a></p>
         <pre data-lang="text" data-title="morrow run trap.mr">
 trap [IndexOutOfBounds]: index out of bounds
  --&gt; trap.mr:3:5
@@ -1386,6 +1387,9 @@ no capability changes
         <p>When something changes, each line starts with <code>+</code> (a new export or <code>export -&gt; extern</code> edge), <code>-</code> (a removed one), or <code>~</code> (an extern signature change, old and new shown in backticks), followed by a summary line.</p>
         <p><code>--fail-on added</code> exits 1 only when capabilities widen. <code>--fail-on any</code> (or <code>--exit-code</code>) exits 1 on any difference. Load and usage errors exit 2. <code>--json</code> prints a versioned report with <code>widened</code> and <code>changed</code> flags. The diff is a static upper bound: it lists every extern a path could reach, not what a given run calls. Hosts get the same report from <code>morrow::reach_diff</code>, the C function <code>morrow_program_reach_diff_json</code>, and the WebAssembly <code>reach_diff</code> operation.</p>
 
+
+        <p>The Playground runs the same diff as you edit: <a class="card-link" href="/playground.html#capabilities">watch a capability diff widen &rarr;</a></p>
+
         <h3 id="contract">Shared contract verifier</h3>
         <p><code>morrow bindgen --lang contract --interface zdeck=examples/zdeck.mr</code> prints the interface as a canonical contract: expected exports, constants, and available externs, each in structural form. A host checks a loaded plugin against it with <code>morrow::verify_contract</code>, <code>morrow_program_verify_contract_json</code> in C, or the WebAssembly <code>verify_contract</code> operation. A plugin may import a subset of the externs. Generated Rust bindings run the same check, so every host language reports the same messages.</p>
 
@@ -1459,6 +1463,9 @@ let value = loop {
 };
 </pre>
 
+
+        <p>A paused run can also leave the process. <code>morrow run --pause-after 200 --save-checkpoint run.mrck</code> freezes it into an <code>MRCK</code> v1 checkpoint, and <code>morrow resume run.mrck</code> finishes it in another process, on another architecture, or in WASM with the same value, fuel, and peak memory. Restore treats the bytes as hostile and validates them first, but it cannot tell a forged, well-formed state from a genuine one, so authenticate checkpoints you keep in untrusted storage. <a class="card-link" href="/playground.html#checkpoint">Hand a run between two Web Workers &rarr;</a></p>
+
         <h3 id="replay">Record and replay</h3>
         <p>A script cannot read the clock, randomness, or the environment, so its only inputs are its arguments and host replies. <code>--record</code> saves those to a JSON transcript. <code>morrow replay</code> runs the program again offline and verifies the bytecode hash, every host call in order, the value or trap, <code>fuel_used</code>, and <code>mem_peak</code>.</p>
         <pre data-lang="text" data-title="terminal">
@@ -1471,6 +1478,7 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
 {"version":1,"program_sha256":"53947066c09510fd86056b6b661078e502eec35c4f7de003a1e391513d6352bd","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":504,"mem_peak":1194}}
 </pre>
         <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. All 15 native C ABI bindings (C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ FFM, Odin, Crystal, Ruby, Julia, D, Nim, and Ada) expose the C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
+        <p><code>morrow replay --debug</code> steps through a recorded run forwards and backwards (step, back, break, reverse-continue), and <code>morrow dap</code> serves the same session to editors over the Debug Adapter Protocol. <a class="card-link" href="/playground.html#time-travel">Scrub a recorded run in the browser &rarr;</a></p>
       </section>
 
       <!-- ============================================================ -->
@@ -2125,6 +2133,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/changelog.html">Changelog</a>

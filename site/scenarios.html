@@ -13,9 +13,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -30,6 +28,7 @@
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/scenarios.html" class="active" aria-current="page">Scenarios</a>
         <a href="/docs.html">Docs</a>
         <a href="/config.html">Config</a>
@@ -84,7 +83,7 @@
     <section class="section">
       <div class="container">
         <div class="callout">
-          <strong>When to pick something else:</strong> Use LuaJIT when your scripts run heavy numeric loops. Use WebAssembly when plugin authors need to write in Rust, C, or Go. Pick Morrow when you want instant sandbox startup (0.02 &mu;s), a tiny runtime (255 KiB), static permission checks, zero garbage-collector pauses, and exact offline replay across 17 host languages. <a class="card-link" href="/playground.html">Open the Playground &rarr;</a>
+          <strong>When to pick something else:</strong> Use LuaJIT when your scripts run heavy numeric loops. Use WebAssembly when plugin authors need to write in Rust, C, or Go. Pick Morrow when you want instant sandbox startup (0.02 &mu;s), a tiny runtime (255 KiB), static permission checks, zero garbage-collector pauses, and exact offline replay across 17 host languages. <a class="card-link" href="/playground.html">Open the Playground &rarr;</a> <a class="card-link" href="/sandbox.html">Try to Break the Sandbox &rarr;</a>
         </div>
       </div>
     </section>
@@ -97,6 +96,7 @@
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
         <a href="/playground.html">Playground</a>
+        <a href="/sandbox.html">Sandbox</a>
         <a href="/config.html">Config</a>
         <a href="/docs.html">Docs</a>
         <a href="/changelog.html">Changelog</a>

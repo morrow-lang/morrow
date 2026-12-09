@@ -241,7 +241,7 @@ pub extern fn git_branches(cwd: String) -> List<String>
     {
       id: "typos",
       title: "Typos & Schema Drift",
-      playground: "/playground.html#break-it",
+      playground: "/playground.html#diagnostics",
       lua: {
         badge: "Silent wrong answer", tone: "bad",
         code: `function complete(ctx)
@@ -287,7 +287,7 @@ pub fn complete(ctx: zdeck.Context) -> List<String> {
     {
       id: "runaway",
       title: "Runaway Loops & ReDoS",
-      playground: "/playground.html#stepper",
+      playground: "/sandbox.html#infinite-loop",
       lua: {
         badge: "Host must wire hooks", tone: "warn",
         code: `while true do end
@@ -381,7 +381,7 @@ label: pure`,
     {
       id: "cancel",
       title: "Mid-Frame UI Cancel",
-      playground: "/playground.html#stepper",
+      playground: "/playground.html#checkpoint",
       lua: {
         badge: "Possible, via C hook", tone: "warn",
         code: `local co = coroutine.create(plugin.complete)
@@ -426,7 +426,7 @@ blocking call     11.98 us p50 (12.15 us p95, lower than Lua 5.5's 12.69 us)
     {
       id: "replay",
       title: "Production Bug Replay",
-      playground: "/playground.html#stepper",
+      playground: "/playground.html#time-travel",
       lua: {
         badge: "Build it yourself", tone: "bad",
         code: `for k, v in pairs(config) do  -- order unspecified
@@ -1151,7 +1151,7 @@ cd morrow && cargo build --release -p morrow-cli
 
   // "Why Morrow over Lua and Rhai?" scenario switcher
   function escHtml(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function highlightCode(code, lang) {
@@ -1189,6 +1189,9 @@ cd morrow && cargo build --release -p morrow-cli
     vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.7", s.morrow);
     vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
+    vsTry.textContent = s.playground.startsWith("/sandbox.html")
+      ? "Try this attack in the Sandbox \u2192"
+      : "Try this live in Playground \u2192";
     vsPills.querySelectorAll("[data-vs]").forEach((b) => {
       const on = b.dataset.vs === id;
       b.classList.toggle("active", on);
