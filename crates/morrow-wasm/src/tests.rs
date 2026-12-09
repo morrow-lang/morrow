@@ -181,3 +181,122 @@ pub fn main(payload: Payload) -> Payload { echo(payload) }
     );
     Ok(())
 }
+
+const REACH_HOST: &str = "pub record Req { url: String }\n\
+    pub extern fn log(msg: String) -> Unit\n\
+    pub extern fn fetch(req: Req) -> Int\n";
+
+fn reach_request(fields: &[(&str, &str)]) -> String {
+    let mut request = JsonWriter::new();
+    request.push_raw(r#"{"op":"reach_diff","libs":{"host":"#);
+    request.push_str(REACH_HOST);
+    request.push_char('}');
+    for (key, value) in fields {
+        request.push_char(',');
+        request.push_str(key);
+        request.push_char(':');
+        request.push_str(value);
+    }
+    request.push_char('}');
+    request.into_string()
+}
+
+fn flag(response: &json::Json, key: &str) -> Option<bool> {
+    match response.get(key) {
+        Some(json::Json::Bool(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+#[test]
+fn reach_diff_detects_widening_and_accepts_snapshots() -> Result<(), String> {
+    let v1 = "import host\npub fn main() -> Int { host.log(\"a\")\n 1 }\n";
+    let v2 = "import host\npub fn main() -> Int { host.fetch(host.Req(url: \"x\")) }\n";
+
+    let same = reply(&reach_request(&[("old_source", v1), ("new_source", v1)]))?;
+    assert_eq!(flag(&same, "ok"), Some(true), "{same:?}");
+    assert_eq!(flag(&same, "widened"), Some(false));
+    assert_eq!(flag(&same, "changed"), Some(false));
+
+    let widened = reply(&reach_request(&[("old_source", v1), ("new_source", v2)]))?;
+    assert_eq!(flag(&widened, "widened"), Some(true), "{widened:?}");
+    let rendered = widened.get("rendered").and_then(json::Json::as_str);
+    assert_eq!(
+        rendered,
+        Some(
+            "+ main -> host.fetch\n- main -> host.log\n\
+             capabilities widened: 1 new edge(s), 0 signature change(s)\n"
+        )
+    );
+
+    // The new side's snapshot works as the next baseline.
+    let mut snapshot = JsonWriter::new();
+    widened
+        .get("new_reach")
+        .ok_or("missing new_reach")?
+        .write(&mut snapshot);
+    let snapshot = snapshot.into_string();
+    let rebased = reply(&reach_request(&[
+        ("old_reach_json", &snapshot),
+        ("new_source", v2),
+    ]))?;
+    assert_eq!(flag(&rebased, "changed"), Some(false), "{rebased:?}");
+
+    let narrowed = reply(&reach_request(&[
+        ("old_reach_json", &snapshot),
+        ("new_source", "import host\npub fn main() -> Int { 1 }\n"),
+    ]))?;
+    assert_eq!(flag(&narrowed, "widened"), Some(false));
+    assert_eq!(flag(&narrowed, "changed"), Some(true));
+
+    let missing = reply(&reach_request(&[
+        ("old_source", v1),
+        ("new_source", v2),
+        ("export", "nope"),
+    ]))?;
+    assert_eq!(flag(&missing, "ok"), Some(false));
+    let broken = reply(&reach_request(&[
+        ("old_source", "pub fn"),
+        ("new_source", v2),
+    ]))?;
+    assert_eq!(flag(&broken, "ok"), Some(false));
+    assert!(broken.get("diagnostics").is_some(), "{broken:?}");
+    Ok(())
+}
+
+#[test]
+fn verify_contract_checks_handles_and_sources() -> Result<(), String> {
+    let contract = "{\"schema_version\":1,\"interface\":null,\
+        \"exports\":[{\"name\":\"main\",\"signature\":\"(Int) -> Int\",\"types\":{}}],\
+        \"externs\":[],\"consts\":[{\"name\":\"NAME\",\"type\":\"String\",\"optional\":true}]}";
+    let handle = compile("pub fn main(x: Int) -> Int { x }")?;
+    let mut request = JsonWriter::new();
+    request.push_raw(&format!(
+        r#"{{"op":"verify_contract","handle":{handle},"contract_json":"#
+    ));
+    request.push_str(contract);
+    request.push_char('}');
+    let ok = reply(request.as_str())?;
+    assert_eq!(flag(&ok, "valid"), Some(true), "{ok:?}");
+
+    let mut request = JsonWriter::new();
+    request.push_raw(r#"{"op":"verify_contract","source":"pub const NAME = 1\npub fn main() -> Int { 1 }","contract_json":"#);
+    request.push_str(contract);
+    request.push_char('}');
+    let bad = reply(request.as_str())?;
+    assert_eq!(flag(&bad, "ok"), Some(true));
+    assert_eq!(flag(&bad, "valid"), Some(false));
+    let errors = bad
+        .get("errors")
+        .and_then(json::Json::as_array)
+        .ok_or("missing errors")?;
+    let errors: Vec<&str> = errors.iter().filter_map(json::Json::as_str).collect();
+    assert_eq!(
+        errors,
+        vec![
+            "export `main` has signature `() -> Int`, but the contract expects `(Int) -> Int`",
+            "public constant `NAME` has `Int`, expected `String`",
+        ]
+    );
+    Ok(())
+}

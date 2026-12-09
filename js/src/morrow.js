@@ -114,6 +114,13 @@ export class Morrow {
   diffConfig(oldJson, newJson) {
     return checked(this.#rpc({ op: "config_diff", old_json: oldJson, new_json: newJson }));
   }
+
+  reachDiff({ oldSource, oldReachJson, newSource, libs, root = "main", export: name } = {}) {
+    return checked(this.#rpc({
+      op: "reach_diff", root, libs, old_source: oldSource, old_reach_json: oldReachJson,
+      new_source: newSource, export: name,
+    }));
+  }
 }
 
 export class Program {
@@ -175,6 +182,11 @@ export class Program {
     } finally {
       session.cancel();
     }
+  }
+
+  verifyContract(contractJson) {
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    return checked(this.#rpc({ op: "verify_contract", handle: this.#handle, contract_json: contractJson }));
   }
 
   dispose() {

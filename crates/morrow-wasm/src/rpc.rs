@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use morrow::{
     ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
-    Outcome, PendingCall, Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap,
-    TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value, export_output_type,
-    format_value, install_std, json_schema_for_type, program_schema_json, replay_transcript,
-    value_sha256, value_to_typed_json,
+    Outcome, PendingCall, Program, ReachSnapshot, RenderOptions, RunStats, SourceSet, Step,
+    Transcript, Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
+    export_output_type, format_value, install_std, json_schema_for_type, program_schema_json,
+    replay_transcript, value_sha256, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -115,9 +115,40 @@ impl Store {
             "replay" => replay(self.program(request.id("handle")?)?, request),
             "config_eval" => config_eval(request),
             "config_diff" => config_diff(request),
+            "reach_diff" => reach_diff(request),
+            "verify_contract" => self.verify_contract(request),
             "bench_sandboxes" => bench_sandboxes(request),
             op => Err(format!("unknown operation `{op}`")),
         }
+    }
+
+    /// Check a program (`handle`, or `source` with optional `libs` and `root`) against the
+    /// canonical contract in `contract_json`.
+    fn verify_contract(&self, request: &Request<'_>) -> Result<String, String> {
+        let contract = request.text("contract_json")?;
+        let program = if request.0.get("handle").is_some() {
+            Arc::clone(&self.program(request.id("handle")?)?.program)
+        } else {
+            match compile_side(request, "source")? {
+                Ok(program) => program,
+                Err(response) => return Ok(response),
+            }
+        };
+        let errors = morrow::verify_contract(&program, contract)
+            .err()
+            .unwrap_or_default();
+        let mut response = Response::new(true);
+        response.raw("valid", if errors.is_empty() { "true" } else { "false" });
+        let w = response.field("errors");
+        w.push_char('[');
+        for (i, error) in errors.iter().enumerate() {
+            if i != 0 {
+                w.push_char(',');
+            }
+            w.push_str(error);
+        }
+        w.push_char(']');
+        Ok(response.finish())
     }
 
     fn compile(&mut self, request: &Request<'_>, op: CompileOp) -> Result<String, String> {
@@ -578,6 +609,71 @@ fn config_error_response(err: &ConfigError, sources: &SourceSet) -> String {
         w.push_char(']');
     }
     response.finish()
+}
+
+/// Compile the source in `key` as module `root` (default `main`) with the `libs` modules.
+/// The inner `Err` is a finished compile-error response.
+fn compile_side(request: &Request<'_>, key: &str) -> Result<Result<Arc<Program>, String>, String> {
+    let root = match request.0.get("root") {
+        Some(_) => request.text("root")?,
+        None => "main",
+    };
+    let mut modules = BTreeMap::new();
+    if let Some(libs) = request.0.get("libs") {
+        let libs = libs.as_object().ok_or("`libs` must be an object")?;
+        modules.extend(libs.iter().map(|(name, text)| (name.clone(), text.clone())));
+    }
+    modules.insert(root.to_owned(), Json::String(request.text(key)?.to_owned()));
+    let sources = compiler::Sources {
+        root,
+        modules: &modules,
+    };
+    Ok(sources.compile(false).map(|(program, _)| program))
+}
+
+/// Static capability diff: `old_source` or `old_reach_json` against `new_source`, sharing
+/// optional `libs` and `root`, optionally restricted to one `export`.
+fn reach_diff(request: &Request<'_>) -> Result<String, String> {
+    let old = if request.0.get("old_reach_json").is_some() {
+        ReachSnapshot::from_json(request.text("old_reach_json")?)
+            .map_err(|err| format!("invalid `old_reach_json`: {err}"))?
+    } else {
+        match compile_side(request, "old_source")? {
+            Ok(program) => ReachSnapshot::from_program(&program),
+            Err(response) => return Ok(response),
+        }
+    };
+    let new = match compile_side(request, "new_source")? {
+        Ok(program) => ReachSnapshot::from_program(&program),
+        Err(response) => return Ok(response),
+    };
+    let export = match request.0.get("export") {
+        None | Some(Json::Null) => None,
+        Some(_) => Some(request.text("export")?),
+    };
+    if let Some(name) = export
+        && old.export(name).is_none()
+        && new.export(name).is_none()
+    {
+        return Err(format!(
+            "export `{name}` is in neither the old nor the new program"
+        ));
+    }
+    let diff = morrow::reach_diff(&old, &new, export);
+    let mut response = Response::new(true);
+    response.raw("widened", if diff.widens() { "true" } else { "false" });
+    response.raw(
+        "changed",
+        if diff.has_any_change() {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    response.raw("diff", &diff.to_json());
+    response.text("rendered", &diff.render_text());
+    response.raw("new_reach", &new.to_json());
+    Ok(response.finish())
 }
 
 fn config_diff(request: &Request<'_>) -> Result<String, String> {

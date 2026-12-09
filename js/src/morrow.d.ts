@@ -241,6 +241,54 @@ export interface ConfigDiffResult {
   };
 }
 
+export interface ReachEdge {
+  readonly export: string;
+  readonly extern: string;
+}
+
+export interface ReachDiffResult {
+  readonly ok: true;
+  /** A new (export, extern) edge appeared or a reachable extern's signature changed. */
+  readonly widened: boolean;
+  /** Anything differs, including removals. */
+  readonly changed: boolean;
+  readonly rendered: string;
+  readonly diff: {
+    readonly schema_version: 1;
+    readonly widened: boolean;
+    readonly changed: boolean;
+    readonly old_program_sha256: string | null;
+    readonly new_program_sha256: string | null;
+    readonly export: string | null;
+    readonly added_exports: readonly string[];
+    readonly removed_exports: readonly string[];
+    readonly added_edges: readonly ReachEdge[];
+    readonly removed_edges: readonly ReachEdge[];
+    readonly signature_changes: readonly { readonly extern: string; readonly old: string; readonly new: string }[];
+    readonly note: string;
+  };
+  /** The new program's `morrow reach --json` snapshot, to store as the next baseline. */
+  readonly new_reach: unknown;
+}
+
+export interface ReachDiffOptions {
+  /** Old root module source; give this or `oldReachJson`. */
+  readonly oldSource?: string;
+  /** A saved `morrow reach --json` snapshot. */
+  readonly oldReachJson?: string;
+  readonly newSource: string;
+  /** Other modules by name, shared by both sides. */
+  readonly libs?: Modules;
+  readonly root?: string;
+  readonly export?: string;
+}
+
+export interface VerifyContractResult {
+  readonly ok: true;
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+}
+
 export interface Yielded extends RunStats {
   readonly state: "yielded";
   readonly fuelRemaining: number;
@@ -278,6 +326,8 @@ export class Program {
   readonly schema: ProgramSchema;
   readonly consts: readonly PublicConst[];
   reaches(exportName: string): readonly string[];
+  /** Check this program against a canonical contract from `morrow bindgen --lang contract`. */
+  verifyContract(contractJson: string): VerifyContractResult;
   start(exportName: string, args?: readonly MorrowValue[], options?: StartOptions): Session;
   call(exportName: string, args?: readonly MorrowValue[], options?: CallOptions): Promise<Done>;
   dispose(): void;
@@ -306,4 +356,6 @@ export class Morrow {
   runTests(modules: Modules, root?: string, limits?: Limits): TestReport;
   evalConfig(modules: Modules, options?: ConfigOptions): ConfigResult;
   diffConfig(oldJson: string, newJson: string): ConfigDiffResult;
+  /** Static capability diff; a static upper bound on reachable externs. */
+  reachDiff(options: ReachDiffOptions): ReachDiffResult;
 }

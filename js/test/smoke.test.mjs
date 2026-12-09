@@ -316,3 +316,36 @@ test("runs Morrow tests with mocks and describes reachable externs and constants
     program.dispose();
   }
 });
+
+test("diffs static capabilities and verifies plugins against a canonical contract", () => {
+  const host = "pub extern fn log(msg: String) -> Unit\npub extern fn fetch(url: String) -> Int\n";
+  const v1 = "import host\npub fn main() -> Int { host.log(\"a\")\n 1 }\n";
+  const v2 = "import host\npub fn main() -> Int { host.fetch(\"x\") }\n";
+  const same = runtime.reachDiff({ oldSource: v1, newSource: v1, libs: { host } });
+  assert.equal(same.widened, false);
+  assert.equal(same.changed, false);
+  const widened = runtime.reachDiff({ oldSource: v1, newSource: v2, libs: { host } });
+  assert.equal(widened.widened, true);
+  assert.deepEqual(widened.diff.added_edges, [{ export: "main", extern: "host.fetch" }]);
+  const rebased = runtime.reachDiff({
+    oldReachJson: JSON.stringify(widened.new_reach), newSource: v2, libs: { host },
+  });
+  assert.equal(rebased.changed, false);
+
+  const contract = JSON.stringify({
+    schema_version: 1, interface: "host",
+    exports: [{ name: "main", signature: "() -> Int", types: {} }],
+    externs: [{ name: "host.log", signature: "(String) -> Unit", types: {} }],
+    consts: [],
+  });
+  const program = runtime.compile({ main: v2, host });
+  try {
+    const result = program.verifyContract(contract);
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.errors, [
+      "plugin imports extern `host.fetch`, which the `host` interface does not declare",
+    ]);
+  } finally {
+    program.dispose();
+  }
+});
