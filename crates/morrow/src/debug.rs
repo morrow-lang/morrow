@@ -927,6 +927,12 @@ impl DebugSession {
         }
     }
 
+    /// Whether the current point itself enters a breakpoint line (for clients that start
+    /// running without stopping at the entry).
+    pub fn at_breakpoint(&self, breakpoints: &[Breakpoint]) -> bool {
+        self.hits(self.current, breakpoints)
+    }
+
     /// Whether point `idx` enters a breakpoint line (a different line, frame, or the first
     /// point of the run came before it).
     fn hits(&self, idx: usize, breakpoints: &[Breakpoint]) -> bool {

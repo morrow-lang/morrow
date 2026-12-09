@@ -169,7 +169,16 @@ impl Adapter {
                 if self.stop_on_entry {
                     self.report(|s, _| s.current());
                 } else {
-                    self.report(DebugSession::continue_to_breakpoint);
+                    self.report(|s, bps| {
+                        if s.at_breakpoint(bps) {
+                            s.current().map(|stop| StopState {
+                                reason: StopReason::Breakpoint,
+                                ..stop
+                            })
+                        } else {
+                            s.continue_to_breakpoint(bps)
+                        }
+                    });
                 }
             }
             "threads" => {

@@ -410,6 +410,35 @@ fn dap_steps_breaks_and_reverses_over_a_transcript() {
 }
 
 #[test]
+fn dap_without_stop_on_entry_runs_to_the_first_breakpoint() {
+    let (program, transcript) = recorded("dap_no_entry");
+    let program_path = program.display().to_string();
+    for (line, function) in [(9, "main"), (5, "shout")] {
+        let mut dap = Dap::start();
+        dap.request("initialize", "{}");
+        let launch = format!(
+            r#"{{"program":{},"transcript":{},"stopOnEntry":false}}"#,
+            JsonValue::from(program_path.clone()).to_json(),
+            JsonValue::from(transcript.display().to_string()).to_json()
+        );
+        dap.request("launch", &launch);
+        dap.request(
+            "setBreakpoints",
+            &format!(
+                r#"{{"source":{{"path":{}}},"breakpoints":[{{"line":{line}}}]}}"#,
+                JsonValue::from(program_path.clone()).to_json()
+            ),
+        );
+        dap.request("configurationDone", "{}");
+        assert_eq!(reason(&dap.event("stopped")), "breakpoint");
+        let (name, at, _) = dap.top_frame();
+        assert_eq!((name.as_str(), at), (function, line));
+        dap.request("disconnect", "{}");
+        assert!(dap.child.wait().unwrap().success());
+    }
+}
+
+#[test]
 fn dap_reports_launch_errors() {
     let mut dap = Dap::start();
     dap.request("initialize", "{}");
