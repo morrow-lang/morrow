@@ -113,6 +113,15 @@ impl Store {
                 Ok(Response::new(true).finish())
             }
             "replay" => replay(self.program(request.id("handle")?)?, request),
+            "verify_contract" => {
+                let compiled = self.program(request.id("handle")?)?;
+                morrow::contract::verify_contract_json(
+                    &compiled.program,
+                    request.text("contract")?,
+                )
+                .map_err(|err| err.message)?;
+                Ok(Response::new(true).finish())
+            }
             "config_eval" => config_eval(request),
             "config_diff" => config_diff(request),
             "bench_sandboxes" => bench_sandboxes(request),

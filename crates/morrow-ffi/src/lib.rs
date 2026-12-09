@@ -50,7 +50,7 @@ pub use link::{
     morrow_instance, morrow_instance_free, morrow_linker, morrow_linker_bind, morrow_linker_defer,
     morrow_linker_free, morrow_linker_instantiate, morrow_linker_new,
 };
-pub use replay::{morrow_last_error, morrow_replay_json};
+pub use replay::{morrow_last_error, morrow_program_verify_contract_json, morrow_replay_json};
 pub use trap::{
     morrow_trap, morrow_trap_free, morrow_trap_json, morrow_trap_kind_get, morrow_trap_message,
     morrow_trap_stats,

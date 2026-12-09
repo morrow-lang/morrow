@@ -124,6 +124,7 @@ _PROTOTYPES: list[tuple[str, object, list[object]]] = [
     ("morrow_program_schema_json", c_status, [c_handle, c_handle_p]),
     ("morrow_program_reaches_json", c_status, [c_handle, MorrowStr, c_handle_p]),
     ("morrow_replay_json", c_status, [c_handle, MorrowStr, c_handle_p]),
+    ("morrow_program_verify_contract_json", c_status, [c_handle, MorrowStr]),
     ("morrow_last_error", MorrowStr, []),
     ("morrow_program_free", None, [c_handle]),
     # Diagnostics

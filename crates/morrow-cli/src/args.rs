@@ -98,9 +98,10 @@ impl Sub {
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
             Self::Explain => "morrow explain [--list] <CODE>",
             Self::Bindgen => {
-                "morrow bindgen [--lang rust] --interface [<name>=]<iface.mr> \
+                "morrow bindgen [--lang <lang>] --interface [<name>=]<iface.mr> \
                  [--exports <contract.mr>] [--mode both|stepped|blocking] [--serde] \
-                 [--lib <name>=<path>]... [--out <path.rs>]"
+                 [--package <name>] [--namespace <name>] [--lib <name>=<path>]... \
+                 [--out <path> | --check <path>]"
             }
             Self::Config => {
                 "morrow config eval|diff|schema [options] <file.mr> (see `morrow config --help`)"
@@ -155,7 +156,7 @@ Commands:
   disasm    Print a deterministic disassembly of a .mr or .mrb file
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
-  bindgen   Generate typed Rust host bindings and a contract verifier
+  bindgen   Generate typed host bindings (Rust, Go, TS, Python, Swift, C#, Zig)
   config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
   repl      Start an interactive type-checked Morrow shell
   skills    List, inspect, or install bundled AI agent skills
@@ -387,12 +388,14 @@ const BINDGEN_HELP: &str = "\
 Generate typed host bindings for a Morrow host interface module.
 
 Usage:
-  morrow bindgen [--lang rust] --interface [<name>=]<iface.mr>
+  morrow bindgen [--lang <lang>] --interface [<name>=]<iface.mr>
                  [--exports <contract.mr>] [--mode both|stepped|blocking] [--serde]
-                 [--lib <name>=<path>]... [--out <path.rs>]
+                 [--package <name>] [--namespace <name>] [--lib <name>=<path>]...
+                 [--out <path> | --check <path>]
 
 Options:
-  --lang <lang>             Target language (default and only choice: rust)
+  --lang <lang>             Target language: rust (default), go, ts (typescript),
+                            python (py), swift, csharp (cs), or zig
   --interface [<name>=]<path>
                             Host interface module with the `pub record`, `pub enum`,
                             and `pub extern fn` items plugins import (required).
@@ -403,13 +406,23 @@ Options:
                             exports. Shared exports must match the interface
   --mode <mode>             Host style to generate: `both` (default), `stepped`
                             (deferred externs only), or `blocking` (Externs trait only)
-  --serde                   Also derive `serde::Serialize` and `serde::Deserialize` on
-                            generated records, enums, `ExternCall`, and `Capability`
+  --serde                   Rust only: also derive `serde::Serialize` and
+                            `serde::Deserialize` on generated records, enums,
+                            `ExternCall`, and `Capability`
+  --package <name>          Go only: package clause of the generated file (default:
+                            the interface module name)
+  --namespace <name>        C# only: namespace of the generated file (default: the
+                            interface module name in PascalCase)
   --lib <name>=<path>       Add a module imported by the interface or the contract
                             (repeatable)
   -o, --out <path>          Write the bindings to <path>, creating parent directories
                             (default: print to stdout)
+  --check <path>            Exit 0 if <path> already holds exactly this output, else
+                            exit 1 and say whether the contract changed
   -h, --help                Print help
+
+Every language's output starts with a `do not edit` header, `CONTRACT_SHA256` (the
+SHA-256 of the canonical contract manifest), and `CONTRACT_JSON` (the manifest itself).
 
 The Rust output depends only on `std` and the `morrow` crate (plus `serde` with
 --serde). It contains `INTERFACE_SOURCE` (the interface module's exact text), a Rust
@@ -423,6 +436,15 @@ a structural `verify(&Program)` contract check, typed metadata accessors, and pe
             `decode_pending_call`, and `start_<export>` and
             `decode_<export>_return` per contract export
   both      everything above
+
+The Go, TypeScript, Python, Swift, C#, and Zig outputs build on the host library of
+that language in this repository (no raw FFI). Each holds typed records and enums with
+conversions to and from the library's value type, `MorrowOption` and `MorrowResult`
+wrappers so `Some(None)` and a guest `Err` never collapse into a host null or exception,
+a `verify` that runs the library's shared contract verifier on `CONTRACT_JSON`, and per
+mode a typed host-extern interface with a `bind` helper (blocking; async where the
+language has it) and typed export calls, or a typed `ExternCall` with
+`decodePendingCall` and typed `start`/`decode` helpers (stepped).
 
 No `morrow.toml` is read: pass every imported module with --lib.
 ";
@@ -714,6 +736,41 @@ pub enum ExplainArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindgenLang {
     Rust,
+    Go,
+    TypeScript,
+    Python,
+    Swift,
+    CSharp,
+    Zig,
+}
+
+impl BindgenLang {
+    /// Parse a `--lang` value, accepting the documented aliases.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "rust" | "rs" => Self::Rust,
+            "go" => Self::Go,
+            "ts" | "typescript" => Self::TypeScript,
+            "python" | "py" => Self::Python,
+            "swift" => Self::Swift,
+            "csharp" | "cs" | "c#" => Self::CSharp,
+            "zig" => Self::Zig,
+            _ => return None,
+        })
+    }
+
+    /// Canonical `--lang` spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+            Self::TypeScript => "ts",
+            Self::Python => "python",
+            Self::Swift => "swift",
+            Self::CSharp => "csharp",
+            Self::Zig => "zig",
+        }
+    }
 }
 
 /// Which host styles `morrow bindgen` generates code for.
@@ -744,13 +801,19 @@ impl BindgenMode {
 pub struct BindgenArgs {
     pub lang: BindgenLang,
     pub mode: BindgenMode,
-    /// Derive `serde::Serialize` and `serde::Deserialize` on generated types.
+    /// Derive `serde::Serialize` and `serde::Deserialize` on generated types (Rust only).
     pub serde: bool,
+    /// Go package name (`--package`, Go only).
+    pub package: Option<String>,
+    /// C# namespace (`--namespace`, C# only).
+    pub namespace: Option<String>,
     /// The interface module: its import name and path.
     pub interface: Lib,
     pub exports: Option<PathBuf>,
     pub libs: Vec<Lib>,
     pub out: Option<PathBuf>,
+    /// Compare the output with this file instead of writing it.
+    pub check: Option<PathBuf>,
 }
 
 /// One `--arg <name>=<json>` of `morrow config`.
@@ -1406,25 +1469,38 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut lang = BindgenLang::Rust;
     let mut mode = BindgenMode::default();
     let mut serde = false;
+    let mut package = None;
+    let mut namespace = None;
     let mut interface = None;
     let mut exports = None;
     let mut libs = Vec::new();
     let mut out = None;
+    let mut check = None;
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
-                "--lang" => {
+                "--lang" => lang = parse_bindgen_lang(t.sub, &t.value(&name, inline)?)?,
+                "--package" => {
                     let value = t.value(&name, inline)?;
-                    lang = match value.as_str() {
-                        "rust" => BindgenLang::Rust,
-                        _ => {
-                            return Err(UsageError::new(
-                                t.sub,
-                                format!("unsupported `--lang {value}` (supported: rust)"),
-                            ));
-                        }
-                    };
+                    if !is_plain_identifier(&value) {
+                        return Err(UsageError::new(
+                            t.sub,
+                            format!("`--package {value}` must be a plain identifier"),
+                        ));
+                    }
+                    package = Some(value);
                 }
+                "--namespace" => {
+                    let value = t.value(&name, inline)?;
+                    if value.is_empty() || !value.split('.').all(is_plain_identifier) {
+                        return Err(UsageError::new(
+                            t.sub,
+                            format!("`--namespace {value}` must be dotted identifiers"),
+                        ));
+                    }
+                    namespace = Some(value);
+                }
+                "--check" => check = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--interface" => {
                     if interface.is_some() {
                         return Err(UsageError::new(t.sub, "`--interface` given twice"));
@@ -1437,23 +1513,7 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
                     }
                     exports = Some(PathBuf::from(t.value(&name, inline)?));
                 }
-                "--mode" => {
-                    let value = t.value(&name, inline)?;
-                    mode = match value.as_str() {
-                        "both" => BindgenMode::Both,
-                        "stepped" => BindgenMode::Stepped,
-                        "blocking" => BindgenMode::Blocking,
-                        _ => {
-                            return Err(UsageError::new(
-                                t.sub,
-                                format!(
-                                    "unsupported `--mode {value}` (supported: both, stepped, \
-                                     blocking)"
-                                ),
-                            ));
-                        }
-                    };
-                }
+                "--mode" => mode = parse_bindgen_mode(t.sub, &t.value(&name, inline)?)?,
                 "--serde" => {
                     t.switch(&name, inline.as_ref())?;
                     serde = true;
@@ -1473,15 +1533,80 @@ fn parse_bindgen(t: &mut Tokens) -> Result<Command, UsageError> {
     }
     let interface =
         interface.ok_or_else(|| UsageError::new(t.sub, "missing `--interface <iface.mr>`"))?;
-    Ok(Command::Bindgen(BindgenArgs {
+    let args = BindgenArgs {
         lang,
         mode,
         serde,
+        package,
+        namespace,
         interface,
         exports,
         libs,
         out,
-    }))
+        check,
+    };
+    validate_bindgen(t.sub, &args)?;
+    Ok(Command::Bindgen(args))
+}
+
+fn parse_bindgen_lang(sub: Option<Sub>, value: &str) -> Result<BindgenLang, UsageError> {
+    BindgenLang::parse(value).ok_or_else(|| {
+        UsageError::new(
+            sub,
+            format!(
+                "unsupported `--lang {value}` (supported: rust, go, ts, python, swift, csharp, zig)"
+            ),
+        )
+    })
+}
+
+fn parse_bindgen_mode(sub: Option<Sub>, value: &str) -> Result<BindgenMode, UsageError> {
+    match value {
+        "both" => Ok(BindgenMode::Both),
+        "stepped" => Ok(BindgenMode::Stepped),
+        "blocking" => Ok(BindgenMode::Blocking),
+        _ => Err(UsageError::new(
+            sub,
+            format!("unsupported `--mode {value}` (supported: both, stepped, blocking)"),
+        )),
+    }
+}
+
+/// Reject options that do not apply to the chosen language, and `--check` with `--out`.
+fn validate_bindgen(sub: Option<Sub>, args: &BindgenArgs) -> Result<(), UsageError> {
+    let only = |flag: &str, given: bool, target: BindgenLang| {
+        if given && args.lang != target {
+            Err(UsageError::new(
+                sub,
+                format!(
+                    "`{flag}` applies only to `--lang {}`, not `--lang {}`",
+                    target.name(),
+                    args.lang.name()
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    only("--serde", args.serde, BindgenLang::Rust)?;
+    only("--package", args.package.is_some(), BindgenLang::Go)?;
+    only("--namespace", args.namespace.is_some(), BindgenLang::CSharp)?;
+    if args.check.is_some() && args.out.is_some() {
+        return Err(UsageError::new(
+            sub,
+            "`--check` and `--out` cannot be combined",
+        ));
+    }
+    Ok(())
+}
+
+/// ASCII identifier: a letter or `_`, then letters, digits, or `_`.
+fn is_plain_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Every flag any `morrow config` command accepts, collected before validation.
@@ -2441,12 +2566,97 @@ mod tests {
         assert!(parse(argv(&["bindgen", "--interface", "a.mr", "--serde=yes"])).is_err());
 
         assert!(parse(argv(&["bindgen"])).is_err());
-        assert!(parse(argv(&["bindgen", "--lang", "go", "--interface", "a.mr"])).is_err());
+        assert!(parse(argv(&["bindgen", "--lang", "cobol", "--interface", "a.mr"])).is_err());
         assert!(parse(argv(&["bindgen", "--interface", "zdeck-v2.mr"])).is_err());
         assert!(parse(argv(&["bindgen", "--interface", "a.mr", "b.mr"])).is_err());
         assert_eq!(
             parse(argv(&["bindgen", "--help"])).unwrap(),
             Command::Help(Some(Sub::Bindgen))
+        );
+    }
+
+    #[test]
+    fn parses_bindgen_languages_and_options() {
+        for (lang, expected) in [
+            ("rs", BindgenLang::Rust),
+            ("go", BindgenLang::Go),
+            ("typescript", BindgenLang::TypeScript),
+            ("py", BindgenLang::Python),
+            ("swift", BindgenLang::Swift),
+            ("cs", BindgenLang::CSharp),
+            ("zig", BindgenLang::Zig),
+        ] {
+            let Command::Bindgen(args) =
+                parse(argv(&["bindgen", "--lang", lang, "--interface", "a.mr"])).unwrap()
+            else {
+                panic!("expected bindgen for --lang {lang}");
+            };
+            assert_eq!(args.lang, expected);
+        }
+        let Command::Bindgen(args) = parse(argv(&[
+            "bindgen",
+            "--lang",
+            "go",
+            "--package",
+            "plugins",
+            "--interface",
+            "a.mr",
+            "--check",
+            "a.go",
+        ]))
+        .unwrap() else {
+            panic!("expected bindgen");
+        };
+        assert_eq!(args.package.as_deref(), Some("plugins"));
+        assert_eq!(args.check, Some(PathBuf::from("a.go")));
+        let Command::Bindgen(args) = parse(argv(&[
+            "bindgen",
+            "--lang",
+            "csharp",
+            "--namespace",
+            "Acme.Plugins",
+            "--interface",
+            "a.mr",
+        ]))
+        .unwrap() else {
+            panic!("expected bindgen");
+        };
+        assert_eq!(args.namespace.as_deref(), Some("Acme.Plugins"));
+        assert!(
+            parse(argv(&[
+                "bindgen",
+                "--lang",
+                "go",
+                "--package",
+                "a.b",
+                "--interface",
+                "a.mr"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(argv(&[
+                "bindgen",
+                "--lang",
+                "go",
+                "--namespace",
+                "A",
+                "--interface",
+                "a.mr"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(argv(&[
+                "bindgen",
+                "--interface",
+                "a.mr",
+                "--check",
+                "a",
+                "--out",
+                "b"
+            ]))
+            .is_err()
         );
     }
 

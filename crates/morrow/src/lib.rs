@@ -9,6 +9,7 @@
 
 pub mod cache;
 pub mod config;
+pub mod contract;
 mod json_read;
 pub mod linker;
 pub mod schema;

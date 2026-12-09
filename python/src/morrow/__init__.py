@@ -246,6 +246,17 @@ class Program(_Handle):
         result: list[str] = json.loads(self.export_reaches_json(export_name))
         return result
 
+    def verify_contract(self, contract_json: str) -> None:
+        """Check the program against a ``morrow bindgen`` contract manifest
+        (its ``CONTRACT_JSON``). Raises :class:`MorrowError` with status
+        ``LINK`` naming the first violation, or ``INVALID_ARG`` for a
+        malformed manifest."""
+        raw = contract_json.encode("utf-8")
+        status = lib.morrow_program_verify_contract_json(self._p, _abi.to_str(raw))
+        if status != Status.OK:
+            detail = _abi.from_str(lib.morrow_last_error()).decode("utf-8", errors="replace")
+            check(status, f"verify contract: {detail}" if detail else "verify contract")
+
     def replay_json(self, transcript_json: str) -> str:
         """Replay a recorded transcript offline and return the JSON report."""
         raw = transcript_json.encode("utf-8")

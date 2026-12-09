@@ -871,8 +871,16 @@ impl Gen<'_> {
 /// interface this host implements.
 pub const INTERFACE_SOURCE: &str = {};
 
+/// SHA-256 of [`CONTRACT_JSON`]; `morrow bindgen --check` reports when it changes.
+pub const CONTRACT_SHA256: &str = \"{}\";
+
+/// Canonical contract manifest, shared with the bindings for every other host language.
+pub const CONTRACT_JSON: &str = {};
+
 ",
-            source_lit(&self.model.interface_source)
+            source_lit(&self.model.interface_source),
+            super::common::contract_sha256(self.model),
+            lit(&super::common::contract_json(self.model))
         );
     }
 

@@ -133,6 +133,11 @@ export class Program {
 
   reaches(name) { return signature(this.schema, name).may_call; }
 
+  verifyContract(contractJson) {
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    checked(this.#rpc({ op: "verify_contract", handle: this.#handle, contract: contractJson }));
+  }
+
   start(name, args = [], { limits, bigInt = this.#bigInt } = {}) {
     if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
     const { params } = signature(this.schema, name);

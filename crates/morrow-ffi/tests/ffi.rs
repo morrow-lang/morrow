@@ -170,6 +170,7 @@ fn header_declares_every_exported_symbol() {
         "morrow_program_schema_json",
         "morrow_program_reaches_json",
         "morrow_replay_json",
+        "morrow_program_verify_contract_json",
         "morrow_last_error",
         "morrow_program_free",
         "morrow_diagnostics_count",
@@ -277,6 +278,48 @@ fn flight_recorder_errors_are_thread_local() {
         assert_eq!(morrow_vm_set_recording(vm, true), morrow_status::MORROW_OK);
         assert_eq!(morrow_last_error().len, 0);
         morrow_vm_free(vm);
+    }
+}
+
+#[test]
+fn verify_contract_json_reports_violations() {
+    let program = unsafe {
+        compile(
+            &[
+                ("h", "pub extern fn get() -> Int\n"),
+                (
+                    "main",
+                    "import h\n\npub fn main() -> Int {\n    h.get()\n}\n",
+                ),
+            ],
+            "main",
+        )
+    };
+    let ok = r#"{"consts":[],"contract_version":1,"exports":[{"name":"main","signature":"() -> Int","types":{}}],"externs":[{"name":"h.get","signature":"() -> Int","types":{}}],"interface":"h"}"#;
+    let missing = r#"{"consts":[],"contract_version":1,"exports":[{"name":"run","signature":"() -> Int","types":{}}],"externs":[{"name":"h.get","signature":"() -> Int","types":{}}],"interface":"h"}"#;
+    unsafe {
+        assert_eq!(
+            morrow_program_verify_contract_json(program, s(ok)),
+            morrow_status::MORROW_OK
+        );
+        assert_eq!(morrow_last_error().len, 0);
+        assert_eq!(
+            morrow_program_verify_contract_json(program, s(missing)),
+            morrow_status::MORROW_ERR_LINK
+        );
+        assert_eq!(
+            view(morrow_last_error()),
+            "plugin does not export `run`, which the contract requires"
+        );
+        assert_eq!(
+            morrow_program_verify_contract_json(program, s("{}")),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        assert_eq!(
+            morrow_program_verify_contract_json(ptr::null(), s(ok)),
+            morrow_status::MORROW_ERR_INVALID_ARG
+        );
+        morrow_program_free(program);
     }
 }
 

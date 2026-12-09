@@ -1,0 +1,71 @@
+/// A record with defaults and field names that are keywords in host languages.
+pub record Item {
+    /// Python and C# keyword.
+    class: String = "item",
+    func: Int = 0,
+    default: Bool = false,
+    def: Float = 1.5,
+    var: List<String> = [],
+    this: Map<String, Int> = [:],
+    interface: Option<Option<Int>> = None,
+    package: Option<Unit> = None,
+    from: Map<Int, Float> = [:],
+    switch: Unit = (),
+    None: Int = 0,
+    error: String = "",
+    chan: Bool = true,
+    with: Int = 9223372036854775807,
+}
+
+/// Shapes with payloads.
+pub enum Shape {
+    /// A circle with a radius.
+    Circle(Float),
+    Rect(Float, Float),
+    Empty,
+    Tagged(Item, List<String>),
+}
+
+/// A payload-free enum.
+pub enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+pub record Report {
+    shape: Shape,
+    color: Color,
+    items: List<Item>,
+    outcome: Result<Item, String>,
+    maybe: Option<Option<Int>>,
+    unitOpt: Option<Unit>,
+    big: Int,
+    ratio: Float,
+    nested: List<Map<String, Option<Int>>>,
+}
+
+/// Look up an item by key.
+pub extern fn lookup(key: String, limit: Int) -> Result<Item, String>
+
+/// Write a log line.
+pub extern fn log(message: String) -> Unit
+
+pub extern fn nested(value: Option<Option<Int>>) -> Option<Unit>
+
+pub extern fn scores() -> Map<String, Int>
+
+pub extern fn paint(color: Color, shape: Shape) -> List<Color>
+
+/// Run the plugin.
+expect pub fn run(input: Item, shape: Shape) -> Result<Report, String>
+
+expect pub fn echo(value: Option<Option<Int>>, color: Color) -> Option<Option<Int>>
+
+expect pub fn biggest() -> Int
+
+expect pub fn touch(flag: Unit, maybe: Option<Unit>) -> Unit
+
+expect pub const VERSION: Int
+
+expect pub const NAME?: String

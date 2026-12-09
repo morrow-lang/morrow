@@ -50,6 +50,12 @@ pub fn version() u32 {
     return c.morrow_abi_version();
 }
 
+/// The calling thread's last recorder, replay, or contract error message. Borrowed until
+/// the next such call on this thread; empty after success.
+pub fn lastError() []const u8 {
+    return fromStr(c.morrow_last_error());
+}
+
 fn toStr(text: []const u8) c.morrow_str {
     return .{ .ptr = text.ptr, .len = text.len };
 }
@@ -162,6 +168,13 @@ pub const Program = struct {
         var buf: ?*c.morrow_buffer = null;
         try check(c.morrow_program_reaches_json(self.handle, toStr(export_name), &buf));
         return .{ .handle = buf orelse return error.Internal };
+    }
+
+    /// Check the program against a `morrow bindgen` contract manifest (its
+    /// `contract_json`). A mismatch returns `error.Link` and a malformed manifest
+    /// `error.InvalidArg`; `lastError()` then names the first violation.
+    pub fn verifyContract(self: Program, contract_json: []const u8) Error!void {
+        try check(c.morrow_program_verify_contract_json(self.handle, toStr(contract_json)));
     }
 
     /// Replay a recorded JSON transcript offline against this program.

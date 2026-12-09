@@ -1,9 +1,13 @@
-//! End-to-end tests for `morrow bindgen --lang rust`.
+//! End-to-end tests for `morrow bindgen`.
 //!
-//! The real `morrow` binary generates bindings for the zdeck and lithra examples. They are then
-//! compiled with `rustc` against the `morrow` crate this workspace just built: once as library
-//! crates under strict Clippy, and once as a harness binary that drives the real plugins
-//! through the typed API.
+//! For `--lang rust`, the real `morrow` binary generates bindings for the zdeck and lithra
+//! examples. They are then compiled with `rustc` against the `morrow` crate this workspace just
+//! built: once as library crates under strict Clippy, and once as a harness binary that drives
+//! the real plugins through the typed API.
+//!
+//! Every language also renders the kitchen-sink interface in `tests/bindgen_kitchen/`. Those
+//! bindings are compiled and run by each language's own toolchain against its wrapper in this
+//! repository; a test skips (with a note) when its toolchain or the FFI library is missing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -308,9 +312,42 @@ fn compile(driver: &OsString, src: &Path, crate_type: &str, out: &Path, flags: &
 #[test]
 fn bindgen_rejects_bad_usage() {
     let zdeck = example("zdeck.mr");
-    let out = morrow(&["bindgen", "--lang", "go", "--interface", path(&zdeck)]);
+    let out = morrow(&["bindgen", "--lang", "cobol", "--interface", path(&zdeck)]);
     assert_exit(&out, 2);
-    assert!(text(&out.stderr).contains("unsupported `--lang go`"));
+    assert!(text(&out.stderr).contains("unsupported `--lang cobol`"));
+
+    for (args, message) in [
+        (
+            &["--lang", "go", "--serde"][..],
+            "`--serde` applies only to `--lang rust`",
+        ),
+        (
+            &["--lang", "ts", "--package", "kitchen"][..],
+            "`--package` applies only to `--lang go`",
+        ),
+        (
+            &["--lang", "go", "--namespace", "Kitchen"][..],
+            "`--namespace` applies only to `--lang csharp`",
+        ),
+        (
+            &["--lang", "cs", "--namespace", "Not A.Namespace"][..],
+            "--namespace",
+        ),
+        (
+            &["--check", "a.rs", "--out", "b.rs"][..],
+            "`--check` and `--out` cannot be combined",
+        ),
+    ] {
+        let mut full = vec!["bindgen", "--interface", path(&zdeck)];
+        full.extend_from_slice(args);
+        let out = morrow(&full);
+        assert_exit(&out, 2);
+        assert!(
+            text(&out.stderr).contains(message),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
 
     let out = morrow(&["bindgen", "--lang", "rust"]);
     assert_exit(&out, 2);
@@ -1235,4 +1272,677 @@ fn generated_bindings_drive_real_plugins() {
         .expect("run the harness");
     assert_exit(&out, 0);
     assert_eq!(text(&out.stdout), "harness ok\n");
+}
+
+// ----- every language ---------------------------------------------------------------------
+
+/// Every `--lang`, the file its kitchen-sink bindings get, and a line only the blocking API
+/// and only the stepped API contain.
+const LANGS: &[(&str, &str, &str, &str)] = &[
+    (
+        "rust",
+        "kitchen_bindings.rs",
+        "pub trait Externs {",
+        "pub enum ExternCall {",
+    ),
+    (
+        "go",
+        "kitchen.go",
+        "type Host interface {",
+        "type ExternCall interface {",
+    ),
+    (
+        "ts",
+        "kitchen.ts",
+        "export interface KitchenHost {",
+        "export type ExternCall =",
+    ),
+    (
+        "python",
+        "kitchen_bindings.py",
+        "class KitchenHost(Protocol):",
+        "ExternCall = Union[",
+    ),
+    (
+        "swift",
+        "Kitchen.swift",
+        "public protocol KitchenHost {",
+        "public enum ExternCall:",
+    ),
+    (
+        "csharp",
+        "Kitchen.cs",
+        "public interface IKitchenHost",
+        "public abstract class ExternCall",
+    ),
+    (
+        "zig",
+        "kitchen.zig",
+        "pub fn bind(",
+        "pub const ExternCall = union(enum)",
+    ),
+];
+
+/// A file of the kitchen-sink fixture: an interface whose names, nesting, and integer
+/// extremes stress every back end, a plugin implementing it, and one harness per language.
+fn kitchen(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/bindgen_kitchen")
+        .join(file)
+}
+
+/// The repository checkout this test runs in.
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Kitchen-sink bindings for `lang` and `mode`, as printed to stdout.
+fn kitchen_bindings(lang: &str, mode: &str, extra: &[&str]) -> String {
+    let iface = kitchen("kitchen.mr");
+    let mut args = vec![
+        "bindgen",
+        "--lang",
+        lang,
+        "--mode",
+        mode,
+        "--interface",
+        path(&iface),
+    ];
+    args.extend_from_slice(extra);
+    let out = morrow(&args);
+    assert_exit(&out, 0);
+    text(&out.stdout)
+}
+
+/// Write kitchen-sink bindings for `lang` and `mode` to `out`.
+fn write_kitchen(lang: &str, mode: &str, extra: &[&str], out: &Path) {
+    fs::write(out, kitchen_bindings(lang, mode, extra)).unwrap();
+}
+
+/// The `CONTRACT_SHA256` value recorded in generated code.
+fn contract_sha256(code: &str) -> String {
+    code.lines()
+        .filter(|line| line.contains("CONTRACT_SHA256"))
+        .flat_map(|line| line.split('"'))
+        .find(|part| part.len() == 64 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_else(|| panic!("no CONTRACT_SHA256 in:\n{code}"))
+        .to_owned()
+}
+
+#[test]
+fn every_language_renders_deterministic_bindings_for_one_contract() {
+    let mut hashes = std::collections::BTreeSet::new();
+    for &(lang, _, blocking, stepped) in LANGS {
+        for mode in ["both", "blocking", "stepped"] {
+            let code = kitchen_bindings(lang, mode, &[]);
+            assert_eq!(
+                code,
+                kitchen_bindings(lang, mode, &[]),
+                "--lang {lang} --mode {mode} is not deterministic"
+            );
+            assert!(code.contains("CONTRACT_JSON"), "{lang} lacks CONTRACT_JSON");
+            assert!(
+                code.ends_with('\n') && !code.ends_with("\n\n"),
+                "{lang} {mode} ending"
+            );
+            assert_eq!(
+                code.contains(blocking),
+                mode != "stepped",
+                "{lang} {mode}: {blocking}"
+            );
+            assert_eq!(
+                code.contains(stepped),
+                mode != "blocking",
+                "{lang} {mode}: {stepped}"
+            );
+            hashes.insert(contract_sha256(&code));
+        }
+    }
+    assert_eq!(
+        hashes.len(),
+        1,
+        "every language must embed one contract: {hashes:?}"
+    );
+
+    let go = kitchen_bindings("go", "both", &["--package", "plugins"]);
+    assert!(go.contains("\npackage plugins\n"));
+    let cs = kitchen_bindings("cs", "both", &["--namespace", "Acme.Plugins"]);
+    assert!(cs.contains("\nnamespace Acme.Plugins\n{\n"));
+    assert_eq!(
+        kitchen_bindings("typescript", "both", &[]),
+        kitchen_bindings("ts", "both", &[])
+    );
+    assert_eq!(
+        kitchen_bindings("py", "both", &[]),
+        kitchen_bindings("python", "both", &[])
+    );
+}
+
+#[test]
+fn bindgen_check_accepts_current_bindings_and_reports_drift() {
+    let dir = scratch("check");
+    let iface = kitchen("kitchen.mr");
+    // Same module name, one extern's return type changed.
+    let drifted = dir.join("kitchen.mr");
+    let source = fs::read_to_string(&iface).unwrap();
+    let changed = source.replace(
+        "pub extern fn scores() -> Map<String, Int>",
+        "pub extern fn scores() -> Map<String, Float>",
+    );
+    assert_ne!(source, changed);
+    fs::write(&drifted, changed).unwrap();
+
+    for &(lang, file, _, _) in LANGS {
+        let target = dir.join(file);
+        let check = |interface: &Path| {
+            morrow(&[
+                "bindgen",
+                "--lang",
+                lang,
+                "--interface",
+                path(interface),
+                "--check",
+                path(&target),
+            ])
+        };
+        let out = morrow(&[
+            "bindgen",
+            "--lang",
+            lang,
+            "--interface",
+            path(&iface),
+            "--out",
+            path(&target),
+        ]);
+        assert_exit(&out, 0);
+        let recorded = contract_sha256(&fs::read_to_string(&target).unwrap());
+
+        let out = check(&iface);
+        assert_exit(&out, 0);
+        assert_eq!(text(&out.stdout), "", "--check prints nothing for {lang}");
+
+        let out = check(&drifted);
+        assert_exit(&out, 1);
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "the interface contract changed (CONTRACT_SHA256 {recorded} -> "
+            )),
+            "{lang}: {stderr}"
+        );
+
+        let mut edited = fs::read_to_string(&target).unwrap();
+        edited.push('\n');
+        fs::write(&target, edited).unwrap();
+        let out = check(&iface);
+        assert_exit(&out, 1);
+        assert!(text(&out.stderr).contains("the contract is unchanged, but the code differs"));
+    }
+
+    let out = morrow(&[
+        "bindgen",
+        "--interface",
+        path(&iface),
+        "--check",
+        path(&dir.join("missing.rs")),
+    ]);
+    assert_exit(&out, 1);
+    assert!(text(&out.stderr).contains("cannot read"));
+}
+
+/// A toolchain command, or `None` (with a note) when it is not installed. The environment
+/// variable `MORROW_TEST_<NAME>` overrides the command, for example
+/// `MORROW_TEST_DOTNET="mise x dotnet@9 -- dotnet"`.
+fn tool(name: &str, program: &str, probe: &[&str]) -> Option<Vec<String>> {
+    let var = format!("MORROW_TEST_{}", name.to_ascii_uppercase());
+    let command: Vec<String> = std::env::var(&var)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map_or_else(
+            || vec![program.to_owned()],
+            |value| value.split_whitespace().map(str::to_owned).collect(),
+        );
+    let (first, rest) = command.split_first()?;
+    let works = Command::new(first)
+        .args(rest)
+        .args(probe)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if works {
+        Some(command)
+    } else {
+        eprintln!(
+            "skipping {name}: `{}` is not available (set {var})",
+            command.join(" ")
+        );
+        None
+    }
+}
+
+/// Run `command args...` in `dir` with the kitchen-sink environment plus `envs`; it must succeed.
+fn run_in(dir: &Path, command: &[String], args: &[&str], envs: &[(&str, &Path)]) -> String {
+    let (first, rest) = command.split_first().unwrap();
+    let out = Command::new(first)
+        .args(rest)
+        .args(args)
+        .current_dir(dir)
+        .env("KITCHEN_IFACE", kitchen("kitchen.mr"))
+        .env("KITCHEN_PLUGIN", kitchen("plugin.mr"))
+        .envs(envs.iter().map(|&(key, value)| (key, value)))
+        .output()
+        .unwrap_or_else(|err| panic!("spawn {first}: {err}"));
+    assert!(
+        out.status.success(),
+        "`{} {}` failed in {}:\nstdout:\n{}\nstderr:\n{}",
+        command.join(" "),
+        args.join(" "),
+        dir.display(),
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    text(&out.stdout)
+}
+
+/// A file Cargo built next to the `morrow` binary, or `None` (with a note) when absent.
+fn built(file: &str) -> Option<PathBuf> {
+    let found = Path::new(env!("CARGO_BIN_EXE_morrow")).with_file_name(file);
+    if found.exists() {
+        Some(found)
+    } else {
+        eprintln!(
+            "skipping the run: {} is missing; build it with `cargo build -p morrow-ffi`",
+            found.display()
+        );
+        None
+    }
+}
+
+/// The C ABI shared library, for the Python and C# wrappers.
+fn ffi_shared_library() -> Option<PathBuf> {
+    built(&format!(
+        "{}morrow_ffi{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ))
+}
+
+#[test]
+fn go_bindings_vet_and_run() {
+    let Some(go) = tool("go", "go", &["version"]) else {
+        return;
+    };
+    let dir = scratch("go");
+    let replace = repo().join("go").canonicalize().unwrap();
+    fs::write(
+        dir.join("go.mod"),
+        format!(
+            "module kitchentest\n\ngo 1.24\n\nrequire github.com/morrow-lang/morrow/go v0.0.0\n\n\
+             replace github.com/morrow-lang/morrow/go => {}\n",
+            replace.display()
+        ),
+    )
+    .unwrap();
+    for (package, mode) in [
+        ("kitchen", "both"),
+        ("blocking", "blocking"),
+        ("stepped", "stepped"),
+    ] {
+        fs::create_dir_all(dir.join(package)).unwrap();
+        write_kitchen(
+            "go",
+            mode,
+            &["--package", package],
+            &dir.join(package).join("kitchen.go"),
+        );
+    }
+    fs::copy(
+        kitchen("go/kitchen_test.go"),
+        dir.join("kitchen/kitchen_test.go"),
+    )
+    .unwrap();
+    run_in(&dir, &go, &["vet", "./..."], &[]);
+    if let Some(gofmt) = tool("gofmt", "gofmt", &["-l", path(&dir)]) {
+        assert_eq!(
+            run_in(&dir, &gofmt, &["-l", "."], &[]),
+            "",
+            "gofmt would reformat"
+        );
+    }
+    // cgo links `go/../target/debug/libmorrow_ffi.a`.
+    if repo().join("target/debug/libmorrow_ffi.a").exists() {
+        run_in(&dir, &go, &["test", "./..."], &[]);
+    } else {
+        eprintln!("skipping go test: target/debug/libmorrow_ffi.a is missing");
+    }
+}
+
+#[test]
+fn python_bindings_compile_and_run() {
+    let Some(python) = tool("python", "python3", &["--version"]) else {
+        return;
+    };
+    let dir = scratch("python");
+    for (module, mode) in [
+        ("kitchen_bindings", "both"),
+        ("kitchen_blocking", "blocking"),
+        ("kitchen_stepped", "stepped"),
+    ] {
+        write_kitchen("python", mode, &[], &dir.join(format!("{module}.py")));
+    }
+    fs::copy(
+        kitchen("python/test_kitchen.py"),
+        dir.join("test_kitchen.py"),
+    )
+    .unwrap();
+    let src = repo().join("python/src");
+    run_in(
+        &dir,
+        &python,
+        &[
+            "-m",
+            "py_compile",
+            "kitchen_bindings.py",
+            "kitchen_blocking.py",
+            "kitchen_stepped.py",
+        ],
+        &[],
+    );
+    let Some(lib) = ffi_shared_library() else {
+        return;
+    };
+    run_in(
+        &dir,
+        &python,
+        &["-c", "import kitchen_blocking, kitchen_stepped"],
+        &[("PYTHONPATH", &src), ("MORROW_LIB", &lib)],
+    );
+    run_in(
+        &dir,
+        &python,
+        &["-W", "error", "-m", "unittest", "test_kitchen"],
+        &[("PYTHONPATH", &src), ("MORROW_LIB", &lib)],
+    );
+}
+
+#[test]
+fn typescript_bindings_type_check_and_run() {
+    let dir = scratch("ts");
+    for (file, mode) in [
+        ("kitchen.ts", "both"),
+        ("kitchen_blocking.ts", "blocking"),
+        ("kitchen_stepped.ts", "stepped"),
+    ] {
+        write_kitchen("ts", mode, &[], &dir.join(file));
+    }
+    let types = repo().join("js/src/morrow.d.ts").canonicalize().unwrap();
+    fs::write(
+        dir.join("tsconfig.json"),
+        format!(
+            "{{\n  \"compilerOptions\": {{\n    \"target\": \"es2022\", \"module\": \"esnext\", \
+             \"moduleResolution\": \"bundler\", \"lib\": [\"esnext\", \"dom\"], \"strict\": true, \"noEmit\": true,\n    \
+             \"noUncheckedIndexedAccess\": true, \"exactOptionalPropertyTypes\": true, \"noUnusedLocals\": true,\n    \
+             \"noUnusedParameters\": true, \"noImplicitReturns\": true,\n    \
+             \"paths\": {{ \"@morrow-lang/morrow\": [{:?}] }}\n  }},\n  \
+             \"files\": [\"kitchen.ts\", \"kitchen_blocking.ts\", \"kitchen_stepped.ts\"]\n}}\n",
+            path(&types)
+        ),
+    )
+    .unwrap();
+    if let Some(tsc) = tool("tsc", "tsc", &["--version"]) {
+        run_in(&dir, &tsc, &["-p", "tsconfig.json"], &[]);
+    }
+    run_typescript(&dir);
+}
+
+/// Run the TypeScript harness on Node's type stripping, over the WebAssembly build.
+#[cfg(unix)]
+fn run_typescript(dir: &Path) {
+    let Some(node) = tool("node", "node", &["--version"]) else {
+        return;
+    };
+    let wasm = Path::new(env!("CARGO_BIN_EXE_morrow"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("wasm32-unknown-unknown/size/morrow_wasm.wasm");
+    if !wasm.exists() {
+        eprintln!(
+            "skipping the TypeScript run: {} is missing; build it with \
+             `cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm`",
+            wasm.display()
+        );
+        return;
+    }
+    let modules = dir.join("node_modules/@morrow-lang");
+    fs::create_dir_all(&modules).unwrap();
+    std::os::unix::fs::symlink(
+        repo().join("js").canonicalize().unwrap(),
+        modules.join("morrow"),
+    )
+    .unwrap();
+    fs::write(dir.join("package.json"), "{ \"type\": \"module\" }\n").unwrap();
+    fs::copy(kitchen("ts/kitchen.test.ts"), dir.join("kitchen.test.ts")).unwrap();
+    run_in(
+        dir,
+        &node,
+        &["--test", "kitchen.test.ts"],
+        &[("MORROW_WASM", &wasm)],
+    );
+}
+
+#[cfg(not(unix))]
+fn run_typescript(_dir: &Path) {
+    eprintln!("skipping the TypeScript run: the harness links the package with a Unix symlink");
+}
+
+#[test]
+fn csharp_bindings_build_for_every_target_and_run() {
+    let Some(dotnet) = tool("dotnet", "dotnet", &["--version"]) else {
+        return;
+    };
+    let dir = scratch("csharp");
+    // Build a copy of the wrapper, so `bin/` and `obj/` stay out of the checkout.
+    let wrapper = dir.join("Morrow");
+    fs::create_dir_all(&wrapper).unwrap();
+    for entry in fs::read_dir(repo().join("csharp/Morrow")).unwrap() {
+        let source = entry.unwrap().path();
+        if source
+            .extension()
+            .is_some_and(|ext| ext == "cs" || ext == "csproj")
+        {
+            fs::copy(&source, wrapper.join(source.file_name().unwrap())).unwrap();
+        }
+    }
+    let lib = dir.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    for (file, mode, namespace) in [
+        ("Kitchen.cs", "both", "Kitchen"),
+        ("KitchenBlocking.cs", "blocking", "Kitchen.Blocking"),
+        ("KitchenStepped.cs", "stepped", "Kitchen.Stepped"),
+    ] {
+        write_kitchen("csharp", mode, &["--namespace", namespace], &lib.join(file));
+    }
+    let project = |kind: &str, frameworks: &str, extra: &str| {
+        format!(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    {kind}<TargetFrameworks>{frameworks}</TargetFrameworks>\n    \
+             <Nullable>enable</Nullable>\n    <LangVersion>latest</LangVersion>\n    \
+             <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n  </PropertyGroup>\n  <ItemGroup>\n{extra}    \
+             <ProjectReference Include=\"../Morrow/Morrow.csproj\" />\n  </ItemGroup>\n</Project>\n"
+        )
+    };
+    fs::write(
+        lib.join("KitchenLib.csproj"),
+        project("", "net8.0;netstandard2.1", ""),
+    )
+    .unwrap();
+    run_in(&lib, &dotnet, &["build", "-nologo", "-v", "q"], &[]);
+
+    let Some(shared) = ffi_shared_library() else {
+        return;
+    };
+    // Run on the newest runtime the SDK ships.
+    let version = run_in(&dir, &dotnet, &["--version"], &[]);
+    let major = version.split('.').next().unwrap().trim().to_owned();
+    let app = dir.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(kitchen("csharp/Program.cs"), app.join("Program.cs")).unwrap();
+    fs::write(
+        app.join("KitchenApp.csproj"),
+        project(
+            "<OutputType>Exe</OutputType>\n    ",
+            &format!("net{major}.0"),
+            "    <Compile Include=\"../lib/Kitchen.cs\" />\n",
+        ),
+    )
+    .unwrap();
+    let out = run_in(
+        &app,
+        &dotnet,
+        &["run", "--framework", &format!("net{major}.0")],
+        &[("MORROW_LIB", &shared)],
+    );
+    assert!(out.contains("ALL PASS"), "{out}");
+}
+
+#[test]
+fn zig_bindings_format_build_and_run() {
+    let Some(zig) = tool("zig", "zig", &["version"]) else {
+        return;
+    };
+    let version = run_in(&repo(), &zig, &["version"], &[]);
+    if !version.starts_with("0.16.") {
+        eprintln!(
+            "skipping zig: the wrapper targets Zig 0.16, found {}",
+            version.trim()
+        );
+        return;
+    }
+    let dir = scratch("zig");
+    for (file, mode) in [
+        ("kitchen.zig", "both"),
+        ("kitchen_blocking.zig", "blocking"),
+        ("kitchen_stepped.zig", "stepped"),
+    ] {
+        write_kitchen("zig", mode, &[], &dir.join(file));
+    }
+    for file in [
+        "zig/build.zig",
+        "zig/kitchen_test.zig",
+        "kitchen.mr",
+        "plugin.mr",
+    ] {
+        let name = Path::new(file).file_name().unwrap();
+        fs::copy(kitchen(file), dir.join(name)).unwrap();
+    }
+    fs::write(
+        dir.join("decls_test.zig"),
+        "test {\n    @import(\"std\").testing.refAllDecls(@import(\"kitchen\"));\n}\n",
+    )
+    .unwrap();
+    run_in(
+        &dir,
+        &zig,
+        &[
+            "fmt",
+            "--check",
+            "kitchen.zig",
+            "kitchen_blocking.zig",
+            "kitchen_stepped.zig",
+        ],
+        &[],
+    );
+    let Some(lib) = built("libmorrow_ffi.a") else {
+        return;
+    };
+    let repo_flag = format!("-Drepo={}", path(&repo().canonicalize().unwrap()));
+    let lib_flag = format!("-Dmorrow-lib={}", path(&lib));
+    for file in ["kitchen_blocking.zig", "kitchen_stepped.zig"] {
+        let bindings = format!("-Dbindings={file}");
+        run_in(
+            &dir,
+            &zig,
+            &[
+                "build",
+                "test",
+                &repo_flag,
+                &lib_flag,
+                &bindings,
+                "-Dharness=decls_test.zig",
+            ],
+            &[],
+        );
+    }
+    run_in(&dir, &zig, &["build", "test", &repo_flag, &lib_flag], &[]);
+}
+
+#[test]
+fn swift_bindings_build_and_run() {
+    let Some(swift) = tool("swift", "swift", &["--version"]) else {
+        return;
+    };
+    let Some(lib) = built("libmorrow_ffi.a") else {
+        return;
+    };
+    let dir = scratch("swift");
+    // A copy of the wrapper package (and the C header it forwards to) with kitchen targets.
+    let package = dir.join("swift");
+    copy_tree(&repo().join("swift"), &package);
+    copy_tree(&repo().join("c"), &dir.join("c"));
+    for (target, mode) in [
+        ("Kitchen", "both"),
+        ("KitchenBlocking", "blocking"),
+        ("KitchenStepped", "stepped"),
+    ] {
+        let sources = package.join("Sources").join(target);
+        fs::create_dir_all(&sources).unwrap();
+        write_kitchen("swift", mode, &[], &sources.join("Kitchen.swift"));
+    }
+    let tests = package.join("Tests/KitchenTests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::copy(
+        kitchen("swift/KitchenTests.swift"),
+        tests.join("KitchenTests.swift"),
+    )
+    .unwrap();
+    let mut manifest = fs::read_to_string(package.join("Package.swift")).unwrap();
+    for target in ["Kitchen", "KitchenBlocking", "KitchenStepped"] {
+        let _ = writeln!(
+            manifest,
+            "package.targets.append(.target(name: \"{target}\", dependencies: [\"Morrow\"]))"
+        );
+    }
+    manifest.push_str("package.targets.append(.testTarget(name: \"KitchenTests\", dependencies: [\"Kitchen\", \"Morrow\"]))\n");
+    fs::write(package.join("Package.swift"), manifest).unwrap();
+    let lib_dir = lib.parent().unwrap();
+    let env = [("MORROW_LIB_DIR", lib_dir)];
+    run_in(
+        &package,
+        &swift,
+        &["build", "--build-tests", "-Xswiftc", "-warnings-as-errors"],
+        &env,
+    );
+    run_in(
+        &package,
+        &swift,
+        &["test", "--skip-build", "--filter", "KitchenTests"],
+        &env,
+    );
+}
+
+/// Copy the files under `from` to `to`, skipping build output.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == ".build" || name == "bin" || name == "obj" {
+            continue;
+        }
+        let source = entry.path();
+        if source.is_dir() {
+            copy_tree(&source, &to.join(&name));
+        } else {
+            fs::copy(&source, to.join(&name)).unwrap();
+        }
+    }
 }

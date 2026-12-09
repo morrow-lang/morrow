@@ -95,6 +95,9 @@ internal static unsafe class Native
     internal static extern MorrowStatus morrow_replay_json(IntPtr program, Slice transcript, out IntPtr report);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern MorrowStatus morrow_program_verify_contract_json(IntPtr program, Slice contract);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern Slice morrow_last_error();
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

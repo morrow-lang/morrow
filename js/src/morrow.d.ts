@@ -278,6 +278,8 @@ export class Program {
   readonly schema: ProgramSchema;
   readonly consts: readonly PublicConst[];
   reaches(exportName: string): readonly string[];
+  /** Check the program against a `morrow bindgen` contract manifest; throws on a mismatch. */
+  verifyContract(contractJson: string): void;
   start(exportName: string, args?: readonly MorrowValue[], options?: StartOptions): Session;
   call(exportName: string, args?: readonly MorrowValue[], options?: CallOptions): Promise<Done>;
   dispose(): void;
