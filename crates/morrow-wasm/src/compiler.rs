@@ -3,9 +3,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use morrow::{
-    Applicability, CompileError, CompileLimits, CompileOptions, Diagnostic, Program, RenderOptions,
-    SourceId, SourceSet, compile_with_sources, diagnostics_to_json, format_source,
-    render_diagnostics,
+    Applicability, CompileError, CompileLimits, CompileOptions, DebugSidecar, Diagnostic, Program,
+    RenderOptions, SourceId, SourceSet, compile_with_debug_sidecar, compile_with_sources,
+    diagnostics_to_json, format_source, render_diagnostics,
 };
 
 use crate::json::{self, Json, Response};
@@ -35,6 +35,13 @@ impl Sources<'_> {
     pub fn compile(&self, include_tests: bool) -> Result<(Arc<Program>, SourceSet), String> {
         let sources = self.source_set(None).map_err(|message| error(&message))?;
         compile_with_sources(&sources, self.root, &options(include_tests))
+            .map_err(|err| compile_error(&err))
+    }
+
+    /// Compile with a local-name debug sidecar (the program is identical to `compile`).
+    pub fn compile_debug(&self) -> Result<(Arc<Program>, SourceSet, DebugSidecar), String> {
+        let sources = self.source_set(None).map_err(|message| error(&message))?;
+        compile_with_debug_sidecar(&sources, self.root, &options(false))
             .map_err(|err| compile_error(&err))
     }
 

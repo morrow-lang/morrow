@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 mod compiler;
+mod debug;
 mod json;
 mod rpc;
 mod value;

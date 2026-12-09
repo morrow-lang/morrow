@@ -181,3 +181,237 @@ pub fn main(payload: Payload) -> Payload { echo(payload) }
     );
     Ok(())
 }
+
+const DEBUG_SOURCE: &str = "\
+extern fn fetch(n: Int) -> Int
+
+pub fn total(n: Int) -> Int {
+    let mut acc = 0
+    for i in 0..n {
+        acc += i
+    }
+    acc
+}
+
+pub fn remote(n: Int) -> Int {
+    let got = fetch(n)
+    got + 1
+}
+";
+
+fn debug_request(op: &str, fields: &str) -> Result<json::Json, String> {
+    let response = reply(&format!(r#"{{"op":"{op}",{fields}}}"#))?;
+    if response.get("ok") != Some(&json::Json::Bool(true)) {
+        return Err(format!("{op} failed: {response:?}"));
+    }
+    Ok(response)
+}
+
+fn open_debug(extra: &str) -> Result<(u32, json::Json), String> {
+    let mut request = JsonWriter::new();
+    request.push_raw(r#""root":"main","sources":{"main":"#);
+    request.push_str(DEBUG_SOURCE);
+    request.push_raw("},");
+    request.push_raw(extra);
+    let response = debug_request("debug_open", request.as_str())?;
+    Ok((id(&response, "debug")?, response))
+}
+
+/// `name -> display text` of the innermost frame's locals in a `stop` object.
+fn stop_locals(response: &json::Json) -> Vec<(String, String)> {
+    response
+        .get("stop")
+        .and_then(|s| s.get("frames"))
+        .and_then(json::Json::as_array)
+        .and_then(|frames| frames.first())
+        .and_then(|f| f.get("locals"))
+        .and_then(json::Json::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|l| {
+            Some((
+                l.get("name")?.as_str()?.to_owned(),
+                l.get("text")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn stop_number(response: &json::Json, key: &str) -> Result<u64, String> {
+    match response.get("stop").and_then(|s| s.get(key)) {
+        Some(json::Json::Number(n)) => n.parse().map_err(|e| format!("{e}")),
+        other => Err(format!("missing stop.{key}: {other:?}")),
+    }
+}
+
+fn local_text(response: &json::Json, name: &str) -> Option<String> {
+    stop_locals(response)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, text)| text)
+}
+
+#[test]
+fn debug_session_scrubs_forward_and_backward_with_real_names() -> Result<(), String> {
+    let (debug, opened) = open_debug(r#""export":"total","args_json":[4]"#)?;
+    assert_eq!(stop_locals(&opened), [("n".to_owned(), "4".to_owned())]);
+    let sources = opened
+        .get("sources")
+        .and_then(json::Json::as_array)
+        .ok_or("missing sources")?;
+    assert!(sources.contains(&json::Json::String("main".into())));
+
+    let timeline = debug_request(
+        "debug_timeline",
+        &format!(r#""debug":{debug},"max_points":100000"#),
+    )?;
+    let points = timeline
+        .get("points")
+        .and_then(json::Json::as_array)
+        .ok_or("missing points")?;
+    let event = |p: &json::Json| {
+        p.get("event")
+            .and_then(json::Json::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(points.first().and_then(event).as_deref(), Some("start"));
+    assert_eq!(points.last().and_then(event).as_deref(), Some("end"));
+    let last_step = id(&timeline, "last_step")?;
+    assert_eq!(
+        points.len(),
+        usize::try_from(last_step).map_err(|e| e.to_string())? + 1
+    );
+
+    // Continue to the loop body three times: i = 0, 1, 2.
+    let step = |kind: &str| {
+        debug_request(
+            "debug_step",
+            &format!(r#""debug":{debug},"kind":"{kind}","breakpoints":[6]"#),
+        )
+    };
+    let mut hits = Vec::new();
+    for _ in 0..3 {
+        let hit = step("continue")?;
+        hits.push((
+            local_text(&hit, "i"),
+            local_text(&hit, "acc"),
+            stop_number(&hit, "fuel_used")?,
+        ));
+    }
+    assert_eq!(
+        hits.iter()
+            .map(|(i, acc, _)| (i.clone(), acc.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("0".into()), Some("0".into())),
+            (Some("1".into()), Some("0".into())),
+            (Some("2".into()), Some("1".into())),
+        ]
+    );
+
+    // Rewind one hit, then seek forward by fuel back onto the third hit exactly.
+    let back = step("reverse_continue")?;
+    assert_eq!(local_text(&back, "i").as_deref(), Some("1"));
+    let (_, _, third_fuel) = hits[2].clone();
+    let again = debug_request(
+        "debug_seek",
+        &format!(r#""debug":{debug},"fuel":{third_fuel}"#),
+    )?;
+    assert_eq!(local_text(&again, "i").as_deref(), Some("2"));
+    assert_eq!(local_text(&again, "acc").as_deref(), Some("1"));
+
+    // Back to the start: only the parameter is in scope again.
+    let start = debug_request("debug_seek", &format!(r#""debug":{debug},"step":0"#))?;
+    assert_eq!(stop_locals(&start), [("n".to_owned(), "4".to_owned())]);
+    let end = debug_request(
+        "debug_seek",
+        &format!(r#""debug":{debug},"fuel":999999999"#),
+    )?;
+    let ret = end
+        .get("stop")
+        .and_then(|s| s.get("return_value"))
+        .ok_or("missing return value")?;
+    assert_eq!(ret, &json::parse(r#"{"int":"6"}"#)?);
+    let one_back = step("back")?;
+    assert_eq!(stop_number(&one_back, "step")?, u64::from(last_step) - 1);
+
+    debug_request("debug_close", &format!(r#""debug":{debug}"#))?;
+    let closed = reply(&format!(
+        r#"{{"op":"debug_seek","debug":{debug},"step":0}}"#
+    ))?;
+    assert_eq!(closed.get("ok"), Some(&json::Json::Bool(false)));
+    Ok(())
+}
+
+#[test]
+fn debug_session_replays_a_recorded_transcript() -> Result<(), String> {
+    struct Fetch;
+    impl morrow::Host for Fetch {
+        fn call(
+            &mut self,
+            _extern_idx: u32,
+            args: &[morrow::HostValue],
+            _ctx: &mut morrow::HostCtx<'_>,
+        ) -> Result<morrow::HostValue, morrow::HostError> {
+            match args {
+                [morrow::HostValue::Int(n)] => Ok(morrow::HostValue::Int(n.saturating_mul(10))),
+                _ => Err(morrow::HostError::new("bad args")),
+            }
+        }
+    }
+    let program = morrow::compile_single("main", DEBUG_SOURCE).map_err(|e| e.to_string())?;
+    let (_, transcript) = morrow::record_run(
+        &program,
+        &mut Fetch,
+        "remote",
+        &[morrow::HostValue::Int(5)],
+        morrow::Limits::default(),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let mut extra = JsonWriter::new();
+    extra.push_raw(r#""transcript_json":"#);
+    extra.push_str(&transcript.to_json());
+    let (debug, opened) = open_debug(extra.as_str())?;
+    assert_eq!(id(&opened, "host_calls")?, 1);
+    let hit = debug_request(
+        "debug_step",
+        &format!(
+            r#""debug":{debug},"kind":"continue","breakpoints":[{{"line":13,"source":"main"}}]"#
+        ),
+    )?;
+    assert_eq!(local_text(&hit, "got").as_deref(), Some("50"));
+    assert_eq!(stop_number(&hit, "call_index")?, 1);
+    let end = debug_request(
+        "debug_step",
+        &format!(r#""debug":{debug},"kind":"continue""#),
+    )?;
+    let ret = end
+        .get("stop")
+        .and_then(|s| s.get("return_value"))
+        .ok_or("missing")?;
+    assert_eq!(ret, &json::parse(r#"{"int":"51"}"#)?);
+    // A pure open of an export that reaches an extern is refused.
+    let impure = reply(&{
+        let mut request = JsonWriter::new();
+        request.push_raw(r#"{"op":"debug_open","root":"main","sources":{"main":"#);
+        request.push_str(DEBUG_SOURCE);
+        request.push_raw(r#"},"export":"remote","args_json":[1]}"#);
+        request.into_string()
+    })?;
+    assert_eq!(impure.get("ok"), Some(&json::Json::Bool(false)));
+    debug_request("debug_close", &format!(r#""debug":{debug}"#))?;
+    Ok(())
+}
+
+#[test]
+fn debug_sessions_are_capped() -> Result<(), String> {
+    let mut open = Vec::new();
+    for _ in 0..crate::debug::MAX_DEBUG_SESSIONS {
+        open.push(open_debug(r#""export":"total","args_json":[1]"#)?.0);
+    }
+    assert!(open_debug(r#""export":"total","args_json":[1]"#).is_err());
+    for debug in open {
+        debug_request("debug_close", &format!(r#""debug":{debug}"#))?;
+    }
+    Ok(())
+}

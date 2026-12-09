@@ -12,6 +12,7 @@ use morrow::{
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
+use crate::debug::Debugs;
 use crate::{
     ABI_VERSION, compiler,
     json::{self, Json, Response},
@@ -36,20 +37,20 @@ struct Session {
     pending: Option<u32>,
 }
 
-struct Handles<T> {
+pub struct Handles<T> {
     last: u32,
-    entries: BTreeMap<u32, T>,
+    pub entries: BTreeMap<u32, T>,
 }
 
 impl<T> Handles<T> {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             last: 0,
             entries: BTreeMap::new(),
         }
     }
 
-    fn insert(&mut self, value: T) -> Result<u32, String> {
+    pub fn insert(&mut self, value: T) -> Result<u32, String> {
         self.last = self.last.checked_add(1).ok_or("too many handles issued")?;
         self.entries.insert(self.last, value);
         Ok(self.last)
@@ -59,6 +60,7 @@ impl<T> Handles<T> {
 struct Store {
     programs: Handles<Rc<Compiled>>,
     sessions: Handles<Session>,
+    debugs: Debugs,
 }
 
 impl Store {
@@ -66,6 +68,7 @@ impl Store {
         Self {
             programs: Handles::new(),
             sessions: Handles::new(),
+            debugs: Debugs::new(),
         }
     }
 
@@ -113,6 +116,11 @@ impl Store {
                 Ok(Response::new(true).finish())
             }
             "replay" => replay(self.program(request.id("handle")?)?, request),
+            "debug_open" => self.debugs.open(request),
+            "debug_seek" => self.debugs.seek(request),
+            "debug_step" => self.debugs.step(request),
+            "debug_timeline" => self.debugs.timeline(request),
+            "debug_close" => self.debugs.close(request),
             "config_eval" => config_eval(request),
             "config_diff" => config_diff(request),
             "bench_sandboxes" => bench_sandboxes(request),
@@ -320,17 +328,17 @@ impl Host for BrowserHost {
     }
 }
 
-struct Request<'a>(&'a Json);
+pub struct Request<'a>(pub &'a Json);
 
 impl<'a> Request<'a> {
-    fn text(&self, key: &str) -> Result<&'a str, String> {
+    pub fn text(&self, key: &str) -> Result<&'a str, String> {
         self.0
             .get(key)
             .and_then(Json::as_str)
             .ok_or_else(|| format!("`{key}` must be a string"))
     }
 
-    fn number<T: std::str::FromStr>(&self, key: &str, default: Option<T>) -> Result<T, String> {
+    pub fn number<T: std::str::FromStr>(&self, key: &str, default: Option<T>) -> Result<T, String> {
         let value = match self.0.get(key) {
             Some(Json::Number(number)) => number.parse().ok(),
             None => default,
@@ -339,7 +347,7 @@ impl<'a> Request<'a> {
         value.ok_or_else(|| format!("`{key}` must be an unsigned integer in range"))
     }
 
-    fn id(&self, key: &str) -> Result<u32, String> {
+    pub fn id(&self, key: &str) -> Result<u32, String> {
         self.number(key, None)
     }
 
@@ -356,7 +364,11 @@ impl<'a> Request<'a> {
         self.flag("tagged", alias)
     }
 
-    fn arguments(&self, params: &[TypeRef], types: &TypeTable) -> Result<Vec<HostValue>, String> {
+    pub fn arguments(
+        &self,
+        params: &[TypeRef],
+        types: &TypeTable,
+    ) -> Result<Vec<HostValue>, String> {
         if let Some(args) = self.0.get("args_tagged") {
             let args = args.as_array().ok_or("args_tagged must be an array")?;
             return value::decode_arguments(args, params, types, true);
@@ -376,7 +388,7 @@ impl<'a> Request<'a> {
         }
     }
 
-    fn limits(&self) -> Result<Limits, String> {
+    pub fn limits(&self) -> Result<Limits, String> {
         let defaults = Limits::default();
         Ok(Limits {
             fuel: self.number("fuel", Some(defaults.fuel))?,
@@ -385,7 +397,7 @@ impl<'a> Request<'a> {
         })
     }
 
-    fn sources(&self) -> Result<compiler::Sources<'a>, String> {
+    pub fn sources(&self) -> Result<compiler::Sources<'a>, String> {
         let root = self.text("root")?;
         let modules = self
             .0
