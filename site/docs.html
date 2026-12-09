@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.7.0 documentation: quickstart, interactive REPL, standalone capability-gated scripts, morrow.toml, CLI reference, language reference, errors and traps, 26 standard library modules, stepped execution and replay, embedding in 17 host ecosystems, and editor setup.">
+  <meta name="description" content="Morrow v0.8.0 documentation: quickstart, interactive REPL, standalone capability-gated scripts, checkpoints, time-travel debugging and DAP, shrinking fuzzing, static permission diffs, 7-language bindgen, 26 stdlib modules, and embedding in 17 host ecosystems.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.7.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.8.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.7.0 changelog">v0.7.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -176,7 +176,7 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.7.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.8.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your app or as standalone shell scripts. Embedded scripts can only call functions your app binds. Standalone scripts stay sandboxed until you pass explicit flags like <code>--allow-read</code>, and you can inspect every permission before running with <code>--plan</code>. This guide covers the language, the <code>morrow</code> CLI and REPL, all 26 standard library modules, and embedding in 17 host languages.</p>
       </header>
@@ -187,7 +187,7 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
+        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
         <pre data-lang="sh">
 # Homebrew (macOS and Linux, ARM64 and x86_64)
 brew install niklas-heer/tap/morrow
@@ -202,16 +202,16 @@ nix run github:morrow-lang/morrow -- --version
 nix profile install github:morrow-lang/morrow
 
 # Direct tarball (Linux x86_64)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.7.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.8.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # Direct tarball (macOS Apple Silicon)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.7.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.8.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.7.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.8.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -288,19 +288,21 @@ depth = 64                   # call frames
               <tr><td><code>fmt</code></td><td><code>morrow fmt [--check | --write] &lt;file.mr&gt;</code></td><td>Print, check, or rewrite canonical formatting.</td></tr>
               <tr><td><code>fix</code></td><td><code>morrow fix [--dry-run] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Apply every machine-applicable compiler fix in place.</td></tr>
               <tr><td><code>explain</code></td><td><code>morrow explain [--list] &lt;CODE&gt;</code></td><td>Explain an error code with a broken and a fixed example.</td></tr>
-              <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
+              <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] [--pause-after N --save-checkpoint &lt;path&gt;] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, pause into an <code>MRCK</code> checkpoint, or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
+              <tr><td><code>resume</code></td><td><code>morrow resume [--max-fuel N] [--max-memory N] [--max-depth N] [--pause-after N --save-checkpoint &lt;path&gt;] [--json] &lt;checkpoint.mrck&gt; &lt;file&gt;</code></td><td>Validate and thaw a saved <code>MRCK</code> v1 checkpoint on any architecture and finish execution.</td></tr>
               <tr><td><code>repl</code></td><td><code>morrow repl [--lib name=path] [--fuel N] [--memory N] [--depth N]</code></td><td>Start an interactive sandboxed session with <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code>.</td></tr>
               <tr><td><code>skills</code></td><td><code>morrow skills list|show|install [--dir &lt;path&gt; | --user] [--check] [--json]</code></td><td>Inspect or install bundled AI agent skills for writing Morrow, embedding hosts, and typed configs.</td></tr>
               <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
-              <tr><td><code>test</code></td><td><code>morrow test [--json] [--lib ...] [--fuel N] [--memory N] [--depth N] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM.</td></tr>
+              <tr><td><code>test</code></td><td><code>morrow test [--fuzz] [--cases N] [--seed N|0xHEX|random] [--shrink-limit N] [--fuzz-out &lt;dir&gt;] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM, including deterministic shrinking fuzzing for parameterized tests.</td></tr>
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
-              <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions.</td></tr>
-              <tr><td><code>replay</code></td><td><code>morrow replay [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript and verify it matches bit for bit.</td></tr>
+              <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|removed|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions (<code>.mr</code>, <code>.mrb</code>, or JSON lockfile).</td></tr>
+              <tr><td><code>replay</code></td><td><code>morrow replay [--debug] [--tests] [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript bit for bit, or step forwards and backwards interactively with <code>--debug</code>.</td></tr>
+              <tr><td><code>dap</code></td><td><code>morrow dap</code></td><td>Run the replay-backed Debug Adapter Protocol server over stdio (supports <code>stepBack</code> and <code>reverseContinue</code>).</td></tr>
               <tr><td><code>config eval</code></td><td><code>morrow config eval [--format json|yaml|toml|kdl] &lt;file.mr&gt;</code></td><td>Render the value of a pure export. See <a href="#cli-config">config commands</a>.</td></tr>
               <tr><td><code>config diff</code></td><td><code>morrow config diff [--json] [--exit-code] &lt;old.mr&gt; &lt;new.mr&gt;</code></td><td>Compare two config values by JSON Pointer.</td></tr>
               <tr><td><code>config schema</code></td><td><code>morrow config schema [--of output|input] &lt;file.mr&gt;</code></td><td>Generate JSON Schema for an export's value or parameters.</td></tr>
-              <tr><td><code>bindgen</code></td><td><code>morrow bindgen --interface [name=]&lt;iface.mr&gt; [--mode both|stepped|blocking] [--serde]</code></td><td>Generate typed Rust bindings and a contract verifier. See <a href="#bindgen">bindgen</a>.</td></tr>
+              <tr><td><code>bindgen</code></td><td><code>morrow bindgen --lang rust|go|ts|python|swift|csharp|zig|contract --interface [name=]&lt;iface.mr&gt; [--mode both|stepped|blocking] [--check] [--out &lt;file&gt;]</code></td><td>Generate typed host bindings and load-time contract verification for 7 host languages. See <a href="#bindgen">bindgen</a>.</td></tr>
               <tr><td><code>lsp</code></td><td><code>morrow lsp [--stdio]</code></td><td>Run the language server over stdin and stdout. Editors start it.</td></tr>
             </tbody>
           </table>
@@ -1572,13 +1574,13 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.7.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -1669,12 +1671,17 @@ expect pub const VERSION: Int
           <li><code>--serde</code> derives <code>Serialize</code> and <code>Deserialize</code> on generated records, enums, <code>ExternCall</code>, and <code>Capability</code> where emitted. Enable <code>serde</code>'s <code>derive</code> feature in the host crate when using this option.</li>
         </ul>
         <pre data-lang="sh">
-morrow bindgen --lang rust \
-  --interface examples/zdeck.mr \
-  --mode stepped --serde \
-  --out src/zdeck_bindings.rs
+# Rust (default), Go, TypeScript, Python, Swift, C#, Zig, or canonical JSON contract
+morrow bindgen --lang rust --interface examples/zdeck.mr --mode stepped --serde --out src/zdeck_bindings.rs
+morrow bindgen --lang go --package zdeck --interface examples/zdeck.mr --out zdeck/bindings.go
+morrow bindgen --lang ts --interface examples/zdeck.mr --out src/zdeck.ts
+morrow bindgen --lang python --interface examples/zdeck.mr --out zdeck_bindings.py
+morrow bindgen --lang swift --interface examples/zdeck.mr --out Sources/ZdeckBindings.swift
+morrow bindgen --lang csharp --namespace Zdeck --interface examples/zdeck.mr --out ZdeckBindings.cs
+morrow bindgen --lang zig --interface examples/zdeck.mr --out src/zdeck_bindings.zig
+morrow bindgen --lang go --check --interface examples/zdeck.mr --out zdeck/bindings.go
 </pre>
-        <p>With no <code>--out</code> (or <code>-o</code>), bindgen prints to stdout. Rust is the supported target.</p>
+        <p>With no <code>--out</code> (or <code>-o</code>), bindgen prints to stdout. Pass <code>--check</code> in CI to fail if a checked-in binding file drifts from its interface. Every generated target embeds the canonical structural contract and verifies plugins at load time through the shared verifier (<code>morrow::verify_contract</code>, <code>morrow_program_verify_contract_json</code>, or WASM <code>verify_contract</code>).</p>
 
         <h3 id="c">C99</h3>
         <p>Include <code>c/include/morrow.h</code> and link <code>libmorrow_ffi.a</code> (or the shared library). Every handle is opaque and has a matching <code>_free</code> function; freeing <code>NULL</code> is a no-op. Passing <code>NULL</code> limits means the defaults.</p>
@@ -2059,7 +2066,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2128,7 +2135,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.7.0 &middot; MIT License</div>
+      <div>Morrow v0.8.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

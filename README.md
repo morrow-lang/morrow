@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://morrow-lang.org">Website</a> ·
   <a href="https://youtu.be/9JIc2WyvFcQ">1-Minute Film</a> ·
+  <a href="https://morrow-lang.org/sandbox.html">Sandbox Challenge</a> ·
   <a href="https://morrow-lang.org/scenarios.html">Scenarios</a> ·
   <a href="https://morrow-lang.org/playground.html">Playground</a> ·
   <a href="https://morrow-lang.org/docs.html">Docs</a> ·
@@ -93,10 +94,10 @@ morrow replay --debug examples/hello.mr run.json   # step, back, break, reverse-
 morrow run --pause-after 200 --save-checkpoint run.mrck examples/hello.mr
 morrow resume run.mrck examples/hello.mr
 
-# 7. Explain an error code, apply safe fixes, generate Rust bindings, or install AI skills
+# 7. Explain an error code, apply safe fixes, generate typed bindings (7 langs), or install AI skills
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
-morrow bindgen --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs
+morrow bindgen --lang rust --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs
 morrow skills install
 ```
 
@@ -264,7 +265,7 @@ Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-se
 
 ## How Morrow compares
 
-| | Morrow 0.7 | Lua / Luau | Starlark | Rhai | Wasmtime |
+| | Morrow 0.8 | Lua / Luau | Starlark | Rhai | Wasmtime |
 | --- | --- | --- | --- | --- | --- |
 | Static types & exhaustive match | Yes | Optional (Luau) | No | No | Guest compiler |
 | Deterministic by default | Yes | No | Yes | No | With care |
@@ -358,18 +359,17 @@ The `morrow` binary includes a zero-dependency Language Server (`morrow lsp`) wi
 Editor setups live in [`editors/`](editors/README.md):
 - **VS Code:** [`editors/vscode/`](editors/vscode/README.md) (`.vsix` on each GitHub Release)
 - **Zed:** [`editors/zed/`](editors/zed/README.md)
-- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (34 corpus tests)
+- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (35 corpus tests)
 - **Neovim & Helix:** ready-to-paste configs in [`editors/README.md`](editors/README.md)
 
-## Highlights in v0.7.0
+## Highlights in v0.8.0
 
-- **Standalone scripts:** Run `#!/usr/bin/env morrow` scripts and `-e` one-liners with Deno-style `--allow-*` flags and static `--plan` checks.
-- **New host bindings:** Zero-dependency C# (`.NET 8` / `netstandard2.1` / NativeAOT), Java 22+ FFM / Kotlin, and JS/TS WASM packages.
-- **Universal flight recorder:** Record and replay JSON transcripts across all nine native host bindings and CLI runs.
-- **Faster VM & ergonomics:** Pre-decoded superinstruction execution (beating Lua 5.5 on cold plugin calls), hex/binary/octal integer literals (`0xFF`, `0b1010`, `0o755`), and integer range patterns in `match` (`200..300`, `500..=599`).
-- **Package managers:** Homebrew (`niklas-heer/tap/morrow`), Arch Linux / Omarchy (`[nheer]`), and Nix (`flake.nix`).
-- **Interactive REPL, AI skills & new builtins:** Run `morrow repl` with `:type`, `:fuel`, `:reach`, and `:load`; install bundled offline agent skills (`morrow-language`, `morrow-embedding`, `morrow-config`) via `morrow skills install`; use `List.sha256()`, `List.unique()`, `List.chunk()`, and `Map.merge()`.
-- **26 pure stdlib modules & 17 host ecosystems:** Added `std.time`, `std.cron`, `std.csv`, `std.rand`, `std.crypto`, `std.bits`, `std.args`, `std.template`, `std.glob`, and `std.diff`, plus zero-dependency C ABI v1 bindings for Odin, Crystal, Ruby, Julia, D, Nim, and Ada. See the full [Changelog](https://morrow-lang.org/changelog.html).
+- **Freeze-to-bytes execution checkpoints (`MRCK` v1):** Pause any run mid-flight into portable, verified bytes (`morrow run --pause-after N --save-checkpoint`, `Vm::snapshot`, `morrow_vm_snapshot`, WASM `vm_snapshot`) and resume it in another process, architecture, or Web Worker (`morrow resume`, `Vm::restore`).
+- **Time-travel debugger and DAP:** Step forwards and backwards through any recorded transcript with `morrow replay --debug` (including shrunk fuzz cases via `--tests`), or attach any IDE over the Debug Adapter Protocol with `morrow dap` (`stepBack` and `reverseContinue`).
+- **Built-in shrinking fuzzing:** Add typed parameters to any `test` block (`test "sorts"(xs: List<Int>) { ... }`) and run `morrow test --fuzz` for pure, deterministic SplitMix64 property testing that shrinks failures to minimal, replayable transcripts.
+- **Static permission diffs (`morrow reach --diff`):** Compare `.mr`, `.mrb`, or saved JSON lockfiles in CI with `--fail-on=added` to catch accidental capability creep before a plugin ships.
+- **Multi-language typed `morrow bindgen`:** Generate typed records, enums, host interfaces, and load-time structural contract verification for **Rust, Go, TypeScript, Python, Swift, C#, and Zig** (plus `--lang contract` JSON), backed by one shared verifier across Rust, C ABI v1, and WASM.
+- **Interactive sandbox challenge & CSP-hardened site:** Test six live attacks against the zero-import WASM VM at [morrow-lang.org/sandbox](https://morrow-lang.org/sandbox.html), scrub time-travel traces and hand off Worker A checkpoints to Worker B in the [Playground](https://morrow-lang.org/playground.html), and run `mise run test-site` locally. See the full [Changelog](https://morrow-lang.org/changelog.html).
 
 ## Honest scope
 
@@ -383,7 +383,7 @@ Morrow stays small and predictable by leaving a few things out on purpose:
 ## Repository layout
 
 - [`spec/`](spec/README.md): language grammar, type system, bytecode format, VM contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 25 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`decisions/`](decisions/): 31 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/`](crates/): 13 zero-dependency Rust crates (core, bytecode, syntax, compiler, VM, std, project, facade, LSP, FFI, CLI, conformance, and WASM).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md), [`odin/`](odin/README.md), [`crystal/`](crystal/README.md), [`ruby/`](ruby/README.md), [`julia/`](julia/README.md), [`d/`](d/README.md), [`nim/`](nim/README.md), [`ada/`](ada/README.md): host language bindings.
 - [`conformance/`](conformance/): 122 shared conformance cases, DST harness, and the 20.6-year soak report.
@@ -399,6 +399,7 @@ mise run check           # vrdx, fmt, check, no_std, strict clippy, nextest, doc
 mise run test-ffi        # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, Node WASM
 mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bindings
 mise run test-editors    # Tree-sitter corpus + parse check across all .mr files
+mise run test-site       # Node WASM lab tests + Headless Chrome CSP/responsive/XSS checks
 mise run soak          # fast 2,000-seed deterministic simulation soak (~4 s)
 mise run soak-20y      # full 520,000-seed (20.6 simulated years) multi-threaded soak (~4 min)
 ```

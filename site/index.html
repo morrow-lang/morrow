@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.7.0 changelog">v0.7.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -115,13 +115,13 @@
             <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
           </div>
         </div>
-        <nav class="new-strip" aria-label="New since v0.7.0">
-          <span class="new-strip-label">New since v0.7.0</span>
+        <nav class="new-strip" aria-label="New in v0.8.0">
+          <span class="new-strip-label">New in v0.8.0</span>
           <a class="new-chip" href="/playground.html#checkpoint"><strong>Checkpoints</strong><span>freeze a run, finish it elsewhere</span></a>
           <a class="new-chip" href="/playground.html#time-travel"><strong>Time-Travel Debugger + DAP</strong><span>step any recorded run backwards</span></a>
-          <a class="new-chip" href="/changelog.html#next"><strong>Shrinking Fuzzing</strong><span>property tests, minimal counterexamples</span></a>
+          <a class="new-chip" href="/changelog.html#v0.8.0"><strong>Shrinking Fuzzing</strong><span>property tests, minimal counterexamples</span></a>
           <a class="new-chip" href="/playground.html#capabilities"><strong>Static Permission Diffs</strong><span>fail CI when access widens</span></a>
-          <a class="new-chip" href="/changelog.html#next"><strong>7-Language Bindgen</strong><span>typed hosts for Rust, Go, TS, Python, Swift, C#, Zig</span></a>
+          <a class="new-chip" href="/docs.html#bindgen"><strong>7-Language Bindgen</strong><span>typed hosts for Rust, Go, TS, Python, Swift, C#, Zig</span></a>
           <a class="new-chip new-chip-cta" href="/sandbox.html"><strong>Try to Break the Sandbox &rarr;</strong><span>six real attacks, live in your browser</span></a>
         </nav>
       </div>
@@ -233,7 +233,7 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="install">
       <div class="container">
         <div class="section-header">
-          <h2>Install Morrow v0.7.0</h2>
+          <h2>Install Morrow v0.8.0</h2>
           <p>Install through Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive. Each package includes the <code>morrow</code> CLI (compiler, stdlib, and LSP), C/C++ headers, FFI libraries, and <code>std/*.mr</code>.</p>
         </div>
 
@@ -254,29 +254,29 @@ $ morrow replay app.mr trace.json</div>
         </div>
 
         <div class="release-links">
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz">
             <strong>Linux x86_64</strong>
-            <span>morrow-0.7.0-x86_64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-unknown-linux-gnu.tar.gz">
             <strong>Linux ARM64</strong>
-            <span>morrow-0.7.0-aarch64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.8.0-aarch64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-aarch64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-apple-darwin.tar.gz">
             <strong>macOS Apple Silicon</strong>
-            <span>morrow-0.7.0-aarch64-apple-darwin.tar.gz</span>
+            <span>morrow-0.8.0-aarch64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-apple-darwin.tar.gz">
             <strong>macOS Intel</strong>
-            <span>morrow-0.7.0-x86_64-apple-darwin.tar.gz</span>
+            <span>morrow-0.8.0-x86_64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.7.0/morrow-0.7.0-x86_64-pc-windows-msvc.zip">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-pc-windows-msvc.zip">
             <strong>Windows x64</strong>
-            <span>morrow-0.7.0-x86_64-pc-windows-msvc.zip</span>
+            <span>morrow-0.8.0-x86_64-pc-windows-msvc.zip</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">
             <strong>VS Code Extension</strong>
-            <span>.vsix on the v0.7.0 release page</span>
+            <span>.vsix on the v0.8.0 release page</span>
           </a>
         </div>
       </div>
@@ -661,7 +661,7 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.7.0 &middot; MIT License &middot; 122 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
+      <div>Morrow v0.8.0 &middot; MIT License &middot; 122 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
