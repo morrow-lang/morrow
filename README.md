@@ -58,7 +58,7 @@ Morrow builds safety and debuggability directly into the compiler, bytecode form
 
 1. **Check types and permissions before running.** The compiler catches misspelled fields, bad types, and missing `match` branches before a script loads. Every compiled `.mrb` file also embeds a static call graph (`morrow reach`), so your app sees every host function a script can call before running a single instruction.
 2. **Pause and cancel anytime.** You can step through a script a few instructions at a time (`start` / `resume` / `cancel`). If a user types another key or a request times out, your app cancels the script immediately. When a script calls back into your app, the VM pauses cleanly so Go goroutines, Python `asyncio`, Swift actors, C# async code, and Java virtual threads can answer without C callback pointers.
-3. **Replay production bugs offline.** Scripts have no wall clock or OS randomness. Floats cannot produce `NaN` or infinity, and maps keep their keys sorted. Record any live run to a JSON trace (`morrow run --record`) and replay it on a developer machine (`morrow replay`) to reproduce the exact value, error, instruction count, and peak memory.
+3. **Replay production bugs offline.** Scripts have no wall clock or OS randomness. Floats cannot produce `NaN` or infinity, and maps keep their keys sorted. Record any live run to a JSON trace (`morrow run --record`) and replay it on a developer machine (`morrow replay`) to reproduce the exact value, error, instruction count, and peak memory. Then step through the same run forwards and backwards with `morrow replay --debug`, or from your editor through the `morrow dap` debug adapter.
 
 ## Quickstart
 
@@ -81,9 +81,10 @@ morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 # 4. Inspect the bytecode SHA-256, exports, externs, and types
 morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 
-# 5. Record a run and replay it offline
+# 5. Record a run, replay it offline, and step through it forwards and backwards
 morrow run --record run.json examples/hello.mr
 morrow replay examples/hello.mr run.json
+morrow replay --debug examples/hello.mr run.json   # step, back, break, reverse-continue
 
 # 6. Explain an error code, apply safe fixes, generate Rust bindings, or install AI skills
 morrow explain E0210

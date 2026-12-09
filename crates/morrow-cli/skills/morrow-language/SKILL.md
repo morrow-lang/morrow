@@ -94,4 +94,5 @@ morrow --allow-read=. tool.mr -- arg1     # run with confined directory access
 morrow run -e '[1, 2, 1].unique()'        # quick pure one-liner
 morrow run --record trace.json tool.mr    # record host replies
 morrow replay tool.mr trace.json          # replay offline with zero permissions
+morrow replay --debug tool.mr trace.json  # time-travel debug the recorded run
 ```
