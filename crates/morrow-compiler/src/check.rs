@@ -55,8 +55,8 @@ use morrow_syntax::{
 use crate::CompileOptions;
 use crate::hir::{
     HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
-    HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram, HirPubConst,
-    HirResultHofKind, HirStmt, HirStmtKind, HirTest,
+    HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram,
+    HirPubConst, HirResultHofKind, HirStmt, HirStmtKind, HirTest,
 };
 use crate::resolve::{
     DefaultState, Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph_with,
@@ -71,6 +71,27 @@ pub fn check_with_options(
     sources: &SourceSet,
     root_module: &str,
     options: &CompileOptions,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<HirProgram> {
+    check_sources_impl(sources, root_module, options, false, diags)
+}
+
+/// Like [`check_with_options`], also filling every function's [`HirFn::locals`] with its
+/// named local bindings and their lexical scopes (for debug sidecars).
+pub fn check_with_debug_locals(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<HirProgram> {
+    check_sources_impl(sources, root_module, options, true, diags)
+}
+
+fn check_sources_impl(
+    sources: &SourceSet,
+    root_module: &str,
+    options: &CompileOptions,
+    collect_locals: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let limits = &options.limits;
@@ -116,7 +137,14 @@ pub fn check_with_options(
         parsed.iter().map(|(id, name, m)| (*id, *name, m)).collect();
     // Suggest any module of the source set for an unknown import, not only reachable ones.
     let candidates: Vec<&str> = sources.files().iter().map(|f| f.name.as_str()).collect();
-    check_modules(&refs, root_module, options, &candidates, diags)
+    check_modules(
+        &refs,
+        root_module,
+        options,
+        &candidates,
+        collect_locals,
+        diags,
+    )
 }
 
 /// Resolve modules and bidirectionally typecheck `root_module` into `HirProgram`
@@ -162,7 +190,7 @@ pub fn check_parsed_modules_with_options(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let candidates: Vec<&str> = modules.iter().map(|(_, name, _)| *name).collect();
-    check_modules(modules, root_module, options, &candidates, diags)
+    check_modules(modules, root_module, options, &candidates, false, diags)
 }
 
 fn check_modules(
@@ -170,6 +198,7 @@ fn check_modules(
     root_module: &str,
     options: &CompileOptions,
     candidates: &[&str],
+    collect_locals: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let limits = &options.limits;
@@ -183,6 +212,9 @@ fn check_modules(
             continue;
         }
         let mut fcx = Fcx::new(&globals, &mut d, entry.module, entry.sig.ret.clone());
+        if collect_locals {
+            fcx.locals = Some(LocalTracker::default());
+        }
         if let Some(func) = fcx.check_fn(entry) {
             funcs.push(func);
         }
@@ -503,6 +535,7 @@ fn check_tests(
             local_count,
             body,
             span: test.span,
+            locals: Vec::new(),
         });
         let mut mocks: Vec<(u32, u32)> = Vec::with_capacity(test.mocks.len());
         for mock in &test.mocks {
@@ -589,7 +622,7 @@ fn check_mock(
     fcx.scopes.push(BTreeMap::new());
     let (_, ok) = fcx.bind_lambda_params(&mock.params, &ext.sig.params);
     let body = fcx.expr_against(&mock.body, &ret);
-    fcx.scopes.pop();
+    fcx.pop_scope();
     let local_count = fcx.next_slot;
     let body = body?;
     if !ok {
@@ -610,6 +643,7 @@ fn check_mock(
                 span,
             },
             span: mock.span,
+            locals: Vec::new(),
         },
     ))
 }
@@ -750,6 +784,18 @@ struct Fcx<'g, 'a, 'x, 'd> {
     rec: Option<Recorder>,
     /// Checking a pure record field default: no locals exist and nothing is hoisted.
     in_default: bool,
+    /// Named locals and their scopes, collected only for debug sidecars.
+    locals: Option<LocalTracker>,
+    /// Furthest source byte checked so far: closes the scopes of collected locals.
+    high_water: u32,
+}
+
+/// Debug-local collection state of one function body.
+#[derive(Debug, Default)]
+struct LocalTracker {
+    done: Vec<HirLocal>,
+    /// Bindings whose scope is still open, with the scope depth they were bound at.
+    open: Vec<(HirLocal, usize)>,
 }
 
 impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
@@ -766,6 +812,46 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             ret_span: None,
             rec: None,
             in_default: false,
+            locals: None,
+            high_water: 0,
+        }
+    }
+
+    /// Record that checking reached source byte `end`.
+    const fn note_end(&mut self, end: u32) {
+        if end > self.high_water {
+            self.high_water = end;
+        }
+    }
+
+    /// Pop the innermost scope, closing the scopes of the locals bound in it.
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+        let depth = self.scopes.len();
+        let end = self.high_water;
+        if let Some(tracker) = &mut self.locals {
+            let mut i = 0;
+            while let Some((_, bound_at)) = tracker.open.get(i) {
+                if *bound_at > depth {
+                    let (mut local, _) = tracker.open.remove(i);
+                    local.scope_end = end.max(local.scope_start);
+                    tracker.done.push(local);
+                } else {
+                    i = i.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// The innermost scope was popped and merged into its parent: re-home its locals.
+    fn merge_popped_scope(&mut self) {
+        let depth = self.scopes.len();
+        if let Some(tracker) = &mut self.locals {
+            for (_, bound_at) in &mut tracker.open {
+                if *bound_at > depth {
+                    *bound_at = depth;
+                }
+            }
         }
     }
 
@@ -901,6 +987,24 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
 
     fn bind(&mut self, name: &str, ty: Option<TypeRef>, mutable: bool, site: BindSite) -> u32 {
         let slot = self.fresh_slot();
+        if name != "_"
+            && let Some(tracker) = &mut self.locals
+        {
+            // A `let` binding is assigned only once its statement completes.
+            let scope_start = match site {
+                BindSite::Let(span) => span.end,
+                BindSite::Param(span) | BindSite::Other(span) => span.start,
+            };
+            tracker.open.push((
+                HirLocal {
+                    slot,
+                    name: String::from(name),
+                    scope_start,
+                    scope_end: u32::MAX,
+                },
+                self.scopes.len(),
+            ));
+        }
         if name != "_" {
             if let Some(rec) = &mut self.rec {
                 rec.locals.push(RecLocal {
@@ -1077,8 +1181,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             let at = decl.body.tail.as_ref().map_or(decl.body.span, |t| t.span);
             self.label_mismatch(start, at, ret_span, &msg);
         }
-        self.scopes.pop();
+        self.note_end(decl.span.end);
+        self.pop_scope();
         let (body, _) = body?;
+        let locals = self.locals.take().map(|t| t.done).unwrap_or_default();
         Some(HirFn {
             name: entry.name.clone(),
             is_export: entry.is_export,
@@ -1086,6 +1192,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             local_count: self.next_slot,
             body,
             span: decl.span,
+            locals,
         })
     }
 
@@ -1094,7 +1201,8 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     fn block(&mut self, block: &Block, exp: Option<&TypeRef>) -> Option<(HirBlock, bool)> {
         self.scopes.push(BTreeMap::new());
         let result = self.block_inner(block, exp);
-        self.scopes.pop();
+        self.note_end(block.span.end);
+        self.pop_scope();
         result
     }
 
@@ -1432,7 +1540,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         self.scopes.push(BTreeMap::new());
         let head = self.let_else(&w.pattern, &w.value, &brk, span);
         let body = self.block_against(&w.body, &TypeRef::Unit);
-        self.scopes.pop();
+        self.pop_scope();
         self.loop_depth = self.loop_depth.saturating_sub(1);
         let (head, _) = head?;
         let (body, _) = body?;
@@ -1489,6 +1597,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut names = BTreeSet::new();
         let pat = self.pattern(pattern, &ty, &mut names);
         let bindings = self.scopes.pop().unwrap_or_default();
+        self.merge_popped_scope();
         let els = self.block(else_block, None);
         if let Some(scope) = self.scopes.last_mut() {
             scope.extend(bindings);
@@ -1624,7 +1733,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         self.loop_depth = self.loop_depth.saturating_add(1);
         let body = self.block_against(body, &TypeRef::Unit);
         self.loop_depth = self.loop_depth.saturating_sub(1);
-        self.scopes.pop();
+        self.pop_scope();
         let (body, _) = body?;
         let (first, second) = kind_builder;
         let kind = match shape {
@@ -1834,6 +1943,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     /// Check `expr` (recording its type in analysis mode).
     fn expr(&mut self, expr: &Expr, exp: Option<&TypeRef>) -> Option<Ck> {
         let checked = self.expr_kind(expr, exp);
+        self.note_end(expr.span.end);
         if let (Some(rec), Some(ck)) = (&mut self.rec, &checked) {
             rec.expr_types.push((expr.span, ck.e.ty.clone()));
         }
@@ -3233,7 +3343,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             Some(want) => self.block_against(then_block, want),
             None => self.block(then_block, None),
         };
-        self.scopes.pop();
+        self.pop_scope();
         let (els, ty) = match else_expr {
             None => (
                 Some(Ck::new(HirExprKind::Unit, TypeRef::Unit, span, false)),
@@ -3351,7 +3461,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             Some(want) => self.expr_against(body, want),
             None => self.expr(body, hint),
         };
-        self.scopes.pop();
+        self.pop_scope();
         self.lambda_floor = saved_floor;
         self.loop_depth = saved_loops;
         let body = body?;
@@ -4793,7 +4903,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 Some(want) => self.expr_against(&arm.body, want),
                 None => self.expr(&arm.body, None),
             };
-            self.scopes.pop();
+            self.pop_scope();
             match (pattern, body) {
                 (Some(pattern), Some(mut body)) if guard_ok => {
                     if body.div {
