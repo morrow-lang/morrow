@@ -33,6 +33,7 @@ typedef enum morrow_status {
     MORROW_ERR_UTF8 = 9,
     MORROW_ERR_NON_FINITE = 10,
     MORROW_ERR_BAD_STATE = 11,
+    MORROW_ERR_CHECKPOINT = 12,
     MORROW_ERR_INTERNAL = 255
 } morrow_status;
 
@@ -148,8 +149,8 @@ morrow_status morrow_replay_json(
     morrow_str transcript_json,
     morrow_buffer **out_report_json
 );
-/* Borrow the current thread's error message from the recorder or replay API. The view
- * is empty after success and expires on the next recorder or replay call on this thread. */
+/* Borrow the current thread's error message from the recorder, replay, or checkpoint API.
+ * The view is empty after success and expires on the next such call on this thread. */
 morrow_str morrow_last_error(void);
 void morrow_program_free(morrow_program *program);
 
@@ -244,6 +245,36 @@ morrow_status morrow_vm_provide_error(
     morrow_str message
 );
 void morrow_vm_cancel(morrow_vm *vm);
+/* Execution checkpoints (MRCK v1).
+ *
+ * morrow_vm_snapshot freezes the suspended stepped run (after morrow_vm_start, after
+ * MORROW_STEP_YIELDED, or while MORROW_STEP_HOST_CALL is pending) into bytes that are
+ * portable across processes, architectures, and WASM. The run is untouched and may continue.
+ * The caller owns *out_checkpoint on success. Returns MORROW_ERR_INVALID_ARG when no run is
+ * suspended and MORROW_ERR_CHECKPOINT when the run cannot be encoded.
+ *
+ * morrow_vm_restore thaws a checkpoint of instance's program into an idle vm. The bytes are
+ * borrowed only for the call and fully validated first; on any error the vm is unchanged.
+ * max_limits are ceilings (NULL for the defaults): checkpoints recording a higher fuel,
+ * memory, or call-depth limit are rejected. *out_kind is MORROW_STEP_YIELDED (continue with
+ * morrow_vm_resume) or MORROW_STEP_HOST_CALL (morrow_vm_pending_call returns the restored
+ * request; answer it with morrow_vm_provide or morrow_vm_provide_error, then resume).
+ * Returns MORROW_ERR_REENTRANT when a run is already active and MORROW_ERR_CHECKPOINT for a
+ * malformed, foreign-program, or over-limit checkpoint (reason in morrow_last_error).
+ *
+ * Only VM state travels. Host state (userdata, open files, sockets) and active recordings
+ * do not; a restored run is never recorded. Restore enforces memory safety and the limit
+ * ceilings but cannot tell a well-formed forgery from a genuine checkpoint, so authenticate
+ * checkpoints kept in untrusted storage (for example with an HMAC). */
+morrow_status morrow_vm_snapshot(const morrow_vm *vm, morrow_buffer **out_checkpoint);
+morrow_status morrow_vm_restore(
+    morrow_vm *vm,
+    const morrow_instance *instance,
+    const uint8_t *bytes,
+    size_t len,
+    const morrow_limits *max_limits,
+    morrow_step_kind *out_kind
+);
 void morrow_vm_free(morrow_vm *vm);
 
 /* Trap inspection */

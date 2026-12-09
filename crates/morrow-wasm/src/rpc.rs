@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use morrow::{
     ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
-    Outcome, PendingCall, Program, RenderOptions, RunStats, SourceSet, Step, Transcript, Trap,
-    TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value, export_output_type,
-    format_value, install_std, json_schema_for_type, program_schema_json, replay_transcript,
-    value_sha256, value_to_typed_json,
+    Outcome, PendingCall, Program, RenderOptions, RestoredState, RunStats, SourceSet, Step,
+    Transcript, Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
+    export_output_type, format_value, install_std, json_schema_for_type, program_schema_json,
+    replay_transcript, value_sha256, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
 use crate::{
-    ABI_VERSION, compiler,
+    ABI_VERSION, base64, compiler,
     json::{self, Json, Response},
     value,
 };
@@ -33,7 +33,8 @@ struct Session {
     limits: Limits,
     defer_all: bool,
     tagged: bool,
-    pending: Option<u32>,
+    /// The host call the run waits on, kept so `vm_snapshot` can freeze it.
+    pending: Option<PendingCall>,
 }
 
 struct Handles<T> {
@@ -94,6 +95,8 @@ impl Store {
             "start" => self.start(request),
             "step" => self.step(request),
             "provide" => self.provide(request),
+            "vm_snapshot" => self.vm_snapshot(request),
+            "vm_restore" => self.vm_restore(request),
             "cancel" => {
                 let id = request.id("session")?;
                 let mut session = self
@@ -198,17 +201,7 @@ impl Store {
         };
         let step = session.vm.resume(program, &mut host, slice);
         let (response, finished) = match step {
-            Ok(Step::Yielded) => {
-                let mut response = state("yielded", session.vm.stats());
-                response.number(
-                    "fuel_remaining",
-                    session
-                        .limits
-                        .fuel
-                        .saturating_sub(session.vm.stats().fuel_used),
-                );
-                (response, false)
-            }
+            Ok(Step::Yielded) => (session.yielded(), false),
             Ok(Step::HostCall(call)) => (session.host_call(&call)?, false),
             Ok(Step::Done(outcome)) => (done_response(&outcome, session.tagged), true),
             Err(trap) => (trap_response(&trap, &session.compiled.sources), true),
@@ -225,6 +218,8 @@ impl Store {
         let session = self.session(id)?;
         let index = session
             .pending
+            .as_ref()
+            .map(|call| call.extern_idx)
             .ok_or("session is not waiting for a host reply")?;
         let program = &session.compiled.program;
         let ext = usize::try_from(index)
@@ -257,15 +252,78 @@ impl Store {
             }
         }
     }
+
+    /// Freeze a suspended session into a base64 `MRCK` checkpoint. The session keeps running.
+    fn vm_snapshot(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let session = self.session(request.id("session")?)?;
+        let bytes = session
+            .vm
+            .snapshot(&session.compiled.program, session.pending.as_ref())
+            .map_err(|err| format!("cannot snapshot session: {err}"))?;
+        let mut response = Response::new(true);
+        response.text(
+            "state",
+            if session.pending.is_some() {
+                "host_call"
+            } else {
+                "yielded"
+            },
+        );
+        response.text("checkpoint", &base64::encode(&bytes));
+        response.number("checkpoint_bytes", count(bytes.len()));
+        Ok(response.finish())
+    }
+
+    /// Thaw a base64 `MRCK` checkpoint into a new session over a compiled program.
+    ///
+    /// `fuel`, `memory`, and `depth` are ceilings: a checkpoint recording higher limits is
+    /// rejected. A checkpoint paused on a host call answers like `step` did when it paused.
+    fn vm_restore(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let compiled = Rc::clone(self.program(request.id("handle")?)?);
+        let bytes = base64::decode(request.text("checkpoint")?)?;
+        let ceilings = request.limits()?;
+        let defer_all = request.flag("defer_all", true)?;
+        let tagged = request.tagged()?;
+        let mut vm = Vm::new();
+        let restored = vm
+            .restore(&compiled.program, &bytes, ceilings)
+            .map_err(|err| format!("invalid checkpoint: {err}"))?;
+        let limits = vm.suspended_limits().unwrap_or(ceilings);
+        let mut session = Session {
+            compiled,
+            vm,
+            limits,
+            defer_all,
+            tagged,
+            pending: None,
+        };
+        let mut response = match restored {
+            RestoredState::Yielded => session.yielded(),
+            RestoredState::HostCall(call) => session.host_call(&call)?,
+        };
+        let id = self.sessions.insert(session)?;
+        response.number("session", id);
+        Ok(response.finish())
+    }
 }
 
 impl Session {
+    fn yielded(&self) -> Response {
+        let stats = self.vm.stats();
+        let mut response = state("yielded", stats);
+        response.number(
+            "fuel_remaining",
+            self.limits.fuel.saturating_sub(stats.fuel_used),
+        );
+        response
+    }
+
     fn host_call(&mut self, call: &PendingCall) -> Result<Response, String> {
         let ext = usize::try_from(call.extern_idx)
             .ok()
             .and_then(|i| self.compiled.program.externs.get(i))
             .ok_or("invalid pending extern index")?;
-        self.pending = Some(call.extern_idx);
+        self.pending = Some(call.clone());
         let mut response = state("host_call", self.vm.stats());
         response.text("extern_name", &ext.qualified_name);
         if self.tagged {

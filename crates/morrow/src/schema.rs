@@ -4,17 +4,19 @@
 //! and the nominal types crossing the host boundary. It is computed from bytecode alone,
 //! without executing a single instruction.
 
-use morrow_bytecode::{Program, PublicConstValue, encode};
+use morrow_bytecode::{Program, PublicConstValue};
 use morrow_core::json::JsonWriter;
-use morrow_core::sha256::sha256_hex;
+use morrow_core::sha256::digest_hex;
 use morrow_core::{Limits, TypeDef, TypeRef, format_float_canonical};
 
 /// Version of the JSON document produced by [`program_schema_json`].
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Lowercase hex SHA-256 of the canonical `MRBC` encoding of `program`.
+///
+/// Delegates to [`morrow_bytecode::program_sha256`], the one definition of program identity.
 pub fn program_sha256(program: &Program) -> String {
-    sha256_hex(&encode(program))
+    digest_hex(&morrow_bytecode::program_sha256(program))
 }
 
 fn type_name(program: &Program, ty: &TypeRef) -> String {

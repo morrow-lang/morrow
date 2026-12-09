@@ -14,6 +14,7 @@ public enum Status {
     UTF8(9),
     NON_FINITE(10),
     BAD_STATE(11),
+    CHECKPOINT(12),
     INTERNAL(255);
 
     private final int code;

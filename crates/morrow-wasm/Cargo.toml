@@ -12,7 +12,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex"] }
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex", "snapshot"] }
 morrow-core = { workspace = true }
 
 [lints.rust]

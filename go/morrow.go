@@ -49,6 +49,7 @@ var (
 	ErrUTF8        = errors.New("morrow: invalid UTF-8")
 	ErrNonFinite   = errors.New("morrow: non-finite float")
 	ErrBadState    = errors.New("morrow: bad state")
+	ErrCheckpoint  = errors.New("morrow: invalid checkpoint")
 	ErrInternal    = errors.New("morrow: internal error")
 )
 
@@ -79,6 +80,8 @@ func statusErr(op string, status C.morrow_status) error {
 		base = ErrNonFinite
 	case C.MORROW_ERR_BAD_STATE:
 		base = ErrBadState
+	case C.MORROW_ERR_CHECKPOINT:
+		base = ErrCheckpoint
 	default:
 		base = ErrInternal
 	}

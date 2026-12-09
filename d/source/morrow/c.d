@@ -26,6 +26,7 @@ enum morrow_status : int {
     MORROW_ERR_UTF8 = 9,
     MORROW_ERR_NON_FINITE = 10,
     MORROW_ERR_BAD_STATE = 11,
+    MORROW_ERR_CHECKPOINT = 12,
     MORROW_ERR_INTERNAL = 255,
 }
 

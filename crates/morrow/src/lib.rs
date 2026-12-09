@@ -1,7 +1,9 @@
 //! Public Rust embedding facade for Morrow.
 //!
 //! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
-//! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), flight-recorder
+//! ([`Instance::start`]), binary execution checkpoints that freeze a paused run to bytes and
+//! resume it in another process ([`Instance::snapshot`], [`Instance::restore`]), a static
+//! capability manifest ([`program_schema_json`]), flight-recorder
 //! transcripts with exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test
 //! runner ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
@@ -36,7 +38,7 @@ pub use config::{
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DecodeError, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
-    validate,
+    stack_heights, validate,
 };
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
@@ -52,6 +54,11 @@ pub use morrow_core::{
     TypeDef, TypeId, TypeRef, TypeTable, VariantDef, canonicalize_float, diagnostics_to_json,
     format_float_canonical, render_diagnostic, render_diagnostics, render_trap, sha256,
     sort_diagnostics,
+};
+#[cfg(feature = "snapshot")]
+pub use morrow_vm::{
+    CHECKPOINT_FORMAT_VERSION, CHECKPOINT_HEADER_LEN, CHECKPOINT_MAGIC, CheckpointError,
+    MAX_CHECKPOINT_NESTING, RestoredState,
 };
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
 pub use schema::{export_reaches, export_reaches_json, program_schema_json, program_sha256};

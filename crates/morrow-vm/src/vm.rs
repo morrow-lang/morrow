@@ -27,6 +27,9 @@ use crate::host::{
 
 #[path = "json_codec.rs"]
 mod json_codec;
+#[cfg(feature = "snapshot")]
+#[path = "snapshot.rs"]
+pub mod snapshot;
 
 const BUILTIN_STRING_BYTE_LEN: u32 = BuiltinId::StringByteLen.id();
 const BUILTIN_STRING_IS_EMPTY: u32 = BuiltinId::StringIsEmpty.id();

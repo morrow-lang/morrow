@@ -28,6 +28,7 @@ package Morrow_C is
    MORROW_ERR_UTF8         : constant Morrow_Status := 9;
    MORROW_ERR_NON_FINITE   : constant Morrow_Status := 10;
    MORROW_ERR_BAD_STATE    : constant Morrow_Status := 11;
+   MORROW_ERR_CHECKPOINT   : constant Morrow_Status := 12;
    MORROW_ERR_INTERNAL     : constant Morrow_Status := 255;
 
    --  Trap categories (`enum morrow_trap_kind`).

@@ -126,6 +126,14 @@ pub fn required_versions(program: &Program) -> (u16, u16) {
 // Encoding
 // ---------------------------------------------------------------------------
 
+/// SHA-256 digest of the canonical [`encode`]d image of `program`.
+///
+/// This is the single identity of a program used by schemas, cache envelopes, and execution
+/// checkpoints: two programs with the same digest encode to the same bytes.
+pub fn program_sha256(program: &Program) -> [u8; 32] {
+    morrow_core::sha256::sha256(&encode(program))
+}
+
 /// Encode a `Program` into the lowest-version little-endian `MRBC` binary format.
 ///
 /// Counts and lengths that do not fit in `u32` saturate, which produces an image

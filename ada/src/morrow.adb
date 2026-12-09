@@ -117,6 +117,7 @@ package body Morrow is
          when Morrow_C.MORROW_ERR_UTF8         => return Status_Utf8;
          when Morrow_C.MORROW_ERR_NON_FINITE   => return Status_Non_Finite;
          when Morrow_C.MORROW_ERR_BAD_STATE    => return Status_Bad_State;
+         when Morrow_C.MORROW_ERR_CHECKPOINT   => return Status_Checkpoint;
          when others                           => return Status_Internal;
       end case;
    end Map_Status;
@@ -180,6 +181,8 @@ package body Morrow is
             raise Non_Finite_Error with Context;
          when Morrow_C.MORROW_ERR_BAD_STATE =>
             raise Bad_State_Error with Context;
+         when Morrow_C.MORROW_ERR_CHECKPOINT =>
+            raise Checkpoint_Error with Context;
          when others =>
             raise Internal_Error with Context;
       end case;

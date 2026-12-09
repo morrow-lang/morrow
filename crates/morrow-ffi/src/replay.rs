@@ -27,7 +27,10 @@ pub fn run_with_error(body: impl FnOnce() -> FfiResult) -> morrow_status {
                         morrow_status::MORROW_ERR_NOT_FOUND => {
                             "no recorded transcript is available"
                         }
-                        morrow_status::MORROW_ERR_REENTRANT => "VM is running a host callback",
+                        morrow_status::MORROW_ERR_REENTRANT => {
+                            "VM is running a host callback or already has an active run"
+                        }
+                        morrow_status::MORROW_ERR_CHECKPOINT => "invalid checkpoint",
                         _ => "flight recorder error",
                     };
                     error.push_str(message);
@@ -37,7 +40,16 @@ pub fn run_with_error(body: impl FnOnce() -> FfiResult) -> morrow_status {
     })
 }
 
-/// Borrow the calling thread's last recorder or replay error.
+/// Record `message` as the calling thread's last error, read by `morrow_last_error`.
+pub fn set_last_error(message: &str) {
+    LAST_ERROR.with(|error| {
+        let mut error = error.borrow_mut();
+        error.clear();
+        error.push_str(message);
+    });
+}
+
+/// Borrow the calling thread's last recorder, replay, or checkpoint error.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn morrow_last_error() -> morrow_str {

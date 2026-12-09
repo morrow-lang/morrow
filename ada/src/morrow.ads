@@ -31,6 +31,7 @@ package Morrow is
    Utf8_Error         : exception;
    Non_Finite_Error   : exception;
    Bad_State_Error    : exception;
+   Checkpoint_Error   : exception;
    Internal_Error     : exception;
 
    type Status_Code is
@@ -46,6 +47,7 @@ package Morrow is
       Status_Utf8,
       Status_Non_Finite,
       Status_Bad_State,
+      Status_Checkpoint,
       Status_Internal);
 
    type Trap_Kind is

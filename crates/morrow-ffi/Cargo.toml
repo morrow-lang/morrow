@@ -18,7 +18,8 @@ stdlib = ["compiler", "morrow/stdlib"]
 regex = ["morrow/regex"]
 
 [dependencies]
-morrow.workspace = true
+# Checkpoints are part of C ABI v1, so the symbols exist in every build of this library.
+morrow = { workspace = true, features = ["snapshot"] }
 
 [lints.rust]
 unsafe_code = "deny"

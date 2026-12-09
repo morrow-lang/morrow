@@ -85,7 +85,11 @@ morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 morrow run --record run.json examples/hello.mr
 morrow replay examples/hello.mr run.json
 
-# 6. Explain an error code, apply safe fixes, generate Rust bindings, or install AI skills
+# 6. Pause a long run into a checkpoint and finish it in another process
+morrow run --pause-after 200 --save-checkpoint run.mrck examples/hello.mr
+morrow resume run.mrck examples/hello.mr
+
+# 7. Explain an error code, apply safe fixes, generate Rust bindings, or install AI skills
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
 morrow bindgen --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs

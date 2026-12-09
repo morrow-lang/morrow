@@ -35,6 +35,7 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
   - `morrow_linker_bind(linker, name, fn, userdata, drop_userdata)` calls `drop_userdata(userdata)` when the linker/instance drops it.
   - `morrow_linker_defer(linker, name)` marks an `extern fn` as deferred so stepped execution suspends cleanly instead of invoking a C callback.
   - Stepped runs: `morrow_vm_start`, `morrow_vm_resume(..., slice_fuel, &step_kind, ...)`, `morrow_vm_pending_call`, `morrow_vm_provide`, `morrow_vm_provide_error`, and `morrow_vm_cancel` let C++, Go, Zig, Python, and Swift hosts run plugins cooperatively with zero re-entrant C trampolines.
+  - Checkpoints: `morrow_vm_snapshot(vm, &buffer)` freezes a suspended run into `MRCK` bytes (see `spec/vm-and-limits.md` §7), and `morrow_vm_restore(vm, instance, bytes, len, max_limits, &step_kind)` thaws one into an idle VM, reporting `MORROW_STEP_YIELDED` or `MORROW_STEP_HOST_CALL` (then `morrow_vm_pending_call` works as usual). Invalid checkpoints return `MORROW_ERR_CHECKPOINT` (12). Host state and flight recordings do not travel.
   - Static inspection: `morrow_program_schema_json` and `morrow_program_export_reaches_json` expose exports, externs, types, and static capability reachability before execution.
   - Inside callbacks, `morrow_call_charge_fuel(call, amount)` charges additional fuel, and `morrow_call_set_error(call, msg)` sets the `HostError` message on non-zero return.
   - Calling `morrow_vm_call` re-entrantly on the active VM returns `MORROW_ERR_REENTRANT`.

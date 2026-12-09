@@ -16,6 +16,7 @@ module Morrow
     UTF8 = 9
     NON_FINITE = 10
     BAD_STATE = 11
+    CHECKPOINT = 12
     INTERNAL = 255
 
     NAMES = {
@@ -31,6 +32,7 @@ module Morrow
       UTF8 => "utf8",
       NON_FINITE => "non_finite",
       BAD_STATE => "bad_state",
+      CHECKPOINT => "checkpoint",
       INTERNAL => "internal"
     }.freeze
 

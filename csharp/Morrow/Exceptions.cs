@@ -16,6 +16,7 @@ public enum MorrowStatus
     Utf8 = 9,
     NonFinite = 10,
     BadState = 11,
+    Checkpoint = 12,
     Internal = 255,
 }
 
