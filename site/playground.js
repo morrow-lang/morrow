@@ -20,7 +20,7 @@ import { createTestsLab } from "./labs/tests.js";
 import { createTimeTravelLab } from "./labs/time-travel.js";
 
 // `gzip -9` size of assets/morrow_wasm-0.7.0-r2.wasm.
-const GZIP_BYTES = 506420;
+const GZIP_BYTES = 512021;
 
 const worker = new RuntimeWorker();
 const rpc = (op, payload) => worker.call(op, payload);

@@ -87,7 +87,7 @@
               </div>
             </div>
             <div class="cl-body">
-              <h2>Checkpoints, a time-travel debugger, shrinking fuzzing, and permission diffs</h2>
+              <h2>Checkpoints, time-travel debugging, shrinking fuzzing, permission diffs, and 7-language bindgen</h2>
               <p class="cl-summary">Merged after v0.7.0 and already running on this site's WebAssembly build. These ship in the next tagged release.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -101,7 +101,7 @@
                   <ul>
                     <li>Added a <strong>time-travel debugger</strong> backed by replay: <code>morrow replay --debug</code> steps forwards and backwards through a recorded run, and <code>morrow dap</code> serves the same session to editors over the Debug Adapter Protocol. <a class="card-link" href="/playground.html#time-travel">Scrub a run in the browser &rarr;</a></li>
                     <li>Added <strong>static permission diffs</strong>: <code>morrow reach --diff --fail-on added</code> fails CI when a change lets an export reach a new host function. <a class="card-link" href="/playground.html#capabilities">See a diff widen live &rarr;</a></li>
-                    <li>Added <code>morrow bindgen --lang contract</code> and one shared contract verifier in the C ABI and WASM, the base for typed bindings in more host languages.</li>
+                    <li>Added <strong>multi-language <code>morrow bindgen</code></strong>: generate typed records, enums, host interfaces, and load-time contract verification for <strong>Rust, Go, TypeScript, Python, Swift, C#, and Zig</strong> (plus <code>--lang contract</code> JSON) backed by one shared structural verifier across Rust, C ABI v1, and WASM.</li>
                   </ul>
                 </div>
                 <div class="cl-group">
