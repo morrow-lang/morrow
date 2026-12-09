@@ -77,6 +77,9 @@ morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 # 3. See which host functions an export can call before running it
 morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
 # => complete: zdeck.env, zdeck.git_branches, zdeck.git_remotes
+# In CI, fail when a change lets an export reach a new host function
+morrow reach --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr > reach.json
+morrow reach --diff --fail-on added --lib zdeck=examples/zdeck.mr reach.json examples/zdeck_completer.mr
 
 # 4. Inspect the bytecode SHA-256, exports, externs, and types
 morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr

@@ -296,7 +296,7 @@ depth = 64                   # call frames
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
               <tr><td><code>test</code></td><td><code>morrow test [--json] [--lib ...] [--fuel N] [--memory N] [--depth N] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM.</td></tr>
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
-              <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code></td><td>List the host functions each export may call.</td></tr>
+              <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions.</td></tr>
               <tr><td><code>replay</code></td><td><code>morrow replay [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript and verify it matches bit for bit.</td></tr>
               <tr><td><code>config eval</code></td><td><code>morrow config eval [--format json|yaml|toml|kdl] &lt;file.mr&gt;</code></td><td>Render the value of a pure export. See <a href="#cli-config">config commands</a>.</td></tr>
               <tr><td><code>config diff</code></td><td><code>morrow config diff [--json] [--exit-code] &lt;old.mr&gt; &lt;new.mr&gt;</code></td><td>Compare two config values by JSON Pointer.</td></tr>
@@ -1375,6 +1375,19 @@ $ morrow reach --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr 
 {"export":"complete","may_call":["zdeck.env","zdeck.git_branches","zdeck.git_remotes"]}
 </pre>
         <p>In Rust, <code>morrow::export_reaches(&amp;program, "complete")</code> returns <code>Option&lt;Vec&lt;String&gt;&gt;</code> (<code>None</code> if the export does not exist). Use it to refuse a plugin that reaches a host function you did not expect.</p>
+
+        <h3 id="reach-diff">Capability diffs in CI: morrow reach --diff</h3>
+        <p><code>reach --diff OLD NEW</code> compares two versions of a plugin by qualified names. It reports new and removed exports, each added or removed <code>export -&gt; extern</code> edge, and every reachable extern whose structural signature changed, including a changed field in a record it takes. OLD can be a <code>.mr</code> source, <code>.mrb</code> bytecode, or a saved <code>reach --json</code> snapshot, so CI can commit a lockfile instead of rebuilding the old revision.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow reach --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr &gt; reach.json
+$ morrow reach --diff --fail-on added --lib zdeck=examples/zdeck.mr reach.json examples/zdeck_completer.mr
+no capability changes
+</pre>
+        <p>When something changes, each line starts with <code>+</code> (a new export or <code>export -&gt; extern</code> edge), <code>-</code> (a removed one), or <code>~</code> (an extern signature change, old and new shown in backticks), followed by a summary line.</p>
+        <p><code>--fail-on added</code> exits 1 only when capabilities widen. <code>--fail-on any</code> (or <code>--exit-code</code>) exits 1 on any difference. Load and usage errors exit 2. <code>--json</code> prints a versioned report with <code>widened</code> and <code>changed</code> flags. The diff is a static upper bound: it lists every extern a path could reach, not what a given run calls. Hosts get the same report from <code>morrow::reach_diff</code>, the C function <code>morrow_program_reach_diff_json</code>, and the WebAssembly <code>reach_diff</code> operation.</p>
+
+        <h3 id="contract">Shared contract verifier</h3>
+        <p><code>morrow bindgen --lang contract --interface zdeck=examples/zdeck.mr</code> prints the interface as a canonical contract: expected exports, constants, and available externs, each in structural form. A host checks a loaded plugin against it with <code>morrow::verify_contract</code>, <code>morrow_program_verify_contract_json</code> in C, or the WebAssembly <code>verify_contract</code> operation. A plugin may import a subset of the externs. Generated Rust bindings run the same check, so every host language reports the same messages.</p>
 
         <h3 id="schema">Schema</h3>
         <p><code>morrow schema</code> prints the program's SHA-256, its exports with their host reach, every extern signature, every record and enum, and the default limits. It reads only bytecode, so it works on <code>.mrb</code> files from untrusted sources.</p>
