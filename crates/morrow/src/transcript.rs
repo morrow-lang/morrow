@@ -43,7 +43,7 @@ pub enum RecordedOutcome {
 }
 
 impl RecordedOutcome {
-    fn from_result(result: &Result<Outcome, Trap>) -> (Self, RunStats) {
+    pub(crate) fn from_result(result: &Result<Outcome, Trap>) -> (Self, RunStats) {
         match result {
             Ok(outcome) => (Self::Value(outcome.value.clone()), outcome.stats),
             Err(trap) => (
@@ -56,7 +56,7 @@ impl RecordedOutcome {
         }
     }
 
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Value(value) => format!("value {}", value.format_canonical()),
             Self::Trap { kind, message } => format!("trap {kind}: {message}"),
@@ -500,11 +500,25 @@ fn describe_call(name: &str, args: &[HostValue]) -> String {
 }
 
 /// Host that answers from a transcript and checks every call against it.
-struct Replayer<'t> {
+pub(crate) struct Replayer<'t> {
     program: &'t Program,
     calls: &'t [RecordedCall],
-    next: usize,
-    divergence: Option<ReplayError>,
+    /// Index of the next recorded call to answer.
+    pub(crate) next: usize,
+    /// First divergence from the recording, if any.
+    pub(crate) divergence: Option<ReplayError>,
+}
+
+impl<'t> Replayer<'t> {
+    /// A replayer that answers `calls`, starting at recorded call `next`.
+    pub(crate) const fn new(program: &'t Program, calls: &'t [RecordedCall], next: usize) -> Self {
+        Self {
+            program,
+            calls,
+            next,
+            divergence: None,
+        }
+    }
 }
 
 impl Host for Replayer<'_> {
@@ -565,12 +579,7 @@ pub fn replay_transcript(
     let (export_idx, _) = program
         .find_export(&transcript.export)
         .ok_or_else(|| ReplayError::ExportNotFound(transcript.export.clone()))?;
-    let mut replayer = Replayer {
-        program,
-        calls: &transcript.calls,
-        next: 0,
-        divergence: None,
-    };
+    let mut replayer = Replayer::new(program, &transcript.calls, 0);
     let mut vm = Vm::new();
     let result = vm.call(
         program,
