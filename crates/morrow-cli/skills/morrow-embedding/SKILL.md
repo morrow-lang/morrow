@@ -9,10 +9,10 @@ morrow-skill: "1"
 Morrow runs untrusted or user-authored plugins inside a deterministic, bounded VM. Follow this checklist for any host integration:
 
 1. **Declare a typed interface file (`host.mr`)** with `pub record`, `pub enum`, and `pub extern fn`. Scripts import it and are typechecked against it before loading.
-2. **Audit capabilities before instantiating:** inspect `export_reaches` / `morrow reach --json` or `morrow schema --json` and reject plugins that reach unexpected `extern fn`s.
+2. **Audit capabilities and generate typed bindings:** inspect `export_reaches` / `morrow reach --json`, diff plugin upgrades with `morrow reach --diff old.mr new.mr --fail-on=added`, and generate typed wrappers with `morrow bindgen --lang rust|go|ts|python|swift|csharp|zig --interface host.mr --out <file>` so signature drift fails at load time.
 3. **Prefer deferred host calls over C callback pointers:** register externs with `defer` and drive the VM in a host-owned stepped loop (`start` / `resume` / `provide` / `cancel`). This works cleanly with async runtimes (`tokio`, Go goroutines, Python `asyncio`, Swift actors, C# `async`/`Task`, Java virtual threads, JS `Promise`) and lets you cancel mid-run on timeout or UI events.
-4. **Always enforce explicit `Limits`:** set `fuel` (instructions), `memory_bytes` (logical arena cap), and `call_depth` per call.
-5. **Enable flight recording on failures:** capture JSON transcripts in production and replay them offline with `replay_json` or `morrow replay` to reproduce exact results, traps, fuel, and peak memory.
+4. **Always enforce explicit `Limits`:** set `fuel` (instructions), `memory_bytes` (logical arena cap), and `call_depth` per call. You can also freeze a paused VM to portable `MRCK` v1 bytes (`snapshot` / `restore`) and resume it in another process or worker.
+5. **Enable flight recording and time-travel debugging:** capture JSON transcripts in production and replay them offline with `replay_json`, `morrow replay`, `morrow replay --debug`, or `morrow dap` (with `stepBack` and `reverseContinue`) to reproduce exact results, traps, fuel, and peak memory.
 
 ## Host interface pattern
 

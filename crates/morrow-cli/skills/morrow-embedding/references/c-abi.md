@@ -23,6 +23,12 @@ Build the FFI library with `cargo build --release -p morrow-ffi` (or grab prebui
    - Trap: read structured trap code, message, and rendered stack trace.
 6. Free every handle and owned `morrow_value` in reverse order (`*_destroy`).
 
+## Typed bindgen, checkpoints, and contract verification
+
+- **Typed multi-language bindgen:** run `morrow bindgen --lang go|python|swift|csharp|zig --interface host.mr --out <file>` (use `--check` in CI) to generate typed structs, enums, host interfaces, and load-time verification via `morrow_program_verify_contract_json`.
+- **Execution checkpoints (`MRCK` v1):** call `morrow_vm_snapshot(vm, &out_buf)` when `morrow_vm_step` returns `MORROW_STEP_YIELDED` or `MORROW_STEP_HOST_CALL`, and restore on another VM with `morrow_vm_restore(vm, instance, bytes, len, max_limits)` (`MORROW_ERR_CHECKPOINT = 12` on integrity or ceiling violation).
+- **Static capability diffs:** call `morrow_program_reach_diff_json(old_prog, new_prog, &out_json)` to compare reachable externs between two plugin versions.
+
 ## C ABI v1 flight recorder
 
 All 15 C ABI v1 bindings expose deterministic replay:

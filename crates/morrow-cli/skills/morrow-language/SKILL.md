@@ -13,14 +13,16 @@ Morrow is a statically typed, deterministic, sandboxed language. Core `.mr` modu
 Run these commands after editing any `.mr` file:
 
 ```sh
-morrow check --json file.mr             # diagnostics, spans, and machine-applicable fixes
-morrow fix --dry-run --json file.mr     # preview safe automatic fixes (e.g. adding `mut`)
-morrow fix file.mr                      # apply safe fixes in place
-morrow explain E0210                    # broken and fixed example for any error code
-morrow fmt --write file.mr              # canonical formatting
-morrow test --json file.mr              # run embedded test blocks in isolated sandboxes
-morrow reach --json file.mr             # inspect host functions reachable from each export
-morrow repl                             # test expressions interactively (:type, :fuel, :load)
+morrow check --json file.mr                     # diagnostics, spans, and machine-applicable fixes
+morrow fix --dry-run --json file.mr             # preview safe automatic fixes (e.g. adding `mut`)
+morrow fix file.mr                              # apply safe fixes in place
+morrow explain E0210                            # broken and fixed example for any error code
+morrow fmt --write file.mr                      # canonical formatting
+morrow test --json file.mr                      # run embedded tests (and 16 default fuzz cases for parameterized tests)
+morrow test --fuzz --seed 42 file.mr            # deterministic shrinking property fuzzing (256 cases)
+morrow reach --json file.mr                     # inspect host functions reachable from each export
+morrow reach --diff old.mr new.mr --fail-on=added  # fail CI if an update adds new host capabilities
+morrow repl                                     # test expressions interactively (:type, :fuel, :load)
 ```
 
 Pass `--lib name=path/to/iface.mr` (repeatable) if no `morrow.toml` sits in or above the file's directory.
@@ -84,15 +86,19 @@ Import with `import std.<name>` (use `<name>.fn(...)`, or alias with `import std
 - **Units, networking, time:** `std.duration`, `std.size`, `std.net`, `std.url`, `std.semver`, `std.time`, `std.cron`, `std.regex` (linear-time Thompson NFA, cannot backtrack)
 - **Core, crypto, CLI scripting:** `std.math`, `std.text`, `std.path`, `std.encoding`, `std.rand` (explicitly seeded PRNG), `std.crypto` (SHA-256, HMAC-SHA256, constant-time compare, UUIDv5), `std.bits`, `std.args`, `std.template`, `std.glob`, `std.diff`
 
+- **Parameterized fuzz tests:** declare `test "name"(xs: List<Int>, n: Int) { ... }` to run deterministic shrinking fuzz tests with `morrow test --fuzz --seed <N> --fuzz-out <dir>`. Replay any shrunk failure with `morrow replay --tests file.mr <transcript>` or step backward through it with `morrow replay --tests --debug file.mr <transcript>`.
+
 ## Standalone capability-gated scripts
 
 Start executable scripts with `#!/usr/bin/env morrow` and `import sys`. Every `sys` permission stays denied by default:
 
 ```sh
-morrow run --plan tool.mr                 # list exact sys permissions before running
-morrow --allow-read=. tool.mr -- arg1     # run with confined directory access
-morrow run -e '[1, 2, 1].unique()'        # quick pure one-liner
-morrow run --record trace.json tool.mr    # record host replies
-morrow replay tool.mr trace.json          # replay offline with zero permissions
-morrow replay --debug tool.mr trace.json  # time-travel debug the recorded run
+morrow run --plan tool.mr                              # list exact sys permissions before running
+morrow --allow-read=. tool.mr -- arg1                  # run with confined directory access
+morrow run -e '[1, 2, 1].unique()'                     # quick pure one-liner
+morrow run --pause-after 100 --save-checkpoint ck.mrck tool.mr  # freeze mid-run to portable bytes
+morrow resume ck.mrck tool.mr                          # thaw and finish from the exact instruction
+morrow run --record trace.json tool.mr                 # record host replies
+morrow replay tool.mr trace.json                       # replay offline with zero permissions
+morrow replay --debug tool.mr trace.json               # time-travel debug the recorded run (or `morrow dap` for IDE DAP)
 ```

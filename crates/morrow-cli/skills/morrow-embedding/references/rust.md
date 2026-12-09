@@ -53,6 +53,9 @@ let out = loop {
 };
 ```
 
-## Record and replay in Rust
+## Record, replay, checkpoints, and time-travel debugging
 
-Use `morrow::record_run` / `morrow::record_run_on` to capture a JSON transcript and `morrow::replay_transcript` to verify exact reproduction offline.
+- **Record and replay:** use `morrow::record_run` / `morrow::record_run_on` to capture a JSON transcript and `morrow::replay_transcript` to verify exact reproduction offline.
+- **Execution checkpoints (`MRCK` v1):** enable `snapshot` (included in default `morrow` features) and call `inst.snapshot(&vm)` at any `Step::Yielded` or `Step::HostCall` boundary. Restore later or in another process with `inst.restore(&mut vm, &bytes, max_limits)`.
+- **Static capability diff:** call `morrow::reach_diff(&old_program, &new_program)` to detect added/removed extern capabilities before deploying a plugin update.
+- **Time-travel debugging:** use `morrow::debug::DebugSession::open` to scrub forward and backward across recorded instruction steps with zero side effects.
