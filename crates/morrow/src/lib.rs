@@ -1,9 +1,10 @@
 //! Public Rust embedding facade for Morrow.
 //!
 //! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
-//! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), flight-recorder
-//! transcripts with exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test
-//! runner ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
+//! ([`Instance::start`]), a static capability manifest ([`program_schema_json`]), static
+//! capability diffs ([`reach_diff`]), a shared load-time contract verifier ([`verify_contract`]),
+//! flight-recorder transcripts with exact offline replay ([`record_run`], [`replay_transcript`]),
+//! a sandboxed test runner ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
 //! and a fingerprinted bytecode cache envelope ([`cache`]).
 
@@ -54,7 +55,12 @@ pub use morrow_core::{
     sort_diagnostics,
 };
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
-pub use schema::{export_reaches, export_reaches_json, program_schema_json, program_sha256};
+pub use schema::{
+    CONTRACT_VERSION, CanonicalSignature, ContractConst, ContractItem, ContractManifest,
+    REACH_DIFF_NOTE, REACH_VERSION, ReachDiff, ReachEdge, ReachExport, ReachSnapshot,
+    SignatureChange, canonical_type_def, check_signature, export_reaches, export_reaches_json,
+    program_schema_json, program_sha256, reach_diff, verify_contract,
+};
 pub use testing::{TestCaseResult, TestReport, run_tests};
 pub use transcript::{
     RecordedCall, RecordedOutcome, Recorder, ReplayError, ReplayReport, Transcript, record_run,
