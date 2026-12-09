@@ -868,6 +868,9 @@ pub fn reach(args: &ReachArgs) -> Result<(), Failure> {
 }
 
 pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
+    if args.debug {
+        return crate::debug_cmd::replay_debug(args);
+    }
     let loaded = load_program(&args.input, &args.libs, args.json)?;
     let program = &*loaded.program;
     let text = read_text(&args.transcript)?;
