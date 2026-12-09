@@ -26,6 +26,35 @@ pub fn disassemble(program: &Program) -> String {
     out
 }
 
+/// Render one instruction word the way [`disassemble`] does (`op operand ; note`), without
+/// the pc column. Invalid words render as `.word 0x........`.
+pub fn instruction_text(program: &Program, word: u32) -> String {
+    let mut out = String::new();
+    // Writing to a `String` cannot fail.
+    let _ = write_instruction(&mut out, program, word);
+    out
+}
+
+fn write_instruction(out: &mut String, p: &Program, word: u32) -> core::fmt::Result {
+    match decode_inst(word) {
+        Some((op, operand)) => {
+            let name = op.name();
+            if takes_operand(op) {
+                write!(out, "{name} {operand}")?;
+            } else if operand == 0 {
+                write!(out, "{name}")?;
+            } else {
+                write!(out, "{name} {operand} ; unexpected operand")?;
+            }
+            if let Some(note) = annotation(p, op, operand) {
+                write!(out, " ; {note}")?;
+            }
+            Ok(())
+        }
+        None => write!(out, ".word {word:#010x} ; invalid opcode"),
+    }
+}
+
 fn write_program(out: &mut String, p: &Program) -> core::fmt::Result {
     let (format, builtin_table) = required_versions(p);
     writeln!(
@@ -172,23 +201,8 @@ fn write_func(out: &mut String, p: &Program, idx: usize, func: &FuncDesc) -> cor
 
     for (pc, &word) in code.iter().enumerate() {
         write!(out, "  {pc:04}  ")?;
-        match decode_inst(word) {
-            Some((op, operand)) => {
-                let name = op.name();
-                if takes_operand(op) {
-                    write!(out, "{name} {operand}")?;
-                } else if operand == 0 {
-                    write!(out, "{name}")?;
-                } else {
-                    write!(out, "{name} {operand} ; unexpected operand")?;
-                }
-                if let Some(note) = annotation(p, op, operand) {
-                    write!(out, " ; {note}")?;
-                }
-                writeln!(out)?;
-            }
-            None => writeln!(out, ".word {word:#010x} ; invalid opcode")?,
-        }
+        write_instruction(out, p, word)?;
+        writeln!(out)?;
     }
     Ok(())
 }

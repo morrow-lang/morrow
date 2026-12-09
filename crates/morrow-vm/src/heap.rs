@@ -140,6 +140,11 @@ impl Meter {
         self.mem_live
     }
 
+    /// Logical memory limit of the current run.
+    pub const fn mem_limit(&self) -> u64 {
+        self.mem_limit
+    }
+
     pub(crate) const fn fuel_limit(&self) -> u64 {
         self.fuel_limit
     }
