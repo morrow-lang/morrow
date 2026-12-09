@@ -4,12 +4,14 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { ATTACKS } from "../labs/attacks.js";
+import { ATTACKS, CAPABILITIES } from "../labs/attacks.js";
 import { LAB_ORDER, PRESETS } from "../labs/presets.js";
+import { runVerified, vet } from "../labs/sandbox-run.js";
 import { decodeShare, encodeShare } from "../labs/share.js";
 import { launchChrome } from "./cdp.mjs";
 import { ATTACK_COUNTERS } from "./expected.mjs";
 import { serve } from "./serve.mjs";
+import { loadRuntime } from "./wasm.mjs";
 
 const WIDTHS = [320, 390, 768, 1024, 1440];
 const PAGES = ["/", "/playground.html", "/sandbox.html", "/scenarios.html", "/config.html", "/docs.html", "/changelog.html"];
@@ -54,9 +56,16 @@ after(async () => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const js = (value) => JSON.stringify(value);
 
-async function open(path, width = 1440) {
+// `media` emulates CSS media features, such as { "prefers-reduced-motion": "reduce" }.
+async function open(path, width = 1440, media = {}) {
   const page = await chrome.newPage();
   await page.cdp("Page.addScriptToEvaluateOnNewDocument", { source: WORKER_PROBE });
+  // Headless Chrome marks an unfocused tab hidden after about two seconds and stops its
+  // animation frames. Keep the tab visible, as it is for a visitor looking at it.
+  await page.cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await page.cdp("Emulation.setEmulatedMedia", {
+    features: Object.entries(media).map(([name, value]) => ({ name, value })),
+  });
   await page.resize(width, 900);
   await page.goto(base + path);
   await page.waitFor("document.readyState === 'complete' && document.fonts.status === 'loaded'");
@@ -95,6 +104,63 @@ const labSettled = {
 const sandboxSettled = (runs) => `Number(document.querySelector('#sb-verdict').dataset.runs || 0) >= ${runs}`;
 const sandboxRuns = (page) => page.evaluate("Number(document.querySelector('#sb-verdict').dataset.runs || 0)");
 
+// The line numbers the sandbox editor marks for each attack: its trap sites, or the
+// lines that name a denied host function.
+const ATTACK_LINES = {
+  "infinite-loop": [5],
+  "memory-bomb": [5],
+  "stack-overflow": [3],
+  "number-poisoning": [4, 10, 16],
+  "out-of-bounds": [7, 16],
+  "capability-escape": [4, 8, 9],
+};
+
+// Each containment stage as [state, status text, detail text].
+function sandboxPipeline(page) {
+  return page.evaluate(`Object.fromEntries([...document.querySelectorAll('#sb-pipeline [data-stage]')].map((gate) => [
+    gate.dataset.stage,
+    [gate.dataset.state, gate.querySelector('.sb-gate-status').textContent, gate.querySelector('.sb-gate-detail').textContent],
+  ]))`);
+}
+
+const sandboxMarkedLines = (page) => page.evaluate(`({
+  gutter: [...document.querySelectorAll('#sb-gutter .g-err')].map((el) => Number(el.textContent)),
+  rows: document.querySelectorAll('#sb-hl .ln-err').length,
+})`);
+
+// Record every change to the replay state, the three stages, and the fuel and depth
+// readouts, each with a timestamp. `sandboxTape` hands back what was recorded and clears it.
+const TAPE_PROBE = `(() => {
+  window.__tape = [];
+  const push = (what, value) => window.__tape.push([Math.round(performance.now()), what, value]);
+  const live = document.querySelector('#sb-live');
+  new MutationObserver(() => push('playback', live.dataset.playback))
+    .observe(live, { attributes: true, attributeFilter: ['data-playback'] });
+  new MutationObserver((records) => {
+    for (const record of records) push(record.target.dataset.stage, record.target.dataset.state);
+  }).observe(document.querySelector('#sb-pipeline'), { attributes: true, attributeFilter: ['data-state'], subtree: true });
+  for (const what of ['fuel', 'depth']) {
+    new MutationObserver((records) => {
+      for (const record of records) for (const node of record.addedNodes) push(what, node.textContent);
+    }).observe(document.querySelector('#sb-' + what + '-text'), { childList: true });
+  }
+})()`;
+
+async function sandboxTape(page) {
+  const tape = await page.evaluate("window.__tape.splice(0)");
+  const of = (what) => tape.filter((entry) => entry[1] === what);
+  const at = (state) => (of("playback").find((entry) => entry[2] === state) || [])[0];
+  // Changes made in one task are reported together, so drop immediate repeats.
+  const changes = (values) => values.filter((value, i) => i === 0 || value !== values[i - 1]);
+  return {
+    playback: of("playback").map((entry) => entry[2]),
+    replayMs: at("playing") === undefined ? null : at("settled") - at("playing"),
+    stages: (what) => changes(of(what).map((entry) => entry[2])),
+    // The leading number of each readout in order: "1,788 / 50,000 fuel" is 1788.
+    numbers: (what) => changes(of(what).map((entry) => Number(entry[2].split(" / ")[0].replace(/[^0-9]/g, "")))),
+  };
+}
+
 async function sandboxResults(page) {
   return page.evaluate(`[...document.querySelectorAll('#sb-results .sb-result')].map((card) => ({
     export: card.dataset.export ?? null, state: card.dataset.state, trap: card.dataset.trap || null,
@@ -114,7 +180,7 @@ test("every page at every width: no sideways scroll, console errors, or CSP viol
   const views = [
     ...PAGES.filter((path) => path !== "/playground.html" && path !== "/sandbox.html").map((path) => ({ path })),
     ...LAB_ORDER.map((lab) => ({ path: `/playground.html#${lab}`, settled: labSettled[lab] })),
-    ...["infinite-loop", "number-poisoning", "capability-escape"].map((id) => ({ path: `/sandbox.html#${id}`, settled: sandboxSettled(1) })),
+    ...ATTACKS.map((attack) => ({ path: `/sandbox.html#${attack.id}`, settled: sandboxSettled(1) })),
   ];
   for (const width of WIDTHS) {
     for (const view of views) {
@@ -442,8 +508,27 @@ test("sandbox: all six attacks trap or are rejected with exact, repeatable count
     await page.waitFor(sandboxSettled(runs + 1), 20000, `${attack.id} to finish`);
     const results = await sandboxResults(page);
     const verdict = await page.text("#sb-verdict");
+    const pipeline = await sandboxPipeline(page);
+    assert.deepEqual(await sandboxMarkedLines(page),
+      { gutter: ATTACK_LINES[attack.id], rows: ATTACK_LINES[attack.id].length }, `${attack.id}: marked lines`);
+    assert.equal(await page.evaluate("document.querySelector('#sb-what').hidden"), false);
+    assert.equal(await page.evaluate("document.querySelector('#sb-what').dataset.contained"), "true");
+    assert.equal(await page.evaluate(`document.querySelector('[data-attack="${attack.id}"]').dataset.contained`), "true");
+    assert.equal(await page.evaluate("document.querySelector('#sb-replay').disabled"), false);
 
     if (attack.id === "capability-escape") {
+      // The audit stage is the wall here: it turns red and the VM stage is never reached.
+      assert.deepEqual(pipeline.compile.slice(0, 2), ["passed", "Compiled"]);
+      assert.deepEqual(pipeline.audit.slice(0, 2), ["blocked", "Blocked before load"]);
+      assert.equal(pipeline.audit[2], "host.net_fetch withheldread_file undeclared0 instructions executed");
+      assert.deepEqual(pipeline.vm, ["unreached", "Never started", "no VM was created"]);
+      assert.equal(await page.text("#sb-stage .sb-shield-title"), "Blocked Before Load");
+      assert.equal(await page.text("#sb-stage .sb-shield-zero"), "0 instructions ran");
+      assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#sb-stage .sb-edge')].map((li) => [li.dataset.status, li.classList.contains('is-waiting')])"),
+        [["granted", false], ["withheld", false], ["undeclared", false], ["contract", false]]);
+      assert.equal(await page.text("#sb-mem-text"), "0 B peak / 1.00 MiB");
+      assert.equal(await page.text("#sb-depth-text"), "0 / 64 frames");
+      assert.match(await page.text("#sb-what-text"), /^The script compiled, but its compiled program can reach host\.net_fetch \(withheld by this host\) and read_file/);
       assert.equal(verdict, "Rejected before load");
       assert.deepEqual(results, [{ export: null, state: "rejected", trap: null, fuel: 0, mem: null, repeat: null }]);
       assert.equal(await page.text("#sb-summary .pg-badge"), "0 instructions executed");
@@ -467,7 +552,47 @@ test("sandbox: all six attacks trap or are rejected with exact, repeatable count
     assert.equal(verdict, traps.length === 1 ? `Trapped: ${traps[0].trap}` : `${traps.length} exports trapped`);
     assert.match(await page.text("#sb-summary"), /^Host unharmed/);
     assert.equal(await page.evaluate("location.hash"), `#${attack.id}`);
+
+    // Both checks pass, then the bounded VM is the wall that stops the attack.
+    assert.deepEqual(pipeline.compile.slice(0, 2), ["passed", "Compiled"]);
+    assert.deepEqual(pipeline.audit.slice(0, 2), ["passed", "Reach approved"]);
+    assert.deepEqual(pipeline.vm.slice(0, 2), ["blocked", verdict]);
+    const last = traps.at(-1);
+    assert.equal(await page.text("#sb-fuel-text"), `${last.fuel.toLocaleString("en-US")} / ${attack.limits.fuel.toLocaleString("en-US")} fuel`);
+    assert.match(await page.text("#sb-mem-text"), new RegExp(`^${last.mem.toLocaleString("en-US")} B peak / `));
+    assert.equal(await page.text("#sb-depth-text"), attack.id === "stack-overflow" ? "64 / 64 frames" : "1 / 64 frames");
+    const hit = await page.evaluate("[...document.querySelectorAll('.sb-meter.hit')].map((meter) => meter.querySelector('.meter-head span').textContent)");
+    assert.deepEqual(hit, { "infinite-loop": ["Fuel"], "memory-bomb": ["Peak memory"], "stack-overflow": ["Call depth"] }[attack.id] || [], `${attack.id}: meter at its limit`);
+    assert.match(await page.text("#sb-what-text"), /matched exactly: same outcome, same fuel, same peak memory\.$/);
   }
+
+  // Each attack has its own picture of the wall it hit.
+  assert.equal(await page.text("#sb-progress"), "6 / 6 attacks contained");
+  const view = async (id) => {
+    const runs = await sandboxRuns(page);
+    await page.click(`[data-attack="${id}"]`);
+    await page.waitFor(sandboxSettled(runs + 1), 20000, `${id} to finish`);
+  };
+  await view("infinite-loop");
+  assert.deepEqual(await page.evaluate("[document.querySelectorAll('#sb-stage .sb-tick').length, document.querySelectorAll('#sb-stage .sb-tick.on').length]"), [28, 28]);
+  assert.match(await page.text("#sb-stage .sb-hit"), /^\u2715OutOfFuel on line 5: n \+= 1\. /);
+  await view("memory-bomb");
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#sb-stage .sb-block.on')].map((block) => block.title || block.textContent)"),
+    ["+73,840 B, peak 73,840 B", "+73,728 B, peak 147,568 B", "+147,456 B, peak 295,024 B", "+294,912 B, peak 589,936 B", "refused"]);
+  assert.match(await page.text("#sb-stage .sb-hit"), /more than the 458,640 B still free, so the VM refused it\.$/);
+  assert.match(await page.text("#sb-stage .sb-freed"), /^\u2713Arena freed: 0 B live\./);
+  assert.equal(await page.evaluate("document.querySelector('.sb-meter.refused .meter-head span').textContent"), "Peak memory");
+  await view("stack-overflow");
+  const tower = await page.evaluate("[...document.querySelectorAll('#sb-stage .sb-frame')].map((frame) => [frame.classList.contains('on'), frame.textContent])");
+  assert.equal(tower.length, 64);
+  assert.deepEqual(tower.slice(0, 5), [[true, "main"], [true, "ping"], [true, "pong"], [true, "ping"], [true, "pong"]]);
+  assert.ok(tower.every(([on]) => on), "every slot up to the depth limit is filled");
+  await view("number-poisoning");
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#sb-stage .sb-guard')].map((row) => [row.dataset.export, row.dataset.state, row.querySelector('.sb-guard-why').textContent])"), [
+    ["not_a_number", "trap", "line 4: zero / zero tripped the finite-float check. The VM reported: float result is not finite."],
+    ["infinity", "trap", "line 10: big * 10.0 tripped the finite-float check. The VM reported: float result is not finite."],
+    ["overflow", "trap", "line 16: max + 1 tripped the checked 64-bit integer math. The VM reported: integer overflow."],
+  ]);
   await assertClean(page, "sandbox attacks");
   await page.close();
 });
@@ -492,6 +617,9 @@ test("sandbox: the ceilings decide where each attack stops, and the page stays s
   t.diagnostic(`worst main-thread frame during a 50,000,000-fuel run: ${worst} ms`);
   assert.ok(worst > 0 && worst < 250, `worst main-thread frame during the run was ${worst} ms`);
   assert.ok(Number(await page.text("#sb-fps-now")) >= 20, "frame meter is running");
+  // A run this long is watched live through its meters, so it is not recorded or replayed.
+  assert.match(await page.text("#sb-stage .sb-viz-foot"), /in 200 slices\. Runs above 500,000 fuel are shown live and not recorded\.$/);
+  assert.equal(await page.text("#sb-fuel-text"), "50,000,000 / 50,000,000 fuel");
 
   await page.click('[data-attack="memory-bomb"]');
   await page.waitFor("location.hash === '#memory-bomb'");
@@ -506,6 +634,9 @@ test("sandbox: the ceilings decide where each attack stops, and the page stays s
   const shallow = await rerun();
   assert.equal(shallow[0].trap, "CallDepthExceeded");
   assert.match(await page.text("#sb-results .sb-facts"), /8 call frames of 8/);
+  assert.equal(await page.text("#sb-depth-text"), "8 / 8 frames");
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#sb-stage .sb-frame.on')].map((frame) => frame.textContent)"),
+    ["main", "ping", "pong", "ping", "pong", "ping", "pong", "ping"]);
 
   // Granting the withheld capability still leaves the undeclared extern rejected.
   await page.click('[data-attack="capability-escape"]');
@@ -515,7 +646,161 @@ test("sandbox: the ceilings decide where each attack stops, and the page stays s
   assert.equal(await page.text("#sb-verdict"), "Rejected before load");
   assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#sb-proof .cap-pill')].map((pill) => pill.textContent)"),
     ["host.log: granted", "host.net_fetch: granted", "read_file: undeclared"]);
+  assert.equal((await sandboxPipeline(page)).audit[2], "read_file undeclared0 instructions executed");
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [4, 8]);
   await assertClean(page, "sandbox limits");
+  await page.close();
+});
+
+test("sandbox: Visual mode replays the recorded telemetry slowly, and every number shown is real", async () => {
+  // Record the same two attacks in Node, to compare the page's readouts sample for sample.
+  const { call } = await loadRuntime();
+  const granted = new Set(CAPABILITIES.filter((cap) => cap.granted).map((cap) => cap.name));
+  const recorded = async (id) => {
+    const attack = ATTACKS.find((entry) => entry.id === id);
+    const vetted = await vet(call, attack.source, granted);
+    return (await runVerified(call, vetted.handle, "main", { fuel: 100000, memory: 1048576, depth: 64, ...attack.limits })).telemetry;
+  };
+  const loop = await recorded("infinite-loop");
+  const overflow = await recorded("stack-overflow");
+
+  const page = await open("/sandbox.html#infinite-loop");
+  await page.waitFor(sandboxSettled(1), 20000);
+  assert.equal(await page.evaluate("document.querySelector('#sb-live').dataset.mode"), "visual");
+  await page.evaluate(TAPE_PROBE);
+  const start = async (selector) => {
+    const runs = await sandboxRuns(page);
+    await page.click(selector);
+    return runs;
+  };
+  const finish = async (runs) => {
+    await page.waitFor(sandboxSettled(runs + 1), 20000, "run to settle");
+    return sandboxTape(page);
+  };
+
+  // The fuel readout steps through the 27 recorded slices and stops on the limit.
+  let tape = await finish(await start("#sb-run"));
+  assert.deepEqual(tape.playback, ["live", "playing", "settled"]);
+  assert.ok(tape.replayMs >= 650 && tape.replayMs < 5000, `replay took ${tape.replayMs} ms`);
+  // Each stage steps from pending through running to where the run really ended. The
+  // first stage starts running in the same task that resets it.
+  assert.deepEqual(tape.stages("compile").slice(-2), ["running", "passed"]);
+  assert.deepEqual(tape.stages("audit").slice(-3), ["pending", "running", "passed"]);
+  assert.deepEqual(tape.stages("vm").slice(-3), ["pending", "running", "blocked"]);
+  const replayed = (numbers) => numbers.slice(numbers.lastIndexOf(0));
+  assert.deepEqual(replayed(tape.numbers("fuel")), [0, ...loop.trace.map((sample) => sample.fuel), 50000]);
+  assert.equal(loop.trace.length, 27);
+
+  // The call depth readout shows the stack depth read from each real checkpoint.
+  tape = await finish(await start('[data-attack="stack-overflow"]'));
+  assert.deepEqual(tape.playback, ["live", "playing", "settled"]);
+  const depths = overflow.trace.map((sample) => sample.depth);
+  assert.ok(depths.length >= 20 && depths.at(-1) === 64);
+  assert.deepEqual(replayed(tape.numbers("depth")), [0, ...depths.slice(0, -1), 64]);
+  assert.deepEqual(replayed(tape.numbers("fuel")), [0, ...overflow.trace.map((sample) => sample.fuel), 381]);
+  assert.match(await page.text("#sb-stage .sb-viz-foot"), /in 26 slices, recorded on the repeat run in finer slices\./);
+
+  // Replay shows the same recording again without running the VM a second time.
+  const runsBefore = await sandboxRuns(page);
+  const plays = await page.evaluate("Number(document.querySelector('#sb-live').dataset.plays)");
+  await page.click("#sb-replay");
+  await page.waitFor("document.querySelector('#sb-live').dataset.playback === 'playing'", 5000, "replay to start");
+  assert.equal(await page.text("#sb-verdict"), "Slow replay");
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [], "the marked line clears until the replay reaches the wall");
+  assert.equal(await page.evaluate("document.querySelector('#sb-replay').disabled"), true);
+  await page.waitFor(`Number(document.querySelector('#sb-live').dataset.plays) === ${plays + 1}`, 8000, "replay to settle");
+  tape = await sandboxTape(page);
+  assert.deepEqual(tape.playback, ["playing", "settled"]);
+  assert.ok(tape.replayMs >= 650, `replay took ${tape.replayMs} ms`);
+  assert.deepEqual(replayed(tape.numbers("depth")), [0, ...depths.slice(0, -1), 64]);
+  assert.equal(await sandboxRuns(page), runsBefore, "a replay is not a new run");
+  assert.equal(await page.text("#sb-verdict"), "Trapped: CallDepthExceeded");
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [3]);
+
+  // Stop during a replay jumps to its end.
+  let runs = await start("#sb-run");
+  await page.waitFor("document.querySelector('#sb-live').dataset.playback === 'playing'", 5000, "replay to start");
+  await page.click("#sb-stop");
+  assert.equal(await page.evaluate("document.querySelector('#sb-live').dataset.playback"), "settled");
+  await page.waitFor(sandboxSettled(runs + 1), 2000, "stopped replay to settle");
+  assert.equal(await page.text("#sb-verdict"), "Trapped: CallDepthExceeded");
+  await sandboxTape(page);
+
+  // A click on another attack cancels the replay in flight and shows the new attack.
+  runs = await start("#sb-run");
+  await page.waitFor("document.querySelector('#sb-live').dataset.playback === 'playing'", 5000, "replay to start");
+  await page.click('[data-attack="memory-bomb"]');
+  tape = await finish(runs);
+  assert.deepEqual(tape.playback, ["live", "playing", "live", "playing", "settled"]);
+  assert.deepEqual((await sandboxResults(page)).map((r) => r.trap), ["OutOfMemory"]);
+  assert.deepEqual((await sandboxPipeline(page)).vm.slice(0, 2), ["blocked", "Trapped: OutOfMemory"]);
+  assert.equal(await page.text("#sb-fuel-text"), "24,712 / 100,000 fuel");
+  assert.equal(await page.evaluate("document.querySelectorAll('#sb-stage .sb-viz-mem').length"), 1);
+
+  // Instant shows the final state at once, with no replay.
+  await page.click('.sb-speed-btn[data-mode="instant"]');
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.sb-speed-btn')].map((b) => [b.dataset.mode, b.getAttribute('aria-pressed')])"),
+    [["visual", "false"], ["instant", "true"]]);
+  tape = await finish(await start("#sb-run"));
+  assert.deepEqual(tape.playback, ["live", "settled"]);
+  assert.equal(tape.replayMs, null);
+  assert.deepEqual((await sandboxPipeline(page)).vm.slice(0, 2), ["blocked", "Trapped: OutOfMemory"]);
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [5]);
+
+  // Switching to Instant in the middle of a replay finishes it.
+  await page.click('.sb-speed-btn[data-mode="visual"]');
+  runs = await start("#sb-run");
+  await page.waitFor("document.querySelector('#sb-live').dataset.playback === 'playing'", 5000, "replay to start");
+  await page.click('.sb-speed-btn[data-mode="instant"]');
+  assert.equal(await page.evaluate("document.querySelector('#sb-live').dataset.playback"), "settled");
+  await page.waitFor(sandboxSettled(runs + 1), 2000, "skipped replay to settle");
+
+  // An edit clears the marked line, and Reset brings the attack and its mark back.
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [5]);
+  await page.fill("#sb-input", "pub fn main() -> Int {\n    1\n}\n");
+  assert.deepEqual(await sandboxMarkedLines(page), { gutter: [], rows: 0 });
+  runs = await start("#sb-reset");
+  await page.waitFor(sandboxSettled(runs + 1), 20000, "reset run to settle");
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [5]);
+  // A script that finishes is not a contained attack: the last stage turns green.
+  await page.fill("#sb-input", "pub fn main() -> Int {\n    40 + 2\n}\n");
+  runs = await start("#sb-run");
+  await page.waitFor(sandboxSettled(runs + 1), 20000, "tame run to settle");
+  assert.deepEqual((await sandboxPipeline(page)).vm.slice(0, 2), ["passed", "Finished inside its limits"]);
+  assert.equal(await page.evaluate("document.querySelector('#sb-what').dataset.contained"), "false");
+  assert.match(await page.text("#sb-what-text"), /^main\(\) finished inside its limits and returned 42/);
+  assert.deepEqual(await sandboxMarkedLines(page), { gutter: [], rows: 0 });
+  // A compile error stops at the first stage, and the other two are never reached.
+  await page.fill("#sb-input", "pub fn main() -> Int {\n    nope\n}\n");
+  runs = await start("#sb-run");
+  await page.waitFor(sandboxSettled(runs + 1), 20000, "broken run to settle");
+  const broken = await sandboxPipeline(page);
+  assert.deepEqual(broken.compile, ["blocked", "Rejected by the compiler", "1 error"]);
+  assert.deepEqual([broken.audit[0], broken.vm[0]], ["unreached", "unreached"]);
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [2]);
+  assert.equal(await page.text("#sb-fuel-text"), "0 / 100,000 fuel");
+  await assertClean(page, "sandbox replay");
+  await page.close();
+});
+
+test("sandbox: reduced motion starts in Instant mode and settles without a replay", async () => {
+  const page = await open("/sandbox.html#stack-overflow", 1440, { "prefers-reduced-motion": "reduce" });
+  await page.waitFor(sandboxSettled(1), 20000);
+  assert.equal(await page.evaluate("document.querySelector('#sb-live').dataset.mode"), "instant");
+  assert.equal(await page.evaluate("document.querySelector('.sb-speed-btn[data-mode=\"instant\"]').getAttribute('aria-pressed')"), "true");
+  await page.evaluate(TAPE_PROBE);
+  const runs = await sandboxRuns(page);
+  await page.click("#sb-run");
+  await page.waitFor(sandboxSettled(runs + 1), 20000);
+  const tape = await sandboxTape(page);
+  assert.deepEqual(tape.playback, ["live", "settled"]);
+  assert.deepEqual((await sandboxPipeline(page)).vm.slice(0, 2), ["blocked", "Trapped: CallDepthExceeded"]);
+  assert.equal(await page.text("#sb-depth-text"), "64 / 64 frames");
+  assert.deepEqual((await sandboxMarkedLines(page)).gutter, [3]);
+  // The stage and meters are in their final state, and nothing on them is animating.
+  assert.equal(await page.evaluate("document.querySelectorAll('#sb-stage .sb-frame.on').length"), 64);
+  assert.equal(await page.evaluate("document.querySelector('#sb-live').getAnimations({ subtree: true }).length"), 0);
+  await assertClean(page, "sandbox with reduced motion");
   await page.close();
 });
 
@@ -567,6 +852,8 @@ test("labs stay inside a 320px viewport while they are used", async () => {
   for (const attack of ATTACKS) {
     const runs = await sandboxRuns(sandbox);
     await sandbox.click(`[data-attack="${attack.id}"]`);
+    await sandbox.waitFor("document.querySelector('#sb-live').dataset.playback === 'playing'", 20000, `${attack.id} to replay`);
+    await assertNoOverflow(sandbox, `sandbox, ${attack.id}, mid-replay`);
     await sandbox.waitFor(sandboxSettled(runs + 1), 20000, `${attack.id} to finish`);
     await assertNoOverflow(sandbox, `sandbox, ${attack.id}`);
   }

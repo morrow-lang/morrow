@@ -4061,6 +4061,867 @@ section[id], .showcase-tab {
   margin-top: 28px;
 }
 
+/* ---- Sandbox: containment pipeline, ceiling meters, and the slow replay ---- */
+
+.sb-progress {
+  margin: 10px 2px 0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  text-align: right;
+}
+
+.sb-progress:not([data-contained="0"]) {
+  color: var(--green);
+}
+
+.sb-tabs .lab-tab {
+  position: relative;
+  padding-right: 30px;
+}
+
+/* A hollow dot on each attack tab. It turns into a green check once a wall stopped it. */
+.sb-tab-dot {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--green);
+}
+
+.lab-tab[data-contained="true"] .sb-tab-dot {
+  background: var(--green-soft);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.lab-tab[data-contained="true"] .sb-tab-dot::after {
+  content: "\2713";
+}
+
+.sb-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sb-live-head .lab-h {
+  margin: 0;
+}
+
+.sb-speed {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.sb-speed-btn {
+  padding: 4px 11px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.sb-speed-btn:hover {
+  color: var(--text);
+}
+
+.sb-speed-btn[aria-pressed="true"] {
+  color: #0b0f17;
+  background: var(--amber);
+}
+
+.sb-speed-btn:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The three walls, left to right. Each gate shows the state the run really reached. */
+.sb-pipeline {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-gate {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: start;
+  column-gap: 8px;
+  min-width: 0;
+  padding: 9px 10px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--text-dim);
+  border-radius: var(--radius-sm);
+  transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+/* The link from one gate to the next. */
+.sb-gate + .sb-gate::before {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: -15px;
+  width: 15px;
+  height: 2px;
+  background: var(--border);
+}
+
+.sb-gate[data-state="passed"] + .sb-gate::before {
+  background: var(--green);
+}
+
+.sb-gate-mark {
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--text-dim);
+  border-radius: 50%;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sb-gate-num {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.sb-gate-name {
+  font-size: 0.84rem;
+  line-height: 1.25;
+}
+
+.sb-gate-status {
+  grid-column: 1 / -1;
+  margin-top: 7px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.sb-gate-detail {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 1px;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sb-gate-detail:empty {
+  display: none;
+}
+
+.sb-gate-detail code {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text);
+}
+
+.sb-deny {
+  color: var(--rose);
+}
+
+.sb-zero {
+  font-weight: 600;
+  color: var(--green);
+}
+
+.sb-gate[data-state="running"],
+.sb-gate[data-state="stopped"] {
+  border-top-color: var(--amber);
+}
+
+.sb-gate[data-state="running"] .sb-gate-mark {
+  border-color: var(--amber-soft);
+  border-top-color: var(--amber);
+  animation: sb-spin 0.7s linear infinite;
+}
+
+.sb-gate[data-state="running"] .sb-gate-status,
+.sb-gate[data-state="stopped"] .sb-gate-status {
+  color: var(--amber);
+}
+
+.sb-gate[data-state="passed"] {
+  border-top-color: var(--green);
+}
+
+.sb-gate[data-state="passed"] .sb-gate-mark {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: var(--green);
+}
+
+.sb-gate[data-state="passed"] .sb-gate-mark::after {
+  content: "\2713";
+}
+
+.sb-gate[data-state="passed"] .sb-gate-status {
+  color: var(--green);
+}
+
+.sb-gate[data-state="blocked"] {
+  background: linear-gradient(180deg, rgba(251, 113, 133, 0.14), rgba(251, 113, 133, 0.03)), var(--bg-card);
+  border-color: rgba(251, 113, 133, 0.55);
+  border-top-color: var(--rose);
+  animation: sb-slam 0.32s ease-out;
+}
+
+.sb-gate[data-state="blocked"] .sb-gate-mark {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-color: var(--rose);
+}
+
+.sb-gate[data-state="blocked"] .sb-gate-mark::after {
+  content: "\2715";
+}
+
+.sb-gate[data-state="blocked"] .sb-gate-status {
+  color: var(--rose);
+}
+
+/* A gate the script never got to: locked, hatched, and dim. */
+.sb-gate[data-state="unreached"] {
+  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.035) 0 6px, transparent 6px 12px), var(--bg-card);
+  border-style: dashed;
+  border-top-style: dashed;
+  opacity: 0.62;
+}
+
+.sb-gate[data-state="unreached"] .sb-gate-mark {
+  border-style: dashed;
+}
+
+/* Ceiling meters: the fill runs up to a red limit line and can never pass it. */
+.sb-meter .meter-head {
+  gap: 10px;
+}
+
+.sb-meter .meter-head span:last-child {
+  text-align: right;
+}
+
+.sb-meter .meter-track {
+  display: flex;
+  height: 16px;
+  overflow: visible;
+  border-radius: 4px;
+}
+
+.sb-meter-run {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 2px solid var(--rose);
+  border-radius: 3px 0 0 3px;
+}
+
+.sb-meter .meter-fill {
+  flex: none;
+  border-radius: 0;
+  transition: width 0.07s linear;
+}
+
+.meter-fill.depth { background: linear-gradient(90deg, #7c3aed, #a78bfa); }
+.meter-fill.depth.hot { background: linear-gradient(90deg, #e11d48, #fb7185); }
+
+/* The allocation the VM refused: from the peak up to the limit line. */
+.sb-meter-refused {
+  flex: 1;
+  opacity: 0;
+  background: repeating-linear-gradient(135deg, rgba(251, 113, 133, 0.55) 0 4px, transparent 4px 8px);
+}
+
+.sb-meter.refused .sb-meter-refused {
+  opacity: 1;
+}
+
+.sb-meter-limit {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--rose);
+  background: repeating-linear-gradient(135deg, rgba(251, 113, 133, 0.16) 0 4px, transparent 4px 8px);
+  border-radius: 0 3px 3px 0;
+}
+
+.sb-meter.hit .sb-meter-limit {
+  color: #fff;
+  background: var(--rose);
+  animation: sb-pulse 0.6s ease-out;
+}
+
+.sb-meter.hit .sb-meter-run {
+  animation: sb-slam 0.32s ease-out;
+}
+
+/* The attack view under the meters. */
+.sb-stage {
+  min-width: 0;
+  margin-top: 14px;
+  transition: opacity 0.12s ease;
+}
+
+.sb-stage:empty {
+  display: none;
+}
+
+.sb-stage.is-stale {
+  opacity: 0.4;
+}
+
+.sb-stage .is-waiting {
+  visibility: hidden;
+}
+
+.sb-viz {
+  min-width: 0;
+  padding: 12px;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.sb-viz code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.sb-viz-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.sb-viz-count {
+  flex: none;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.sb-viz-label,
+.sb-viz-foot {
+  margin: 10px 0 0;
+  font-size: 0.74rem;
+  color: var(--text-dim);
+}
+
+p.sb-viz.sb-viz-foot {
+  margin: 0;
+}
+
+.sb-lane {
+  display: flex;
+  align-items: stretch;
+  height: 32px;
+}
+
+.sb-ticks,
+.sb-arena {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 6px 0 0 6px;
+}
+
+.sb-tick {
+  flex: 1 1 0;
+  min-width: 0;
+  background: rgba(242, 160, 70, 0.12);
+  border-radius: 2px;
+}
+
+.sb-tick.on {
+  background: linear-gradient(180deg, #f7be72, #f2a046);
+}
+
+.sb-viz.hit .sb-tick.on {
+  background: linear-gradient(180deg, #fb7185, #e11d48);
+}
+
+/* The wall at the end of the lane. */
+.sb-wall {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--rose);
+  background: repeating-linear-gradient(135deg, rgba(251, 113, 133, 0.16) 0 4px, transparent 4px 8px);
+  border: 1px solid rgba(251, 113, 133, 0.5);
+  border-left: 3px solid var(--rose);
+  border-radius: 0 6px 6px 0;
+}
+
+.sb-viz.hit .sb-wall {
+  color: #fff;
+  background: var(--rose);
+  animation: sb-pulse 0.6s ease-out;
+}
+
+.sb-viz.hit .sb-ticks,
+.sb-viz.hit .sb-arena {
+  border-color: rgba(251, 113, 133, 0.5);
+  animation: sb-slam 0.32s ease-out;
+}
+
+.sb-block {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 3px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: transparent;
+  background: rgba(56, 189, 248, 0.1);
+  border-radius: 2px;
+}
+
+.sb-block.on {
+  color: #04121c;
+  background: linear-gradient(180deg, #38bdf8, #0284c7);
+}
+
+.sb-block-refused {
+  flex: 1 1 0;
+  min-width: 0;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: none;
+}
+
+.sb-block-refused.on {
+  color: var(--rose);
+  background: repeating-linear-gradient(135deg, rgba(251, 113, 133, 0.3) 0 5px, transparent 5px 10px);
+  outline: 1px dashed rgba(251, 113, 133, 0.7);
+  outline-offset: -1px;
+}
+
+/* After the trap the VM is gone, so its blocks are drawn as empty outlines. */
+.sb-viz.freed .sb-block.on:not(.sb-block-refused) {
+  color: var(--text-dim);
+  background: none;
+  outline: 1px dashed rgba(56, 189, 248, 0.45);
+  outline-offset: -1px;
+}
+
+.sb-hit,
+.sb-freed {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.sb-hit > span:last-child,
+.sb-freed > span:last-child {
+  min-width: 0;
+}
+
+.sb-glyph {
+  flex: none;
+  font-weight: 700;
+}
+
+.sb-hit strong,
+.sb-hit .sb-glyph {
+  color: var(--rose);
+}
+
+.sb-freed strong,
+.sb-freed .sb-glyph {
+  color: var(--green);
+}
+
+.sb-ceiling {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--rose);
+}
+
+.sb-ceiling::before,
+.sb-ceiling::after {
+  content: "";
+  flex: 1;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--rose) 0 8px, transparent 8px 12px);
+}
+
+.sb-viz.hit .sb-ceiling {
+  animation: sb-slam 0.32s ease-out;
+}
+
+.sb-viz.hit .sb-ceiling::before,
+.sb-viz.hit .sb-ceiling::after {
+  height: 3px;
+  background: var(--rose);
+  box-shadow: 0 0 10px var(--rose);
+}
+
+/* One slot per allowed frame. The oldest frame sits bottom left and the stack grows up. */
+.sb-tower {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-frame {
+  flex: none;
+  width: 46px;
+  height: 20px;
+  padding: 0 3px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  line-height: 18px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+
+.sb-frame.on {
+  background: rgba(167, 139, 250, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.6);
+}
+
+.sb-frame.on:first-child {
+  background: var(--amber-soft);
+  border-color: rgba(242, 160, 70, 0.6);
+}
+
+.sb-viz.hit .sb-frame.on:last-child {
+  background: var(--rose-soft);
+  border-color: var(--rose);
+}
+
+.is-compact .sb-frame {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 3px;
+}
+
+.sb-guards {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-guard {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 6px;
+}
+
+.sb-guard[data-state="running"] {
+  background: var(--amber-soft);
+  border-left-color: var(--amber);
+}
+
+.sb-guard[data-state="trap"],
+.sb-guard[data-state="error"] {
+  background: rgba(251, 113, 133, 0.07);
+  border-left-color: var(--rose);
+  animation: sb-slam 0.3s ease-out;
+}
+
+.sb-guard[data-state="done"] {
+  border-left-color: var(--green);
+}
+
+.sb-guard[data-state="stopped"] {
+  border-left-color: var(--amber);
+}
+
+.sb-guard-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.sb-guard-out {
+  display: inline-flex;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--rose);
+}
+
+.sb-guard[data-state="done"] .sb-guard-out {
+  color: var(--green);
+}
+
+.sb-guard[data-state="stopped"] .sb-guard-out {
+  color: var(--amber);
+}
+
+.sb-guard-why {
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sb-shield {
+  background: linear-gradient(180deg, rgba(251, 113, 133, 0.12), rgba(251, 113, 133, 0.02)), var(--bg-code);
+  border-color: rgba(251, 113, 133, 0.5);
+}
+
+.sb-shield:not(.is-waiting) {
+  animation: sb-slam 0.32s ease-out;
+}
+
+.sb-shield-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sb-shield-icon {
+  flex: none;
+  color: var(--rose);
+}
+
+.sb-shield-title {
+  display: block;
+  font-size: 1.05rem;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.sb-shield-zero {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--green);
+}
+
+.sb-edges {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-edge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  font-size: 0.78rem;
+  border: 1px solid rgba(251, 113, 133, 0.4);
+  border-radius: 6px;
+}
+
+.sb-edge-arrow {
+  color: var(--text-dim);
+}
+
+.sb-edge-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sb-edge-status {
+  margin-left: auto;
+  padding: 1px 7px;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-radius: 999px;
+}
+
+.sb-edge[data-status="granted"] {
+  border-color: var(--border);
+}
+
+.sb-edge[data-status="granted"] .sb-edge-status {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+/* The plain-words summary above the result cards. */
+.sb-what {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  background: rgba(242, 160, 70, 0.06);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--amber);
+  border-radius: var(--radius-sm);
+}
+
+.sb-what[hidden] {
+  display: none;
+}
+
+.sb-what[data-contained="true"] {
+  background: rgba(52, 211, 153, 0.06);
+  border-left-color: var(--green);
+}
+
+.sb-what-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sb-what-text strong {
+  color: var(--text);
+}
+
+.sb-what .btn {
+  flex: none;
+}
+
+/* The line an attack was stopped on, edge to edge in the editor. */
+.sb-editor .pg-hl .ln-err {
+  display: inline-block;
+  min-width: calc(100% + 32px);
+  margin: 0 -16px;
+  padding: 0 16px;
+  background: rgba(251, 113, 133, 0.16);
+  box-shadow: inset 3px 0 0 var(--rose);
+  animation: sb-line-hit 0.7s ease-out;
+}
+
+@keyframes sb-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes sb-slam {
+  0% { transform: translateX(0); }
+  25% { transform: translateX(5px); }
+  50% { transform: translateX(-3px); }
+  75% { transform: translateX(2px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes sb-pulse {
+  from { box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.75); }
+  to { box-shadow: 0 0 0 12px rgba(251, 113, 133, 0); }
+}
+
+@keyframes sb-line-hit {
+  from { background: rgba(251, 113, 133, 0.55); }
+}
+
+@media (max-width: 560px) {
+  .sb-pipeline {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .sb-gate + .sb-gate::before {
+    top: -11px;
+    left: 20px;
+    width: 2px;
+    height: 11px;
+  }
+  .sb-what {
+    flex-direction: column;
+  }
+  .sb-frame {
+    width: 40px;
+  }
+}
+
+/* Visitors who ask for less motion get the same states without the movement. */
+@media (prefers-reduced-motion: reduce) {
+  .sb-live *,
+  .sb-editor .pg-hl .ln-err {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 @media (max-width: 560px) {
   .tt-inspect,
   .ck-workers {
