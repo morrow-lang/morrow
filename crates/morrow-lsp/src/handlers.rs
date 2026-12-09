@@ -258,8 +258,17 @@ fn test_failures(snap: &Snapshot) -> Vec<JsonValue> {
             continue;
         };
         let header = header_span(text, test.span);
+        let counterexample = result
+            .and_then(|r| r.fuzz.as_ref())
+            .and_then(|f| f.failure.as_ref())
+            .map_or_else(String::new, |failure| {
+                format!(
+                    "\ncounterexample (seed {}, case {}): {}",
+                    failure.seed, failure.case_index, failure.minimized_json
+                )
+            });
         let message = format!(
-            "test \"{}\" failed: {}: {}\nhelp: {}",
+            "test \"{}\" failed: {}: {}{counterexample}\nhelp: {}",
             test.name,
             trap.kind.as_str(),
             trap.message,
@@ -701,7 +710,15 @@ pub fn code_lenses(server: &Server, params: &JsonValue) -> Result<JsonValue, Rpc
     let mut lenses: Vec<(u32, JsonValue)> = Vec::new();
     for (test, result) in test_results(module, snap.tests.as_ref()) {
         let title = match result {
-            Some(r) if r.passed => format!("✓ passed · {} fuel", r.stats.fuel_used),
+            Some(r) if r.passed => r.fuzz.as_ref().map_or_else(
+                || format!("✓ passed · {} fuel", r.stats.fuel_used),
+                |fuzz| {
+                    format!(
+                        "✓ passed · {} cases · ≤{} fuel",
+                        fuzz.cases_run, r.stats.fuel_used
+                    )
+                },
+            ),
             Some(r) => format!(
                 "✗ failed: {}",
                 r.trap.as_ref().map_or("trap", |t| t.kind.as_str())

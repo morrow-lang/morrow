@@ -776,10 +776,15 @@ impl Indexer<'_, '_> {
                     sym.may_call = alloc::vec![qualified];
                     out.symbols.push(sym);
                 }
-                Item::Test(test) => out.tests.push(TestSymbolInfo {
-                    name: test.name.clone(),
-                    span: test.span,
-                }),
+                Item::Test(test) => {
+                    for p in &test.params {
+                        self.type_refs(module, &p.ty, &mut type_refs);
+                    }
+                    out.tests.push(TestSymbolInfo {
+                        name: test.name.clone(),
+                        span: test.span,
+                    });
+                }
                 Item::ExpectFn(decl) => {
                     for p in &decl.params {
                         self.type_refs(module, &p.ty, &mut type_refs);

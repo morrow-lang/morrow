@@ -503,7 +503,7 @@ fn help_lists_v02_commands() {
 #[test]
 fn test_runs_every_example_suite() {
     for (lib, file, passed) in [
-        (None, "hello.mr", 4),
+        (None, "hello.mr", 5),
         (Some(zdeck_lib()), "zdeck_completer.mr", 6),
         (Some(lithra_lib()), "lithra_package.mr", 7),
     ] {
@@ -520,16 +520,129 @@ fn test_runs_every_example_suite() {
             text.ends_with(&format!("\ntest result: ok. {passed} passed; 0 failed\n")),
             "{file}: {text}"
         );
-        assert_eq!(text.matches(" ... ok\n").count(), passed, "{text}");
+        assert_eq!(text.matches(" ... ok").count(), passed, "{text}");
     }
 
     let out = morrow(&["test", "--json", &example("hello.mr")]);
     assert_exit(&out, 0);
     let json = stdout(&out);
     assert!(
-        json.starts_with("{\"ok\":true,\"passed\":4,\"failed\":0,\"tests\":[{\"name\":\"giants are labelled by mass\",\"passed\":true,\"fuel_used\":"),
+        json.starts_with("{\"ok\":true,\"passed\":5,\"failed\":0,\"tests\":[{\"name\":\"giants are labelled by mass\",\"passed\":true,\"fuel_used\":"),
         "{json}"
     );
+}
+
+const PROPERTY_TESTS: &str = "\
+record Point {
+    x: Int,
+    y: Int,
+}
+
+test \"max commutes\"(a: Int, b: Int) {
+    assert_eq(a.max(b), b.max(a))
+}
+
+test \"points stay close\"(p: Point, label: String) {
+    assert(p.x < 100)
+}
+";
+
+#[test]
+fn test_fuzz_shrinks_saves_and_replays_counterexamples() {
+    let dir = scratch("test_fuzz_shrinks_saves_and_replays_counterexamples");
+    let file = dir.join("props.mr");
+    fs::write(&file, PROPERTY_TESTS).unwrap();
+    let path = file.display().to_string();
+    let out_dir = dir.join("fuzz-out");
+    let out_path = out_dir.display().to_string();
+
+    let args = [
+        "test",
+        "--fuzz",
+        "--seed",
+        "7",
+        "--fuzz-out",
+        &out_path,
+        &path,
+    ];
+    let out = morrow(&args);
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(
+        text.starts_with("test max commutes ... ok (256 cases)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("test points stay close ... FAILED (failed at case "),
+        "{text}"
+    );
+    assert!(
+        text.contains("property failed with seed 7 at case "),
+        "{text}"
+    );
+    assert!(
+        text.contains("minimized input:\n  p = {\"x\":100,\"y\":0}\n  label = \"\"\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("reproduce: morrow test --fuzz --seed 7 {path}\n")),
+        "{text}"
+    );
+    // The same seed reproduces the same report.
+    assert_eq!(stdout(&morrow(&args)), text);
+
+    let args_file = out_dir.join("points-stay-close.args.json");
+    let saved = fs::read_to_string(&args_file).unwrap();
+    assert!(
+        saved.starts_with("{\"test\":\"points stay close\",\"seed\":\"7\",\"case_index\":"),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("\"minimized_args\":[{\"x\":100,\"y\":0},\"\"]"),
+        "{saved}"
+    );
+    let transcript = out_dir.join("points-stay-close.transcript.json");
+    let transcript_path = transcript.display().to_string();
+    assert!(text.contains(&format!(
+        "replay: morrow replay --tests {path} {transcript_path}\n"
+    )));
+
+    let out = morrow(&["replay", "--tests", &path, &transcript_path]);
+    assert_exit(&out, 0);
+    assert!(
+        stdout(&out).starts_with(
+            "replay ok: `test points stay close` reproduced trap AssertionFailed: assertion failed"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let image = out_dir.join("tests.mrb").display().to_string();
+    let out = morrow(&["replay", "--json", &image, &transcript_path]);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).starts_with("{\"ok\":true,\"export\":\"test points stay close\""));
+    // Without `--tests` the production build has no test functions to start.
+    assert_exit(&morrow(&["replay", &path, &transcript_path]), 1);
+
+    let out = morrow(&["test", "--json", "--cases", "64", "--seed", "0x7", &path]);
+    assert_exit(&out, 1);
+    let json = stdout(&out);
+    assert!(
+        json.contains("\"fuzz\":{\"seed\":\"7\",\"cases_run\":64,\"discarded\":0,\"shrink_steps\":0,\"failure\":null}"),
+        "{json}"
+    );
+    assert!(json.contains("\"failure\":{\"case_index\":"), "{json}");
+    assert!(
+        json.contains("\"minimized_args\":[{\"x\":100,\"y\":0},\"\"]"),
+        "{json}"
+    );
+
+    let out = morrow(&["test", "--seed", "random", "--cases", "2", &path]);
+    let err = stderr(&out);
+    assert!(err.starts_with("morrow test: random seed "), "{err}");
+    assert!(stdout(&out).starts_with("test max commutes ... ok (2 cases)\n"));
+
+    let out = morrow(&["test", "--seed", "-3", &path]);
+    assert_exit(&out, 2);
 }
 
 #[test]

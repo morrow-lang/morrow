@@ -7,15 +7,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use morrow::{
-    CompileLimits, CompileOptions, Host, HostValue, Limits, Outcome, Program, PublicConstValue,
-    ReachSnapshot, SourceSet, Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
+    CompileLimits, CompileOptions, FuzzOptions, Host, HostValue, Limits, Outcome, Program,
+    PublicConstValue, ReachSnapshot, SourceSet, TestCaseResult, TestReport, Transcript, Trap,
+    TrapKind, TypeDef, TypeRef, Vm,
 };
 use morrow_core::json::JsonWriter;
 use morrow_project::{LimitKeys, Manifest};
 
 use crate::args::{
     CheckArgs, CompileArgs, DisasmArgs, FailOn, FmtArgs, FmtMode, Lib, Permissions, ReachArgs,
-    ReachDiffArgs, ReplayArgs, RunArgs, RunSource, SchemaArgs, TestArgs,
+    ReachDiffArgs, ReplayArgs, RunArgs, RunSource, SchemaArgs, SeedArg, TestArgs,
 };
 use crate::report::{self, Failure, Stream, json_str};
 use crate::sys::{self, Capability, Plan, SysHost};
@@ -651,28 +652,250 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     }
 }
 
+/// The OS-entropy seed for `--seed random`. Only the CLI reads entropy; the generator in
+/// the core stays deterministic for a given seed.
+fn random_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    hasher.write_u128(nanos);
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
+/// Property-test options from `--fuzz`, `--cases`, `--seed`, and `--shrink-limit`.
+fn fuzz_options(args: &TestArgs) -> (FuzzOptions, bool) {
+    let mut options = if args.fuzz {
+        FuzzOptions::fuzz()
+    } else {
+        FuzzOptions::sample()
+    };
+    let mut random = false;
+    match args.seed {
+        Some(SeedArg::Fixed(seed)) => options.seed = seed,
+        Some(SeedArg::Random) => {
+            options.seed = random_seed();
+            random = true;
+        }
+        None => {}
+    }
+    if let Some(cases) = args.cases {
+        options.cases = cases;
+    }
+    if let Some(limit) = args.shrink_limit {
+        options.shrink_limit = limit;
+    }
+    (options, random)
+}
+
+/// `name = value` lines for generated arguments, as typed JSON.
+fn args_text(
+    program: &Program,
+    params: &[TypeRef],
+    names: Option<&Vec<String>>,
+    values: &[HostValue],
+) -> String {
+    let mut out = String::new();
+    for (i, (ty, value)) in params.iter().zip(values).enumerate() {
+        let name = names
+            .and_then(|names| names.get(i))
+            .map_or_else(|| format!("#{}", i.saturating_add(1)), Clone::clone);
+        let json = morrow::value_to_typed_json(program, ty, value)
+            .unwrap_or_else(|_| value.format_canonical());
+        let _ = writeln!(out, "  {name} = {json}");
+    }
+    out
+}
+
+/// File-name stem for a test: lowercase ASCII letters and digits joined by `-`.
+fn test_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("test");
+    }
+    slug
+}
+
+/// Where `--fuzz-out` saved one failing property's artifacts.
+struct SavedFailure {
+    args: std::path::PathBuf,
+    transcript: Option<std::path::PathBuf>,
+}
+
+/// Save each failing property's minimized arguments, transcript, and the runnable test
+/// image (`tests.mrb`) in `dir`.
+fn save_fuzz_artifacts(
+    dir: &Path,
+    program: &Program,
+    report: &TestReport,
+) -> Result<BTreeMap<String, SavedFailure>, Failure> {
+    let failures: Vec<_> = report
+        .results
+        .iter()
+        .filter_map(|case| {
+            let failure = case.fuzz.as_ref()?.failure.as_ref()?;
+            Some((case, failure))
+        })
+        .collect();
+    let mut saved = BTreeMap::new();
+    if failures.is_empty() {
+        return Ok(saved);
+    }
+    let io_err = |path: &Path, err: std::io::Error| {
+        Failure::Error(format!("cannot write `{}`: {err}", path.display()))
+    };
+    fs::create_dir_all(dir).map_err(|err| io_err(dir, err))?;
+    let image = dir.join("tests.mrb");
+    fs::write(&image, morrow::encode(&morrow::runnable_view(program)))
+        .map_err(|err| io_err(&image, err))?;
+    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (case, failure) in failures {
+        let base = test_slug(&case.name);
+        let mut stem = base.clone();
+        let mut n = 2_u32;
+        while !used.insert(stem.clone()) {
+            stem = format!("{base}-{n}");
+            n = n.saturating_add(1);
+        }
+        let args_path = dir.join(format!("{stem}.args.json"));
+        let mut w = JsonWriter::new();
+        w.push_raw("{\"test\":");
+        w.push_str(&case.name);
+        w.push_raw(",\"seed\":");
+        w.push_str(&failure.seed.to_string());
+        w.push_raw(",\"case_index\":");
+        w.push_u64(failure.case_index);
+        w.push_raw(",\"shrink_steps\":");
+        w.push_u64(failure.shrink_steps);
+        w.push_raw(",\"minimized_args\":");
+        w.push_raw(&failure.minimized_json);
+        w.push_raw(",\"original_args\":");
+        w.push_raw(&failure.original_json);
+        w.push_raw("}\n");
+        write_private(&args_path, w.as_str()).map_err(|err| io_err(&args_path, err))?;
+        let transcript = match &failure.transcript {
+            Some(transcript) => {
+                let path = dir.join(format!("{stem}.transcript.json"));
+                let mut text = transcript.to_json();
+                text.push('\n');
+                write_private(&path, &text).map_err(|err| io_err(&path, err))?;
+                Some(path)
+            }
+            None => None,
+        };
+        saved.insert(
+            case.name.clone(),
+            SavedFailure {
+                args: args_path,
+                transcript,
+            },
+        );
+    }
+    Ok(saved)
+}
+
+fn case_summary(case: &TestCaseResult) -> String {
+    let status = if case.passed { "ok" } else { "FAILED" };
+    let Some(fuzz) = &case.fuzz else {
+        return status.to_owned();
+    };
+    let discarded = if fuzz.discarded > 0 {
+        format!(", {} discarded", fuzz.discarded)
+    } else {
+        String::new()
+    };
+    fuzz.failure.as_ref().map_or_else(
+        || format!("{status} ({} cases{discarded})", fuzz.cases_run),
+        |failure| {
+            format!(
+                "{status} (failed at case {}, shrunk in {} step(s){discarded})",
+                failure.case_index, failure.shrink_steps
+            )
+        },
+    )
+}
+
 pub fn test(args: &TestArgs) -> Result<(), Failure> {
     let loaded = load_program_with(&args.input, &args.libs, args.json, true)?;
-    let report = morrow::run_tests(&loaded.program, args.limits.resolve(loaded.limits));
+    let program = &*loaded.program;
+    let (options, random) = fuzz_options(args);
+    if random {
+        report::stderr(&format!("morrow test: random seed {}\n", options.seed));
+    }
+    let report = morrow::run_tests_with(program, args.limits.resolve(loaded.limits), &options);
+    let saved = match &args.fuzz_out {
+        Some(dir) => save_fuzz_artifacts(dir, program, &report)?,
+        None => BTreeMap::new(),
+    };
     if args.json {
         let mut text = report.to_json();
         text.push('\n');
         report::stdout(&text)?;
     } else {
+        let names: BTreeMap<String, Vec<String>> = read_text(&args.input)
+            .map(|text| morrow::test_param_names(&text).into_iter().collect())
+            .unwrap_or_default();
+        let view = morrow::runnable_view(program);
         let mut text = String::new();
         for case in &report.results {
-            let status = if case.passed { "ok" } else { "FAILED" };
-            let _ = writeln!(text, "test {} ... {status}", case.name);
+            let _ = writeln!(text, "test {} ... {}", case.name, case_summary(case));
         }
-        for case in &report.results {
-            if let Some(trap) = &case.trap {
-                let _ = writeln!(text, "\n---- {} ----", case.name);
-                text.push_str(&report::render_trap(
-                    trap,
-                    loaded.sources.as_ref(),
-                    Stream::Stdout,
-                ));
+        for (case, test) in report.results.iter().zip(&view.tests) {
+            let Some(trap) = &case.trap else {
+                continue;
+            };
+            let _ = writeln!(text, "\n---- {} ----", case.name);
+            if let Some(failure) = case.fuzz.as_ref().and_then(|f| f.failure.as_ref()) {
+                let params = morrow::testing::test_params(&view, test);
+                let names = names.get(&case.name);
+                let _ = writeln!(
+                    text,
+                    "property failed with seed {} at case {}; shrunk in {} step(s)",
+                    failure.seed, failure.case_index, failure.shrink_steps
+                );
+                text.push_str("minimized input:\n");
+                text.push_str(&args_text(program, params, names, &failure.minimized_args));
+                if failure.minimized_args != failure.original_args {
+                    text.push_str("original input:\n");
+                    text.push_str(&args_text(program, params, names, &failure.original_args));
+                }
+                let fuzz_flag = if args.fuzz { "--fuzz " } else { "" };
+                let _ = writeln!(
+                    text,
+                    "reproduce: morrow test {fuzz_flag}--seed {} {}",
+                    failure.seed,
+                    args.input.display()
+                );
+                if let Some(saved) = saved.get(&case.name) {
+                    let _ = writeln!(text, "saved: {}", saved.args.display());
+                    if let Some(path) = &saved.transcript {
+                        let _ = writeln!(
+                            text,
+                            "replay: morrow replay --tests {} {}",
+                            args.input.display(),
+                            path.display()
+                        );
+                    }
+                }
             }
+            text.push_str(&report::render_trap(
+                trap,
+                loaded.sources.as_ref(),
+                Stream::Stdout,
+            ));
         }
         let verdict = if report.all_passed() { "ok" } else { "FAILED" };
         let _ = writeln!(
@@ -957,8 +1180,10 @@ fn reach_side(
 }
 
 pub fn replay(args: &ReplayArgs) -> Result<(), Failure> {
-    let loaded = load_program(&args.input, &args.libs, args.json)?;
-    let program = &*loaded.program;
+    let loaded = load_program_with(&args.input, &args.libs, args.json, args.tests)?;
+    // Test transcripts start a test function, which only the runnable view exports.
+    let view = args.tests.then(|| morrow::runnable_view(&loaded.program));
+    let program = view.as_ref().unwrap_or(&*loaded.program);
     let text = read_text(&args.transcript)?;
     let transcript = Transcript::from_json(&text).map_err(|err| {
         Failure::Error(format!(

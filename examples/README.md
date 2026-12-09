@@ -49,6 +49,26 @@ morrow test --json --lib lithra=examples/lithra.mr examples/lithra_package.mr
 
 A test fails when it traps: a failed `assert`/`assert_eq`, a call to a host function the test did not mock, or running out of fuel or memory. Production builds (`morrow compile`, `morrow run`) leave test blocks out.
 
+### Property tests
+
+A test with typed parameters is a property test. `morrow test` runs it on generated inputs and, when one fails, shrinks it to a small counterexample with the same failure. `hello.mr` checks that every kind of world gets a label:
+
+```morrow
+test "every kind of world has a label"(kind: Kind, moons: Int) {
+    let world = Planet(name: "X", moons: moons, kind: kind)
+    assert(!label(world.kind).is_empty())
+    assert_eq(Planet(..world, moons: 0).kind, kind)
+}
+```
+
+A plain `morrow test` runs 16 cases per property. `--fuzz` runs 256 (or `--cases <N>`). The seed is fixed, so CI runs are reproducible; `--seed <N>` picks another and `--seed random` picks one and prints it. `--fuzz-out <dir>` saves each failing property's minimized arguments, a replayable transcript, and the test image:
+
+```sh
+morrow test --fuzz examples/hello.mr
+morrow test --fuzz --seed 42 --fuzz-out fuzz-out examples/hello.mr
+morrow replay --tests examples/hello.mr fuzz-out/<test>.transcript.json
+```
+
 ## Inspecting what a plugin can do
 
 `morrow schema` prints the capability manifest: every export, the host functions it may call, every extern signature, and every type. `morrow reach` lists only the host functions. Both read the bytecode and run nothing, so a host can vet a plugin before loading it.

@@ -105,3 +105,43 @@ fn f() {
       (let_statement
         (identifier)
         (identifier)))))
+
+================================================================================
+Property tests with typed parameters
+================================================================================
+
+test "reverse is an involution"(xs: List<Int>, s: String) {
+    assert_eq(xs.reverse().reverse(), xs)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (test_declaration
+    (string
+      (string_content))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (test_body
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (call_expression
+              (field_expression
+                (call_expression
+                  (field_expression
+                    (identifier)
+                    (field_identifier))
+                  (arguments))
+                (field_identifier))
+              (arguments))
+            (identifier)))))))

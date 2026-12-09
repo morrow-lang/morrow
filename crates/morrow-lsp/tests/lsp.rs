@@ -431,6 +431,52 @@ test \"broken\" {\n    assert_eq(add(1, 1), 3)\n}\n";
 }
 
 #[test]
+fn property_tests_hover_params_and_report_counterexamples() {
+    let text = "record Pair {\n    a: Int,\n    b: Int,\n}\n\n\
+test \"commutes\"(x: Int, y: Int) {\n    assert_eq(x.max(y), y.max(x))\n}\n\n\
+test \"small pairs\"(p: Pair) {\n    assert(p.a < 10)\n}\n";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, text);
+    let hover = session.at("textDocument/hover", URI, 6, 14, "");
+    let hover_ty = session.at("textDocument/hover", URI, 9, 24, "");
+    let lenses = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let out = session.finish();
+
+    let value = s(out.result(hover), &["contents", "value"]);
+    assert!(value.contains("x: Int"), "{value}");
+    let value = s(out.result(hover_ty), &["contents", "value"]);
+    assert!(value.contains("record Pair"), "{value}");
+
+    let published = out.diagnostics(URI);
+    let diags = published.last().unwrap();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let message = s(&diags[0], &["message"]);
+    assert!(
+        message.starts_with("test \"small pairs\" failed: AssertionFailed"),
+        "{message}"
+    );
+    assert!(
+        message.contains("counterexample (seed 1592590343, case "),
+        "{message}"
+    );
+    assert!(message.contains(r#"[{"a":10,"b":0}]"#), "{message}");
+
+    let titles: Vec<&str> = arr(out.result(lenses))
+        .iter()
+        .map(|l| s(l, &["command", "title"]))
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("✓ passed · 8 cases")),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"✗ failed: AssertionFailed"), "{titles:?}");
+}
+
+#[test]
 fn disabled_test_runs_and_inlay_hints_follow_configuration() {
     let text =
         "pub fn main() -> Int {\n    let n = 1\n    n\n}\n\ntest \"t\" {\n    assert(true)\n}\n";

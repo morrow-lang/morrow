@@ -3,7 +3,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use morrow::{TestReport, run_tests};
+use morrow::{FuzzOptions, TestReport, run_tests_with};
+
+/// Property tests in the editor run a small sample with a short shrink budget, so analysis
+/// after each save stays fast; `morrow test --fuzz` runs the full budget.
+const EDITOR_FUZZ: FuzzOptions = FuzzOptions {
+    seed: morrow::fuzz::DEFAULT_SEED,
+    cases: 8,
+    shrink_limit: 32,
+};
 use morrow_compiler::{Analysis, CompileOptions, ModuleAnalysis, SymbolInfo, analyze};
 use morrow_core::{
     CompileLimits, Diagnostic, Limits, Severity, SourceId, SourceSet, Span, is_reserved_std_module,
@@ -580,7 +588,7 @@ fn build_snapshot(
     let tests = (server.settings.tests_run_on_save && !has_errors && has_tests)
         .then(|| morrow::compile_with_options(&sources, &root, &options).ok())
         .flatten()
-        .map(|program| run_tests(&program, Limits::default()));
+        .map(|program| run_tests_with(&program, Limits::default(), &EDITOR_FUZZ));
     let uris = source_uris(uri, root_id, &sources, docs);
     Snapshot {
         uri: uri.to_owned(),

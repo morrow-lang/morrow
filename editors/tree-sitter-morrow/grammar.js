@@ -221,6 +221,7 @@ module.exports = grammar({
     test_declaration: $ => seq(
       'test',
       field('name', $.string),
+      optional(field('parameters', $.parameters)),
       field('body', $.test_body),
     ),
 

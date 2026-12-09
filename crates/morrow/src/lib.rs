@@ -10,6 +10,7 @@
 
 pub mod cache;
 pub mod config;
+pub mod fuzz;
 mod json_read;
 pub mod linker;
 pub mod schema;
@@ -34,6 +35,7 @@ pub use config::{
     eval_pure, eval_pure_value, export_output_type, format_value, json_schema_for_params,
     json_schema_for_type, parse_typed_json_arg, value_sha256, value_to_typed_json,
 };
+pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DecodeError, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
@@ -61,7 +63,9 @@ pub use schema::{
     SignatureChange, canonical_type_def, check_signature, export_reaches, export_reaches_json,
     program_schema_json, program_sha256, reach_diff, verify_contract,
 };
-pub use testing::{TestCaseResult, TestReport, run_tests};
+pub use testing::{
+    TestCaseResult, TestReport, record_test_case, run_tests, run_tests_with, runnable_view,
+};
 pub use transcript::{
     RecordedCall, RecordedOutcome, Recorder, ReplayError, ReplayReport, Transcript, record_run,
     record_run_on, replay_transcript,
@@ -251,6 +255,27 @@ pub fn install_std(sources: &mut SourceSet) -> Result<(), SourceError> {
 #[cfg(feature = "fmt")]
 pub fn format_source(source: &str) -> Result<String, Vec<Diagnostic>> {
     morrow_syntax::format_source(SourceId(0), source, &CompileLimits::default())
+}
+
+/// Parameter names of every property test in `source`, by test name, in declaration order.
+///
+/// Bytecode keeps only parameter types, so tools that print generated arguments by name
+/// (such as `morrow test`) read the names from the source.
+#[cfg(feature = "compiler")]
+pub fn test_param_names(source: &str) -> Vec<(String, Vec<String>)> {
+    let mut diags = Vec::new();
+    let module = morrow_syntax::parse(SourceId(0), source, &CompileLimits::default(), &mut diags);
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            morrow_syntax::Item::Test(test) if !test.params.is_empty() => Some((
+                test.name.clone(),
+                test.params.iter().map(|p| p.name.clone()).collect(),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Load and validate a compiled `MRBC` bytecode image.

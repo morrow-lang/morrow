@@ -3,11 +3,18 @@
 //! Each test runs on a fresh `Vm` under the given limits. Host calls never reach a real
 //! host: an extern mocked by the test runs its mock on a second `Vm` (its fuel is charged to
 //! the test), and any other extern fails with `HostError`.
+//!
+//! A property test (`test "name"(x: Int) { ... }`) runs once per generated case, each on a
+//! fresh `Vm`; see [`crate::fuzz`] for generation and shrinking.
 
-use morrow_bytecode::Program;
+use morrow_bytecode::{Program, TestDesc};
 use morrow_core::json::JsonWriter;
-use morrow_core::{HostError, HostValue, Limits, RunStats, Trap};
-use morrow_vm::{Host, HostCtx, HostReply, Outcome, Step, Vm};
+use morrow_core::{HostError, HostValue, Limits, RunStats, Trap, TypeRef};
+use morrow_vm::{Host, HostCtx, HostReply, Outcome, PendingCall, Step, Vm};
+
+use crate::config::value_to_typed_json;
+use crate::fuzz::{CaseOutcome, FuzzOptions, FuzzReport, fuzz_property};
+use crate::transcript::{Recorder, Transcript};
 
 /// How deeply mocks may call other mocked externs.
 const MAX_MOCK_DEPTH: u32 = 16;
@@ -17,9 +24,13 @@ const MAX_MOCK_DEPTH: u32 = 16;
 pub struct TestCaseResult {
     pub name: String,
     pub passed: bool,
-    /// The trap that failed the test, if any.
+    /// The trap that failed the test, if any (for a property test: of the minimized case).
     pub trap: Option<Trap>,
+    /// Plain tests: the run's counters. Property tests: the failing minimized case's, or
+    /// the largest `fuel_used` and `mem_peak` over the passing cases.
     pub stats: RunStats,
+    /// Sampling and shrinking results of a property test; `None` for a plain test.
+    pub fuzz: Option<FuzzReport>,
 }
 
 /// Results of every test in a program, in declaration order.
@@ -37,6 +48,11 @@ impl TestReport {
     }
 
     /// Canonical JSON report: `{"ok", "passed", "failed", "tests": [...]}`.
+    ///
+    /// Each test has `"fuzz": null`, or for a property test `{"seed", "cases_run",
+    /// "discarded", "shrink_steps", "failure"}`, where `seed` is a decimal string and
+    /// `failure` is `null` or `{"case_index", "original_args", "minimized_args"}` with the
+    /// arguments as typed JSON arrays (see [`args_to_typed_json`]).
     pub fn to_json(&self) -> String {
         let mut w = JsonWriter::new();
         w.push_raw("{\"ok\":");
@@ -63,11 +79,59 @@ impl TestReport {
                 Some(trap) => w.push_raw(&trap.to_json()),
                 None => w.push_null(),
             }
+            w.push_raw(",\"fuzz\":");
+            match &result.fuzz {
+                Some(fuzz) => write_fuzz_json(&mut w, fuzz),
+                None => w.push_null(),
+            }
             w.push_char('}');
         }
         w.push_raw("]}");
         w.into_string()
     }
+}
+
+/// Typed JSON of `args` (one element per parameter, as `morrow run` and `json.decode` read
+/// them); `null` where a value cannot be rendered.
+pub fn args_to_typed_json(program: &Program, params: &[TypeRef], args: &[HostValue]) -> String {
+    let mut w = JsonWriter::new();
+    w.push_char('[');
+    for (i, (ty, value)) in params.iter().zip(args).enumerate() {
+        if i > 0 {
+            w.push_char(',');
+        }
+        match value_to_typed_json(program, ty, value) {
+            Ok(json) => w.push_raw(&json),
+            Err(_) => w.push_null(),
+        }
+    }
+    w.push_char(']');
+    w.into_string()
+}
+
+fn write_fuzz_json(w: &mut JsonWriter, fuzz: &FuzzReport) {
+    w.push_raw("{\"seed\":");
+    w.push_str(&fuzz.seed.to_string());
+    w.push_raw(",\"cases_run\":");
+    w.push_u64(fuzz.cases_run);
+    w.push_raw(",\"discarded\":");
+    w.push_u64(fuzz.discarded);
+    w.push_raw(",\"shrink_steps\":");
+    w.push_u64(fuzz.shrink_steps());
+    w.push_raw(",\"failure\":");
+    match &fuzz.failure {
+        Some(failure) => {
+            w.push_raw("{\"case_index\":");
+            w.push_u64(failure.case_index);
+            w.push_raw(",\"original_args\":");
+            w.push_raw(&failure.original_json);
+            w.push_raw(",\"minimized_args\":");
+            w.push_raw(&failure.minimized_json);
+            w.push_char('}');
+        }
+        None => w.push_null(),
+    }
+    w.push_char('}');
 }
 
 /// Host that defers every call so the runner can answer it from the test's mocks.
@@ -100,6 +164,61 @@ fn extern_name(program: &Program, extern_idx: u32) -> &str {
         .map_or("<unknown>", |ext| ext.qualified_name.as_str())
 }
 
+/// Why a test run did not return.
+enum RunError {
+    /// `Vm::start` refused the run (e.g. arguments too large for the memory limit).
+    Start(Trap),
+    /// The run trapped (in the test body or in one of its mocks).
+    Trap(Trap),
+}
+
+/// Answer a deferred host call from the test's mocks: the reply and the fuel to charge.
+///
+/// `Err` is a trap inside the mock, which fails the test as-is.
+fn answer(
+    program: &Program,
+    pending: &PendingCall,
+    limits: Limits,
+    mocks: &[(u32, u32)],
+    depth: u32,
+) -> Result<(Result<HostValue, HostError>, u64), Trap> {
+    let name = extern_name(program, pending.extern_idx);
+    let mock = mocks
+        .iter()
+        .find(|(ext, _)| *ext == pending.extern_idx)
+        .map(|(_, mock)| *mock);
+    match mock {
+        Some(_) if depth >= MAX_MOCK_DEPTH => Ok((
+            Err(HostError::new(format!(
+                "mock for `{name}` nested deeper than {MAX_MOCK_DEPTH} calls"
+            ))),
+            0,
+        )),
+        Some(mock_idx) => {
+            match drive(
+                program,
+                mock_idx,
+                &pending.args,
+                limits,
+                mocks,
+                depth.saturating_add(1),
+            ) {
+                Ok(outcome) => Ok((Ok(outcome.value), outcome.stats.fuel_used)),
+                Err(RunError::Start(trap) | RunError::Trap(trap)) => Err(Trap {
+                    message: format!("in mock for `{name}`: {}", trap.message),
+                    ..trap
+                }),
+            }
+        }
+        None => Ok((
+            Err(HostError::new(format!(
+                "extern `{name}` is not mocked in this test"
+            ))),
+            0,
+        )),
+    }
+}
+
 /// Run `func_idx` to completion, answering host calls from `mocks`.
 fn drive(
     program: &Program,
@@ -108,61 +227,70 @@ fn drive(
     limits: Limits,
     mocks: &[(u32, u32)],
     depth: u32,
-) -> Result<Outcome, Trap> {
+) -> Result<Outcome, RunError> {
     let mut vm = Vm::new();
-    vm.start(program, func_idx, args, limits)?;
+    vm.start(program, func_idx, args, limits)
+        .map_err(RunError::Start)?;
     loop {
-        match vm.resume(program, &mut DeferAll, u64::MAX)? {
+        match vm
+            .resume(program, &mut DeferAll, u64::MAX)
+            .map_err(RunError::Trap)?
+        {
             Step::Done(outcome) => return Ok(outcome),
             Step::Yielded => {}
-            Step::HostCall(pending) => {
-                let name = extern_name(program, pending.extern_idx);
-                let mock = mocks
-                    .iter()
-                    .find(|(ext, _)| *ext == pending.extern_idx)
-                    .map(|(_, mock)| *mock);
-                let (reply, fuel) = match mock {
-                    Some(_) if depth >= MAX_MOCK_DEPTH => (
-                        Err(HostError::new(format!(
-                            "mock for `{name}` nested deeper than {MAX_MOCK_DEPTH} calls"
-                        ))),
-                        0,
-                    ),
-                    Some(mock_idx) => {
-                        match drive(
-                            program,
-                            mock_idx,
-                            &pending.args,
-                            limits,
-                            mocks,
-                            depth.saturating_add(1),
-                        ) {
-                            Ok(outcome) => (Ok(outcome.value), outcome.stats.fuel_used),
-                            Err(trap) => {
-                                // A failing assertion inside a mock fails the test as-is.
-                                vm.cancel();
-                                return Err(Trap {
-                                    message: format!("in mock for `{name}`: {}", trap.message),
-                                    ..trap
-                                });
-                            }
-                        }
-                    }
-                    None => (
-                        Err(HostError::new(format!(
-                            "extern `{name}` is not mocked in this test"
-                        ))),
-                        0,
-                    ),
-                };
-                vm.provide(program, reply, fuel)?;
-            }
+            Step::HostCall(pending) => match answer(program, &pending, limits, mocks, depth) {
+                Ok((reply, fuel)) => vm.provide(program, reply, fuel).map_err(RunError::Trap)?,
+                Err(trap) => {
+                    vm.cancel();
+                    return Err(RunError::Trap(trap));
+                }
+            },
         }
     }
 }
 
+/// Record one run of `test` with `args` on the runnable `view` as a replayable transcript.
+///
+/// Mock replies are recorded as host replies with the mock's fuel as host fuel. A trap
+/// inside a mock is recorded as a `HostError` reply carrying the mock's trap message, so
+/// the transcript replays to a `HostError` trap at the call site.
+pub fn record_test_case(
+    view: &Program,
+    test: &TestDesc,
+    args: &[HostValue],
+    limits: Limits,
+) -> Option<Transcript> {
+    let func = usize::try_from(test.func_idx)
+        .ok()
+        .and_then(|idx| view.funcs.get(idx))?;
+    let mut recorder = Recorder::new(view, &func.name, args, limits).ok()?;
+    let mut vm = Vm::new();
+    if recorder.start(&mut vm).is_ok() {
+        loop {
+            match recorder.resume(&mut vm, &mut DeferAll, u64::MAX) {
+                Ok(Step::Done(_)) | Err(_) => break,
+                Ok(Step::Yielded) => {}
+                Ok(Step::HostCall(pending)) => {
+                    let (reply, fuel) = match answer(view, &pending, limits, &test.mocks, 0) {
+                        Ok(answered) => answered,
+                        Err(trap) => (Err(HostError::new(trap.message)), trap.stats.fuel_used),
+                    };
+                    if recorder.provide(&mut vm, reply, fuel).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    vm.cancel();
+    recorder.finish()
+}
+
 /// Program view in which test and mock functions may be started like exports.
-fn runnable_view(program: &Program) -> Program {
+///
+/// Transcripts of test runs (see [`record_test_case`]) are recorded against this view, so
+/// `replay_transcript(&runnable_view(&program), &transcript)` reproduces them.
+pub fn runnable_view(program: &Program) -> Program {
     let mut view = program.clone();
     let mut entry_points: Vec<u32> = Vec::new();
     for test in &program.tests {
@@ -180,28 +308,36 @@ fn runnable_view(program: &Program) -> Program {
     view
 }
 
-/// Run every test in `program.tests`, in order, each on a fresh `Vm` under `limits`.
+/// Parameter types of `test` (empty for a plain test).
+pub fn test_params<'p>(program: &'p Program, test: &TestDesc) -> &'p [TypeRef] {
+    usize::try_from(test.func_idx)
+        .ok()
+        .and_then(|idx| program.funcs.get(idx))
+        .map_or(&[], |func| func.sig.params.as_slice())
+}
+
+/// Run every test in `program.tests` with the default bounded sample for property tests
+/// ([`FuzzOptions::sample`]).
 ///
 /// A test passes when its body returns without trapping. `program` must have been compiled
 /// with `include_tests: true`; otherwise it has no tests and the report is empty.
 pub fn run_tests(program: &Program, limits: Limits) -> TestReport {
+    run_tests_with(program, limits, &FuzzOptions::sample())
+}
+
+/// Run every test in `program.tests`, in order, each run on a fresh `Vm` under `limits`.
+///
+/// Plain tests run once. Property tests run `options.cases` generated cases; the first
+/// failing case is shrunk and recorded as a replayable transcript.
+pub fn run_tests_with(program: &Program, limits: Limits, options: &FuzzOptions) -> TestReport {
     let view = runnable_view(program);
     let mut report = TestReport::default();
     for test in &view.tests {
-        let result = drive(&view, test.func_idx, &[], limits, &test.mocks, 0);
-        let case = match result {
-            Ok(outcome) => TestCaseResult {
-                name: test.name.clone(),
-                passed: true,
-                trap: None,
-                stats: outcome.stats,
-            },
-            Err(trap) => TestCaseResult {
-                name: test.name.clone(),
-                passed: false,
-                stats: trap.stats,
-                trap: Some(trap),
-            },
+        let params = test_params(&view, test);
+        let case = if params.is_empty() {
+            plain_case(&view, test, limits)
+        } else {
+            property_case(&view, test, params, limits, options)
         };
         if case.passed {
             report.passed = report.passed.saturating_add(1);
@@ -211,4 +347,57 @@ pub fn run_tests(program: &Program, limits: Limits) -> TestReport {
         report.results.push(case);
     }
     report
+}
+
+fn plain_case(view: &Program, test: &TestDesc, limits: Limits) -> TestCaseResult {
+    match drive(view, test.func_idx, &[], limits, &test.mocks, 0) {
+        Ok(outcome) => TestCaseResult {
+            name: test.name.clone(),
+            passed: true,
+            trap: None,
+            stats: outcome.stats,
+            fuzz: None,
+        },
+        Err(RunError::Start(trap) | RunError::Trap(trap)) => TestCaseResult {
+            name: test.name.clone(),
+            passed: false,
+            stats: trap.stats,
+            trap: Some(trap),
+            fuzz: None,
+        },
+    }
+}
+
+fn property_case(
+    view: &Program,
+    test: &TestDesc,
+    params: &[TypeRef],
+    limits: Limits,
+    options: &FuzzOptions,
+) -> TestCaseResult {
+    let (mut fuzz, stats) =
+        fuzz_property(
+            &view.types,
+            params,
+            &test.name,
+            options,
+            |args| match drive(view, test.func_idx, args, limits, &test.mocks, 0) {
+                Ok(outcome) => CaseOutcome::Passed(outcome.stats),
+                Err(RunError::Start(_)) => CaseOutcome::Discarded,
+                Err(RunError::Trap(trap)) => CaseOutcome::Failed(trap),
+            },
+        );
+    let trap = fuzz.failure.as_mut().map(|failure| {
+        failure.original_json = args_to_typed_json(view, params, &failure.original_args);
+        failure.minimized_json = args_to_typed_json(view, params, &failure.minimized_args);
+        failure.transcript = record_test_case(view, test, &failure.minimized_args, limits);
+        failure.trap.clone()
+    });
+    TestCaseResult {
+        name: test.name.clone(),
+        passed: trap.is_none(),
+        trap,
+        stats,
+        fuzz: Some(fuzz),
+    }
 }

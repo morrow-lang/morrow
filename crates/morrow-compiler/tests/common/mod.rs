@@ -628,6 +628,7 @@ pub fn record_default_exprs(
 pub fn test_item(name: &str, mocks: Vec<MockDecl>, body: Block) -> Item {
     Item::Test(TestDecl {
         name: name.to_owned(),
+        params: Vec::new(),
         mocks,
         body,
         span: sp(),
