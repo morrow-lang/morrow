@@ -1,0 +1,58 @@
+/// Durable deployment approval workflow using deferred host calls and `MRSE` v1 sealed checkpoints.
+///
+/// The host marks `request_approval` as deferred (`Linker::defer`). When `deploy` reaches it,
+/// execution pauses with `Step::HostCall`; the host seals the VM state with `snapshot_sealed`
+/// (HMAC-SHA256 + `key_id` + `workflow_id`) and persists the bytes. Later, another process
+/// inspects `key_id`, authenticates and restores with `restore_sealed`, supplies the human
+/// decision via `provide`, and completes the rollout.
+///
+///     morrow check examples/durable_approval.mr
+///     morrow test examples/durable_approval.mr
+
+pub record Release {
+    service: String,
+    version: String,
+    risk_score: Int,
+}
+
+pub enum Decision {
+    Approved(String),
+    Rejected(String),
+}
+
+pub extern fn record_audit(step: String, detail: String) -> Unit
+
+pub extern fn request_approval(service: String, version: String, risk_score: Int) -> Decision
+
+pub extern fn apply_rollout(service: String, version: String) -> String
+
+pub fn deploy(release: Release) -> Result<String, String> {
+    record_audit("prepare", f"{release.service}@{release.version}")
+    if release.risk_score >= 50 {
+        match request_approval(release.service, release.version, release.risk_score) {
+            Decision::Approved(approver) => record_audit("approved", approver),
+            Decision::Rejected(reason) => {
+                record_audit("rejected", reason)
+                return Err(f"blocked: {reason}")
+            },
+        }
+    }
+    let receipt = apply_rollout(release.service, release.version)
+    record_audit("deployed", receipt)
+    Ok(receipt)
+}
+
+test "high-risk release deploys after approval" {
+    mock record_audit = |step, detail| ()
+    mock request_approval = |svc, ver, risk| Decision::Approved(f"oncall:{svc}")
+    mock apply_rollout = |svc, ver| f"live:{svc}@{ver}"
+    let rel = Release(service: "payments", version: "2.4.0", risk_score: 80)
+    assert_eq(deploy(rel), Ok("live:payments@2.4.0"))
+}
+
+test "rejected release stops without rolling out" {
+    mock record_audit = |step, detail| ()
+    mock request_approval = |svc, ver, risk| Decision::Rejected("freeze window")
+    let rel = Release(service: "payments", version: "2.4.0", risk_score: 90)
+    assert_eq(deploy(rel), Err("blocked: freeze window"))
+}

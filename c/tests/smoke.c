@@ -968,6 +968,124 @@ static void test_flight_recorder(void) {
     morrow_program_free(program);
 }
 
+static void test_sealed_checkpoints(void) {
+    const char *names[] = {"host", "plugin"};
+    const char *texts[] = {
+        "pub extern fn approve(order_id: String) -> Bool\n",
+        "import host\n"
+        "pub fn run(order_id: String) -> String {\n"
+        "    if host.approve(order_id) { \"approved:\" + order_id } else { \"denied:\" + order_id }\n"
+        "}\n",
+    };
+    const uint8_t key[] = "morrow-c-smoke-hmac-key";
+    const uint8_t wrong_key[] = "wrong-hmac-key";
+    morrow_program *program = compile_modules(names, texts, 2, "plugin");
+    morrow_linker *linker = morrow_linker_new();
+    morrow_instance *instance = NULL;
+    morrow_vm *vm = morrow_vm_new();
+    morrow_vm *thawed = morrow_vm_new();
+    morrow_value *order_arg = string_value("ord-7");
+    const morrow_value *args[1];
+    morrow_buffer *mrck_buf = NULL;
+    morrow_buffer *sealed_buf = NULL;
+    morrow_buffer *opened_buf = NULL;
+    morrow_bytes mrck;
+    morrow_bytes sealed;
+    morrow_bytes opened;
+    morrow_str key_id = {NULL, 0};
+    morrow_str workflow_id = {NULL, 0};
+    morrow_str any_workflow = {NULL, 0};
+    morrow_str call_name;
+    const morrow_value *const *call_args = NULL;
+    size_t call_argc = 0;
+    uint64_t created_at_ms = 0;
+    morrow_step_kind kind = MORROW_STEP_DONE;
+    morrow_value *result = NULL;
+    uint8_t *tampered = NULL;
+
+    args[0] = order_arg;
+    CHECK_OK(morrow_linker_defer(linker, str_of("host.approve")));
+    CHECK_OK(morrow_linker_instantiate(linker, program, &instance));
+
+    /* Run until the deferred approval call, snapshot MRCK, and seal to MRSE v1. */
+    CHECK_OK(morrow_vm_start(vm, instance, str_of("run"), args, 1, &default_limits, NULL));
+    CHECK_OK(morrow_vm_resume(vm, UINT64_MAX, &kind, NULL, NULL, NULL));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK_OK(morrow_vm_snapshot(vm, &mrck_buf));
+    morrow_vm_cancel(vm);
+
+    mrck = morrow_buffer_bytes(mrck_buf);
+    CHECK(mrck.len > 48 && memcmp(mrck.ptr, "MRCK", 4) == 0);
+    CHECK(morrow_checkpoint_seal(mrck.ptr, mrck.len, key, 0, str_of("k1"), str_of("wf-7"), 12345u,
+                                 &sealed_buf) == MORROW_ERR_INVALID_ARG);
+    CHECK(sealed_buf == NULL);
+    CHECK_OK(morrow_checkpoint_seal(mrck.ptr, mrck.len, key, sizeof key - 1, str_of("k-2026"),
+                                    str_of("wf-ord-7"), 1765357500000ULL, &sealed_buf));
+    sealed = morrow_buffer_bytes(sealed_buf);
+    CHECK(sealed.len > mrck.len && memcmp(sealed.ptr, "MRSE", 4) == 0);
+
+    /* Inspect metadata before key lookup (borrowed views into sealed_bytes). */
+    CHECK_OK(morrow_checkpoint_inspect_sealed(sealed.ptr, sealed.len, &key_id, &workflow_id,
+                                              &created_at_ms));
+    CHECK(str_eq(key_id, "k-2026"));
+    CHECK(str_eq(workflow_id, "wf-ord-7"));
+    CHECK(created_at_ms == 1765357500000ULL);
+
+    /* Wrong key, workflow mismatch, truncation, and tampered payload are rejected. */
+    CHECK(morrow_checkpoint_open(sealed.ptr, sealed.len, wrong_key, sizeof wrong_key - 1,
+                                 str_of("wf-ord-7"), &opened_buf) == MORROW_ERR_CHECKPOINT);
+    CHECK(opened_buf == NULL);
+    CHECK(str_contains(morrow_last_error(), "authentication failed"));
+
+    CHECK(morrow_checkpoint_open(sealed.ptr, sealed.len, key, sizeof key - 1, str_of("wf-other"),
+                                 &opened_buf) == MORROW_ERR_CHECKPOINT);
+    CHECK(opened_buf == NULL);
+    CHECK(str_contains(morrow_last_error(), "workflow mismatch"));
+
+    CHECK(morrow_checkpoint_open(sealed.ptr, sealed.len - 1, key, sizeof key - 1, any_workflow,
+                                 &opened_buf) == MORROW_ERR_CHECKPOINT);
+    CHECK(opened_buf == NULL);
+
+    tampered = malloc(sealed.len);
+    CHECK(tampered != NULL);
+    if (tampered != NULL) {
+        memcpy(tampered, sealed.ptr, sealed.len);
+        tampered[sealed.len - 33] ^= 0x01;
+        CHECK(morrow_checkpoint_open(tampered, sealed.len, key, sizeof key - 1, any_workflow,
+                                     &opened_buf) == MORROW_ERR_CHECKPOINT);
+        CHECK(opened_buf == NULL);
+        CHECK(str_contains(morrow_last_error(), "authentication failed"));
+        free(tampered);
+    }
+
+    /* Open with the right key + workflow ID and restore into a fresh VM. */
+    CHECK_OK(morrow_checkpoint_open(sealed.ptr, sealed.len, key, sizeof key - 1, str_of("wf-ord-7"),
+                                    &opened_buf));
+    opened = morrow_buffer_bytes(opened_buf);
+    CHECK(opened.len == mrck.len && memcmp(opened.ptr, mrck.ptr, mrck.len) == 0);
+
+    CHECK_OK(morrow_vm_restore(thawed, instance, opened.ptr, opened.len, &default_limits, &kind));
+    CHECK(kind == MORROW_STEP_HOST_CALL);
+    CHECK_OK(morrow_vm_pending_call(thawed, &call_name, &call_args, &call_argc));
+    CHECK(str_eq(call_name, "host.approve"));
+    CHECK(call_argc == 1);
+    CHECK_OK(morrow_vm_provide(thawed, morrow_value_bool(true), 0));
+    CHECK_OK(morrow_vm_resume(thawed, UINT64_MAX, &kind, &result, NULL, NULL));
+    CHECK(kind == MORROW_STEP_DONE);
+    CHECK(canonical_eq(result, "\"approved:ord-7\""));
+
+    morrow_value_free(result);
+    morrow_buffer_free(opened_buf);
+    morrow_buffer_free(sealed_buf);
+    morrow_buffer_free(mrck_buf);
+    morrow_value_free(order_arg);
+    morrow_vm_free(thawed);
+    morrow_vm_free(vm);
+    morrow_instance_free(instance);
+    morrow_linker_free(linker);
+    morrow_program_free(program);
+}
+
 int main(void) {
     test_abi_and_layout();
     test_diagnostics();
@@ -978,6 +1096,7 @@ int main(void) {
     test_stepped_slicing();
     test_deferred_host_calls();
     test_flight_recorder();
+    test_sealed_checkpoints();
     if (failures != 0) {
         fprintf(stderr, "morrow C smoke test: %d check(s) failed\n", failures);
         return EXIT_FAILURE;

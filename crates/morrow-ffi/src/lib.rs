@@ -32,6 +32,7 @@ mod compile;
 mod contract;
 mod link;
 mod replay;
+mod sealed;
 mod trap;
 mod types;
 mod util;
@@ -53,6 +54,9 @@ pub use link::{
     morrow_linker_free, morrow_linker_instantiate, morrow_linker_new,
 };
 pub use replay::{morrow_last_error, morrow_program_verify_contract_json, morrow_replay_json};
+pub use sealed::{
+    morrow_checkpoint_inspect_sealed, morrow_checkpoint_open, morrow_checkpoint_seal,
+};
 pub use trap::{
     morrow_trap, morrow_trap_free, morrow_trap_json, morrow_trap_kind_get, morrow_trap_message,
     morrow_trap_stats,

@@ -24,6 +24,7 @@ mod json_read;
 pub mod linker;
 pub mod replay_diff;
 pub mod schema;
+pub mod sealed;
 pub mod testing;
 pub mod transcript;
 pub mod typed;
@@ -94,6 +95,13 @@ pub use schema::{
     SignatureChange, canonical_type_def, check_signature, export_reaches, export_reaches_json,
     program_schema_json, program_sha256, reach_diff, verify_contract,
 };
+pub use sealed::{
+    SEALED_FORMAT_VERSION, SEALED_MAGIC, SEALED_MIN_LEN, SEALED_TAG_LEN, SealError, SealMeta,
+    SealMetaRef, hmac_sha256, inspect_sealed_checkpoint, inspect_sealed_checkpoint_borrowed,
+    is_sealed_checkpoint, open_sealed_checkpoint, seal_checkpoint,
+};
+#[cfg(feature = "snapshot")]
+pub use sealed::{SealedCheckpointError, restore_sealed, snapshot_sealed};
 pub use testing::{
     TestCaseResult, TestReport, record_test_case, run_tests, run_tests_with, runnable_view,
 };
