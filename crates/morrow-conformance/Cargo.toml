@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Shared conformance suite, reference AST oracle, and deterministic simulation tests for Morrow"
+keywords = ["morrow", "conformance", "testing", "simulation"]
+categories = ["development-tools::testing"]
 
 [dependencies]
 morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex", "snapshot"] }

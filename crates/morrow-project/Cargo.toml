@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Zero-dependency morrow.toml manifest parser and workspace discovery"
+keywords = ["morrow", "manifest", "config", "workspace"]
+categories = ["config", "development-tools"]
 
 [dependencies]
 morrow-core.workspace = true

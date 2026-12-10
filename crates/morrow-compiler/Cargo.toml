@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Static resolver, typechecker, exhaustiveness checker, and MRBC bytecode emitter for Morrow"
+keywords = ["morrow", "compiler", "typechecker", "bytecode", "no-std"]
+categories = ["compilers", "embedded", "no-std"]
 
 [features]
 default = []

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "morrow"
-version = "0.8.0"
+version = "0.9.0"
 description = "Python bindings for Morrow, a small deterministic sandboxed embeddable language"
 readme = "README.md"
 license = "MIT"
@@ -19,6 +19,7 @@ classifiers = [
 ]
 
 [project.urls]
+Homepage = "https://morrow-lang.org"
 Repository = "https://github.com/morrow-lang/morrow"
 
 [tool.hatch.build.targets.wheel]

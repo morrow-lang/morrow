@@ -1,6 +1,15 @@
 {
   "name": "@morrow-lang/morrow",
-  "version": "0.8.0",
+  "version": "0.9.0",
+  "description": "Zero-dependency JavaScript and TypeScript bindings for Morrow over zero-import WebAssembly",
+  "license": "MIT",
+  "homepage": "https://morrow-lang.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/morrow-lang/morrow.git",
+    "directory": "js"
+  },
+  "keywords": ["morrow", "scripting", "sandbox", "wasm", "deterministic"],
   "type": "module",
   "exports": {
     ".": {

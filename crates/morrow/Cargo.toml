@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
+keywords = ["morrow", "scripting", "sandbox", "deterministic", "vm"]
+categories = ["compilers", "config", "embedded"]
 
 [features]
 default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot"]

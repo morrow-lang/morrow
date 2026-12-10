@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Zero-dependency Language Server Protocol implementation for Morrow"
+keywords = ["morrow", "lsp", "language-server", "editor"]
+categories = ["development-tools"]
 
 [dependencies]
 morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "analysis", "regex"] }

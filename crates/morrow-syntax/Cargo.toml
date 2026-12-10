@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://morrow-lang.org"
 description = "Lexer, parser, AST, and canonical formatter for Morrow"
+keywords = ["morrow", "parser", "ast", "formatter", "no-std"]
+categories = ["compilers", "parser-implementations", "no-std"]
 
 [features]
 default = []

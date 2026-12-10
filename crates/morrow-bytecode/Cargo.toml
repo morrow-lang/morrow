@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "MRBC v1 bytecode format, instruction ISA, verifier, and disassembler for Morrow"
+homepage = "https://morrow-lang.org"
+description = "MRBC bytecode format, instruction ISA, verifier, and disassembler for Morrow"
+keywords = ["morrow", "bytecode", "vm", "sandbox", "no-std"]
+categories = ["compilers", "encoding", "no-std"]
 
 [dependencies]
 morrow-core.workspace = true

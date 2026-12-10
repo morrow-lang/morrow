@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CLI runner, checker, formatter, bindgen, LSP, and disassembler for Morrow"
+homepage = "https://morrow-lang.org"
+description = "CLI runner, checker, formatter, profiler, bindgen, LSP, DAP, and interface generator for Morrow"
+keywords = ["morrow", "cli", "scripting", "sandbox", "lsp"]
+categories = ["command-line-utilities", "compilers", "development-tools"]
 
 [[bin]]
 name = "morrow"

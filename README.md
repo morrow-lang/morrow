@@ -21,13 +21,62 @@
   <a href="#embedding">Embedding</a>
 </p>
 
-Morrow lets you run user plugins, customer business rules, or typed configs safely inside your own app. It compiles scripts to compact 32-bit bytecode and runs them on a zero-dependency virtual machine.
+Morrow runs user plugins, customer business rules, AI agent scripts, or typed configs safely inside your own app. It compiles scripts to compact 32-bit bytecode and runs them on a zero-dependency virtual machine.
 
-Scripts cannot touch files, environment variables, clocks, randomness, or the network unless you explicitly allow it. Every run enforces hard instruction and memory caps, can pause or cancel mid-flight, and replays bit-for-bit offline from a JSON trace.
+Scripts cannot touch files, environment variables, clocks, randomness, or the network unless your host exposes a typed `extern fn`. Every run enforces hard fuel (instruction) and memory caps, can pause or cancel mid-flight, and replays bit-for-bit offline from a JSON trace.
+
+### Prove what a script can call before it runs
+
+Declare a capability ceiling directly on any function with `pure` or `uses [...]`. Here is a support-triage script using `impl` methods, `pure fn`, and field puns (`Reply(ticket_id, ...)`):
+
+```morrow
+import tools
+
+record Reply {
+    ticket_id: String,
+    body: String,
+}
+
+impl Reply {
+    pure fn draft(ticket_id: String, subject: String) -> Reply {
+        Reply(ticket_id, body: f"On it: {subject}")
+    }
+}
+
+pub fn triage(id: String) -> Result<String, String> uses [tools.read_ticket, tools.post_reply] {
+    let ticket = tools.read_ticket(id)?
+    let reply = Reply.draft(ticket.id, ticket.subject)
+    cleanup()?
+    tools.post_reply(reply.ticket_id, reply.body)
+}
+
+fn cleanup() -> Result<Unit, String> {
+    tools.delete_database("support")
+}
+```
+
+If `cleanup` reaches a disallowed host tool, `morrow check` stops the build and prints the exact call chain before the script ever loads:
+
+```text
+$ morrow check --lib tools=tools.mr triage.mr
+error[E0342]: function `triage` can reach disallowed host extern `tools.delete_database`
+  --> triage.mr:14:53
+   |
+14 | pub fn triage(id: String) -> Result<String, String> uses [tools.read_ticket, tools.post_reply] {
+   |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ capability ceiling declared here
+17 |     cleanup()?
+   |     --------- calls `cleanup` here
+22 |     tools.delete_database("support")
+   |     -------------------------------- calls disallowed extern `tools.delete_database` here
+   = note: call chain: triage -> cleanup -> tools.delete_database
+   = help: add `tools.delete_database` to `uses [...]` or remove the call
+
+error: could not check `triage` due to 1 error
+```
 
 <p align="center">
   <a href="https://youtu.be/9JIc2WyvFcQ">
-    <img src="docs/assets/morrow-v0.7-launch-poster.jpg" alt="Watch the Morrow v0.7.0 1-minute launch film on YouTube" width="760">
+    <img src="docs/assets/morrow-v0.7-launch-poster.jpg" alt="Watch the Morrow 1-minute launch film on YouTube" width="760">
   </a>
   <br>
   <sub>Watch the 1-minute launch film on <a href="https://youtu.be/9JIc2WyvFcQ">YouTube</a> or at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>.</sub>
@@ -35,7 +84,7 @@ Scripts cannot touch files, environment variables, clocks, randomness, or the ne
 
 ## Install
 
-Install the single-binary `morrow` CLI (which includes the compiler, standard library, formatter, test runner, and language server), C/C++ headers, FFI libraries, and `std/*.mr`:
+Install the single-binary `morrow` CLI (compiler, standard library, formatter, profiler, test runner, bindgen, LSP, and DAP), C/C++ headers, FFI libraries, and `std/*.mr`:
 
 ```sh
 # Homebrew (macOS and Linux, ARM64 and x86_64)
@@ -55,11 +104,11 @@ You can also download prebuilt archives for Linux, macOS, and Windows on [GitHub
 
 ## Three built-in guarantees
 
-Morrow builds safety and debuggability directly into the compiler, bytecode format, and virtual machine:
+Morrow builds safety, cost control, and debuggability into the compiler, bytecode format, and virtual machine:
 
-1. **Check types and permissions before running.** The compiler catches misspelled fields, bad types, and missing `match` branches before a script loads. Every compiled `.mrb` file also embeds a static call graph (`morrow reach`), so your app sees every host function a script can call before running a single instruction.
-2. **Pause and cancel anytime.** You can step through a script a few instructions at a time (`start` / `resume` / `cancel`). If a user types another key or a request times out, your app cancels the script immediately. When a script calls back into your app, the VM pauses cleanly so Go goroutines, Python `asyncio`, Swift actors, C# async code, and Java virtual threads can answer without C callback pointers.
-3. **Replay production bugs offline.** Scripts have no wall clock or OS randomness. Floats cannot produce `NaN` or infinity, and maps keep their keys sorted. Record any live run to a JSON trace (`morrow run --record`) and replay it on a developer machine (`morrow replay`) to reproduce the exact value, error, instruction count, and peak memory. Then step through the same run forwards and backwards with `morrow replay --debug`, or from your editor through the `morrow dap` debug adapter.
+1. **Check types and permissions before running.** The compiler catches misspelled fields, bad types, missing `match` branches, and capability violations before a script loads. Every `.mrb` file also embeds a static call graph (`morrow reach`), so your host verifies every reachable host call at load time.
+2. **Pause, seal, and cancel anytime.** Step through a script a few instructions at a time (`start` / `resume` / `cancel`). Cancel immediately on timeout or new input. When a script calls back into your host, the VM pauses cleanly. Go goroutines, Python `asyncio`, Swift actors, C# async code, and Java virtual threads answer without C callbacks. You can also freeze a paused VM into an HMAC-SHA256 sealed checkpoint (`MRSE` v1) and resume it in another process.
+3. **Replay and profile production bugs offline.** Scripts have no wall clock or OS randomness. Floats cannot produce `NaN` or infinity, and maps keep sorted keys. Record live runs to a JSON trace (`morrow run --record`) and replay them bit-for-bit (`morrow replay`). You can also test edits against saved traces (`morrow test --replay`), profile fuel per line (`morrow profile --replay`), and time-travel debug (`morrow replay --debug`, `morrow dap`).
 
 ## Quickstart
 
@@ -71,43 +120,60 @@ morrow run examples/hello.mr
 morrow run -e '1 + 2'
 morrow repl
 
-# 2. Run embedded plugin tests with mocked host functions (no host app needed)
+# 2. Run mocked plugin tests, shrinking property fuzzing, and trace regression tests
 morrow test --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
-# => test result: ok. 6 passed; 0 failed
+morrow test --fuzz examples/hello.mr
+morrow test --replay run.json examples/hello.mr
 
-# 3. See which host functions an export can call before running it
+# 3. Inspect reachable host functions and fail CI on capability creep
 morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
-# => complete: zdeck.env, zdeck.git_branches, zdeck.git_remotes
-# In CI, fail when a change lets an export reach a new host function
 morrow reach --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr > reach.json
 morrow reach --diff --fail-on added --lib zdeck=examples/zdeck.mr reach.json examples/zdeck_completer.mr
 
-# 4. Inspect the bytecode SHA-256, exports, externs, and types
-morrow schema --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
-
-# 5. Record a run, replay it offline, and step through it forwards and backwards
-morrow run --record run.json examples/hello.mr
-morrow replay examples/hello.mr run.json
-morrow replay --debug examples/hello.mr run.json   # step, back, break, reverse-continue
-
-# 6. Profile exact fuel and memory per function and line, write a flame graph, and gate CI on cost
+# 4. Profile exact fuel and memory per line, write an HTML flame graph, and gate CI on cost
 morrow profile examples/hello.mr --lines --html flame.html
-morrow profile --replay run.json examples/hello.mr          # profile a recorded production run offline
+morrow profile --replay run.json examples/hello.mr
 morrow profile examples/hello.mr --json > base.json
 morrow profile --diff base.json head.json --max-fuel-regression-pct 5
 
-# 7. Pause a long run into a checkpoint and finish it in another process
-morrow run --pause-after 200 --save-checkpoint run.mrck examples/hello.mr
-morrow resume run.mrck examples/hello.mr
+# 5. Record a run, replay it offline, time-travel debug it, and diff traces
+morrow run --record run.json examples/hello.mr
+morrow replay examples/hello.mr run.json
+morrow replay --debug examples/hello.mr run.json   # step, back, break, reverse-continue
+morrow replay --diff examples/hello.mr run.json --max-fuel-regression-pct 5
 
-# 8. Explain an error code, apply safe fixes, generate typed bindings (7 langs), or install AI skills
-morrow explain E0210
-morrow fix --dry-run my_plugin.mr
+# 6. Freeze a paused run into an HMAC-SHA256 sealed checkpoint and resume it later
+morrow run --pause-after 200 --save-checkpoint run.mrse \
+  --seal-key hex:0123456789abcdef0123456789abcdef --seal-workflow deploy-42 examples/hello.mr
+morrow resume --seal-key hex:0123456789abcdef0123456789abcdef --seal-workflow deploy-42 \
+  run.mrse examples/hello.mr
+
+# 7. Generate typed host interfaces offline from MCP tools or JSON Schema
+morrow interface from-mcp examples/mcp_tools.json --expect triage --out examples/mcp_tools.mr
+morrow interface from-mcp examples/mcp_tools.json --expect triage --check examples/mcp_tools.mr
+
+# 8. Generate typed host bindings (7 langs), explain errors, apply fixes, or install AI skills
 morrow bindgen --lang rust --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs
+morrow explain E0342
+morrow fix --dry-run my_plugin.mr
 morrow skills install
 ```
 
-You can also run standalone executable scripts starting with `#!/usr/bin/env morrow`. Standalone scripts import `sys` for files, env, stdin, subprocesses, and clock, but every permission stays off until you pass flags like `--allow-read=./data`. Run `morrow run --plan ./tool.mr` first to see which permissions a script actually reaches.
+For production scripts, pass `--seal-key-env MORROW_SEAL_KEY` instead of `--seal-key` so the signing key stays out of process arguments.
+
+You can also run standalone executable scripts starting with `#!/usr/bin/env morrow`. Standalone scripts import `sys` for files, env, stdin, subprocesses, and clock, and every permission stays off until you pass flags like `--allow-read=./data`. Run `morrow run --plan ./tool.mr` first to see which permissions a script actually reaches.
+
+## Highlights in v0.9.0
+
+- **Compile-time capability contracts (`pure fn`, `uses [...]`).** Declare capability ceilings on functions, `impl` methods, and `expect pub fn` interfaces. Disallowed host calls fail compilation with deterministic shortest-chain `E0342` diagnostics. Hosts also verify those ceilings at load time against MRBC bytecode reachability.
+- **Language ergonomics.** v0.9.0 adds same-module static `impl` methods, record field puns (`Reply(ticket_id, body)`), and irrefutable `let` destructuring. It also adds ASCII byte literals (`b'x'`), selective non-extern imports (`import mod { A, B }`), and named function references in combinators. Bounded `f"..."` format specs, `{:?}` debug formatting, and compile-time monomorphized generic functions (`fn f<T>(...)`) ship too.
+- **Guarded VM fast paths and lockstep DST.** Guarded loop superinstructions, scalar leaf-call folding, and 40-byte call frames cut `warm_fib_22` by 36% and `warm_sieve_2000` by 29%. Bytecode, fuel, and memory accounting stay unchanged. Extended deterministic simulation tests (DST) drive planned and unplanned VMs in lockstep across trap call chains, 1-fuel slices, and mid-run checkpoint restores.
+- **Deterministic profiler and LSP lenses.** `morrow profile` measures exact self and inclusive fuel and memory per function, call stack, and line. It writes interactive HTML flame graphs (`--html`), profiles recorded runs offline (`--replay`), and enforces CI budgets (`--diff`). `morrow lsp` adds code lenses for test cost and `pub fn` capability contracts.
+- **Production trace regression testing.** Replay saved production traces against modified code with `morrow test --replay <trace|dir>`. Compare outcomes, host calls, fuel, and peak memory with `morrow replay --diff`.
+- **Sealed execution checkpoints (`MRSE` v1).** Authenticate paused checkpoints with an HMAC-SHA256 envelope carrying `key_id` and `workflow_id`. Supported across Rust, C ABI v1, CLI, and WASM (see [`examples/durable_approval.mr`](examples/durable_approval.mr)).
+- **Offline AI agent interface generator.** Generate deterministic, `morrow fmt`-clean `.mr` host interfaces from captured MCP `tools/list` results (`morrow interface from-mcp`) or JSON Schema (`morrow interface from-json-schema`). Pass `--check` in CI to catch schema drift (see [`examples/agent_triage.mr`](examples/agent_triage.mr)).
+
+See the full [Changelog](https://morrow-lang.org/changelog.html) for earlier releases.
 
 ## What Morrow looks like
 
@@ -156,19 +222,19 @@ test "branches rank the default branch first" {
 }
 ```
 
-Tests strip out of production bytecode by default and run in-process without an external test framework. A test with typed parameters, such as `test "sorts"(xs: List<Int>) { ... }`, is a property test: `morrow test --fuzz` runs it on deterministic generated inputs and shrinks any failure to a minimal, replayable counterexample.
+Tests strip out of production bytecode by default and run in-process without an external test framework. A test with typed parameters, such as `test "sorts"(xs: List<Int>) { ... }`, is a property test. Run `morrow test --fuzz` to test deterministic generated inputs and shrink failures to minimal, replayable counterexamples.
 
 ### Errors as values and structured fixes
 
 Expected failures use `Result<T, E>` and `Option<T>`. Propagate them with `?`, handle them with `match` or `let Ok(v) = ... else`, and chain them with `.context` or `List.try_map`.
 
-Sandbox and math failures (such as running out of instructions, exceeding memory, integer overflow, or dividing by zero) stop execution as a deterministic `Trap` with a stack trace and a fix hint. They never crash the host process.
+Sandbox and math failures stop execution as a deterministic `Trap` with a stack trace and a fix hint. This covers out-of-fuel, out-of-memory, integer overflow, and division by zero. Traps never crash the host process.
 
 Both humans and AI agents get the same diagnostic output:
-- Multi-span error rendering with cause labels and hints.
+- Multi-span error rendering with cause labels, call chains, and hints.
 - Structured fixes in `morrow check --json` and `morrow lsp` quick fixes.
 - `morrow fix` applies safe fixes automatically (for example adding `mut` on `E0210`).
-- `morrow explain E0210` prints a broken and fixed example for any error code.
+- `morrow explain E0342` prints a broken and fixed example for any error code.
 
 ### Typed configs to JSON, YAML, TOML, and KDL
 
@@ -187,7 +253,7 @@ record Deploy {
     plugins: Plugins = Plugins(),
 }
 
-pub fn main() -> Deploy {
+pub pure fn main() -> Deploy {
     Deploy(service: "api", replicas: 4)
 }
 ```
@@ -204,52 +270,54 @@ morrow config schema deploy.mr --of output
 morrow config diff old.mr new.mr --exit-code
 ```
 
-The SHA-256 stamp comes from canonical JSON, so it stays the same whether you render YAML, TOML, KDL, or JSON.
+The SHA-256 stamp comes from canonical JSON, so it stays identical across YAML, TOML, KDL, and JSON outputs.
 
 ## Benchmarks
 
-Benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `performance` governor). They compare Morrow 0.6.0, Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust. An independent Python script verified every engine's output. [Raw results](benchmarks/results.json) · [Workloads and reproduction steps](benchmarks/README.md)
+Benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `performance` governor). They compare Morrow 0.9.0, Lua 5.5.1, LuaJIT 2.1, Rhai 1.27.0, and native Rust. An independent Python script verified every engine's output. [Raw results](benchmarks/results.json) · [Workloads and reproduction steps](benchmarks/README.md)
 
 ### Binary size
 
 | Artifact | Exact size |
 | --- | ---: |
-| Morrow VM only, stripped host binary delta | 261,608 B (255 KiB) |
-| Morrow with compiler and stdlib, stripped host binary delta | 990,016 B (967 KiB) |
+| Morrow VM only (`default-features = false`), stripped host binary delta | 287,144 B (280 KiB) |
+| Morrow with compiler and stdlib, stripped host binary delta | 1,296,912 B (1,267 KiB) |
 | Rhai with default features, stripped host binary delta | 1,622,576 B (1,585 KiB) |
-| Lua 5.5.1, stripped shared library | 301,000 B (294 KiB) |
-| LuaJIT 2.1, stripped shared library | 620,792 B (606 KiB) |
+| Lua 5.5.1, stripped shared library (`liblua.so.5.5`) | 301,000 B (294 KiB) |
+| LuaJIT 2.1, stripped shared library (`libluajit-5.1.so`) | 620,792 B (606 KiB) |
 | Third-party dependencies across all 13 Morrow Rust crates | 0 |
 
 ### Latency (median, µs, lower is better)
 
-| Workload | Morrow 0.6.0 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust |
+| Workload | Morrow 0.9.0 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold_vm_new` | 0.02 | n/a | 6.943 | 26.37 | 70.263 | n/a |
-| `cold_plugin_call` | 17.774 | n/a | 21.38 | 37.682 | 186.083 | 0.311 |
-| `warm_completer_50` | 11.982 | 12.514 | 8.546 | 4.769 | 87.045 | 0.311 |
-| `warm_json_digest` | 1.864 | n/a | 49.914 | 5.511 | 4.84 | 0.842 |
-| `warm_sieve_2000` | 104.128 | n/a | 38.333 | 6.041 | 1479.054 | 1.793 |
-| `warm_fib_22` | 1269.506 | n/a | 787.673 | 102.594 | 21373.285 | 35.808 |
+| `cold_vm_new` | 0.02 | n/a | 7.154 | 26.892 | 72.338 | n/a |
+| `cold_plugin_call` | 18.666 | n/a | 24.216 | 37.842 | 186.133 | 0.470 |
+| `warm_completer_50` | 12.363 | 12.604 | 8.737 | 4.939 | 89.059 | 0.311 |
+| `warm_json_digest` | 1.873 | n/a | 51.458 | 5.801 | 4.899 | 0.872 |
+| `warm_sieve_2000` | 74.441 | n/a | 38.113 | 6.162 | 1498.324 | 1.813 |
+| `warm_fib_22` | 812.843 | n/a | 788.016 | 92.676 | 20921.774 | 29.947 |
 
-- **Cold plugin calls:** Morrow beats Lua 5.5 (1.20x faster), LuaJIT (2.12x faster), and Rhai (10.5x faster).
-- **Predictable tail latency:** On `warm_completer_50`, Morrow's p95 (`12.153 µs`) beats Lua 5.5's p95 (`12.685 µs`) because reference counting has no garbage-collector pauses.
-- **Stepped slicing:** Yielding every 200 instructions and answering a deferred host call adds just `0.53 µs`.
+- **v0.9.0 VM speedups.** Guarded loop superinstructions, scalar leaf-call folding, and slimmer frames cut `warm_fib_22` by **36%** and `warm_sieve_2000` by **29%** versus v0.6.0. `warm_fib_22` is now within 3% of Lua 5.5.1.
+- **Smaller than `liblua`:** The stripped VM-only delta is **280 KiB**, smaller than `liblua.so.5.5` (294 KiB).
+- **Cold plugin calls and JSON digest:** Morrow beats Lua 5.5 (1.30x faster), LuaJIT (2.03x faster), and Rhai (10.0x faster) on `cold_plugin_call`. On `warm_json_digest`, Morrow beats Lua 5.5 (27.5x faster), LuaJIT (3.10x faster), and Rhai (2.62x faster).
+- **Predictable tail latency:** On `warm_completer_50`, Morrow's p95 (`12.564 µs`) beats Lua 5.5's p95 (`12.885 µs`) because reference counting has no garbage-collector pauses.
+- **Stepped slicing:** Yielding every 200 instructions and answering a deferred host call adds just `0.24 µs`.
 - **In production:** In [zdeck](https://github.com/niklas-heer/zdeck), warm stepped completions take **6.7 µs median** and **7.2 µs p95**.
 
 ## How Morrow is tested
 
-Embedding a young language takes real proof that it will not crash your app or miscompute edge cases. Alongside 122 hand-written conformance tests and native test suites for every host binding, Morrow runs a deterministic simulation harness (`morrow-soak`).
+Embedding a young language requires proof that untrusted code will not crash your app or miscompute edge cases. Alongside 136 hand-written conformance tests and native test suites for every host binding, Morrow runs a deterministic simulation harness (`morrow-soak`).
 
-Instead of checking only a few fixed examples, the simulator uses a seeded generator to create hundreds of thousands of random programs, corrupt compiled bytecode, inject exact resource limits, and pause execution after every single instruction. Because every step runs from one seed, any bug reproduces locally with one command (`MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`).
+Instead of checking only fixed examples, the simulator uses a seeded generator. It builds hundreds of thousands of random programs, corrupts bytecode, injects exact resource limits, and pauses after every instruction. Because every step runs from one seed, any failure reproduces locally with `MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`.
 
 ### Three simulation workloads (20.6 simulated years, 0 failures)
 
 Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
 
-1. **Differential oracle and boundary fault injection:** Generates a valid program, verifies formatter round-trips and bytecode encoding, and compares both the raw VM and the pre-decoded fast path against an independent AST interpreter. It then re-runs each program at `fuel - 1` and `memory - 1` to prove limits fire at the exact instruction or byte. (**519,993** oracle matches, **1,153,004** fault injections, **0 failures.**)
-2. **Hostile bytecode fuzzing:** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **410,192** rejected, **118,445** executed safely, **0 failures.**)
-3. **Single-instruction slicing and mid-run cancellation:** Replays every program one instruction at a time (`slice_fuel = 1`) and at random slice sizes while answering deferred host calls. It then cancels runs mid-flight and while paused on a host reply, and reuses the VM to confirm zero leaked bytes and identical follow-up results. (**681,313,647** single-step slices, **1,733,641** host calls, **900,760** cancellations, **0 failures.**)
+1. **Differential oracle and boundary fault injection.** Generates a valid program and checks formatter round-trips and bytecode encoding. It compares both the raw VM and the pre-decoded fast path against an independent AST interpreter, including trap messages and call chains. Each program then re-runs at `fuel - 1` and `memory - 1` to prove limits fire at the exact instruction or byte. (**519,993** oracle matches, **1,153,004** fault injections, **0 failures.**)
+2. **Hostile bytecode fuzzing.** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **410,192** rejected, **118,445** executed safely, **0 failures.**)
+3. **Single-instruction slicing, checkpoints, and mid-run cancellation.** Replays every program at `slice_fuel = 1` and at random slice sizes while answering deferred host calls. Planned and unplanned VMs run in lockstep across `MRCK` checkpoint restores. Runs then cancel mid-flight or while paused on a host reply, and the VM is reused to confirm zero leaked bytes. (**681,313,647** single-step slices, **1,733,641** host calls, **900,760** cancellations, **0 failures.**)
 
 | Summary metric | Measured result | Failures |
 | --- | ---: | ---: |
@@ -260,37 +328,37 @@ Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 thread
 | Single-instruction (`slice_fuel = 1`) slices | **681,313,647** slices | **0** |
 | Deferred host calls & mid-run cancellations | **1,733,641** host calls, **900,760** cancellations | **0** |
 
-### What you can conclude (and how nightly CI guards it)
+### What you can conclude and how nightly CI guards it
 
 - **Host safety:** Untrusted scripts and corrupted `.mrb` binaries cannot crash your process or leak VM arena memory.
-- **Exact budgets and cancellation:** Instruction caps, memory caps, deferred host calls, and mid-run cancellations behave identically whether a script runs blocking or one instruction at a time.
+- **Exact budgets and cancellation.** Fuel caps, memory caps, deferred calls, checkpoints, and cancellations behave identically whether a script runs blocking or one step at a time.
 - **Continuous nightly soak with auto-filed issues:** Every night, [`.github/workflows/sim-soak.yml`](.github/workflows/sim-soak.yml) runs **25,000 fresh rotating seeds** (~1 simulated year per night). If a failure ever appears, CI automatically opens a GitHub issue labeled `dst-soak` with the commit SHA, seed, reproduction command, and generated source.
-- **Separate integration checks:** Simulation covers the compiler and VM core. All 17 host ecosystems, 122 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites.
+- **Separate integration checks:** Simulation covers the compiler and VM core. All 17 host ecosystems, 136 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites.
 
 Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-second 2,000-seed check with `mise run soak`.
 
 ## How Morrow compares
 
-| | Morrow 0.8 | Lua / Luau | Starlark | Rhai | Wasmtime |
+| | Morrow 0.9 | Lua / Luau | Starlark | Rhai | Wasmtime |
 | --- | --- | --- | --- | --- | --- |
 | Static types & exhaustive match | Yes | Optional (Luau) | No | No | Guest compiler |
 | Deterministic by default | Yes | No | Yes | No | With care |
 | Exact instruction & memory caps | Yes | Partial | Partial | Ops limit | Fuel + linear mem |
-| Pause, resume, and cancel mid-run | Yes | Coroutines | No | No | Epoch / async |
-| Static permission check (`reach`) | Yes | No | No | No | Imports only |
-| Built-in `test`, `mock`, replay, LSP | Yes | No | No | No | No |
-| Stripped VM binary size | **255 KiB** | 294 KiB (Lua 5.5) | ~1-3 MiB | 1,585 KiB | ~5-15 MiB |
+| Pause, seal, resume, and cancel | Yes | Coroutines | No | No | Epoch / async |
+| Static capability checks (`uses`, `reach`) | Yes | No | No | No | Imports only |
+| Built-in `test`, `mock`, `profile`, replay, LSP | Yes | No | No | No | No |
+| Stripped VM binary size | **280 KiB** | 294 KiB (Lua 5.5) | ~1-3 MiB | 1,585 KiB | ~5-15 MiB |
 | Supported host languages | 17 ecosystems | C API | Go / Rust | Rust only | Many |
 
-Pick LuaJIT when scripts run heavy numeric loops. Pick WebAssembly when plugins must be written in Rust, C, or Go. Pick Morrow for fast cold starts, a tiny binary, static permission checks, zero GC pauses, and exact offline replay. See [six live browser scenarios](https://morrow-lang.org/scenarios.html).
+Pick LuaJIT when scripts run heavy numeric loops. Pick WebAssembly when plugins must be written in Rust, C, or Go. Pick Morrow for fast cold starts, a tiny binary, compile-time capability checks, zero GC pauses, and exact offline replay. See [six live browser scenarios](https://morrow-lang.org/scenarios.html).
 
 ## Embedding
 
-Morrow ships a native `#![no_std]` Rust core plus zero-dependency bindings for sixteen other languages. Every binding supports stepped execution and deferred host calls, and all fifteen native C ABI bindings expose the C ABI v1 flight recorder.
+Morrow ships a `#![no_std]` Rust core (`morrow-core`, `morrow-bytecode`, `morrow-syntax`, `morrow-compiler`, `morrow-vm`, `morrow-std`), the `morrow` Rust embedding facade, and zero-dependency bindings for sixteen other languages. Every binding supports stepped execution and deferred host calls. All fifteen native C ABI bindings expose the C ABI v1 flight recorder and sealed checkpoints (`MRSE` v1).
 
 ### Rust
 
-Generate typed bindings from one interface file with `morrow bindgen --interface examples/zdeck.mr --out src/bindings.rs`, or call the API directly. Pass `--lang go|ts|python|swift|csharp|zig` to generate the same typed records, host interface, and exports for another host wrapper. Every generated file embeds the contract hash and verifies it at load time, and `morrow bindgen --check` fails when a checked-in file drifts from its interface:
+Add `morrow` from a local checkout path or git tag (`https://github.com/morrow-lang/morrow`). Generate typed bindings from one interface file with `morrow bindgen --interface examples/zdeck.mr --out src/bindings.rs`, or call the API directly. Pass `--lang go|ts|python|swift|csharp|zig` to generate typed records, host interfaces, and exports for another host wrapper. Every generated file embeds the contract hash and capability ceilings for load-time checks. Run `morrow bindgen --check` in CI to catch interface drift:
 
 ```rust
 use morrow::{
@@ -331,6 +399,8 @@ loop {
 
 ### Sixteen other host languages
 
+Each binding lives in this repository and links against `libmorrow_ffi` or the zero-import WASM bundle. Download prebuilt FFI libraries from [GitHub Releases](https://github.com/morrow-lang/morrow/releases) or build them with `cargo build --release -p morrow-ffi`:
+
 - **C99:** [`c/include/morrow.h`](c/include/morrow.h) + `libmorrow_ffi.{a,so,dylib}`. Tested with `-Wall -Wextra -Wpedantic -Werror`.
 - **C++20:** Header-only RAII wrapper [`cpp/include/morrow.hpp`](cpp/include/morrow.hpp) ([`cpp/README.md`](cpp/README.md)). Builds with `-fno-exceptions -fno-rtti`.
 - **Zig 0.16:** [`zig/morrow.zig`](zig/morrow.zig) ([`zig/README.md`](zig/README.md)), verified with `zig build test`.
@@ -360,39 +430,30 @@ Rust hosts can enable everything with `stdlib` + `regex`, or pick granular Cargo
 
 ## Editor and LSP support
 
-The `morrow` binary includes a zero-dependency Language Server (`morrow lsp`) with live sandboxed test runs, hover capability lists (`pure` or `may call:`), quick-fix code actions, go-to-definition, rename, completions, and formatting. Code lenses show each test's observed fuel and peak memory, and each `pub fn`'s capability contract (`pure`, `uses: ...`, or `may call: ...`). Hover compares a declared `pure` or `uses [...]` ceiling with the host functions the function can actually reach.
+The `morrow` binary includes a zero-dependency Language Server (`morrow lsp`). It provides live sandboxed test runs, hover capability lists, quick-fix code actions, go-to-definition, rename, completions, and formatting. Code lenses show each test's observed fuel and peak memory, plus each `pub fn`'s capability contract (`pure`, `uses: ...`, or `may call: ...`). Hover compares a declared `pure` or `uses [...]` ceiling with the host functions the function actually reaches.
 
 Editor setups live in [`editors/`](editors/README.md):
 - **VS Code:** [`editors/vscode/`](editors/vscode/README.md) (`.vsix` on each GitHub Release)
 - **Zed:** [`editors/zed/`](editors/zed/README.md)
-- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (35 corpus tests)
+- **Tree-sitter:** [`editors/tree-sitter-morrow/`](editors/tree-sitter-morrow/README.md) (41 corpus tests)
 - **Neovim & Helix:** ready-to-paste configs in [`editors/README.md`](editors/README.md)
-
-## Highlights in v0.8.0
-
-- **Freeze-to-bytes execution checkpoints (`MRCK` v1):** Pause any run mid-flight into portable, verified bytes (`morrow run --pause-after N --save-checkpoint`, `Vm::snapshot`, `morrow_vm_snapshot`, WASM `vm_snapshot`) and resume it in another process, architecture, or Web Worker (`morrow resume`, `Vm::restore`).
-- **Time-travel debugger and DAP:** Step forwards and backwards through any recorded transcript with `morrow replay --debug` (including shrunk fuzz cases via `--tests`), or attach any IDE over the Debug Adapter Protocol with `morrow dap` (`stepBack` and `reverseContinue`).
-- **Built-in shrinking fuzzing:** Add typed parameters to any `test` block (`test "sorts"(xs: List<Int>) { ... }`) and run `morrow test --fuzz` for pure, deterministic SplitMix64 property testing that shrinks failures to minimal, replayable transcripts.
-- **Static permission diffs (`morrow reach --diff`):** Compare `.mr`, `.mrb`, or saved JSON lockfiles in CI with `--fail-on=added` to catch accidental capability creep before a plugin ships.
-- **Multi-language typed `morrow bindgen`:** Generate typed records, enums, host interfaces, and load-time structural contract verification for **Rust, Go, TypeScript, Python, Swift, C#, and Zig** (plus `--lang contract` JSON), backed by one shared verifier across Rust, C ABI v1, and WASM.
-- **Interactive sandbox challenge & CSP-hardened site:** Test six live attacks against the zero-import WASM VM at [morrow-lang.org/sandbox](https://morrow-lang.org/sandbox.html), scrub time-travel traces and hand off Worker A checkpoints to Worker B in the [Playground](https://morrow-lang.org/playground.html), and run `mise run test-site` locally. See the full [Changelog](https://morrow-lang.org/changelog.html).
 
 ## Honest scope
 
 Morrow stays small and predictable by leaving a few things out on purpose:
 
 - **No ambient I/O or global mutable state.** Every external action enters through a typed `extern fn`.
-- **No escaping closures or first-class function values.** Inline lambdas (`|x| expr`) work in combinators and `mock` bindings and compile to flat loops with zero heap allocation.
-- **No recursive or user-defined generic types.** Built-in generics (`List<T>`, `Map<K, V>`, `Option<T>`, `Result<T, E>`) plus nominal records and enums avoid reference cycles, so Morrow needs no tracing garbage collector.
+- **No escaping closures or first-class function values.** Inline lambdas (`|x| expr`) and named function references work in combinators and `mock` bindings. They compile to flat loops with zero heap allocation.
+- **No recursive types, generic types, or traits.** Compile-time monomorphized generic functions (`fn f<T>(...)`) and same-module static `impl` methods ship in v0.9.0. Built-in generic containers (`List<T>`, `Map<K, V>`, `Option<T>`, `Result<T, E>`) plus nominal records and enums avoid reference cycles, so Morrow needs no tracing garbage collector.
 - **No JIT compiler.** A compact bytecode interpreter prioritizes cold startup, binary size, and exact instruction counting over long-running numeric loops.
 
 ## Repository layout
 
 - [`spec/`](spec/README.md): language grammar, type system, bytecode format, VM contract, and C99 ABI spec.
-- [`decisions/`](decisions/): 31 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
+- [`decisions/`](decisions/): 36 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/`](crates/): 13 zero-dependency Rust crates (core, bytecode, syntax, compiler, VM, std, project, facade, LSP, FFI, CLI, conformance, and WASM).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md), [`odin/`](odin/README.md), [`crystal/`](crystal/README.md), [`ruby/`](ruby/README.md), [`julia/`](julia/README.md), [`d/`](d/README.md), [`nim/`](nim/README.md), [`ada/`](ada/README.md): host language bindings.
-- [`conformance/`](conformance/): 122 shared conformance cases, DST harness, and the 20.6-year soak report.
+- [`conformance/`](conformance/): 136 shared conformance cases, DST harness, and the 20.6-year soak report.
 - [`site/`](site/): static website, browser playground, real-world scenarios, and docs at [morrow-lang.org](https://morrow-lang.org).
 - [`nix/`](nix/package.nix) & [`flake.nix`](flake.nix): Nix package definition and CI check.
 

@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "C99 ABI static and shared library for embedding Morrow in C, C++, Zig, Go, Python, and Swift"
+homepage = "https://morrow-lang.org"
+description = "C99 ABI static and shared library for embedding Morrow in C, C++, Zig, Go, Python, Swift, and more"
+keywords = ["morrow", "ffi", "c-abi", "scripting", "sandbox"]
+categories = ["api-bindings", "development-tools::ffi", "embedded"]
 
 [lib]
 name = "morrow_ffi"
