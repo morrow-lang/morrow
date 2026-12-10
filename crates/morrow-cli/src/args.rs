@@ -17,6 +17,7 @@ pub enum Sub {
     Schema,
     Reach,
     Replay,
+    Profile,
     Resume,
     Fix,
     Explain,
@@ -41,6 +42,7 @@ impl Sub {
             "schema" => Some(Self::Schema),
             "reach" => Some(Self::Reach),
             "replay" => Some(Self::Replay),
+            "profile" => Some(Self::Profile),
             "resume" => Some(Self::Resume),
             "fix" => Some(Self::Fix),
             "explain" => Some(Self::Explain),
@@ -66,6 +68,7 @@ impl Sub {
             Self::Schema => "schema",
             Self::Reach => "reach",
             Self::Replay => "replay",
+            Self::Profile => "profile",
             Self::Resume => "resume",
             Self::Fix => "fix",
             Self::Explain => "explain",
@@ -116,6 +119,14 @@ impl Sub {
                  [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] \
                  <old.json|file.mr|file.mrb> <new.json|transcript.json>"
             }
+            Self::Profile => {
+                "morrow profile [--json] [--html <out.html>] [--lines] [--top <N>] \
+                 [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>] \
+                 (<file.mr|file.mrb> [--export <fn>] [--arg <value>]... | \
+                 --replay <trace.json> <file.mr|file.mrb>)\n       \
+                 morrow profile --diff [--json] [--max-fuel-regression-pct <P>] \
+                 [--max-memory-regression-pct <P>] <base.json> <head.json>"
+            }
             Self::Resume => {
                 "morrow resume [--json] [--allow-*]... [--lib <name>=<path>]... [--fn <export>] \
                  [--max-fuel <N>] [--max-memory <N>] [--max-depth <N>] \
@@ -160,6 +171,7 @@ impl Sub {
             Self::Schema => SCHEMA_HELP,
             Self::Reach => REACH_HELP,
             Self::Replay => REPLAY_HELP,
+            Self::Profile => PROFILE_HELP,
             Self::Resume => RESUME_HELP,
             Self::Fix => FIX_HELP,
             Self::Explain => EXPLAIN_HELP,
@@ -190,6 +202,8 @@ Commands:
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
             (`--debug` steps through it forwards and backwards)
+  profile   Profile a run's exact fuel and memory per function, stack, and line;
+            write a flame graph; diff two profiles in CI
   resume    Continue a run from a checkpoint saved by `morrow run --pause-after`
   disasm    Print a deterministic disassembly of a .mr or .mrb file
   fix       Apply machine-applicable compiler fixes to a script
@@ -469,6 +483,51 @@ snapshot (exports, extern signatures, program hash) that can be committed and
 passed back as OLD, so CI does not have to rebuild the old revision. Diffs are a
 static upper bound on reachable externs. Exit codes for --diff: 0 when clean or
 the gate passed, 1 when --fail-on triggered, 2 for usage or load errors.
+";
+
+const PROFILE_HELP: &str = "\
+Profile one run exactly: fuel and memory per function, call stack, and source line.
+
+Usage:
+  morrow profile [options] <file.mr|file.mrb> [--export <fn>] [--arg <value>]...
+  morrow profile [options] --replay <trace.json> <file.mr|file.mrb>
+  morrow profile --diff [--json] [--max-fuel-regression-pct <P>]
+      [--max-memory-regression-pct <P>] <base.json> <head.json>
+
+Options:
+  --export, --fn <fn>   Exported function to profile (default: main)
+  --arg <value>         One argument, as JSON typed by the parameter (`--arg 20`,
+                        `--arg '[1,2]'`); a String parameter also takes plain text.
+                        Repeat once per parameter, in order. A `main(args:
+                        List<String>)` export receives every --arg as one list
+  --replay <trace.json> Profile a recorded transcript (`morrow run --record`)
+                        offline; host replies come from the recording
+  --json                Print the profile as canonical JSON on stdout
+  --html <out.html>     Write a self-contained interactive flame graph
+  --lines               Also print the hottest source lines
+  --top <N>             Rows per table (default: 20)
+  --fuel <N>, --memory <N>, --depth <N>
+                        Limits of a direct run (default: morrow.toml [limits])
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  -h, --help            Print help
+
+Profiles are deterministic: the same program, arguments, and host replies give
+byte-identical output. Self fuel counts each instruction once, toward the
+function that ran it (host fuel toward the caller); inclusive fuel covers the
+outermost activation, so recursion is never counted twice. Allocation is the sum
+of positive live-memory changes; peak live is the largest live memory while the
+function was on the stack. A direct run cannot call host functions: record a
+transcript and pass it with --replay.
+
+Diff:
+  --diff                Compare two `--json` profiles (base, then head)
+  --max-fuel-regression-pct <P>
+                        Fail when total fuel grows by more than P percent
+  --max-memory-regression-pct <P>
+                        Fail when peak memory grows by more than P percent
+
+The diff lists per-function regressions and improvements and exits 1 when a
+budget is exceeded.
 ";
 
 const REPLAY_HELP: &str = "\
@@ -994,6 +1053,34 @@ pub struct TestReplayArgs {
     pub gate: GateArgs,
 }
 
+/// `morrow profile`: profile one run (direct or replayed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    pub export: String,
+    /// `--arg` values, in order.
+    pub args: Vec<String>,
+    /// Transcript to profile offline instead of a direct run.
+    pub replay: Option<PathBuf>,
+    pub limits: LimitArgs,
+    pub html: Option<PathBuf>,
+    pub lines: bool,
+    pub top: usize,
+}
+
+/// `morrow profile --diff <base.json> <head.json>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileDiffArgs {
+    pub json: bool,
+    pub base: PathBuf,
+    pub head: PathBuf,
+    pub max_fuel_regression: Option<Percent>,
+    pub max_memory_regression: Option<Percent>,
+    pub top: usize,
+}
+
 /// `morrow replay --diff`: compare two transcripts, or a program run against a transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayDiffArgs {
@@ -1307,6 +1394,8 @@ pub enum Command {
     Reach(ReachArgs),
     Replay(ReplayArgs),
     ReplayDiff(ReplayDiffArgs),
+    Profile(ProfileArgs),
+    ProfileDiff(ProfileDiffArgs),
     Resume(ResumeArgs),
     Fix(FixArgs),
     Explain(ExplainArgs),
@@ -1332,6 +1421,8 @@ impl Command {
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
             Self::ReplayDiff(a) => a.json,
+            Self::Profile(a) => a.json,
+            Self::ProfileDiff(a) => a.json,
             Self::Resume(a) => a.run.json,
             Self::Fix(a) => a.json,
             Self::Interface(a) => a.json,
@@ -1539,6 +1630,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Schema => parse_schema(&mut tokens),
         Sub::Reach => parse_reach(&mut tokens),
         Sub::Replay => parse_replay(&mut tokens),
+        Sub::Profile => parse_profile(&mut tokens),
         Sub::Resume => parse_resume(&mut tokens),
         Sub::Fix => parse_fix(&mut tokens),
         Sub::Explain => parse_explain(&mut tokens),
@@ -3174,6 +3266,142 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     }))
 }
 
+/// Default number of rows per `morrow profile` table.
+pub const DEFAULT_PROFILE_TOP: usize = 20;
+
+#[allow(clippy::too_many_lines)] // one flat flag table plus mode validation
+fn parse_profile(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut diff = false;
+    let mut lines = false;
+    let mut libs = Vec::new();
+    let mut export = None;
+    let mut args = Vec::new();
+    let mut replay = None;
+    let mut limits = LimitArgs::default();
+    let mut html = None;
+    let mut top = None;
+    let mut gate = GateArgs::default();
+    let mut positionals = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--diff" => {
+                    t.switch(&name, inline.as_ref())?;
+                    diff = true;
+                }
+                "--lines" => {
+                    t.switch(&name, inline.as_ref())?;
+                    lines = true;
+                }
+                "--export" | "--fn" => export = Some(t.value(&name, inline)?),
+                // Argument values may start with `-` (`--arg -3`).
+                "--arg" => args.push(t.eval_value(&name, inline)?),
+                "--replay" => replay = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--html" => html = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--top" => {
+                    let n: usize = parse_number(t.sub, &name, &t.value(&name, inline)?)?;
+                    if n == 0 {
+                        return Err(UsageError::new(t.sub, "`--top` must be at least 1"));
+                    }
+                    top = Some(n);
+                }
+                "--max-fuel-regression-pct" | "--max-memory-regression-pct" => {
+                    parse_gate_flag(t, &name, inline, &mut gate)?;
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Profile))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => positionals.push(value),
+        }
+    }
+    let top = top.unwrap_or(DEFAULT_PROFILE_TOP);
+    if diff {
+        let run_only = !libs.is_empty()
+            || export.is_some()
+            || !args.is_empty()
+            || replay.is_some()
+            || html.is_some()
+            || lines
+            || limits != LimitArgs::default();
+        if run_only {
+            return Err(UsageError::new(
+                t.sub,
+                "`--diff` compares two profile JSON files and takes only `--json`, `--top`, \
+                 and `--max-*-regression-pct`",
+            ));
+        }
+        let mut items = positionals.into_iter();
+        let (Some(base), Some(head)) = (items.next(), items.next()) else {
+            return Err(UsageError::new(
+                t.sub,
+                "`--diff` needs two profiles: <base.json> <head.json>",
+            ));
+        };
+        if let Some(extra) = items.next() {
+            return Err(UsageError::new(
+                t.sub,
+                format!("unexpected argument `{extra}`"),
+            ));
+        }
+        return Ok(Command::ProfileDiff(ProfileDiffArgs {
+            json,
+            base: PathBuf::from(base),
+            head: PathBuf::from(head),
+            max_fuel_regression: gate.max_fuel_regression,
+            max_memory_regression: gate.max_memory_regression,
+            top,
+        }));
+    }
+    if gate.is_set() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--max-*-regression-pct` applies only with `--diff`",
+        ));
+    }
+    if replay.is_some() && (export.is_some() || !args.is_empty()) {
+        return Err(UsageError::new(
+            t.sub,
+            "`--replay` profiles the recorded call; it cannot be combined with `--export` or `--arg`",
+        ));
+    }
+    if replay.is_some() && limits != LimitArgs::default() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--replay` uses the recorded limits; `--fuel`, `--memory`, and `--depth` apply to direct runs",
+        ));
+    }
+    let mut items = positionals.into_iter();
+    let input = t.require_input(items.next().map(PathBuf::from))?;
+    if let Some(extra) = items.next() {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unexpected argument `{extra}`; pass export arguments with `--arg <value>`"),
+        ));
+    }
+    Ok(Command::Profile(ProfileArgs {
+        json,
+        libs,
+        input,
+        export: export.unwrap_or_else(|| String::from("main")),
+        args,
+        replay,
+        limits,
+        html,
+        lines,
+        top,
+    }))
+}
+
 fn parse_disasm(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut libs = Vec::new();
     let mut input = None;
@@ -3554,6 +3782,76 @@ mod tests {
         assert!(parse(argv(&["replay", "--source", "a.mr", "a.mrb", "t.json"])).is_err());
         assert_eq!(parse(argv(&["dap"])).unwrap(), Command::Dap);
         assert!(parse(argv(&["dap", "x"])).is_err());
+    }
+
+    #[test]
+    fn parses_profile_and_profile_diff() {
+        let cmd = parse(argv(&[
+            "profile", "fib.mr", "--export", "fib", "--arg", "20", "--arg", "-3", "--lines",
+            "--top", "5", "--html", "out.html", "--json", "--fuel", "1_000",
+        ]))
+        .unwrap();
+        let Command::Profile(p) = cmd else {
+            panic!("expected profile, got {cmd:?}");
+        };
+        assert_eq!(p.input, PathBuf::from("fib.mr"));
+        assert_eq!(p.export, "fib");
+        assert_eq!(p.args, ["20", "-3"]);
+        assert!(p.lines && p.json);
+        assert_eq!(p.top, 5);
+        assert_eq!(p.html, Some(PathBuf::from("out.html")));
+        assert_eq!(p.limits.fuel, Some(1000));
+        assert_eq!(p.replay, None);
+
+        let Command::Profile(p) =
+            parse(argv(&["profile", "--replay", "t.json", "app.mrb"])).unwrap()
+        else {
+            panic!("expected profile --replay");
+        };
+        assert_eq!(p.export, "main");
+        assert_eq!(p.top, DEFAULT_PROFILE_TOP);
+        assert_eq!(p.replay, Some(PathBuf::from("t.json")));
+
+        let cmd = parse(argv(&[
+            "profile",
+            "--diff",
+            "base.json",
+            "head.json",
+            "--max-fuel-regression-pct",
+            "2.5",
+            "--max-memory-regression-pct=10",
+        ]))
+        .unwrap();
+        let Command::ProfileDiff(d) = cmd else {
+            panic!("expected profile --diff, got {cmd:?}");
+        };
+        assert_eq!(d.base, PathBuf::from("base.json"));
+        assert_eq!(d.head, PathBuf::from("head.json"));
+        assert_eq!(d.max_fuel_regression, Some(Percent::from_hundredths(250)));
+        assert_eq!(
+            d.max_memory_regression,
+            Some(Percent::from_hundredths(1000))
+        );
+        assert!(!d.json);
+
+        for bad in [
+            &["profile"][..],
+            &["profile", "--diff", "a.json"],
+            &["profile", "--diff", "a", "b", "c"],
+            &["profile", "--diff", "--arg", "1", "a", "b"],
+            &["profile", "x.mr", "--max-fuel-regression-pct", "1"],
+            &["profile", "x.mr", "--replay", "t.json", "--fn", "f"],
+            &["profile", "x.mr", "--replay", "t.json", "--fuel", "9"],
+            &["profile", "x.mr", "--top", "0"],
+            &["profile", "x.mr", "y.mr"],
+        ] {
+            let err = parse(argv(bad)).unwrap_err();
+            assert_eq!(err.sub, Some(Sub::Profile), "{bad:?}");
+        }
+        assert_eq!(
+            parse(argv(&["profile", "--help"])).unwrap(),
+            Command::Help(Some(Sub::Profile))
+        );
     }
 
     #[test]

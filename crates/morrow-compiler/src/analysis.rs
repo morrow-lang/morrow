@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use morrow_core::{
     Diagnostic, FnSig, SourceId, SourceSet, Span, TypeId, TypeRef, TypeTable, sort_diagnostics,
 };
-use morrow_syntax::{Item, Module, Param, TypeExpr, TypeExprKind};
+use morrow_syntax::{CapName, CapSpec, Ident, Item, Module, Param, TypeExpr, TypeExprKind};
 
 use crate::CompileOptions;
 use crate::check::{BindSite, BodyFacts, RefTarget, analyze_bodies, lower_field_defaults};
@@ -80,6 +80,16 @@ pub struct SymbolInfo {
     pub public: bool,
     /// For functions: sorted qualified names of every extern reachable through calls.
     pub may_call: Vec<String>,
+    /// For functions, `impl` methods, and `expect pub fn`: the declared capability ceiling
+    /// (`Some(vec![])` for `pure`, sorted canonical extern names for `uses [...]`, `None`
+    /// when undeclared).
+    pub caps: Option<Vec<String>>,
+    /// Generic type parameters of a function or method (`fn f<T>`), in declaration order.
+    pub type_params: Vec<String>,
+    /// For `impl` methods and associated functions: the target type's name.
+    pub impl_of: Option<String>,
+    /// For `impl` methods: whether the method takes `self` (callable as `value.method()`).
+    pub takes_self: bool,
 }
 
 /// One resolved reference from a use site to a definition.
@@ -116,6 +126,8 @@ pub struct ImportInfo {
     pub module_name: String,
     /// Local binding (alias or final path segment).
     pub binding_name: String,
+    /// Selectively imported item names (`import m { A, b }`); empty for module imports.
+    pub items: Vec<String>,
     pub span: Span,
 }
 
@@ -258,10 +270,12 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
     let mut bodies = lower_field_defaults(&globals, &mut d, true);
     bodies.extend(analyze_bodies(&globals, &mut d, options.include_tests));
     let may_call = may_call_table(&globals, &bodies);
+    let span_calls = may_call_by_span(&bodies, &may_call);
     let index = Indexer {
         g: &globals,
         sources,
         may_call: &may_call,
+        span_calls: &span_calls,
     };
     let modules = (0..globals.graph.modules.len())
         .filter_map(|m| index.module(m, &bodies))
@@ -275,8 +289,26 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
     }
 }
 
-/// Sorted extern names reachable from every function in `g.fns` (traversing monomorphized
-/// specializations as well).
+/// Union of reachable extern names per declaration span, over every checked body (so a
+/// generic function covers all of its monomorphized specializations).
+fn may_call_by_span(bodies: &[BodyFacts], may_call: &[Vec<String>]) -> BTreeMap<Span, Vec<String>> {
+    let mut sets: BTreeMap<Span, BTreeSet<String>> = BTreeMap::new();
+    for body in bodies {
+        let (Some(idx), Some(func)) = (body.fn_index, &body.func) else {
+            continue;
+        };
+        let set = sets.entry(func.span).or_default();
+        if let Some(names) = may_call.get(idx) {
+            set.extend(names.iter().cloned());
+        }
+    }
+    sets.into_iter()
+        .map(|(span, names)| (span, names.into_iter().collect()))
+        .collect()
+}
+
+/// Sorted extern names reachable from every checked function: `g.fns` first, then each
+/// monomorphized specialization.
 fn may_call_table(g: &Globals<'_>, bodies: &[BodyFacts]) -> Vec<Vec<String>> {
     let max_idx = bodies
         .iter()
@@ -291,7 +323,7 @@ fn may_call_table(g: &Globals<'_>, bodies: &[BodyFacts]) -> Vec<Vec<String>> {
             *slot = direct_calls(func);
         }
     }
-    (0..g.fns.len())
+    (0..max_idx)
         .map(|start| {
             let mut visited: BTreeSet<usize> = BTreeSet::new();
             let mut names: BTreeSet<String> = BTreeSet::new();
@@ -400,6 +432,31 @@ pub fn doc_comment(text: &str, start: u32) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// `pure ` before `fn` for a `pure` ceiling.
+const fn pure_prefix(caps: Option<&[String]>) -> &'static str {
+    match caps {
+        Some([]) => "pure ",
+        _ => "",
+    }
+}
+
+/// ` uses [a, b]` after the signature for a `uses` ceiling.
+fn uses_suffix(caps: Option<&[String]>) -> String {
+    match caps {
+        Some(names) if !names.is_empty() => format!(" uses [{}]", names.join(", ")),
+        _ => String::new(),
+    }
+}
+
+/// `<T, U>` for generic type parameters (empty when there are none).
+fn generics_text(type_params: &[String]) -> String {
+    if type_params.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", type_params.join(", "))
+    }
+}
+
 const fn kind_of(kind: ItemKind) -> SymbolKind {
     match kind {
         ItemKind::Record(_) => SymbolKind::Record,
@@ -416,6 +473,7 @@ struct Indexer<'x, 'a> {
     g: &'x Globals<'a>,
     sources: &'x SourceSet,
     may_call: &'x [Vec<String>],
+    span_calls: &'x BTreeMap<Span, Vec<String>>,
 }
 
 impl Indexer<'_, '_> {
@@ -604,6 +662,75 @@ impl Indexer<'_, '_> {
             full_span,
             public,
             may_call: Vec::new(),
+            caps: None,
+            type_params: Vec::new(),
+            impl_of: None,
+            takes_self: false,
+        }
+    }
+
+    /// Declared capability ceiling: resolved canonical names when the function resolved,
+    /// otherwise the names as written.
+    fn declared_caps(
+        &self,
+        module: usize,
+        span: Span,
+        spec: Option<&CapSpec>,
+    ) -> Option<Vec<String>> {
+        let spec = spec?;
+        if let Some(resolved) = self
+            .fn_index(module, span)
+            .and_then(|i| self.g.fns.get(i))
+            .and_then(|f| f.caps.as_ref())
+        {
+            return Some(resolved.canonical_names.clone());
+        }
+        Some(match spec {
+            CapSpec::Pure(_) => Vec::new(),
+            CapSpec::Uses { caps, .. } => {
+                let names: BTreeSet<String> = caps.iter().map(CapName::canonical_name).collect();
+                names.into_iter().collect()
+            }
+        })
+    }
+
+    /// Reachable externs of the function (or every specialization of the generic function)
+    /// declared at `span`.
+    fn fn_may_call(&self, module: usize, span: Span) -> Option<Vec<String>> {
+        self.fn_index(module, span)
+            .and_then(|i| self.may_call.get(i))
+            .cloned()
+            .or_else(|| self.span_calls.get(&span).cloned())
+    }
+
+    /// References from the names of a selective import (`import m { A, b }`) to the items
+    /// they bind, so hover, go-to-definition, and rename work on them.
+    fn selective_refs(&self, module_name: &str, items: &[Ident], out: &mut Vec<RefInfo>) {
+        let Some(target) = self
+            .g
+            .graph
+            .modules
+            .iter()
+            .position(|m| m.name == module_name)
+        else {
+            return;
+        };
+        for item in items {
+            let Some(entry) = self
+                .g
+                .items
+                .get(target)
+                .and_then(|ns| ns.get(item.name.as_str()))
+            else {
+                continue;
+            };
+            out.push(RefInfo {
+                span: item.span,
+                target_module: String::from(module_name),
+                target_name: item.name.clone(),
+                target_span: self.item_target(target, &item.name),
+                kind: kind_of(entry.kind),
+            });
         }
     }
 
@@ -623,18 +750,21 @@ impl Indexer<'_, '_> {
                 Item::Import(decl) => {
                     let module_name = decl.module_name();
                     let binding = decl.binding_name();
+                    let items: Vec<String> = decl.items.iter().map(|i| i.name.clone()).collect();
                     out.imports.push(ImportInfo {
                         module_name: module_name.clone(),
                         binding_name: String::from(binding),
+                        items: items.clone(),
                         span: decl.span,
                     });
-                    let mut sym = self.symbol(
-                        SymbolKind::Import,
-                        binding,
-                        format!("import {module_name}"),
-                        decl.span,
-                        false,
-                    );
+                    self.selective_refs(&module_name, &decl.items, &mut type_refs);
+                    let detail = if items.is_empty() {
+                        format!("import {module_name}")
+                    } else {
+                        format!("import {module_name} {{ {} }}", items.join(", "))
+                    };
+                    let mut sym =
+                        self.symbol(SymbolKind::Import, binding, detail, decl.span, false);
                     sym.def_span = decl.binding_span();
                     out.symbols.push(sym);
                 }
@@ -737,11 +867,17 @@ impl Indexer<'_, '_> {
                     if let Some(t) = &decl.ret_ty {
                         self.type_refs(module, t, &mut type_refs);
                     }
+                    let caps = self.declared_caps(module, decl.span, decl.caps.as_ref());
+                    let type_params: Vec<String> =
+                        decl.type_params.iter().map(|t| t.name.clone()).collect();
                     let detail = format!(
-                        "fn {}({}){}",
+                        "{}fn {}{}({}){}{}",
+                        pure_prefix(caps.as_deref()),
                         decl.name,
+                        generics_text(&type_params),
                         self.params_text(module, &decl.params),
-                        self.ret_text(module, decl.ret_ty.as_ref())
+                        self.ret_text(module, decl.ret_ty.as_ref()),
+                        uses_suffix(caps.as_deref())
                     );
                     let mut sym = self.symbol(
                         SymbolKind::Function,
@@ -750,12 +886,11 @@ impl Indexer<'_, '_> {
                         decl.span,
                         decl.is_pub,
                     );
-                    if let Some(calls) = self
-                        .fn_index(module, decl.span)
-                        .and_then(|i| self.may_call.get(i))
-                    {
-                        sym.may_call.clone_from(calls);
+                    if let Some(calls) = self.fn_may_call(module, decl.span) {
+                        sym.may_call = calls;
                     }
+                    sym.caps = caps;
+                    sym.type_params = type_params;
                     out.symbols.push(sym);
                 }
                 Item::ExternFn(decl) => {
@@ -802,19 +937,26 @@ impl Indexer<'_, '_> {
                     if let Some(t) = &decl.ret_ty {
                         self.type_refs(module, t, &mut type_refs);
                     }
+                    let caps = self
+                        .g
+                        .expect_fns
+                        .iter()
+                        .find(|e| e.module == module && e.decl.span == decl.span)
+                        .and_then(|e| e.caps.as_ref())
+                        .map(|c| c.canonical_names.clone())
+                        .or_else(|| self.declared_caps(module, decl.span, decl.caps.as_ref()));
                     let detail = format!(
-                        "expect pub fn {}({}){}",
+                        "expect pub {}fn {}({}){}{}",
+                        pure_prefix(caps.as_deref()),
                         decl.name,
                         self.params_text(module, &decl.params),
-                        self.ret_text(module, decl.ret_ty.as_ref())
+                        self.ret_text(module, decl.ret_ty.as_ref()),
+                        uses_suffix(caps.as_deref())
                     );
-                    out.symbols.push(self.symbol(
-                        SymbolKind::ExpectFn,
-                        &decl.name,
-                        detail,
-                        decl.span,
-                        true,
-                    ));
+                    let mut sym =
+                        self.symbol(SymbolKind::ExpectFn, &decl.name, detail, decl.span, true);
+                    sym.caps = caps;
+                    out.symbols.push(sym);
                 }
                 Item::ExpectConst(decl) => {
                     self.type_refs(module, &decl.ty, &mut type_refs);
@@ -849,11 +991,17 @@ impl Indexer<'_, '_> {
                         } else {
                             self.params_text(module, &method.params)
                         };
+                        let caps = self.declared_caps(module, method.span, method.caps.as_ref());
+                        let type_params: Vec<String> =
+                            method.type_params.iter().map(|t| t.name.clone()).collect();
                         let detail = format!(
-                            "fn {}.{}({params_text}){}",
+                            "{}fn {}.{}{}({params_text}){}{}",
+                            pure_prefix(caps.as_deref()),
                             decl.target.name,
                             method.name,
-                            self.ret_text(module, method.ret_ty.as_ref())
+                            generics_text(&type_params),
+                            self.ret_text(module, method.ret_ty.as_ref()),
+                            uses_suffix(caps.as_deref())
                         );
                         let mut sym = self.symbol(
                             SymbolKind::Function,
@@ -863,12 +1011,13 @@ impl Indexer<'_, '_> {
                             method.is_pub,
                         );
                         sym.def_span = method.name_span;
-                        if let Some(calls) = self
-                            .fn_index(module, method.span)
-                            .and_then(|i| self.may_call.get(i))
-                        {
-                            sym.may_call.clone_from(calls);
+                        if let Some(calls) = self.fn_may_call(module, method.span) {
+                            sym.may_call = calls;
                         }
+                        sym.caps = caps;
+                        sym.type_params = type_params;
+                        sym.impl_of = Some(decl.target.name.clone());
+                        sym.takes_self = method.self_param.is_some();
                         out.symbols.push(sym);
                     }
                 }
@@ -952,6 +1101,10 @@ impl Indexer<'_, '_> {
                     full_span: site,
                     public: false,
                     may_call: Vec::new(),
+                    caps: None,
+                    type_params: Vec::new(),
+                    impl_of: None,
+                    takes_self: false,
                 });
             }
             for (span, target) in &body.rec.refs {

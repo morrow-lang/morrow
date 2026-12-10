@@ -65,7 +65,7 @@ pub struct Loaded {
     /// The compiled sources, for trap excerpts (`None` for bytecode input).
     sources: Option<SourceSet>,
     /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
-    limits: Limits,
+    pub limits: Limits,
     /// Which `[limits]` keys the project set explicitly.
     limits_set: LimitKeys,
 }
@@ -1258,7 +1258,7 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
     }
 }
 
-fn type_list(program: &Program, types: &[morrow::TypeRef]) -> String {
+pub fn type_list(program: &Program, types: &[morrow::TypeRef]) -> String {
     let names: Vec<String> = types
         .iter()
         .map(|ty| ty.display_with(&program.types))
@@ -1387,7 +1387,7 @@ fn export_names(program: &Program) -> Vec<String> {
         .collect()
 }
 
-fn missing_export(program: &Program, export: &str) -> Failure {
+pub fn missing_export(program: &Program, export: &str) -> Failure {
     let exports = export_names(program);
     let available = if exports.is_empty() {
         String::from("the program has no `pub fn` exports")
