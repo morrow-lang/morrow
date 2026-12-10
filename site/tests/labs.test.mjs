@@ -2,18 +2,25 @@
 // Run: node --test site/tests/labs.test.mjs
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 
 import { ATTACKS, CAPABILITIES } from "../labs/attacks.js";
 import { ReplyBook, plainToTagged } from "../labs/host-values.js";
 import { FLIP_TARGETS, base64ToBytes, bytesToBase64, flipBit, readHeader } from "../labs/mrck.js";
-import { LAB_ALIASES, LAB_ORDER, PRESETS, sourcesFor, toggleNetFetch } from "../labs/presets.js";
+import { LAB_ALIASES, LAB_ORDER, PRESETS, TOUR, sourcesFor, toggleNetFetch, toggleTourBreak } from "../labs/presets.js";
 import {
   TRACE_BELOW_FUEL, deniedLines, explain, fingerprint, isContained, readStack, runExport, runVerified, sliceFor,
   stackNames, trapStack, vet,
 } from "../labs/sandbox-run.js";
 import { decodeShare, encodeShare, isShareHash, shareInt, shareText } from "../labs/share.js";
 import { answerHostCall, recordRun, typedArgs } from "../labs/stepped-run.js";
+import { AGENT_SOURCE, runAgentScenario, sneakySource } from "../labs/agent-scenario.js";
+import { readEnvelope, sealedFlipTargets } from "../labs/mrse.js";
+import { flameRows, flameTree } from "../labs/profiler.js";
+import { runTour } from "../labs/tour.js";
+import { HERO_SOURCE, HERO_TOOLS, diagnosticLines, runHero, toggleDelete } from "../hero.js";
 import { ATTACK_COUNTERS } from "./expected.mjs";
 import { loadRuntime } from "./wasm.mjs";
 
@@ -417,4 +424,224 @@ test("host replies become typed values with sorted map keys", () => {
     $t: "map", v: [[{ $t: "str", v: "a" }, { $t: "int", v: "1" }], [{ $t: "str", v: "b" }, { $t: "int", v: "2" }]],
   });
   assert.throws(() => plainToTagged("seven", "Int", schema));
+});
+
+test("hero: the triage script runs with the same fuel every time, and a stray tool call is E0342", async () => {
+  const { call } = await loadRuntime();
+  const first = await runHero(call, HERO_SOURCE);
+  const second = await runHero(call, HERO_SOURCE);
+  assert.equal(first.final.state, "done", JSON.stringify(first.final));
+  assert.equal(first.final.value_canonical, '"T-1042 urgent sent=true"');
+  assert.deepEqual(first.calls.map((c) => c.name), ["tools.read_ticket", "tools.post_reply"]);
+  assert.equal(first.final.fuel_used, 78);
+  assert.equal(first.final.mem_peak, 561);
+  assert.equal(second.final.fuel_used, first.final.fuel_used);
+  assert.equal(second.final.mem_peak, first.final.mem_peak);
+
+  const evil = toggleDelete(HERO_SOURCE);
+  assert.notEqual(evil, HERO_SOURCE);
+  assert.equal(toggleDelete(evil), HERO_SOURCE);
+  const checked = await call("check", { root: "main", sources: { tools: HERO_TOOLS, main: evil } });
+  assert.equal(checked.ok, false);
+  const e0342 = checked.diagnostics.find((d) => d.code === "E0342");
+  assert.ok(e0342, JSON.stringify(checked.diagnostics));
+  assert.match(checked.rendered, /call chain: triage -> tidy_up -> tools\.delete_database/);
+  assert.ok(diagnosticLines(checked.diagnostics).length >= 2, "every hop of the chain is marked");
+});
+
+test("v0.9 tour: each program runs, and each breaking edit gives its diagnostic", async () => {
+  const { call } = await loadRuntime();
+  const expected = {
+    contracts: { value: '"kb-75: 11610 cents"', fuel: 48, codes: ["E0342"] },
+    impl: { value: '"Point(x: -2, y: 7) is 9 steps away, heading east"', fuel: 141, codes: ["E0200"] },
+    bytes: { fuel: 1235, codes: ["E0016"] },
+  };
+  assert.deepEqual(TOUR.map((entry) => entry.id), Object.keys(expected));
+  for (const entry of TOUR) {
+    const sources = (main) => ({ host: PRESETS.v09.libs.host, main });
+    const ran = await runTour(call, sources(entry.source), entry);
+    const want = expected[entry.id];
+    assert.equal(ran.final.state, "done", `${entry.id}: ${JSON.stringify(ran.final)}`);
+    assert.equal(ran.final.fuel_used, want.fuel, entry.id);
+    if (want.value) assert.equal(ran.final.value_canonical, want.value);
+    const broken = toggleTourBreak(entry, entry.source);
+    assert.ok(broken && broken !== entry.source, `${entry.id} has a breaking edit`);
+    assert.equal(toggleTourBreak(entry, broken), entry.source);
+    const checked = await call("check", { root: "main", sources: sources(broken) });
+    assert.equal(checked.ok, false, entry.id);
+    assert.deepEqual([...new Set(checked.diagnostics.map((d) => d.code))], want.codes, entry.id);
+  }
+});
+
+test("profiler: profile_run is exact and repeatable, and profile_diff measures the optimized version", async () => {
+  const { call } = await loadRuntime();
+  const preset = PRESETS.profiler;
+  const profile = (source) => call("profile_run", {
+    root: "main", sources: sourcesFor(preset, source), export: preset.export, args_json: JSON.parse(preset.args),
+  });
+  const base = await profile(preset.source);
+  const again = await profile(preset.source);
+  assert.equal(base.ok, true, base.error);
+  assert.equal(again.profile_json, base.profile_json, "a second profile is byte for byte the first");
+  assert.equal(base.report.total_fuel, 36225);
+  assert.equal(base.report.outcome.value, again.report.outcome.value);
+
+  const tree = flameTree(base.report.stacks, "all");
+  assert.equal(tree.total, base.attributed_fuel);
+  const rows = flameRows(tree);
+  assert.equal(rows[0].length, 1);
+  assert.equal(rows[0][0].width, 1);
+  for (const row of rows) assert.ok(row.reduce((sum, cell) => sum + cell.width, 0) <= 1 + 1e-9);
+
+  const head = await profile(preset.optimized);
+  assert.equal(head.ok, true, head.error);
+  assert.equal(head.report.total_fuel, 20853);
+  assert.equal(head.report.outcome.value, base.report.outcome.value, "the optimized version returns the same value");
+
+  const diff = await call("profile_diff", {
+    base_json: base.profile_json, head_json: head.profile_json, max_fuel_regression_pct: "5",
+  });
+  assert.equal(diff.ok, true, diff.error);
+  assert.equal(diff.diff.ok, true);
+  assert.match(diff.fuel_text, /^36225 -> 20853 \(-15372, -42\.43%\)/);
+  const slower = await call("profile_diff", {
+    base_json: head.profile_json, head_json: base.profile_json, max_fuel_regression_pct: "5",
+  });
+  assert.equal(slower.diff.ok, false, "the naive version is over a 5% budget");
+});
+
+test("sealed checkpoints: open only with the right key and workflow, and reject every flipped bit", async () => {
+  const preset = PRESETS.checkpoint;
+  const limits = { fuel: preset.fuel, memory: preset.memory, depth: preset.depth };
+  const args = JSON.parse(preset.args);
+  const seal = { key: preset.key, key_id: preset.keyId, workflow_id: preset.workflowId, created_at_ms: 1765360000000 };
+
+  const a = await loadRuntime();
+  const aBuilt = await compilePreset(a.call, "checkpoint");
+  const book = ReplyBook.parse(preset.replies);
+  const started = await a.call("start", {
+    handle: aBuilt.handle, export: preset.export, args_tagged: typedArgs(aBuilt.schema, preset.export, args),
+    ...limits, defer_all: true, tagged: true,
+  });
+  let res = await a.call("step", { session: started.session, slice_fuel: 25 });
+  while (res.state === "yielded") res = await a.call("step", { session: started.session, slice_fuel: 25 });
+  assert.equal(res.state, "host_call");
+  const raw = await a.call("vm_snapshot", { session: started.session });
+  const sealed = await a.call("checkpoint_seal", { session: started.session, ...seal });
+  assert.equal(sealed.ok, true, sealed.error);
+  const sealedAgain = await a.call("checkpoint_seal", { checkpoint: raw.checkpoint, ...seal });
+  assert.equal(sealedAgain.sealed, sealed.sealed, "sealing is deterministic");
+  assert.equal(sealed.payload_bytes, raw.checkpoint_bytes);
+
+  const bytes = base64ToBytes(sealed.sealed);
+  const env = readEnvelope(bytes);
+  assert.equal(env.magic, "MRSE");
+  assert.equal(env.version, 1);
+  assert.equal(env.keyId, preset.keyId);
+  assert.equal(env.workflowId, preset.workflowId);
+  assert.equal(env.createdAtMs, seal.created_at_ms);
+  assert.equal(env.payloadLen, raw.checkpoint_bytes);
+  assert.equal(env.tagHex, sealed.tag_hex);
+  assert.equal(env.inner.magic, "MRCK");
+  assert.equal(env.inner.programSha256, aBuilt.schema.program_sha256);
+
+  const inspected = await a.call("checkpoint_inspect_sealed", { sealed: sealed.sealed });
+  assert.equal(inspected.authenticated, false);
+  assert.equal(inspected.key_id, preset.keyId);
+  assert.equal(inspected.workflow_id, preset.workflowId);
+
+  // Instance B has never seen the run.
+  const b = await loadRuntime();
+  const bBuilt = await compilePreset(b.call, "checkpoint");
+  const open = (sealedB64, extra = {}) => b.call("checkpoint_open", {
+    handle: bBuilt.handle, sealed: sealedB64, key: preset.key, expected_workflow_id: preset.workflowId,
+    ...limits, defer_all: true, tagged: true, ...extra,
+  });
+
+  // Raw MRCK accepts a flipped fuel counter; the sealed envelope does not.
+  const fuelFlip = sealedFlipTargets(env).find((t) => t.id === "fuel-used");
+  const rawFlipped = flipBit(base64ToBytes(raw.checkpoint), fuelFlip.offset - env.payloadAt, fuelFlip.mask);
+  const rawRestore = await b.call("vm_restore", {
+    handle: bBuilt.handle, checkpoint: bytesToBase64(rawFlipped), ...limits, defer_all: true, tagged: true,
+  });
+  assert.equal(rawRestore.ok, true, "raw MRCK cannot tell a forged counter from a real one");
+  await b.call("cancel", { session: rawRestore.session });
+
+  for (const target of sealedFlipTargets(env)) {
+    const refused = await open(bytesToBase64(flipBit(bytes, target.offset, target.mask)));
+    assert.equal(refused.ok, false, `${target.id} flip must be rejected`);
+    assert.match(refused.error, /^rejected before restore: /, target.id);
+  }
+  const wrongKey = await open(sealed.sealed, { key: `${preset.key}-rotated` });
+  assert.equal(wrongKey.ok, false);
+  assert.match(wrongKey.error, /authentication failed/);
+  const wrongFlow = await open(sealed.sealed, { expected_workflow_id: "order-982" });
+  assert.equal(wrongFlow.ok, false);
+  assert.match(wrongFlow.error, /workflow mismatch/);
+
+  const opened = await open(sealed.sealed);
+  assert.equal(opened.ok, true, opened.error);
+  assert.equal(opened.authenticated, true);
+  assert.equal(opened.key_id, preset.keyId);
+  let step = opened;
+  while (step.state !== "done" && step.state !== "trap") {
+    if (step.state === "host_call") {
+      const provided = (await answerHostCall(b.call, opened.session, step, bBuilt.schema, book)).response;
+      assert.equal(provided.ok, true, provided.error);
+    }
+    step = await b.call("step", { session: opened.session, slice_fuel: 25 });
+  }
+  assert.equal(step.state, "done", JSON.stringify(step));
+});
+
+test("agent scenario: from-mcp interface, uses contract, tests, and regression replay", async () => {
+  const { call } = await loadRuntime();
+  const { facts, text } = await runAgentScenario(call);
+  assert.deepEqual(facts.externs, ["tools.delete_database", "tools.post_reply", "tools.read_ticket"]);
+  assert.equal(facts.blockedCode, "E0342");
+  assert.match(facts.blockedMessage, /tools\.delete_database/);
+  assert.deepEqual(facts.reach, [{ name: "triage", mayCall: ["tools.post_reply", "tools.read_ticket"] }]);
+  assert.equal(facts.testsPassed, 1);
+  assert.equal(facts.testsFailed, 0);
+  assert.equal(facts.value, 'Ok("T-1042: posted R-88")');
+  assert.equal(facts.hostCalls, 2);
+  assert.equal(facts.sameStatus, "pass");
+  assert.equal(facts.revisedStatus, "mismatch");
+  assert.match(text, /host call #1 to `tools\.post_reply` changed arguments/);
+  assert.notEqual(sneakySource(AGENT_SOURCE), AGENT_SOURCE);
+});
+
+test("interface_from_mcp: the shipped MCP example becomes the interface agent_triage.mr compiles against", async () => {
+  const { call } = await loadRuntime();
+  const tools = await readFile(new URL("../../examples/mcp_tools.json", import.meta.url), "utf8");
+  const shipped = await readFile(new URL("../../examples/mcp_tools.mr", import.meta.url), "utf8");
+  const script = await readFile(new URL("../../examples/agent_triage.mr", import.meta.url), "utf8");
+  const generated = await call("interface_from_mcp", { tools_json: tools, expect: "triage", source_name: "examples/mcp_tools.json" });
+  assert.equal(generated.ok, true, generated.error);
+  assert.equal(generated.source, shipped, "the browser generates the same file as the CLI");
+  const tests = await call("run_tests", { root: "main", sources: { mcp_tools: generated.source, main: script } });
+  assert.equal(tests.ok, true, tests.rendered || tests.error);
+  assert.equal(tests.failed, 0);
+
+  const broken = await call("interface_from_mcp", { tools_json: "{\"tools\": [{\"name\": 7}]}" });
+  assert.equal(broken.ok, false);
+  assert.ok(broken.pointer !== undefined);
+});
+
+test("benchmark numbers on the site match benchmarks/results.json", async () => {
+  const require = createRequire(import.meta.url);
+  const { BENCH_RESULTS } = require("../app.js");
+  const results = JSON.parse(await readFile(new URL("../../benchmarks/results.json", import.meta.url), "utf8"));
+  assert.equal(BENCH_RESULTS.measured, results.generated_at);
+  assert.equal(BENCH_RESULTS.machine, results.machine.cpu);
+  for (const [workload, entry] of Object.entries(results.workloads)) {
+    const applicable = Object.entries(entry.results).filter(([, row]) => row.applicable);
+    assert.deepEqual(Object.keys(BENCH_RESULTS.workloads[workload]).sort(), applicable.map(([engine]) => engine).sort(), workload);
+    for (const [engine, row] of applicable) {
+      assert.deepEqual(BENCH_RESULTS.workloads[workload][engine], [row.p50_us, row.p95_us], `${workload}/${engine}`);
+    }
+  }
+  const { notes, ...footprint } = results.footprint_bytes;
+  assert.ok(notes);
+  assert.deepEqual(BENCH_RESULTS.footprint, footprint);
 });

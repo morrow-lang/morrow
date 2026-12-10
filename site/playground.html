@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Playground: the real compiler and VM in your browser</title>
-  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 0.7 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, a time-travel debugger, checkpoint handoff between workers, capability diffs, and embedded tests.">
+  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 0.9 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, a time-travel debugger, checkpoint handoff between workers, capability diffs, and embedded tests.">
   <meta property="og:title" content="Morrow Playground">
   <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html" class="active" aria-current="page">Playground</a>
@@ -57,7 +57,7 @@
         </div>
         <h1>Break it, rewind it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
         <p class="hero-lead">
-          This page runs the real Morrow 0.7 compiler, standard library, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
+          This page runs the real Morrow 0.9 compiler, standard library, profiler, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
         </p>
 
         <div class="wasm-bar" aria-live="polite">
@@ -79,20 +79,26 @@
           <button class="lab-tab active" id="diagnostics-tab" data-lab="diagnostics" role="tab" aria-selected="true" type="button">
             <span class="num">01</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
           </button>
+          <button class="lab-tab" id="v09-tab" data-lab="v09" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">02</span><strong>Language v0.9</strong><span class="desc">pure, uses, impl, b'x'</span>
+          </button>
+          <button class="lab-tab" id="profiler-tab" data-lab="profiler" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">03</span><strong>Profiler</strong><span class="desc">flame graph &amp; --diff</span>
+          </button>
           <button class="lab-tab" id="config-tab" data-lab="config" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">02</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
+            <span class="num">04</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
           </button>
           <button class="lab-tab" id="time-travel-tab" data-lab="time-travel" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">03</span><strong>Time Travel</strong><span class="desc">scrub every instruction</span>
+            <span class="num">05</span><strong>Time Travel</strong><span class="desc">scrub every instruction</span>
           </button>
           <button class="lab-tab" id="checkpoint-tab" data-lab="checkpoint" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">04</span><strong>Checkpoint Handoff</strong><span class="desc">Worker A to Worker B</span>
+            <span class="num">06</span><strong>Checkpoint Handoff</strong><span class="desc">sealed MRSE, A to B</span>
           </button>
           <button class="lab-tab" id="capabilities-tab" data-lab="capabilities" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">05</span><strong>Capability Audit</strong><span class="desc">reach diff &amp; host pause</span>
+            <span class="num">07</span><strong>Capability Audit</strong><span class="desc">reach diff &amp; host pause</span>
           </button>
           <button class="lab-tab" id="tests-tab" data-lab="tests" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">06</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
+            <span class="num">08</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
           </button>
         </div>
 
@@ -137,6 +143,66 @@
                 <span class="terminal-label">Rendered diagnostics</span>
                 <pre id="bi-rendered"></pre>
               </div>
+            </div>
+
+            <!-- Language v0.9 tour -->
+            <div class="code-window pg-panel" data-lab-panel="v09" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title">Language v0.9, checked live</span>
+                <span class="pg-badge" id="tr-state">Waiting for WASM</span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="tabs tr-pick" id="tr-pick" role="group" aria-label="v0.9 example"></div>
+                <div class="pg-summary" id="tr-summary"><span class="pg-badge">Waiting for WASM</span></div>
+                <div class="pg-actions">
+                  <button class="btn btn-primary btn-sm" id="tr-run" type="button">Run</button>
+                  <button class="btn btn-danger btn-sm" id="tr-break" type="button">Break it</button>
+                </div>
+              </div>
+              <div class="terminal-out">
+                <span class="terminal-label" id="tr-out-label">Output</span>
+                <pre id="tr-out"></pre>
+              </div>
+            </div>
+
+            <!-- Deterministic Profiler -->
+            <div class="code-window pg-panel" data-lab-panel="profiler" hidden>
+              <div class="window-bar">
+                <span class="pg-panel-title">Profiler: <code>profile_run</code> / <code>profile_diff</code></span>
+                <span class="pg-badge" id="pf-state">Waiting for WASM</span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="cap-run-row">
+                  <label>Export <select disabled><option>main</option></select></label>
+                  <label class="grow">Args (JSON) <input type="text" id="pf-args" spellcheck="false" autocomplete="off"></label>
+                  <button class="btn btn-primary btn-sm" id="pf-run" type="button">Profile Again</button>
+                </div>
+                <div class="stat-row" id="pf-stats"></div>
+                <div class="pf-repeat" id="pf-repeat" aria-live="polite"></div>
+              </div>
+              <div class="pg-panel-body">
+                <div class="ck-wire-head"><h3 class="lab-h">Icicle graph (exact fuel, root on top)</h3><button class="mini-btn" id="pf-zoom-out" type="button" disabled>Reset zoom</button></div>
+                <div class="pf-flame" id="pf-flame" role="group" aria-label="Call stacks sized by inclusive fuel"></div>
+                <p class="pg-meta" id="pf-crumb"></p>
+              </div>
+              <div class="pg-panel-body pf-split">
+                <div>
+                  <h3 class="lab-h">Functions</h3>
+                  <div class="pf-scroll" id="pf-functions"></div>
+                </div>
+                <div>
+                  <h3 class="lab-h">Hottest lines</h3>
+                  <ol class="pf-lines" id="pf-lines"></ol>
+                </div>
+              </div>
+              <div class="pg-panel-body pg-diff-head">
+                <div>
+                  <strong><code>morrow profile --diff</code></strong> <span class="pg-meta">your script against a one-pass version</span>
+                </div>
+                <button class="btn btn-primary btn-sm" id="pf-diff-run" type="button" disabled>Compare optimized version (profile --diff)</button>
+              </div>
+              <div class="pg-panel-body pf-diff" id="pf-diff" aria-live="polite"></div>
+              <pre class="pg-pre is-error" id="pf-error" hidden></pre>
             </div>
 
             <!-- 02 Config Studio -->
@@ -237,7 +303,7 @@
             <!-- 04 Checkpoint Handoff -->
             <div class="code-window pg-panel" data-lab-panel="checkpoint" hidden>
               <div class="window-bar">
-                <span class="pg-panel-title">Handoff: <code>vm_snapshot</code> to <code>vm_restore</code></span>
+                <span class="pg-panel-title">Handoff: <code>checkpoint_seal</code> to <code>checkpoint_open</code></span>
                 <span class="pg-badge" id="ck-state">Idle</span>
               </div>
               <div class="pg-panel-body">
@@ -254,6 +320,19 @@
                 <label class="lab-field">Host replies (JSON: each extern maps to a list of replies, one per call)
                   <textarea id="ck-replies" rows="2" spellcheck="false" autocomplete="off"></textarea>
                 </label>
+                <div class="cap-run-row">
+                  <label>Handoff format
+                    <select id="ck-format">
+                      <option value="sealed" selected>Sealed MRSE v1 (HMAC-SHA256)</option>
+                      <option value="raw">Raw MRCK v1</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="cap-run-row ck-seal" id="ck-seal-row">
+                  <label>Key ID <input type="text" id="ck-key-id" spellcheck="false" autocomplete="off"></label>
+                  <label>Workflow ID <input type="text" id="ck-workflow" spellcheck="false" autocomplete="off"></label>
+                  <label class="grow">HMAC key (stays with the host) <input type="text" id="ck-key" spellcheck="false" autocomplete="off"></label>
+                </div>
               </div>
               <div class="pg-panel-body ck-workers">
                 <section class="ck-worker" aria-label="Worker A">
@@ -284,8 +363,10 @@
                     <select id="ck-flip-target"></select>
                   </label>
                   <button class="btn btn-danger btn-sm" id="ck-flip" type="button" disabled>Flip 1 Bit (Corrupt Checkpoint)</button>
+                  <button class="btn btn-danger btn-sm" id="ck-tamper" type="button" disabled>Tamper Test: Flip 1 Bit &amp; Thaw</button>
                 </div>
                 <label class="ck-check"><input type="checkbox" id="ck-low-ceiling"> Worker B allows only half the fuel (ceiling below the checkpoint)</label>
+                <label class="ck-check"><input type="checkbox" id="ck-wrong-key"> Worker B holds a different HMAC key (a rotated or stolen key)</label>
                 <p class="pg-meta" id="ck-flip-note"></p>
               </div>
               <div class="pg-panel-body ck-verify" id="ck-verify" aria-live="polite"></div>
@@ -393,7 +474,7 @@ fn complete(ctx) {
               <p>Rhai scripts are dynamically typed, so a map key typo is only found when that branch executes.</p>
             </article>
             <article class="vs-card good">
-              <header><span class="vs-engine morrow">Morrow 0.7</span><span class="vs-badge good">Rejected before load</span></header>
+              <header><span class="vs-engine morrow">Morrow 0.9</span><span class="vs-badge good">Rejected before load</span></header>
               <pre class="code-body" data-lang="sh">$ morrow check complete.mr</pre>
               <div class="vs-out"><span class="tok-err">error[E0203]</span>: record `zdeck.Context` has no field `currnt`
   = help: did you mean `current`?
@@ -410,7 +491,7 @@ fn complete(ctx) {
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.8.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div>Morrow v0.9.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

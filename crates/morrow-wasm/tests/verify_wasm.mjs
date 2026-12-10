@@ -235,4 +235,39 @@ assert.ok(bench.total_fuel > 0);
 assert.equal(good({ op: "bench_sandboxes", count: 1 }).total_fuel * 3, bench.total_fuel);
 assert.equal(good({ op: "bench_sandboxes", count: 10001 }).count, 10000);
 
+// v0.9: deterministic profiles and their diff.
+const fibSources = (body) => ({ main: `fn fib(n: Int) -> Int {\n${body}\n}\n\npub fn main(n: Int) -> Int {\n    fib(n)\n}\n` });
+const naive = fibSources("    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }");
+const looped = fibSources("    let mut a = 0\n    let mut b = 1\n    for _ in 0..n {\n        let next = a + b\n        a = b\n        b = next\n    }\n    a");
+const profileOf = (sources) => good({ op: "profile_run", root, sources, export: "main", args_json: [10] });
+const base = profileOf(naive);
+assert.equal(base.report.format, "morrow-profile");
+assert.equal(base.attributed_fuel, base.report.total_fuel);
+assert.equal(profileOf(naive).profile_json, base.profile_json);
+const head = profileOf(looped);
+const profileDiff = good({ op: "profile_diff", base_json: base.profile_json, head_json: head.profile_json });
+assert.ok(profileDiff.diff.fuel.new < profileDiff.diff.fuel.old);
+
+// v0.9: sealed checkpoints refuse a wrong key and a flipped bit before restore.
+const asker = good({ op: "compile", root, sources: { main: "extern fn ask() -> Int\n\npub fn main() -> Int {\n    ask() + 1\n}\n" } }).handle;
+const waiting = good({ op: "start", handle: asker, export: "main" }).session;
+assert.equal(good({ op: "step", session: waiting }).state, "host_call");
+const sealed = good({ op: "checkpoint_seal", session: waiting, key: "k", key_id: "k1", workflow_id: "wf", created_at_ms: 7 });
+assert.equal(good({ op: "checkpoint_inspect_sealed", sealed: sealed.sealed }).workflow_id, "wf");
+bad({ op: "checkpoint_open", handle: asker, sealed: sealed.sealed, key: "other" }, /authentication failed/);
+const flipped = Buffer.from(sealed.sealed, "base64");
+flipped[20] ^= 1;
+bad({ op: "checkpoint_open", handle: asker, sealed: flipped.toString("base64"), key: "k" }, /authentication failed/);
+const opened = good({ op: "checkpoint_open", handle: asker, sealed: sealed.sealed, key: "k", expected_workflow_id: "wf" });
+assert.equal(opened.state, "host_call");
+good({ op: "provide", session: opened.session, value_json: 41 });
+assert.equal(good({ op: "step", session: opened.session }).value_json, 42);
+
+// v0.9: MCP tools become a typed interface.
+const mcp = good({
+  op: "interface_from_mcp",
+  tools_json: { tools: [{ name: "post_reply", inputSchema: { type: "object", properties: { body: { type: "string" } }, required: ["body"] } }] },
+});
+assert.match(mcp.source, /pub extern fn post_reply\(/);
+
 console.log(`Verified all RPC operations, 5 exports, and 0 imports. WASM: ${wasm.length} bytes raw, ${gzipSync(wasm, { level: 9 }).length} bytes gzip.`);

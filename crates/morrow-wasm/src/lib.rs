@@ -9,6 +9,7 @@ mod compiler;
 mod debug;
 mod json;
 mod rpc;
+mod v09;
 mod value;
 
 #[cfg(test)]

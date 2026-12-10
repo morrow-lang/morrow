@@ -97,6 +97,8 @@ const labSettled = {
   config: "document.querySelector('#cfg-out').textContent.trim().length > 0",
   "time-travel": "/^Paused at fuel/.test(document.querySelector('#tt-state').textContent)",
   checkpoint: "!document.querySelector('#ck-start').disabled",
+  v09: "document.querySelector('#tr-state').textContent.trim() === 'Ready'",
+  profiler: "Number(document.querySelector('#pf-repeat').dataset.runs || 0) >= 1",
   capabilities: "document.querySelector('#cap-diff-badge').dataset.widened !== undefined",
   tests: "document.querySelector('#ts-results').childElementCount > 0",
 };
@@ -240,6 +242,44 @@ test("the header keeps one row of links down to 961px on every page", async () =
   }
 });
 
+test("home hero: live check, E0342 call chain, and identical fuel on every run", async () => {
+  const page = await open("/");
+  const out = (key) => page.evaluate(`document.querySelector('#hero-out').dataset.${key} || ''`);
+  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 20000, "hero check");
+  assert.match(await page.text("#hero-out"), /triage: may call tools\.post_reply, tools\.read_ticket/);
+
+  await page.click("#hero-delete");
+  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'rejected'", 8000, "E0342");
+  const rejected = await page.text("#hero-out");
+  assert.match(rejected, /error\[E0342\]: function `triage` can reach disallowed host extern `tools\.delete_database`/);
+  assert.match(rejected, /call chain: triage -> tidy_up -> tools\.delete_database/);
+  assert.match(await page.text("#hero-status"), /E0342/);
+  assert.ok(await page.evaluate("document.querySelectorAll('#hero-gutter .g-err').length") >= 3);
+  assert.equal(await page.text("#hero-delete"), "Remove tools.delete_database()");
+
+  await page.click("#hero-run");
+  await page.waitFor("/refused before load/.test(document.querySelector('#hero-out-label').textContent)", 8000, "refused run");
+
+  await page.click("#hero-delete");
+  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 8000, "contract holds again");
+  const fuels = [];
+  for (let run = 1; run <= 3; run++) {
+    await page.click("#hero-run");
+    await page.waitFor(`document.querySelector('#hero-out').dataset.runs === '${run}' && document.querySelector('#hero-out').dataset.state === 'done'`, 8000, `run ${run}`);
+    fuels.push([await out("fuel"), await out("mem")]);
+  }
+  assert.deepEqual(fuels, [["78", "561"], ["78", "561"], ["78", "561"]]);
+  const ran = await page.text("#hero-out");
+  assert.match(ran, /host tools\.read_ticket\("T-1042"\)/);
+  assert.match(ran, /done "T-1042 urgent sent=true"/);
+  assert.match(ran, /run #3: identical to run #1/);
+
+  await page.click("#hero-reset");
+  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 8000, "reset");
+  await assertClean(page, "home hero");
+  await page.close();
+});
+
 test("time travel: scrubbing and stepping move named locals forwards and back", async () => {
   const page = await open("/playground.html#time-travel");
   await page.waitFor(labSettled["time-travel"]);
@@ -381,6 +421,8 @@ test("share links cannot inject markup or script", async () => {
 test("checkpoint: Worker A is terminated and a fresh Worker B finishes bit for bit", async () => {
   const page = await open("/playground.html#checkpoint");
   await page.waitFor(labSettled.checkpoint);
+  // This check covers raw MRCK bytes; the sealed default has its own check below.
+  await page.fill("#ck-format", "raw");
   const state = () => page.text("#ck-state");
   const enabled = (selector) => `!document.querySelector(${js(selector)}).disabled`;
   const workers = () => page.evaluate("window.__workers.map((w) => w.terminated)");
@@ -472,6 +514,121 @@ test("checkpoint: Worker A is terminated and a fresh Worker B finishes bit for b
   assert.equal(await state(), "Mismatch detected");
   assert.equal(await page.evaluate("document.querySelector('#ck-verify').dataset.identical"), "false");
   await assertClean(page, "checkpoint");
+  await page.close();
+});
+
+test("sealed checkpoint: one flipped bit, a rotated key, or another workflow is rejected before restore", async () => {
+  const page = await open("/playground.html#checkpoint");
+  await page.waitFor(labSettled.checkpoint);
+  const enabled = (selector) => `!document.querySelector(${js(selector)}).disabled`;
+  const state = () => page.text("#ck-state");
+  assert.equal(await page.evaluate("document.querySelector('#ck-format').value"), "sealed");
+
+  await page.click("#ck-start");
+  await page.waitFor(enabled("#ck-step"));
+  for (let i = 0; i < 6; i++) {
+    await page.click("#ck-step");
+    await page.waitFor(enabled("#ck-step"));
+  }
+  await page.click("#ck-freeze");
+  await page.waitFor(`${enabled("#ck-thaw")} && ${enabled("#ck-tamper")}`);
+  const header = await page.evaluate("Object.fromEntries([...document.querySelectorAll('#ck-header > div')].map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]))");
+  assert.equal(header.magic, '"MRSE"');
+  assert.equal(header["key ID"], "ops-2026-12");
+  assert.equal(header["workflow ID"], "order-981");
+  assert.match(header["HMAC-SHA256 tag"], /^[0-9a-f]{64}$/);
+  const original = await page.evaluate("document.querySelector('#ck-b64').value");
+
+  const thawDone = `${enabled("#ck-thaw")} && document.querySelector('#ck-verify').childElementCount > 0`;
+  const reject = async (label) => {
+    await page.waitFor(thawDone, 10000, `${label} to finish`);
+    assert.equal(await state(), "Checkpoint rejected", label);
+    assert.equal(await page.text("#ck-b-fuel"), "0", `${label}: nothing ran in Worker B`);
+    return page.text("#ck-reject");
+  };
+
+  // The tamper test flips the fuel counter raw MRCK would accept, then thaws.
+  await page.click("#ck-tamper");
+  assert.equal(await reject("tamper test"),
+    "rejected before restore: sealed checkpoint authentication failed (wrong key or tampered bytes)");
+  assert.notEqual(await page.evaluate("document.querySelector('#ck-b64').value"), original);
+  await page.click("#ck-flip");
+  assert.equal(await page.evaluate("document.querySelector('#ck-b64').value"), original, "flipping back restores the bytes");
+
+  await page.click("#ck-wrong-key");
+  await page.click("#ck-thaw");
+  assert.match(await reject("rotated key"), /authentication failed/);
+  await page.click("#ck-wrong-key");
+
+  await page.fill("#ck-workflow", "order-982");
+  await page.click("#ck-thaw");
+  assert.match(await reject("other workflow"), /workflow mismatch/);
+  await page.fill("#ck-workflow", "order-981");
+
+  await page.click("#ck-thaw");
+  await page.waitFor("document.querySelector('#ck-verify').dataset.identical !== undefined", 10000, "the genuine thaw");
+  assert.equal(await state(), "Handoff verified");
+  assert.equal(await page.evaluate("document.querySelector('#ck-verify').dataset.identical"), "true");
+  await assertClean(page, "sealed checkpoint");
+  await page.close();
+});
+
+test("profiler: identical fuel on every profile, a clickable flame graph, and a one-click diff", async () => {
+  const page = await open("/playground.html#profiler");
+  await page.waitFor(labSettled.profiler, 15000, "the first profile");
+  const fuel = () => page.text("#pf-fuel");
+  const first = await fuel();
+  assert.equal(first, "36,225");
+  const cells = await page.evaluate("[...document.querySelectorAll('#pf-flame .pf-cell')].map((b) => b.dataset.name)");
+  assert.ok(cells.includes("main") && cells.includes("count_tags"), cells.join(","));
+
+  await page.click("#pf-run");
+  await page.waitFor("document.querySelector('#pf-repeat').dataset.runs === '2'");
+  assert.equal(await page.evaluate("document.querySelector('#pf-repeat').dataset.identical"), "true");
+  assert.equal(await fuel(), first);
+
+  await page.evaluate("document.querySelector('#pf-flame .pf-cell[data-name=\"count_tags\"]').click()");
+  await page.waitFor("document.querySelector('#pf-crumb').textContent.includes('count_tags')");
+
+  await page.click("#pf-diff-run");
+  await page.waitFor("document.querySelector('#pf-diff').dataset.ok !== undefined", 15000, "the profile diff");
+  const diff = await page.evaluate("({ ...document.querySelector('#pf-diff').dataset })");
+  assert.deepEqual(diff, { fuelOld: "36225", fuelNew: "20853", memOld: "14016", memNew: "3440", ok: "true" });
+  await assertClean(page, "profiler");
+  await page.close();
+});
+
+test("v0.9 tour: each program runs, and its breaking edit shows the diagnostic", async () => {
+  const page = await open("/playground.html#v09");
+  await page.waitFor(labSettled.v09, 15000, "the first check");
+  const expected = { contracts: ["E0342", "48"], impl: ["E0200", "141"], bytes: ["E0016", "1235"] };
+  for (const [id, [code, fuel]] of Object.entries(expected)) {
+    await page.click(`[data-tour="${id}"]`);
+    await page.waitFor("document.querySelector('#tr-state').textContent.trim() === 'Ready'", 10000, `${id} check`);
+    await page.click("#tr-run");
+    await page.waitFor("document.querySelector('#tr-out').dataset.state === 'done'", 10000, `${id} run`);
+    assert.equal(await page.evaluate("document.querySelector('#tr-out').dataset.fuel"), fuel, id);
+    await page.click("#tr-break");
+    await page.waitFor(`document.querySelector('#tr-summary').dataset.codes === ${js(code)}`, 10000, `${id} break`);
+    await page.click("#tr-break");
+    await page.waitFor("document.querySelector('#tr-state').textContent.trim() === 'Ready'", 10000, `${id} fixed`);
+  }
+  await assertClean(page, "v0.9 tour");
+  await page.close();
+});
+
+test("scenarios: the AI agent pipeline generates, checks, tests, records, and replays in the browser", async () => {
+  const page = await open("/scenarios.html#agents");
+  await page.waitFor("document.querySelector('#sc-code-agents').textContent.includes('uses [')", 10000, "the agent script");
+  await page.click('[data-run-scenario="agents"]');
+  await page.waitFor("/uses contract held/.test(document.querySelector('#sc-stats-agents').textContent)", 15000, "the agent pipeline");
+  const body = await page.text("#sc-body-agents");
+  assert.match(body, /morrow interface from-mcp tools\.json/);
+  assert.match(body, /error\[E0342\]: function `triage` can reach disallowed host extern `tools\.delete_database`/);
+  assert.match(body, /triage: tools\.post_reply, tools\.read_ticket/);
+  assert.match(body, /pass: same tool calls, same output/);
+  assert.match(body, /mismatch: host call #1 to `tools\.post_reply` changed arguments/);
+  await assertClean(page, "agent scenario");
   await page.close();
 });
 

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.8.0 documentation: quickstart, interactive REPL, standalone capability-gated scripts, checkpoints, time-travel debugging and DAP, shrinking fuzzing, static permission diffs, 7-language bindgen, 26 stdlib modules, and embedding in 17 host ecosystems.">
+  <meta name="description" content="Morrow v0.9.0 documentation: compile-time capability contracts (pure and uses), impl methods and generics, the deterministic profiler with CI budgets, HMAC-sealed checkpoints, interfaces generated from MCP tools, regression replay, 26 stdlib modules, and embedding in 17 host ecosystems.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, script, and embed Morrow v0.8.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v0.9.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -73,15 +73,21 @@
           <li><a class="group" href="#language">2. Language</a>
             <ol>
               <li><a href="#lexical">Lexical rules</a></li>
+              <li><a href="#byte-literals">Byte literals</a></li>
+              <li><a href="#format-specs">Format specs and debug output</a></li>
               <li><a href="#primitives">Primitive types</a></li>
               <li><a href="#collections">Lists and maps</a></li>
               <li><a href="#mutability">Values and mutability</a></li>
               <li><a href="#records">Records</a></li>
+              <li><a href="#field-puns">Field puns and destructuring</a></li>
               <li><a href="#enums">Enums and match</a></li>
+              <li><a href="#impl-methods">Methods with impl</a></li>
+              <li><a href="#generics">Generic functions</a></li>
               <li><a href="#option-result">Option and Result</a></li>
               <li><a href="#control-flow">Control flow</a></li>
               <li><a href="#lambdas">Lambdas and pipelines</a></li>
               <li><a href="#modules">Modules and aliases</a></li>
+              <li><a href="#capability-contracts">Capability contracts</a></li>
               <li><a href="#consts">Constants</a></li>
               <li><a href="#tests">Tests and mocks</a></li>
               <li><a href="#builtins">Built-in methods</a></li>
@@ -130,8 +136,11 @@
               <li><a href="#reach">Capability audit</a></li>
               <li><a href="#schema">Schema</a></li>
               <li><a href="#limits">Limits</a></li>
+              <li><a href="#profile">Profiling</a></li>
               <li><a href="#stepped">Stepped execution</a></li>
+              <li><a href="#sealed-checkpoints">Sealed checkpoints</a></li>
               <li><a href="#replay">Record and replay</a></li>
+              <li><a href="#regression-replay">Regression replay</a></li>
             </ol>
           </li>
           <li><a class="group" href="#embedding">6. Embedding</a>
@@ -141,6 +150,7 @@
               <li><a href="#rust-config">Rust config evaluation and output</a></li>
               <li><a href="#rust-cache">Rust bytecode caching</a></li>
               <li><a href="#bindgen">morrow bindgen</a></li>
+              <li><a href="#interface-gen">Interfaces from MCP and JSON Schema</a></li>
               <li><a href="#c">C99</a></li>
               <li><a href="#cpp">C++20</a></li>
               <li><a href="#zig">Zig</a></li>
@@ -176,9 +186,10 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.8.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.9.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your app or as standalone shell scripts. Embedded scripts can only call functions your app binds. Standalone scripts stay sandboxed until you pass explicit flags like <code>--allow-read</code>, and you can inspect every permission before running with <code>--plan</code>. This guide covers the language, the <code>morrow</code> CLI and REPL, all 26 standard library modules, and embedding in 17 host languages.</p>
+        <p>New in v0.9.0: <a href="#capability-contracts">capability contracts</a> that the compiler proves, <a href="#impl-methods"><code>impl</code> methods</a> and <a href="#generics">generic functions</a>, an exact <a href="#profile">profiler</a> with CI budgets, <a href="#sealed-checkpoints">sealed checkpoints</a>, <a href="#interface-gen">interfaces generated from MCP tools</a>, and <a href="#regression-replay">regression replay</a>. The <a href="/changelog.html#v0.9.0">changelog</a> lists every change.</p>
       </header>
 
       <!-- ============================================================ -->
@@ -187,7 +198,7 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
+        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
         <pre data-lang="sh">
 # Homebrew (macOS and Linux, ARM64 and x86_64)
 brew install niklas-heer/tap/morrow
@@ -202,16 +213,16 @@ nix run github:morrow-lang/morrow -- --version
 nix profile install github:morrow-lang/morrow
 
 # Direct tarball (Linux x86_64)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.8.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.9.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # Direct tarball (macOS Apple Silicon)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.8.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.9.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.8.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v0.9.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -288,21 +299,23 @@ depth = 64                   # call frames
               <tr><td><code>fmt</code></td><td><code>morrow fmt [--check | --write] &lt;file.mr&gt;</code></td><td>Print, check, or rewrite canonical formatting.</td></tr>
               <tr><td><code>fix</code></td><td><code>morrow fix [--dry-run] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Apply every machine-applicable compiler fix in place.</td></tr>
               <tr><td><code>explain</code></td><td><code>morrow explain [--list] &lt;CODE&gt;</code></td><td>Explain an error code with a broken and a fixed example.</td></tr>
-              <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] [--pause-after N --save-checkpoint &lt;path&gt;] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, pause into an <code>MRCK</code> checkpoint, or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
-              <tr><td><code>resume</code></td><td><code>morrow resume [--max-fuel N] [--max-memory N] [--max-depth N] [--pause-after N --save-checkpoint &lt;path&gt;] [--json] &lt;checkpoint.mrck&gt; &lt;file&gt;</code></td><td>Validate and thaw a saved <code>MRCK</code> v1 checkpoint on any architecture and finish execution.</td></tr>
+              <tr><td><code>run</code></td><td><code>morrow run [--plan] [-e '&lt;expr&gt;'] [--allow-*] [--json] [--fn &lt;export&gt;] [--fuel N] [--memory N] [--depth N] [--record &lt;path&gt;] [--pause-after N --save-checkpoint &lt;path&gt; [--seal-key-env &lt;VAR&gt; [--seal-key-id &lt;id&gt;] [--seal-workflow &lt;id&gt;]]] &lt;file&gt; [-- args...]</code></td><td>Call a zero-argument export (default <code>main</code>), evaluate an inline <code>-e</code> expression, inspect required <code>sys</code> permissions with <code>--plan</code>, pause into an <code>MRCK</code> checkpoint (sealed as <code>MRSE</code> with <code>--seal-key-env</code>), or grant opt-in capabilities. Shorthand: <code>morrow &lt;file&gt;</code>.</td></tr>
+              <tr><td><code>resume</code></td><td><code>morrow resume [--seal-key-env &lt;VAR&gt;] [--seal-key-id &lt;id&gt;] [--seal-workflow &lt;id&gt;] [--max-fuel N] [--max-memory N] [--max-depth N] [--pause-after N --save-checkpoint &lt;path&gt;] [--json] &lt;checkpoint.mrck|.mrse&gt; &lt;file&gt;</code></td><td>Validate and thaw a saved <code>MRCK</code> v1 checkpoint, or authenticate a <a href="#sealed-checkpoints">sealed</a> <code>MRSE</code> v1 checkpoint first, on any architecture and finish execution.</td></tr>
               <tr><td><code>repl</code></td><td><code>morrow repl [--lib name=path] [--fuel N] [--memory N] [--depth N]</code></td><td>Start an interactive sandboxed session with <code>:type</code>, <code>:fuel</code>, <code>:reach</code>, <code>:load</code>, and <code>:reset</code>.</td></tr>
               <tr><td><code>skills</code></td><td><code>morrow skills list|show|install [--dir &lt;path&gt; | --user] [--check] [--json]</code></td><td>Inspect or install bundled AI agent skills for writing Morrow, embedding hosts, and typed configs.</td></tr>
               <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
-              <tr><td><code>test</code></td><td><code>morrow test [--fuzz] [--cases N] [--seed N|0xHEX|random] [--shrink-limit N] [--fuzz-out &lt;dir&gt;] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Run every <code>test</code> block on a fresh VM, including deterministic shrinking fuzzing for parameterized tests.</td></tr>
+              <tr><td><code>test</code></td><td><code>morrow test [--fuzz] [--cases N] [--seed N|0xHEX|random] [--shrink-limit N] [--fuzz-out &lt;dir&gt;] [--json] [--lib ...] &lt;file.mr&gt;</code><br><code>morrow test --replay &lt;trace.json|dir&gt; [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] [file]</code></td><td>Run every <code>test</code> block on a fresh VM, including deterministic shrinking fuzzing for parameterized tests, or <a href="#regression-replay">replay recorded production traces</a> against changed code.</td></tr>
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
               <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|removed|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions (<code>.mr</code>, <code>.mrb</code>, or JSON lockfile).</td></tr>
-              <tr><td><code>replay</code></td><td><code>morrow replay [--debug] [--tests] [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code></td><td>Re-run a recorded transcript bit for bit, or step forwards and backwards interactively with <code>--debug</code>.</td></tr>
+              <tr><td><code>replay</code></td><td><code>morrow replay [--debug] [--tests] [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code><br><code>morrow replay --diff [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] &lt;old&gt; &lt;new&gt;</code></td><td>Re-run a recorded transcript bit for bit, step forwards and backwards interactively with <code>--debug</code>, or compare two transcripts (or a program against one) with <code>--diff</code>.</td></tr>
+              <tr><td><code>profile</code></td><td><code>morrow profile [--json] [--html &lt;out.html&gt;] [--lines] [--top N] [--export &lt;fn&gt;] [--arg &lt;json&gt;]... [--replay &lt;trace.json&gt;] &lt;file&gt;</code><br><code>morrow profile --diff [--max-fuel-regression-pct P] [--max-memory-regression-pct P] &lt;base.json&gt; &lt;head.json&gt;</code></td><td>Report exact fuel and memory per function, stack, and line, write a flame graph, or fail CI when a change exceeds a budget. See <a href="#profile">profiling</a>.</td></tr>
               <tr><td><code>dap</code></td><td><code>morrow dap</code></td><td>Run the replay-backed Debug Adapter Protocol server over stdio (supports <code>stepBack</code> and <code>reverseContinue</code>).</td></tr>
               <tr><td><code>config eval</code></td><td><code>morrow config eval [--format json|yaml|toml|kdl] &lt;file.mr&gt;</code></td><td>Render the value of a pure export. See <a href="#cli-config">config commands</a>.</td></tr>
               <tr><td><code>config diff</code></td><td><code>morrow config diff [--json] [--exit-code] &lt;old.mr&gt; &lt;new.mr&gt;</code></td><td>Compare two config values by JSON Pointer.</td></tr>
               <tr><td><code>config schema</code></td><td><code>morrow config schema [--of output|input] &lt;file.mr&gt;</code></td><td>Generate JSON Schema for an export's value or parameters.</td></tr>
               <tr><td><code>bindgen</code></td><td><code>morrow bindgen --lang rust|go|ts|python|swift|csharp|zig|contract --interface [name=]&lt;iface.mr&gt; [--mode both|stepped|blocking] [--check] [--out &lt;file&gt;]</code></td><td>Generate typed host bindings and load-time contract verification for 7 host languages. See <a href="#bindgen">bindgen</a>.</td></tr>
+              <tr><td><code>interface</code></td><td><code>morrow interface from-mcp &lt;tools.json&gt; [--expect &lt;fn&gt;] [--direct] [--out &lt;path&gt; | --check &lt;path&gt;] [--json]</code><br><code>morrow interface from-json-schema &lt;schema.json&gt; [--name &lt;Root&gt;] [--out &lt;path&gt; | --check &lt;path&gt;] [--json]</code></td><td>Generate a typed host interface offline from an MCP <code>tools/list</code> result or a JSON Schema. See <a href="#interface-gen">interface generation</a>.</td></tr>
               <tr><td><code>lsp</code></td><td><code>morrow lsp [--stdio]</code></td><td>Run the language server over stdin and stdout. Editors start it.</td></tr>
             </tbody>
           </table>
@@ -396,21 +409,76 @@ morrow replay tool.mr trace.json
         <ul>
           <li>Source files are UTF-8 with the <code>.mr</code> extension. An optional Unix shebang (<code>#!/usr/bin/env morrow</code>) is allowed at byte offset 0. <code>//</code> starts a comment; <code>///</code> starts a doc comment that hover and <code>schema</code> show. There are no block comments.</li>
           <li>A newline ends a statement, as does <code>;</code>. The newline does not end it inside <code>( )</code> or <code>[ ]</code>, after a binary operator, <code>|&gt;</code>, <code>,</code>, <code>=</code>, <code>-&gt;</code>, <code>=&gt;</code>, or <code>:</code>, and before <code>.</code>, <code>|&gt;</code>, or <code>else</code>.</li>
-          <li>Keywords: <code>import</code>, <code>pub</code>, <code>const</code>, <code>record</code>, <code>enum</code>, <code>type</code>, <code>fn</code>, <code>extern</code>, <code>let</code>, <code>mut</code>, <code>if</code>, <code>else</code>, <code>match</code>, <code>for</code>, <code>in</code>, <code>while</code>, <code>break</code>, <code>continue</code>, <code>return</code>, <code>true</code>, <code>false</code>, <code>test</code>, <code>mock</code>. Reserved for later: <code>async</code>, <code>await</code>, <code>trait</code>, <code>impl</code>, <code>comptime</code>, <code>defer</code>, <code>loop</code>, <code>struct</code>, <code>self</code>, <code>Self</code>.</li>
+          <li>Keywords: <code>import</code>, <code>pub</code>, <code>const</code>, <code>record</code>, <code>enum</code>, <code>type</code>, <code>impl</code>, <code>self</code>, <code>fn</code>, <code>extern</code>, <code>let</code>, <code>mut</code>, <code>if</code>, <code>else</code>, <code>match</code>, <code>for</code>, <code>in</code>, <code>while</code>, <code>break</code>, <code>continue</code>, <code>return</code>, <code>true</code>, <code>false</code>.</li>
+          <li>Contextual keywords act as keywords only in one position and stay valid names everywhere else: <code>as</code> (in <code>import</code>), <code>expect</code> (before <code>pub</code>), <code>test</code> and <code>mock</code> (in test blocks), <code>pure</code> (right before <code>fn</code>), and <code>uses</code> (right before <code>[</code> on a function signature). Reserved for later: <code>async</code>, <code>await</code>, <code>trait</code>, <code>comptime</code>, <code>defer</code>, <code>loop</code>, <code>struct</code>, <code>Self</code>.</li>
         </ul>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Literal</th><th>Examples</th><th>Notes</th></tr></thead>
             <tbody>
               <tr><td><code>Int</code></td><td><code>42</code>, <code>1_000_000</code>, <code>0xFF</code>, <code>0b1010_0101</code>, <code>0o755</code></td><td>Signed 64-bit; decimal, hex, binary, and octal with optional underscores.</td></tr>
+              <tr><td>Byte</td><td><code>b'a'</code>, <code>b'\n'</code>, <code>b'\xFF'</code></td><td>An <code>Int</code> from 0 to 255. See <a href="#byte-literals">byte literals</a>.</td></tr>
               <tr><td><code>Float</code></td><td><code>3.14</code>, <code>1.5e-4</code></td><td>Must be finite; <code>1e999</code> is compile error <code>E0012</code>.</td></tr>
               <tr><td>String</td><td><code>"tab\t\u{1F600}"</code></td><td>Escapes: <code>\\ \" \n \r \t \0 \u{HEX}</code>. Never interpolates.</td></tr>
               <tr><td>Raw string</td><td><code>r"C:\path"</code>, <code>r#"{"a": 1}"#</code></td><td>No escapes; may span lines. Use <code>r#"..."#</code> when the text contains quotes.</td></tr>
-              <tr><td>f-string</td><td><code>f"{name} has {n + 1}"</code></td><td><code>{expr}</code> formats <code>Int</code>, <code>Float</code>, <code>Bool</code>, or <code>String</code>. <code>{{</code> and <code>}}</code> are literal braces.</td></tr>
+              <tr><td>f-string</td><td><code>f"{name} has {n + 1}"</code>, <code>f"{n:04x}"</code>, <code>f"{p:?}"</code></td><td><code>{expr}</code> formats <code>Int</code>, <code>Float</code>, <code>Bool</code>, or <code>String</code>. <code>{expr:spec}</code> pads and formats numbers, and <code>{expr:?}</code> prints any value. See <a href="#format-specs">format specs</a>. <code>{{</code> and <code>}}</code> are literal braces.</td></tr>
               <tr><td>List / Map</td><td><code>[1, 2]</code>, <code>["a": 1]</code>, <code>[:]</code></td><td>Trailing commas allowed. In a map literal a later duplicate key wins.</td></tr>
             </tbody>
           </table>
         </div>
+
+        <h3 id="byte-literals">Byte literals</h3>
+        <p>A byte literal such as <code>b'a'</code> is an <code>Int</code> from 0 to 255, written as the ASCII character it stands for. It holds one printable ASCII character or one escape: <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\\</code>, <code>\'</code>, <code>\"</code>, <code>\0</code>, or <code>\xHH</code>. Byte literals work in expressions, in <code>const</code> items, and in <code>match</code> patterns, including ranges. A malformed one is a compile error (<code>E0018</code> or <code>E0015</code>).</p>
+        <pre data-lang="morrow">
+const COMMA = b','
+
+pure fn kind(b: Int) -&gt; String {
+    match b {
+        b'0'..=b'9' =&gt; "digit",
+        b'a'..=b'z' | b'A'..=b'Z' =&gt; "letter",
+        b' ' | b'\t' | b'\n' =&gt; "space",
+        _ =&gt; "other",
+    }
+}
+
+pure fn digits(s: String) -&gt; Int {
+    s.bytes().filter(|b| b &gt;= b'0' &amp;&amp; b &lt;= b'9').len()
+}
+</pre>
+        <p><code>String.bytes()</code> returns the UTF-8 bytes as a <code>List&lt;Int&gt;</code>, so byte literals read well in parsers and tokenizers.</p>
+
+        <h3 id="format-specs">Format specs and debug output</h3>
+        <p>Inside an f-string, <code>{expr:spec}</code> formats an <code>Int</code>, <code>Float</code>, or <code>String</code> with an alignment, a width, a precision, or a number base. A spec has the shape <code>[&lt;|&gt;|^][0][width][.precision][x|X|b|o]</code>. Width and precision go up to 256. An invalid spec is error <code>E0016</code>.</p>
+        <pre data-lang="morrow">
+let n = 255
+let pi = 3.14159
+let s = "hi"
+
+f"{n:04x}"       // "00ff"      zero-padded lowercase hex
+f"{n:X}"         // "FF"        uppercase hex
+f"{10:b}"        // "1010"      binary
+f"{493:o}"       // "755"       octal
+f"{pi:.2}"       // "3.14"      two decimals
+f"{pi:08.2}"     // "00003.14"
+f"[{s:&lt;6}]"     // "[hi    ]"  left-aligned
+f"[{s:&gt;6}]"     // "[    hi]"  right-aligned
+f"[{s:^7}]"      // "[  hi   ]" centered
+</pre>
+        <p><code>{expr:?}</code> prints any value in debug form: records with field names, enum variants with their type, strings quoted and escaped, and lists, maps, options, and results in Morrow syntax. Map entries print in sorted key order, so the output is the same on every host.</p>
+        <pre data-lang="morrow">
+let p = Point(x: 1, y: 2)
+let c = Color::Red
+let xs = [1, 2]
+let m = ["b": 2, "a": 1]
+let r: Result&lt;Int, String&gt; = Err("bad")
+
+f"{p:?}"         // Point(x: 1, y: 2)
+f"{c:?}"         // Color::Red
+f"{xs:?}"        // [1, 2]
+f"{m:?}"         // ["a": 1, "b": 2]
+f"{r:?}"         // Err("bad")
+</pre>
+        <p>Formatting charges fuel and memory for the text it builds, like other string operations. String literals are not allowed inside <code>{...}</code>, so bind a string to a local first.</p>
 
         <h3 id="primitives">Primitive types</h3>
         <div class="table-scroll">
@@ -494,6 +562,32 @@ fn is_local(e: Endpoint) -&gt; Bool {
 </pre>
         <p>Record patterns name only the fields they test; <code>..</code> skips the rest. Field shorthand (<code>Endpoint(host, ..)</code>) binds a field to a local of the same name. Records cannot contain themselves, directly or through a list, map, or option.</p>
 
+        <h3 id="field-puns">Field puns and let destructuring</h3>
+        <p>When a local variable has the same name as a record field, write the name once. <code>Point(x, y)</code> means <code>Point(x: x, y: y)</code>. Puns mix with named fields and with <code>..base</code> copies, as in <code>Point(..p, x)</code>.</p>
+        <pre data-lang="morrow">
+record Entry {
+    name: String,
+    count: Int = 0,
+}
+
+record Line {
+    from: Point,
+    to: Point,
+}
+
+pure fn entry(name: String, n: Int) -&gt; Entry {
+    Entry(name, count: n)                 // name: name
+}
+
+pure fn width(line: Line) -&gt; Int {
+    let Line(from: Point(x: x1, ..), to: Point(x: x2, ..)) = line
+    (x2 - x1).abs()
+}
+
+let Entry(name, count) = entry("api", 3)  // name = "api", count = 3
+</pre>
+        <p><code>let Pattern = value</code> destructures with any pattern that always matches, such as a record pattern. A pattern that can fail, such as <code>Some(x)</code>, still needs <code>let ... else</code>. Without it you get <code>E0242</code>.</p>
+
         <h3 id="enums">Enums and match</h3>
         <p>An <code>enum</code> lists variants, each with zero or more positional payloads. <code>match</code> must cover every variant; a missing one is error <code>E0240</code>, and the quick fix inserts the missing arms.</p>
         <pre data-lang="morrow">
@@ -513,6 +607,51 @@ fn describe(h: Health) -&gt; String {
 }
 </pre>
         <p>Patterns: <code>_</code>, bindings, <code>Bool</code>/<code>Int</code>/<code>String</code> literals, integer ranges (<code>200..300</code> half-open, <code>500..=599</code> inclusive, including negative or hex endpoints), <code>Some(p)</code>, <code>None</code>, <code>Ok(p)</code>, <code>Err(p)</code>, enum variants with nested patterns, record patterns, and or-patterns (<code>"push" | "fetch"</code>, <code>200..300 | 304</code>). Or-patterns cannot bind names. Guarded arms do not count toward exhaustiveness. Matching on <code>Int</code> or <code>String</code> needs a <code>_</code> arm.</p>
+
+        <h3 id="impl-methods">Methods with impl</h3>
+        <p>An <code>impl</code> block adds functions to a record or enum declared in the same module. A function whose first parameter is plain <code>self</code> is a method: call it with a dot, as in <code>p.shift(3, -4)</code>. A function without <code>self</code> is an associated function: call it on the type, as in <code>Point.origin()</code>, or <code>geo.Point.origin()</code> from another module.</p>
+        <pre data-lang="morrow">
+record Point {
+    x: Int,
+    y: Int,
+}
+
+impl Point {
+    /// Associated function: no `self`, so call it as `Point.origin()`.
+    pure fn origin() -&gt; Point {
+        Point(x: 0, y: 0)
+    }
+
+    pure fn shift(self, dx: Int, dy: Int) -&gt; Point {
+        Point(..self, x: self.x + dx, y: self.y + dy)
+    }
+
+    pure fn manhattan(self) -&gt; Int {
+        self.x.abs() + self.y.abs()
+    }
+}
+
+let p = Point.origin().shift(3, -4)   // Point(x: 3, y: -4)
+let d = p.manhattan()                 // 7
+</pre>
+        <p>The compiler resolves every method call at compile time, so there are no vtables and no lookup at run time. Methods can be <code>pub</code>, generic, and carry <code>pure</code> or <code>uses [...]</code> <a href="#capability-contracts">contracts</a>. Morrow has no traits, so an <code>impl</code> block belongs to exactly one type. Stack traces and profiles name a method <code>Type.method</code>, such as <code>Point.shift</code>.</p>
+
+        <h3 id="generics">Generic functions</h3>
+        <p>Write type parameters in angle brackets after the function name. The compiler infers them from the arguments at each call and emits one concrete copy of the function per type combination, so the VM only ever runs concrete code. Each copy has a readable name, such as <code>take_top&lt;Int&gt;</code>, in stack traces.</p>
+        <pre data-lang="morrow">
+pure fn take_top&lt;T&gt;(xs: List&lt;T&gt;, n: Int) -&gt; List&lt;T&gt; {
+    xs.slice(0, n)
+}
+
+pure fn pick_first&lt;A, B&gt;(a: A, b: B) -&gt; A {
+    let _ = b
+    a
+}
+
+let ints = take_top([5, 3, 1], 2)                 // take_top&lt;Int&gt;: [5, 3]
+let names = take_top(["api", "db", "cache"], 2)   // take_top&lt;String&gt;: ["api", "db"]
+</pre>
+        <p>Root module exports must stay concrete, because hosts call them by a fixed signature. A generic <code>pub fn</code> in the root module is error <code>E0350</code>. A generic function that calls itself with an ever larger type, such as <code>grow([x])</code> inside <code>grow&lt;T&gt;</code>, would need endless copies and is error <code>E0351</code>. The compiler also caps how many copies it makes and how deeply they nest, and reports <code>E0351</code> past that cap.</p>
 
         <h3 id="option-result">Option and Result</h3>
         <p><code>Option&lt;T&gt;</code> is <code>Some(T)</code> or <code>None</code>. <code>Result&lt;T, E&gt;</code> is <code>Ok(T)</code> or <code>Err(E)</code>. Both are ordinary enums, and both work with <code>?</code>:</p>
@@ -580,6 +719,7 @@ for n in 1..=8 { }      // 1 to 8, never overflows at Int max
             </tbody>
           </table>
         </div>
+        <p>Combinators also take a named function in place of a lambda: <code>xs.map(double)</code>, <code>xs.filter(mod.is_valid)</code>, or an associated function such as <code>Type.build</code>.</p>
         <p>The pipeline operator passes its left side as the first argument: <code>a |&gt; f(b)</code> is <code>f(a, b)</code>, and <code>a |&gt; f</code> is <code>f(a)</code>.</p>
         <pre data-lang="morrow">
 let names = planets()
@@ -605,6 +745,7 @@ pub fn clamp_port(p: Port) -&gt; Port {
     m.clamp_int(p, 1, 65535).unwrap_or(8080)
 }
 </pre>
+        <p>A selective import binds only the listed items, without the module name: after <code>import std.text { pad_right }</code> you call <code>pad_right("cfg", 6, ".")</code> directly. Selective imports take types, constants, and plain functions. Selectively importing an <code>extern fn</code> is error <code>E0106</code>, so every host call stays module-qualified (<code>zdeck.env(...)</code>) and easy to spot.</p>
         <p>A <code>type</code> alias is another name for an existing type, not a new type. Aliases can be <code>pub</code>; a cycle between aliases is <code>E0110</code>.</p>
         <p>The host describes its functions in an ordinary module of <code>pub record</code>, <code>pub enum</code>, and <code>pub extern fn</code> declarations. Scripts import it like any other module.</p>
         <pre data-lang="morrow" data-title="zdeck.mr (host interface)">
@@ -621,6 +762,82 @@ pub extern fn git_branches(cwd: String) -&gt; List&lt;String&gt;
 /// Value of environment variable `name`, if the host exposes it.
 pub extern fn env(name: String) -&gt; Option&lt;String&gt;
 </pre>
+
+        <h3 id="capability-contracts">Capability contracts: pure and uses</h3>
+        <p>A function can declare which host functions it may reach, directly or through any helper it calls. The compiler checks the whole call graph, so the contract holds for every possible run, including paths your tests never take.</p>
+        <ul>
+          <li><code>pure fn</code> may not reach any <code>extern fn</code>.</li>
+          <li><code>fn f() uses [tickets.read_ticket, tickets.post_reply]</code> may reach only the listed externs. Write each name the way <code>morrow reach</code> prints it: <code>module.function</code>, or the bare name for an extern in the root module. A long list can span several lines.</li>
+          <li>A function with neither annotation has no contract. <code>morrow reach</code> and the editor still show what it can reach.</li>
+        </ul>
+        <pre data-lang="morrow" data-title="tickets.mr (host interface)">
+/// Read one support ticket by id.
+pub extern fn read_ticket(id: String) -&gt; Result&lt;String, String&gt;
+
+/// Post a reply to a ticket.
+pub extern fn post_reply(id: String, body: String) -&gt; Result&lt;String, String&gt;
+
+/// Delete every ticket. Never give this to a script.
+pub extern fn delete_all() -&gt; Unit
+</pre>
+        <pre data-lang="morrow" data-title="triage.mr">
+import tickets
+
+pure fn greeting(name: String) -&gt; String {
+    f"Hi {name}, thanks for writing in."
+}
+
+fn cleanup() {
+    tickets.delete_all()
+}
+
+fn answer(id: String) -&gt; Result&lt;String, String&gt; {
+    cleanup()
+    tickets.post_reply(id, greeting("there"))
+}
+
+pub fn triage(id: String) -&gt; Result&lt;String, String&gt; uses [
+    tickets.read_ticket,
+    tickets.post_reply,
+] {
+    let _ = tickets.read_ticket(id)?
+    answer(id)
+}
+</pre>
+        <p>The contract on <code>triage</code> allows two host functions, but a helper two calls deep reaches a third. <code>morrow check</code> rejects the file and labels every hop of the shortest call chain:</p>
+        <pre data-lang="text" data-title="morrow check --lib tickets=tickets.mr triage.mr">
+error[E0342]: function `triage` can reach disallowed host extern `tickets.delete_all`
+  --&gt; triage.mr:16:53
+   |
+16 | pub fn triage(id: String) -&gt; Result&lt;String, String&gt; uses [
+   |                                                     ^^^^^^ capability ceiling declared here
+21 |     answer(id)
+   |     ---------- calls `answer` here
+12 |     cleanup()
+   |     --------- calls `cleanup` here
+ 8 |     tickets.delete_all()
+   |     -------------------- calls disallowed extern `tickets.delete_all` here
+   = note: call chain: triage -&gt; answer -&gt; cleanup -&gt; tickets.delete_all
+   = help: add `tickets.delete_all` to `uses [...]` or remove the call
+
+error: could not check `triage` due to 1 error
+</pre>
+        <p>When two chains have the same length, the compiler picks the alphabetically first one, so the error is identical on every machine. <code>morrow check --json</code> returns each hop as an entry in <code>labels</code>. The <a href="/">home page sandbox</a> shows this error live.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Code</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td><code>E0340</code></td><td>A contract has two spellings. Write <code>pure fn</code>, never <code>uses []</code> (<code>morrow fix</code> rewrites it), and do not combine <code>pure</code> with <code>uses [...]</code>.</td></tr>
+              <tr><td><code>E0341</code></td><td>A name in <code>uses [...]</code> is not an <code>extern fn</code> in scope.</td></tr>
+              <tr><td><code>E0342</code></td><td>A call path reaches an extern the contract does not allow. The error shows the shortest chain with a label on every hop.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>An interface file can put a contract on an <code>expect pub fn</code>:</p>
+        <pre data-lang="morrow">
+expect pub fn triage(id: String) -&gt; Result&lt;String, String&gt; uses [tickets.read_ticket, tickets.post_reply]
+</pre>
+        <p>The compiler then checks the guest's export against it. The shared contract verifier (<code>morrow::verify_contract</code>, generated bindings, the C ABI, and WebAssembly) checks it again on loaded bytecode, so a plugin compiled somewhere else cannot widen its reach. Contracts limit host calls only. They do not promise that a function finishes or never traps; fuel and memory <a href="#limits">limits</a> cover that.</p>
 
         <h3 id="consts">Constants and pub const metadata</h3>
         <p><code>const NAME = literal</code> declares a module constant. The type can be written or inferred. Values must be literals.</p>
@@ -1398,7 +1615,7 @@ no capability changes
         <h3 id="schema">Schema</h3>
         <p><code>morrow schema</code> prints the program's SHA-256, its exports with their host reach, every extern signature, every record and enum, and the default limits. It reads only bytecode, so it works on <code>.mrb</code> files from untrusted sources.</p>
         <pre data-lang="text" data-title="morrow schema --lib lithra=examples/lithra.mr examples/lithra_package.mr">
-program sha256: cadeda5ba3e176a3026f42207aa4643d4543b68cea7937ba7d06fcd77d00f713
+program sha256: da014bbec160978a404839ac789314dcf6056bb3b8ad3c69cbb9cd610573f1a3
 
 exports:
   package(lithra.Target) -&gt; Result&lt;lithra.Package, String&gt;
@@ -1429,6 +1646,48 @@ types:
           </table>
         </div>
         <p>Fuel and memory accounting is part of the spec, so the same program reports the same <code>fuel_used</code> and <code>mem_peak</code> on every host and every binding.</p>
+
+        <h3 id="profile">Profiling: morrow profile</h3>
+        <p><code>morrow profile</code> runs an export and reports exactly where its fuel and memory went: per function, per call stack, and with <code>--lines</code> per source line. Fuel counts VM instructions, not wall-clock time, so the same program and inputs give byte-identical output on every machine. You can commit a profile and compare it in CI without timing noise.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow profile examples/hello.mr
+profile of `main` (direct run)
+outcome "Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)" · fuel 486 · peak memory 1.19 KiB · 419 instructions · 0 host call(s)
+
+function       calls  self fuel  self %  incl fuel   incl %  alloc  peak live
+main               1        130  26.74%        486  100.00%  933 B   1.19 KiB
+moons_by_kind      1        178  36.62%        235   48.35%  552 B   1.07 KiB
+summary            1         93  19.13%         93   19.13%  194 B   1.19 KiB
+Kind.label         4         57  11.72%         57   11.72%    0 B   1.07 KiB
+planets            1         28   5.76%         28    5.76%  400 B      816 B
+</pre>
+        <p>Self fuel counts each instruction once, toward the function that ran it. Inclusive fuel adds everything the function called, and recursion is never counted twice. <code>alloc</code> is the memory a function allocated in total, and <code>peak live</code> is the most memory alive while it was on the stack.</p>
+        <ul>
+          <li><code>--export &lt;fn&gt;</code> picks the export (default <code>main</code>). Repeat <code>--arg &lt;json&gt;</code> once per parameter, such as <code>--arg 20</code> or <code>--arg '["alpha","beta"]'</code>.</li>
+          <li>A direct run cannot call host functions. To profile a script that does, record a run with <code>morrow run --record trace.json</code> and profile it offline with <code>--replay trace.json</code>. Host replies come from the recording, and the profile fails unless the run reproduces exactly.</li>
+          <li><code>--html flame.html</code> writes a self-contained flame graph with hover, zoom, and search. <code>--json</code> prints the profile as canonical JSON, and <code>--top N</code> sets the rows per table.</li>
+        </ul>
+        <h4 id="profile-diff">Fuel and memory budgets in CI</h4>
+        <p>Save a JSON profile of the base branch and of the change, then compare them. <code>--max-fuel-regression-pct</code> and <code>--max-memory-regression-pct</code> set the budgets, and the command exits 1 when the change goes over one.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow profile --json score.mr --arg '["alpha","beta","gamma"]' &gt; base.json
+$ # ...edit score.mr...
+$ morrow profile --json score.mr --arg '["alpha","beta","gamma"]' &gt; head.json
+$ morrow profile --diff --max-fuel-regression-pct 10 base.json head.json
+profile diff: base.json -&gt; head.json
+note: the profiles come from different program builds
+  fuel     106 -&gt; 491 (+385, +363.20%) (budget +10.00%)  over budget
+  memory   366 -&gt; 643 (+277, +75.68%)
+  instr    86 -&gt; 420 (+334, +388.37%)
+
+regressions (2)
+function     change   incl fuel  Δ incl        Δ %  Δ self  Δ calls  Δ peak B
+main      regressed  106 -&gt; 491    +385   +363.20%      +3        0      +277
+weight    regressed   18 -&gt; 400    +382  +2122.22%    +382        0      +277
+
+verdict: REGRESSED
+</pre>
+        <p>Rust hosts call <code>morrow::profile_run</code> or <code>profile_transcript</code> (with the default <code>debug</code> feature), then <code>diff_profiles</code> and <code>render_flamegraph_html</code>. In the browser, the WebAssembly operations are <code>profile_run</code> and <code>profile_diff</code>. <a class="card-link" href="/playground.html#profiler">Open the Profiler lab &rarr;</a></p>
 
         <h3 id="stepped">Stepped execution and deferred host calls</h3>
         <p>Instead of one blocking <code>call</code>, a host can <code>start</code> a call and <code>resume</code> it with a fuel slice. Each resume returns one of three steps:</p>
@@ -1466,7 +1725,78 @@ let value = loop {
 </pre>
 
 
-        <p>A paused run can also leave the process. <code>morrow run --pause-after 200 --save-checkpoint run.mrck</code> freezes it into an <code>MRCK</code> v1 checkpoint, and <code>morrow resume run.mrck</code> finishes it in another process, on another architecture, or in WASM with the same value, fuel, and peak memory. Restore treats the bytes as hostile and validates them first, but it cannot tell a forged, well-formed state from a genuine one, so authenticate checkpoints you keep in untrusted storage. <a class="card-link" href="/playground.html#checkpoint">Hand a run between two Web Workers &rarr;</a></p>
+        <p>A paused run can also leave the process. <code>morrow run --pause-after 200 --save-checkpoint run.mrck</code> freezes it into an <code>MRCK</code> v1 checkpoint, and <code>morrow resume run.mrck</code> finishes it in another process, on another architecture, or in WASM with the same value, fuel, and peak memory. Restore treats the bytes as hostile and validates them first, but it cannot tell a forged, well-formed state from a genuine one, so <a href="#sealed-checkpoints">seal checkpoints</a> you keep in untrusted storage. <a class="card-link" href="/playground.html#checkpoint">Hand a run between two Web Workers &rarr;</a></p>
+
+        <h3 id="sealed-checkpoints">Sealed checkpoints (MRSE v1)</h3>
+        <p>A sealed checkpoint proves who wrote it. <code>MRSE</code> v1 wraps the unchanged <code>MRCK</code> bytes in an envelope signed with HMAC-SHA256, using a key that only your hosts hold. Restore checks the tag before the VM reads a single checkpoint byte, so a forged or edited checkpoint never runs.</p>
+        <pre data-lang="text" data-title="terminal">
+$ export SEAL_KEY=hex:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+$ morrow run --pause-after 200 --save-checkpoint run.mrse \
+    --seal-key-env SEAL_KEY --seal-key-id k2026-12 --seal-workflow deploy-4821 examples/hello.mr
+paused after 201 fuel; sealed checkpoint saved to run.mrse (477 bytes)
+continue with `morrow resume --seal-key-env &lt;VAR&gt; run.mrse &lt;program&gt;`
+
+$ morrow resume --seal-key-env SEAL_KEY --seal-workflow deploy-4821 run.mrse examples/hello.mr
+"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"
+
+$ morrow resume --seal-key-env SEAL_KEY --seal-workflow deploy-9999 run.mrse examples/hello.mr
+error: cannot resume `run.mrse`: sealed checkpoint workflow mismatch: expected `deploy-9999`, got `deploy-4821`
+
+$ morrow resume --seal-key-env SEAL_KEY --seal-workflow deploy-4821 tampered.mrse examples/hello.mr
+error: cannot resume `tampered.mrse`: sealed checkpoint authentication failed (wrong key or tampered bytes)
+</pre>
+        <p>Prefer <code>--seal-key-env</code> over <code>--seal-key</code>, so the key never shows up in the process list or shell history. Keys can be written as <code>hex:</code>, <code>0x</code>, or <code>utf8:</code> values. Resuming a sealed checkpoint without a key fails and names its <code>key_id</code> and <code>workflow_id</code>. When <code>morrow resume</code> pauses again, it seals the next checkpoint with the same key.</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Field</th><th>Size (bytes)</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>magic</code></td><td>4</td><td>ASCII <code>MRSE</code>.</td></tr>
+              <tr><td><code>version</code></td><td>2</td><td>Format version, <code>1</code>.</td></tr>
+              <tr><td><code>flags</code></td><td>2</td><td>Reserved, must be <code>0</code>.</td></tr>
+              <tr><td><code>key_id_len</code>, <code>key_id</code></td><td>2 + n</td><td>UTF-8 key identifier, so a host can pick the right key during rotation.</td></tr>
+              <tr><td><code>workflow_id_len</code>, <code>workflow_id</code></td><td>2 + n</td><td>UTF-8 identifier that binds the checkpoint to one workflow run.</td></tr>
+              <tr><td><code>created_at_ms</code></td><td>8</td><td>Timestamp in milliseconds, supplied by the host. Morrow never reads a clock.</td></tr>
+              <tr><td><code>payload_len</code>, <code>payload</code></td><td>4 + n</td><td>The unchanged <code>MRCK</code> v1 checkpoint.</td></tr>
+              <tr><td><code>tag</code></td><td>32</td><td>HMAC-SHA256 over every byte before it.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>All integers are little-endian. The tag covers the header, both identifiers, the timestamp, and the payload, so changing any of them fails authentication.</p>
+        <ul>
+          <li><strong>Key rotation:</strong> <code>key_id</code> is readable without the key. Read it with <code>inspect_sealed_checkpoint</code>, look up the matching key, then open the checkpoint. Treat <code>key_id</code> and <code>workflow_id</code> as untrusted until opening succeeds.</li>
+          <li><strong>Workflow binding:</strong> pass the expected <code>workflow_id</code> when you open a checkpoint. A valid checkpoint from workflow A then cannot be resumed as workflow B. The tag is checked first, so a tampered envelope always reports an authentication failure.</li>
+          <li><strong>What stays with the host:</strong> key storage and rotation, stopping the same checkpoint from being resumed twice, and making external side effects safe to repeat.</li>
+        </ul>
+        <pre data-lang="rust" data-title="Durable approval across two processes">
+use morrow::{inspect_sealed_checkpoint, Limits, RestoredState, SealMeta, Step, Vm};
+
+// Process A: the run is paused on a deferred `request_approval` host call.
+let Step::HostCall(pending) = instance.resume(&amp;mut vm, &amp;mut host, u64::MAX)? else { return Ok(()) };
+let meta = SealMeta::new("k2026-12", "deploy:payments:2.4.0", now_ms);
+let sealed = instance.snapshot_sealed(&amp;vm, Some(&amp;pending), key_for("k2026-12"), &amp;meta)?;
+store.put("deploy:payments:2.4.0", &amp;sealed);
+
+// Process B, hours later: pick the key by key_id, then authenticate and restore.
+let header = inspect_sealed_checkpoint(&amp;sealed)?;            // untrusted until opened
+let mut vm = Vm::new();
+let (_meta, state) = instance.restore_sealed(
+    &amp;mut vm, &amp;sealed, key_for(&amp;header.key_id), Some("deploy:payments:2.4.0"), Limits::default(),
+)?;
+if let RestoredState::HostCall(_call) = state {
+    instance.provide(&amp;mut vm, Ok(approved_by("alice")), 0)?;
+}
+</pre>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Host</th><th>Seal</th><th>Read header</th><th>Authenticate and open</th></tr></thead>
+            <tbody>
+              <tr><td>Rust</td><td><code>seal_checkpoint</code>, <code>Instance::snapshot_sealed</code></td><td><code>inspect_sealed_checkpoint</code>, <code>is_sealed_checkpoint</code></td><td><code>open_sealed_checkpoint</code>, <code>Instance::restore_sealed</code></td></tr>
+              <tr><td>C ABI v1</td><td><code>morrow_checkpoint_seal</code></td><td><code>morrow_checkpoint_inspect_sealed</code></td><td><code>morrow_checkpoint_open</code></td></tr>
+              <tr><td>WebAssembly</td><td><code>checkpoint_seal</code></td><td><code>checkpoint_inspect_sealed</code></td><td><code>checkpoint_open</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The full workflow is in <a href="https://github.com/morrow-lang/morrow/blob/main/examples/durable_approval.mr">examples/durable_approval.mr</a>. <a class="card-link" href="/playground.html#checkpoint">Seal a checkpoint and try to tamper with it &rarr;</a></p>
 
         <h3 id="replay">Record and replay</h3>
         <p>A script cannot read the clock, randomness, or the environment, so its only inputs are its arguments and host replies. <code>--record</code> saves those to a JSON transcript. <code>morrow replay</code> runs the program again offline and verifies the bytecode hash, every host call in order, the value or trap, <code>fuel_used</code>, and <code>mem_peak</code>.</p>
@@ -1474,13 +1804,52 @@ let value = loop {
 $ morrow run --record run.json examples/hello.mr
 "Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"
 $ morrow replay examples/hello.mr run.json
-replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)" with 0 host call(s), fuel_used=504 mem_peak=1194
+replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)" with 0 host call(s), fuel_used=486 mem_peak=1226
 </pre>
         <pre data-lang="json" data-title="run.json">
-{"version":1,"program_sha256":"53947066c09510fd86056b6b661078e502eec35c4f7de003a1e391513d6352bd","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":504,"mem_peak":1194}}
+{"version":1,"program_sha256":"fcc1dc9b79d58d8391854561452f99fbb208049fc800c22e77db1a1ccd8d006c","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":486,"mem_peak":1226}}
 </pre>
         <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. All 15 native C ABI bindings (C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ FFM, Odin, Crystal, Ruby, Julia, D, Nim, and Ada) expose the C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
         <p><code>morrow replay --debug</code> steps through a recorded run forwards and backwards (step, back, break, reverse-continue), and <code>morrow dap</code> serves the same session to editors over the Debug Adapter Protocol. <a class="card-link" href="/playground.html#time-travel">Scrub a recorded run in the browser &rarr;</a></p>
+
+        <h3 id="regression-replay">Regression replay: morrow test --replay</h3>
+        <p>Strict replay needs the exact program that made the recording. Regression replay answers a different question: if last week's production traffic hit the new version of a script, what would change? <code>morrow test --replay</code> runs recorded transcripts against the current code and reports, for each trace, whether the output changed, whether the host calls still line up, and how fuel and memory moved.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow run --allow-read=. --record traces/prod-1.json notes.mr
+"3 notes"
+$ # ...change notes.mr...
+$ morrow test --replay traces --max-fuel-regression-pct 5 notes.mr
+replaying 1 trace against notes.mr
+trace traces/prod-1.json ... CHANGED
+    output   changed: Ok("3 notes") -&gt; Ok("3 open notes")
+    calls    1/1 matched
+    fuel     148 -&gt; 144 (-4, -2.70%)
+    memory   437 -&gt; 373 (-64, -14.64%)
+
+replay result: FAILED. 0 passed; 1 failed
+</pre>
+        <ul>
+          <li>Pass one transcript or a directory. Every <code>*.json</code> file in the directory is replayed. Without a script argument, the command uses the single entry of the nearest <code>morrow.toml</code>.</li>
+          <li>Host calls are matched in order by extern name and arguments, and each recorded reply must still fit the extern's current return type. When the new code adds, drops, renames, or changes the arguments of a call, the trace is a <code>MISMATCH</code>. The report names the first call that diverged, such as <code>host call #0 to `sys.read_text` changed arguments: recorded ("notes.txt"), new program passed ("todo.txt")</code>.</li>
+          <li>A changed output fails the run unless you pass <code>--allow-output-change</code>. <code>--max-fuel-regression-pct P</code> and <code>--max-memory-regression-pct P</code> fail it when cost grows by more than P percent. <code>--fuel</code>, <code>--memory</code>, and <code>--depth</code> override the recorded limits.</li>
+        </ul>
+        <p><code>morrow replay --diff</code> compares two transcripts, or runs the current program against a recorded one. It prints the outcome change, the first divergent host call, the trap location when known, and exact fuel and memory deltas. Both commands exit 1 on a mismatch, a disallowed output change, or a blown budget, and both accept <code>--json</code>.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow replay --diff --allow-output-change notes.mr traces/prod-1.json
+--- traces/prod-1.json
++++ notes.mr (current run)
+    export   main
+    outcome  changed
+             - Ok("3 notes")
+             + Ok("3 open notes")
+    calls    1 -&gt; 1, identical sequence
+    fuel     148 -&gt; 144 (-4, -2.70%)
+    memory   437 -&gt; 373 (-64, -14.64%)
+    status   changed
+
+diff result: ok
+</pre>
+        <p>Rust hosts call <code>morrow::replay_regression(&amp;program, &amp;transcript, &amp;RegressionOptions)</code>, which returns a <code>RegressionReport</code> with the status <code>pass</code>, <code>changed</code>, or <code>mismatch</code>, and <code>morrow::diff_transcripts</code>. The browser uses the WebAssembly <code>replay_regression</code> operation. <a class="card-link" href="/scenarios.html#agents">Replay agent traces in the AI agent scenario &rarr;</a></p>
       </section>
 
       <!-- ============================================================ -->
@@ -1531,6 +1900,7 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
               <a class="jump-chip" href="#rust-config">Config evaluation</a>
               <a class="jump-chip" href="#rust-cache">Bytecode caching</a>
               <a class="jump-chip" href="#bindgen">morrow bindgen</a>
+              <a class="jump-chip" href="#interface-gen">MCP interfaces</a>
             </div>
           </div>
         </nav>
@@ -1568,19 +1938,21 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
               <tr><td><code>fmt</code></td><td>Direct</td><td>Enables <code>format_source</code>.</td></tr>
               <tr><td><code>analysis</code></td><td>Direct</td><td>Enables <code>analyze</code>, the partial semantic model used by the LSP. Includes the compiler.</td></tr>
               <tr><td><code>regex</code></td><td>Direct</td><td>Enables regex builtins in the VM. Adds <code>std.regex</code> when a standard library feature is enabled.</td></tr>
+              <tr><td><code>debug</code></td><td>Direct</td><td>Replay-backed time-travel debugging and the profiler collectors <code>profile_run</code> and <code>profile_transcript</code>. Profile reports, diffs, and flame graphs work without it.</td></tr>
+              <tr><td><code>snapshot</code></td><td>Direct</td><td><code>MRCK</code> v1 checkpoints (<code>Vm::snapshot</code>, <code>Vm::restore</code>) and the sealed helpers <code>snapshot_sealed</code> and <code>restore_sealed</code>.</td></tr>
             </tbody>
           </table>
         </div>
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.8.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -1682,6 +2054,46 @@ morrow bindgen --lang zig --interface examples/zdeck.mr --out src/zdeck_bindings
 morrow bindgen --lang go --check --interface examples/zdeck.mr --out zdeck/bindings.go
 </pre>
         <p>With no <code>--out</code> (or <code>-o</code>), bindgen prints to stdout. Pass <code>--check</code> in CI to fail if a checked-in binding file drifts from its interface. Every generated target embeds the canonical structural contract and verifies plugins at load time through the shared verifier (<code>morrow::verify_contract</code>, <code>morrow_program_verify_contract_json</code>, or WASM <code>verify_contract</code>).</p>
+
+        <h3 id="interface-gen">Interfaces from MCP and JSON Schema</h3>
+        <p>An AI agent host usually has its tool definitions already: the result of an MCP <code>tools/list</code> request. <code>morrow interface from-mcp</code> turns a saved copy of that result into a typed Morrow host interface, with no network access. Each tool becomes one <code>pub extern fn</code>, and its input and output schemas become <code>pub record</code> and <code>pub enum</code> types. A script written against the interface is typechecked against the real tool shapes, and <a href="#capability-contracts">contracts</a> and <code>morrow reach</code> show exactly which tools it can call.</p>
+        <pre data-lang="sh" data-title="terminal">
+morrow interface from-mcp examples/mcp_tools.json --expect triage --out examples/mcp_tools.mr
+morrow check --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr
+morrow reach --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr triage
+</pre>
+        <pre data-lang="morrow" data-title="examples/mcp_tools.mr (excerpt)">
+/// Fetch one support ticket with its customer and current status.
+///
+/// - `ticket_id`: Ticket identifier such as `T-1042`.
+///
+/// MCP hints: read-only, idempotent.
+pub extern fn read_ticket(ticket_id: String) -&gt; Result&lt;ReadTicketOutput, String&gt;
+
+/// List a customer's recent orders, newest first.
+///
+/// MCP hints: read-only.
+pub extern fn list_orders(input: ListOrdersInput) -&gt; Result&lt;ListOrdersOutput, String&gt;
+
+/// Drop a whole support database. Irreversible.
+///
+/// Returns the tool's text content: the tool declares no `outputSchema`.
+/// MCP hints: destructive.
+pub extern fn delete_database(database: String, confirm: Bool) -&gt; Result&lt;String, String&gt;
+
+/// Entry point the guest script exports; adjust its parameters and return type to your host.
+expect pub fn triage(task: String) -&gt; Result&lt;String, String&gt;
+</pre>
+        <p>The agent script declares <code>pub fn triage(task: String) -&gt; Result&lt;String, String&gt; uses [mcp_tools.read_ticket, mcp_tools.list_orders, mcp_tools.post_reply]</code>. <code>morrow reach</code> confirms that <code>delete_database</code> is unreachable, and any later edit that reaches it fails to compile.</p>
+        <ul>
+          <li>A tool whose input properties are all required and have no defaults takes them as parameters. Any other tool takes one <code>input: &lt;Tool&gt;Input</code> record.</li>
+          <li>Required properties become plain fields, optional ones become <code>Option&lt;T&gt; = None</code>, and <code>default</code> values become field defaults. String enums become <code>pub enum</code>s, <code>["T", "null"]</code> becomes <code>Option&lt;T&gt;</code>, and local, non-recursive <code>$ref</code>s are followed.</li>
+          <li>Each function returns <code>Result&lt;T, String&gt;</code>, and the host reports a tool error (<code>isError</code>) as <code>Err(message)</code>. <code>--direct</code> returns <code>T</code> and leaves tool errors to the host.</li>
+          <li>A tool without an <code>outputSchema</code> returns its text content as <code>String</code>, with a warning. Validation keywords such as <code>pattern</code>, <code>minimum</code>, and <code>minLength</code> are accepted, but the Morrow type does not enforce them, so each one prints a warning with its JSON pointer.</li>
+          <li>Schemas that Morrow cannot type exactly fail with the JSON pointer of the problem: recursive or remote <code>$ref</code>s, open objects, unions other than nullable ones, <code>const</code>, tuple arrays, and enums of non-strings.</li>
+          <li><code>--expect &lt;fn&gt;</code> adds a starter <code>expect pub fn &lt;fn&gt;(task: String)</code> contract. <code>--check &lt;path&gt;</code> exits 1 when a checked-in interface no longer matches its source, and <code>--json</code> prints a report of types, functions, and warnings.</li>
+        </ul>
+        <p><code>morrow interface from-json-schema schema.json --name Config</code> emits records and enums for the root schema and every <code>$defs</code> entry, with the same rules. Output is sorted and <code>morrow fmt</code>-clean, so regenerating gives identical bytes. Rust hosts call <code>morrow::interface_from_mcp(json, &amp;McpOptions)</code> and <code>morrow::interface_from_json_schema(json, &amp;SchemaOptions)</code>, and the browser uses the WebAssembly <code>interface_from_mcp</code> operation. <a class="card-link" href="/scenarios.html#agents">See the AI agent scenario &rarr;</a></p>
 
         <h3 id="c">C99</h3>
         <p>Include <code>c/include/morrow.h</code> and link <code>libmorrow_ffi.a</code> (or the shared library). Every handle is opaque and has a matching <code>_free</code> function; freeing <code>NULL</code> is a no-op. Passing <code>NULL</code> limits means the defaults.</p>
@@ -2039,6 +2451,8 @@ try {
         <p><code>crates/morrow-wasm</code> builds a zero-import WebAssembly module for <code>wasm32-unknown-unknown</code>. It exports <code>memory</code>, <code>morrow_abi()</code> (currently <code>1</code>), <code>morrow_alloc(len)</code>, <code>morrow_free(ptr, len)</code>, and <code>morrow_call(ptr, len)</code>. Requests can also set <code>"tagged": true</code> to exchange exact typed values (including full 64-bit integers as strings) without JSON lossiness.</p>
         <p>Allocate input in linear memory and write a UTF-8 JSON request. <code>morrow_call</code> returns a <code>BigInt</code> with the response pointer in the high 32 bits and its byte length in the low 32 bits. Refresh the memory view after calling and free both buffers with their original lengths.</p>
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
+        <p>Version 0.9.0 adds <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
+        <p>The browser bundle <code>morrow_wasm-0.9.0.wasm</code> is 2,014,020 bytes, or 605,958 bytes (about 592 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2050,9 +2464,10 @@ try {
         <p><code>morrow lsp</code> is built into the CLI and speaks the Language Server Protocol over stdin and stdout. It finds <code>morrow.toml</code> to resolve imports. It provides:</p>
         <ul>
           <li><strong>Live tests:</strong> <code>test</code> blocks run in the sandbox as you edit and on save. A CodeLens above each test shows the result and fuel used, and failures appear as diagnostics.</li>
-          <li><strong>Capability hover and CodeLens:</strong> hovering a function shows its signature, <code>///</code> docs, and either <code>pure</code> or the exact <code>may call:</code> list of host functions it can reach.</li>
+          <li><strong>Cost and capability lenses:</strong> the lens above each test shows the fuel and peak memory of its sandboxed run. The lens above each <code>pub fn</code> shows its contract: <code>pure</code>, its <code>uses</code> list next to what it really reaches, or the inferred <code>may call:</code> list.</li>
+          <li><strong>Capability hover:</strong> hovering a function shows its signature, <code>///</code> docs, and the host functions it can reach. When the function declares <code>pure</code> or <code>uses [...]</code>, hover compares that contract with what it reaches. Hover also explains generic functions, methods, and associated functions.</li>
           <li><strong>Quick fixes</strong> from the same fix data as <code>morrow fix</code>.</li>
-          <li><strong>Navigation and editing:</strong> go to definition, find references, rename, document symbols, completion for methods, modules, enum variants, and <code>import std.</code>, inlay hints for inferred types, and formatting.</li>
+          <li><strong>Navigation and editing:</strong> go to definition, find references, rename, document symbols, completion for methods, <code>impl</code> members after <code>Type.</code> and <code>value.</code>, selectively imported names, modules, enum variants, <code>import std.</code>, and the <code>pure</code> and <code>uses</code> keywords, inlay hints for inferred types, and formatting.</li>
         </ul>
         <div class="table-scroll">
           <table class="ref">
@@ -2066,7 +2481,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2135,7 +2550,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.8.0 &middot; MIT License</div>
+      <div>Morrow v0.9.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

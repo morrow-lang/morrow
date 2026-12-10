@@ -63,6 +63,11 @@ export function code(text) {
   return h("code", null, text);
 }
 
+// Plain text where `backticked` spans become <code> elements.
+export function withCode(text) {
+  return String(text).split("`").map((part, i) => (i % 2 ? code(part) : part));
+}
+
 export function tok(kind, text) {
   return h("span", { class: `tok-${kind}` }, text);
 }

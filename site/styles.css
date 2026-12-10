@@ -2714,7 +2714,7 @@ section[id], .showcase-tab {
 
 .lab-tabs {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -4947,10 +4947,10 @@ p.sb-viz.sb-viz-foot {
   margin-top: 16px;
 }
 
-/* Six tabs need three columns before the split collapses. */
+/* Eight tabs: two rows of four until the split collapses. */
 @media (max-width: 1100px) {
   .lab-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
@@ -4977,7 +4977,7 @@ p.sb-viz.sb-viz-foot {
   }
 }
 
-/* Six lab tabs: all visible, never a hidden scroll strip. Three rows of two on phones. */
+/* Eight lab tabs: all visible, never a hidden scroll strip. Four rows of two on phones. */
 @media (max-width: 700px) {
   .lab-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5740,5 +5740,243 @@ a.cl-version:hover {
   .cl-group code {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------
+   Home hero: live, editable sandbox (hero.js)
+   --------------------------------------------------------------------------------------- */
+.hero-live {
+  min-width: 0;
+}
+
+.hero-live .window-bar {
+  flex-wrap: nowrap;
+}
+
+.hero-live .pg-file {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hero-live-tag {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.hero-live #hero-status {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-editor {
+  min-height: 0;
+  max-height: 372px;
+  overflow: auto;
+}
+
+.hero-libs pre.code-body {
+  max-height: 220px;
+}
+
+.hero-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.hero-live-actions .btn {
+  font-family: var(--font-mono);
+}
+
+.hero-live-out pre {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.hero-live-out pre[data-state="rejected"],
+.hero-live-out pre[data-state="trap"] {
+  color: #f4c1c9;
+}
+
+.bench-v09 {
+  border-color: rgba(242, 160, 70, 0.3);
+  background: rgba(242, 160, 70, 0.06);
+}
+
+.bench-v09 .prod-tag {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.new-chip code {
+  font-size: 0.92em;
+}
+
+@media (max-width: 560px) {
+  .hero-editor {
+    max-height: 320px;
+  }
+  .hero-live-tag {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------
+   Playground: Language v0.9 tour, Profiler, sealed checkpoints
+   --------------------------------------------------------------------------------------- */
+.tr-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.tr-reach {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-right: 10px;
+}
+
+#tr-out,
+#pf-diff .pg-meta code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#pf-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr);
+  margin-top: 12px;
+}
+
+.pf-repeat {
+  margin-top: 10px;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.pf-flame {
+  position: relative;
+  min-height: 26px;
+  margin: 8px 0 6px;
+  overflow: hidden;
+}
+
+.pf-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 24px;
+}
+
+.pf-cell {
+  position: absolute;
+  top: 0;
+  height: 24px;
+  min-width: 2px;
+  padding: 0 6px;
+  border: 0;
+  border-right: 1px solid var(--bg-code);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 24px;
+  text-align: left;
+  color: #0b101b;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.pf-cell span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-cell:hover,
+.pf-cell:focus-visible {
+  filter: brightness(1.15);
+  outline: 1px solid var(--text);
+}
+
+.pf-cell.fl-root { background: #5b6b82; color: var(--text); }
+.pf-cell.fl-a { background: #f2a046; }
+.pf-cell.fl-b { background: #f6c177; }
+.pf-cell.fl-c { background: #e98a5f; }
+.pf-cell.fl-d { background: #f7d38f; }
+
+.pf-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.pf-scroll {
+  overflow-x: auto;
+}
+
+.pf-table {
+  width: 100%;
+  font-size: 0.78rem;
+}
+
+.pf-table tr.pf-better td {
+  background: rgba(52, 211, 153, 0.05);
+}
+
+.pf-lines {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  display: grid;
+  gap: 6px;
+}
+
+.pf-diff:empty {
+  display: none;
+}
+
+.pf-diff {
+  display: grid;
+  gap: 10px;
+}
+
+.pf-changes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.ck-seal[hidden] {
+  display: none;
+}
+
+.ck-seal input {
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 700px) {
+  #pf-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
