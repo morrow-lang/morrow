@@ -19,8 +19,8 @@ import { createDiagnosticsLab } from "./labs/diagnostics.js";
 import { createTestsLab } from "./labs/tests.js";
 import { createTimeTravelLab } from "./labs/time-travel.js";
 
-// `gzip -9` size of assets/morrow_wasm-0.8.0.wasm.
-const GZIP_BYTES = 510138;
+// `gzip -9` size of assets/morrow_wasm-0.9.0.wasm.
+const GZIP_BYTES = 605958;
 
 const worker = new RuntimeWorker();
 const rpc = (op, payload) => worker.call(op, payload);

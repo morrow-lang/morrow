@@ -714,3 +714,302 @@ fn base64_round_trips_and_rejects_non_canonical_text() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn request(fields: &[(&str, &str)]) -> String {
+    let mut w = JsonWriter::new();
+    w.push_char('{');
+    for (i, (key, value)) in fields.iter().enumerate() {
+        if i != 0 {
+            w.push_char(',');
+        }
+        w.push_str(key);
+        w.push_char(':');
+        w.push_raw(value);
+    }
+    w.push_char('}');
+    w.into_string()
+}
+
+fn quoted(text: &str) -> String {
+    let mut w = JsonWriter::new();
+    w.push_str(text);
+    w.into_string()
+}
+
+fn num(response: &json::Json, path: &[&str]) -> Option<u64> {
+    let mut at = response;
+    for key in path {
+        at = at.get(key)?;
+    }
+    match at {
+        json::Json::Number(n) => n.parse().ok(),
+        _ => None,
+    }
+}
+
+const FIB: &str = r"
+fn fib(n: Int) -> Int {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+pub fn main(n: Int) -> Int {
+    fib(n)
+}
+";
+
+const FIB_LOOP: &str = r"
+fn fib(n: Int) -> Int {
+    let mut a = 0
+    let mut b = 1
+    for _ in 0..n {
+        let next = a + b
+        a = b
+        b = next
+    }
+    a
+}
+
+pub fn main(n: Int) -> Int {
+    fib(n)
+}
+";
+
+fn profile_of(source: &str) -> Result<json::Json, String> {
+    let sources = format!(r#"{{"main":{}}}"#, quoted(source));
+    reply(&request(&[
+        ("op", r#""profile_run""#),
+        ("root", r#""main""#),
+        ("sources", &sources),
+        ("export", r#""main""#),
+        ("args_json", "[12]"),
+    ]))
+}
+
+#[test]
+fn profile_run_is_exact_and_repeatable() -> Result<(), String> {
+    let first = profile_of(FIB)?;
+    assert!(is_ok(&first), "{first:?}");
+    let report = first.get("report").ok_or("missing report")?;
+    assert_eq!(text(report, "format"), Some("morrow-profile"));
+    let total = num(report, &["total_fuel"]).ok_or("missing total_fuel")?;
+    assert!(total > 0);
+    assert_eq!(num(&first, &["attributed_fuel"]), Some(total));
+    let functions = report
+        .get("functions")
+        .and_then(json::Json::as_array)
+        .ok_or("missing functions")?;
+    assert!(functions.iter().any(|f| text(f, "name") == Some("fib")));
+    let second = profile_of(FIB)?;
+    assert_eq!(text(&first, "profile_json"), text(&second, "profile_json"));
+    Ok(())
+}
+
+#[test]
+fn profile_diff_reports_the_optimized_saving() -> Result<(), String> {
+    let base = profile_of(FIB)?;
+    let head = profile_of(FIB_LOOP)?;
+    let diff = reply(&request(&[
+        ("op", r#""profile_diff""#),
+        (
+            "base_json",
+            &quoted(text(&base, "profile_json").ok_or("base")?),
+        ),
+        (
+            "head_json",
+            &quoted(text(&head, "profile_json").ok_or("head")?),
+        ),
+        ("max_fuel_regression_pct", r#""5""#),
+    ]))?;
+    assert!(is_ok(&diff), "{diff:?}");
+    let body = diff.get("diff").ok_or("missing diff")?;
+    let old = num(body, &["fuel", "old"]).ok_or("old")?;
+    let new = num(body, &["fuel", "new"]).ok_or("new")?;
+    assert!(new < old, "{old} -> {new}");
+    assert_eq!(body.get("ok"), Some(&json::Json::Bool(true)));
+
+    // The reverse direction regresses past the 5% budget.
+    let worse = reply(&request(&[
+        ("op", r#""profile_diff""#),
+        (
+            "base_json",
+            &quoted(text(&head, "profile_json").ok_or("head")?),
+        ),
+        (
+            "head_json",
+            &quoted(text(&base, "profile_json").ok_or("base")?),
+        ),
+        ("max_fuel_regression_pct", r#""5""#),
+    ]))?;
+    let body = worse.get("diff").ok_or("missing diff")?;
+    assert_eq!(body.get("fuel_regressed"), Some(&json::Json::Bool(true)));
+    assert_eq!(body.get("ok"), Some(&json::Json::Bool(false)));
+    Ok(())
+}
+
+#[test]
+fn sealed_checkpoints_authenticate_before_restore() -> Result<(), String> {
+    let handle = compile(
+        r"
+extern fn ask(n: Int) -> Int
+
+pub fn main() -> Int {
+    ask(1) + ask(2)
+}
+",
+    )?;
+    let start = reply(&format!(
+        r#"{{"op":"start","handle":{handle},"export":"main"}}"#
+    ))?;
+    let session = id(&start, "session")?;
+    let paused = reply(&format!(r#"{{"op":"step","session":{session}}}"#))?;
+    assert_eq!(text(&paused, "state"), Some("host_call"));
+    let sealed = reply(&format!(
+        r#"{{"op":"checkpoint_seal","session":{session},"key":"s3cret","key_id":"k-2026","workflow_id":"wf-7","created_at_ms":1765000000000}}"#
+    ))?;
+    assert!(is_ok(&sealed), "{sealed:?}");
+    assert_eq!(text(&sealed, "state"), Some("host_call"));
+    let envelope = text(&sealed, "sealed").ok_or("missing sealed")?.to_owned();
+    assert_eq!(text(&sealed, "tag_hex").map(str::len), Some(64));
+
+    let inspected = reply(&format!(
+        r#"{{"op":"checkpoint_inspect_sealed","sealed":"{envelope}"}}"#
+    ))?;
+    assert_eq!(text(&inspected, "key_id"), Some("k-2026"));
+    assert_eq!(text(&inspected, "workflow_id"), Some("wf-7"));
+    assert_eq!(num(&inspected, &["created_at_ms"]), Some(1_765_000_000_000));
+    assert_eq!(
+        inspected.get("authenticated"),
+        Some(&json::Json::Bool(false))
+    );
+
+    let open = |sealed: &str, key: &str, extra: &str| {
+        reply(&format!(
+            r#"{{"op":"checkpoint_open","handle":{handle},"sealed":"{sealed}","key":"{key}"{extra}}}"#
+        ))
+    };
+    let wrong_key = open(&envelope, "guess", "")?;
+    assert!(
+        text(&wrong_key, "error").is_some_and(|e| e.contains("authentication failed")),
+        "{wrong_key:?}"
+    );
+    let mut bytes = crate::base64::decode(&envelope)?;
+    let middle = bytes.len() / 2;
+    if let Some(byte) = bytes.get_mut(middle) {
+        *byte ^= 1;
+    }
+    let tampered = open(&crate::base64::encode(&bytes), "s3cret", "")?;
+    assert!(
+        text(&tampered, "error").is_some_and(|e| e.contains("authentication failed")),
+        "{tampered:?}"
+    );
+    let other_workflow = open(&envelope, "s3cret", r#","expected_workflow_id":"wf-8""#)?;
+    assert!(
+        text(&other_workflow, "error").is_some_and(|e| e.contains("workflow mismatch")),
+        "{other_workflow:?}"
+    );
+
+    let restored = open(&envelope, "s3cret", r#","expected_workflow_id":"wf-7""#)?;
+    assert!(is_ok(&restored), "{restored:?}");
+    assert_eq!(text(&restored, "state"), Some("host_call"));
+    assert_eq!(restored.get("authenticated"), Some(&json::Json::Bool(true)));
+    let thawed = id(&restored, "session")?;
+    for value in [40, 2] {
+        reply(&format!(
+            r#"{{"op":"provide","session":{thawed},"value_json":{value}}}"#
+        ))?;
+        let next = reply(&format!(r#"{{"op":"step","session":{thawed}}}"#))?;
+        if text(&next, "state") == Some("done") {
+            assert_eq!(text(&next, "value_canonical"), Some("42"));
+            return Ok(());
+        }
+    }
+    Err("thawed run did not finish".to_owned())
+}
+
+#[test]
+fn mcp_tools_become_a_typed_interface() -> Result<(), String> {
+    let tools = r#"{"tools":[{"name":"read_ticket","inputSchema":{"type":"object","properties":{"ticket_id":{"type":"string"}},"required":["ticket_id"]},"outputSchema":{"type":"object","properties":{"subject":{"type":"string"}},"required":["subject"]}}]}"#;
+    let generated = reply(&request(&[
+        ("op", r#""interface_from_mcp""#),
+        ("tools_json", &quoted(tools)),
+        ("expect", r#""triage""#),
+    ]))?;
+    assert!(is_ok(&generated), "{generated:?}");
+    let source = text(&generated, "source").ok_or("missing source")?;
+    assert!(source.contains("pub extern fn read_ticket("), "{source}");
+    assert!(
+        source.contains("expect pub fn triage(task: String)"),
+        "{source}"
+    );
+
+    let broken = reply(&request(&[
+        ("op", r#""interface_from_mcp""#),
+        ("tools_json", r#""{\"tools\": 3}""#),
+    ]))?;
+    assert!(!is_ok(&broken));
+    assert!(text(&broken, "pointer").is_some(), "{broken:?}");
+    Ok(())
+}
+
+struct PriceHost;
+
+impl morrow::Host for PriceHost {
+    fn call(
+        &mut self,
+        _extern_idx: u32,
+        _args: &[morrow::HostValue],
+        _ctx: &mut morrow::HostCtx<'_>,
+    ) -> Result<morrow::HostValue, morrow::HostError> {
+        Ok(morrow::HostValue::Int(21))
+    }
+}
+
+const PRICED: &str = r#"
+extern fn price(sku: String) -> Int
+
+pub fn main() -> Int {
+    price("kb") * 2
+}
+"#;
+
+#[test]
+fn replay_regression_flags_changed_output_and_divergence() -> Result<(), String> {
+    let program = morrow::compile_single("main", PRICED).map_err(|err| err.to_string())?;
+    let (outcome, transcript) = morrow::record_run(
+        &program,
+        &mut PriceHost,
+        "main",
+        &[],
+        morrow::Limits::default(),
+    )
+    .map_err(|err| err.to_string())?;
+    assert!(outcome.is_ok());
+    let transcript = transcript.to_json();
+    let run = |source: &str| {
+        reply(&request(&[
+            ("op", r#""replay_regression""#),
+            ("root", r#""main""#),
+            ("sources", &format!(r#"{{"main":{}}}"#, quoted(source))),
+            ("transcript_json", &quoted(&transcript)),
+        ]))
+    };
+    let status = |response: &json::Json| {
+        response
+            .get("report")
+            .and_then(|report| text(report, "status"))
+            .map(str::to_owned)
+    };
+    let same = run(PRICED)?;
+    assert_eq!(status(&same).as_deref(), Some("pass"), "{same:?}");
+    assert_eq!(same.get("divergence_text"), Some(&json::Json::Null));
+    let changed = run(&PRICED.replace("* 2", "* 3"))?;
+    assert_eq!(status(&changed).as_deref(), Some("changed"), "{changed:?}");
+    let diverged = run(&PRICED.replace(r#""kb""#, r#""mouse""#))?;
+    assert_eq!(
+        status(&diverged).as_deref(),
+        Some("mismatch"),
+        "{diverged:?}"
+    );
+    assert!(text(&diverged, "divergence_text").is_some(), "{diverged:?}");
+    Ok(())
+}

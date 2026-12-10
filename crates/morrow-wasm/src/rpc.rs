@@ -6,9 +6,11 @@ use std::sync::Arc;
 use morrow::{
     ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
     Outcome, PendingCall, Program, ReachSnapshot, RenderOptions, RestoredState, RunStats,
-    SourceSet, Step, Transcript, Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode,
-    eval_pure_value, export_output_type, format_value, install_std, json_schema_for_type,
-    program_schema_json, replay_transcript, value_sha256, value_to_typed_json,
+    SEALED_FORMAT_VERSION, SEALED_MIN_LEN, SEALED_TAG_LEN, SealMeta, SourceSet, Step, Transcript,
+    Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
+    export_output_type, format_value, inspect_sealed_checkpoint, install_std, json_schema_for_type,
+    open_sealed_checkpoint, program_schema_json, replay_transcript, seal_checkpoint,
+    snapshot_sealed, value_sha256, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -16,7 +18,7 @@ use crate::debug::Debugs;
 use crate::{
     ABI_VERSION, base64, compiler,
     json::{self, Json, Response},
-    value,
+    v09, value,
 };
 
 thread_local! {
@@ -139,8 +141,104 @@ impl Store {
                 }
             }
             "bench_sandboxes" => bench_sandboxes(request),
+            "profile_run" => match self.program_for(request)? {
+                Ok(program) => v09::profile(&program, request),
+                Err(response) => Ok(response),
+            },
+            "profile_diff" => v09::profile_diff(request),
+            "interface_from_mcp" => v09::mcp_interface(request),
+            "replay_regression" => match self.program_for(request)? {
+                Ok(program) => v09::regression(&program, request),
+                Err(response) => Ok(response),
+            },
+            "checkpoint_seal" => self.checkpoint_seal(request),
+            "checkpoint_inspect_sealed" => checkpoint_inspect_sealed(request),
+            "checkpoint_open" => self.checkpoint_open(request),
             op => Err(format!("unknown operation `{op}`")),
         }
+    }
+
+    /// The stored program `handle`, or `sources` compiled under `root`. The inner `Err` is a
+    /// finished compile-error response.
+    fn program_for(&self, request: &Request<'_>) -> Result<Result<Arc<Program>, String>, String> {
+        if request.0.get("handle").is_some() {
+            return Ok(Ok(Arc::clone(
+                &self.program(request.id("handle")?)?.program,
+            )));
+        }
+        Ok(request
+            .sources()?
+            .compile(false)
+            .map(|(program, _)| program))
+    }
+
+    /// Seal an `MRCK` checkpoint in an `MRSE` v1 HMAC-SHA256 envelope.
+    ///
+    /// The checkpoint comes from a live `session` (snapshotted like `vm_snapshot`) or from
+    /// base64 `checkpoint` bytes. `key` is the UTF-8 HMAC key; `key_id`, `workflow_id`, and
+    /// `created_at_ms` are authenticated with the payload.
+    fn checkpoint_seal(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let key = v09::seal_key(request)?;
+        let meta = v09::seal_meta(request)?;
+        let mut response = Response::new(true);
+        let sealed = if request.0.get("session").is_some() {
+            let session = self.session(request.id("session")?)?;
+            let sealed = snapshot_sealed(
+                &session.vm,
+                &session.compiled.program,
+                session.pending.as_ref(),
+                key,
+                &meta,
+            )
+            .map_err(|err| format!("cannot seal session: {err}"))?;
+            response.text(
+                "state",
+                if session.pending.is_some() {
+                    "host_call"
+                } else {
+                    "yielded"
+                },
+            );
+            sealed
+        } else {
+            let mrck = base64::decode(request.text("checkpoint")?)?;
+            seal_checkpoint(&mrck, key, &meta).map_err(|err| err.to_string())?
+        };
+        let tag_start = sealed.len().saturating_sub(SEALED_TAG_LEN);
+        let tag = sealed.get(tag_start..).unwrap_or_default();
+        response.text("sealed", &base64::encode(&sealed));
+        response.number("sealed_bytes", count(sealed.len()));
+        response.number("payload_bytes", count(payload_len(&sealed, &meta)));
+        response.text("tag_hex", &v09::hex(tag));
+        v09::write_meta(&mut response, &meta);
+        Ok(response.finish())
+    }
+
+    /// Authenticate an `MRSE` v1 envelope with `key` (and `expected_workflow_id`, if set).
+    ///
+    /// With `handle`, the inner checkpoint is restored into a new session like `vm_restore`
+    /// (the MAC is checked before the VM sees a byte). Without it, the authenticated `MRCK`
+    /// bytes come back as base64 `checkpoint`.
+    fn checkpoint_open(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let sealed = base64::decode(request.text("sealed")?)?;
+        let key = v09::seal_key(request)?;
+        let expected = match request.0.get("expected_workflow_id") {
+            None | Some(Json::Null) => None,
+            Some(_) => Some(request.text("expected_workflow_id")?),
+        };
+        let (meta, mrck) = open_sealed_checkpoint(&sealed, key, expected)
+            .map_err(|err| format!("rejected before restore: {err}"))?;
+        let mut response = if request.0.get("handle").is_some() {
+            self.restore_bytes(request, &mrck)?
+        } else {
+            let mut response = Response::new(true);
+            response.text("checkpoint", &base64::encode(&mrck));
+            response
+        };
+        response.raw("authenticated", "true");
+        response.number("payload_bytes", count(mrck.len()));
+        v09::write_meta(&mut response, &meta);
+        Ok(response.finish())
     }
 
     /// Check a program (`handle`, or `source` with optional `libs` and `root`) against the
@@ -328,14 +426,19 @@ impl Store {
     /// `fuel`, `memory`, and `depth` are ceilings: a checkpoint recording higher limits is
     /// rejected. A checkpoint paused on a host call answers like `step` did when it paused.
     fn vm_restore(&mut self, request: &Request<'_>) -> Result<String, String> {
-        let compiled = Rc::clone(self.program(request.id("handle")?)?);
         let bytes = base64::decode(request.text("checkpoint")?)?;
+        self.restore_bytes(request, &bytes).map(Response::finish)
+    }
+
+    /// Restore raw `MRCK` bytes over program `handle` into a new session.
+    fn restore_bytes(&mut self, request: &Request<'_>, bytes: &[u8]) -> Result<Response, String> {
+        let compiled = Rc::clone(self.program(request.id("handle")?)?);
         let ceilings = request.limits()?;
         let defer_all = request.flag("defer_all", true)?;
         let tagged = request.tagged()?;
         let mut vm = Vm::new();
         let restored = vm
-            .restore(&compiled.program, &bytes, ceilings)
+            .restore(&compiled.program, bytes, ceilings)
             .map_err(|err| format!("invalid checkpoint: {err}"))?;
         let limits = vm.suspended_limits().unwrap_or(ceilings);
         let mut session = Session {
@@ -352,7 +455,7 @@ impl Store {
         };
         let id = self.sessions.insert(session)?;
         response.number("session", id);
-        Ok(response.finish())
+        Ok(response)
     }
 }
 
@@ -784,6 +887,37 @@ fn bench_sandboxes(request: &Request<'_>) -> Result<String, String> {
     response.number("count", runs);
     response.number("total_fuel", total_fuel);
     Ok(response.finish())
+}
+
+/// Read the unauthenticated metadata of an `MRSE` v1 envelope in base64 `sealed`.
+///
+/// Hosts read `key_id` this way to pick a verification key. Nothing here is trusted until
+/// `checkpoint_open` verifies the tag.
+fn checkpoint_inspect_sealed(request: &Request<'_>) -> Result<String, String> {
+    let sealed = base64::decode(request.text("sealed")?)?;
+    let meta = inspect_sealed_checkpoint(&sealed).map_err(|err| err.to_string())?;
+    let tag_start = sealed.len().saturating_sub(SEALED_TAG_LEN);
+    let mut response = Response::new(true);
+    response.raw("authenticated", "false");
+    response.text("magic", "MRSE");
+    response.number("version", SEALED_FORMAT_VERSION);
+    response.number("sealed_bytes", count(sealed.len()));
+    response.number("payload_bytes", count(payload_len(&sealed, &meta)));
+    response.text(
+        "tag_hex",
+        &v09::hex(sealed.get(tag_start..).unwrap_or_default()),
+    );
+    v09::write_meta(&mut response, &meta);
+    Ok(response.finish())
+}
+
+/// Length of the `MRCK` payload inside a well-formed envelope with this metadata.
+const fn payload_len(sealed: &[u8], meta: &SealMeta) -> usize {
+    sealed
+        .len()
+        .saturating_sub(SEALED_MIN_LEN)
+        .saturating_sub(meta.key_id.len())
+        .saturating_sub(meta.workflow_id.len())
 }
 
 fn count(value: usize) -> u64 {
