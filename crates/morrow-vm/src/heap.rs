@@ -131,6 +131,16 @@ impl Meter {
         }
     }
 
+    /// Reserve and immediately release `bytes`, recording the transient peak exactly as a
+    /// short-lived frame would. Returns `false` (changing nothing) if it would not fit.
+    pub(crate) const fn touch_mem(&mut self, bytes: u64) -> bool {
+        if self.reserve_mem(bytes).is_err() {
+            return false;
+        }
+        self.release_mem(bytes);
+        true
+    }
+
     /// Credit back `bytes` logical memory when an object or frame is released.
     pub const fn release_mem(&mut self, bytes: u64) {
         self.mem_live = self.mem_live.saturating_sub(bytes);
@@ -334,17 +344,33 @@ impl Heap {
         self.retain_ref(idx)
     }
 
+    /// Hot `rc += 1` path: one bounds-checked slot lookup and a checked increment.
+    #[inline]
+    fn retain_ref(&mut self, idx: u32) -> Result<(), TrapKind> {
+        if let Ok(slot_pos) = usize::try_from(idx)
+            && let Some(Some(slot)) = self.slots.get_mut(slot_pos)
+            && let Some(rc) = slot.rc.checked_add(1)
+        {
+            slot.rc = rc;
+            return Ok(());
+        }
+        self.retain_fault(idx)
+    }
+
+    /// Classify a failed retain: a dangling handle is malformed bytecode, a saturated count
+    /// is an out-of-memory condition.
     #[cold]
     #[inline(never)]
-    fn retain_ref(&mut self, idx: u32) -> Result<(), TrapKind> {
-        let slot_pos = usize::try_from(idx).map_err(|_| TrapKind::BadBytecode)?;
-        let slot = self
-            .slots
-            .get_mut(slot_pos)
-            .and_then(Option::as_mut)
-            .ok_or(TrapKind::BadBytecode)?;
-        slot.rc = slot.rc.checked_add(1).ok_or(TrapKind::OutOfMemory)?;
-        Ok(())
+    fn retain_fault(&self, idx: u32) -> Result<(), TrapKind> {
+        let live = usize::try_from(idx)
+            .ok()
+            .and_then(|pos| self.slots.get(pos))
+            .is_some_and(Option::is_some);
+        Err(if live {
+            TrapKind::OutOfMemory
+        } else {
+            TrapKind::BadBytecode
+        })
     }
 
     /// Decrement the reference count of a `HeapRef` and reclaim it (and, iteratively, any
@@ -358,8 +384,8 @@ impl Heap {
         self.release_ref(idx);
     }
 
-    #[cold]
-    #[inline(never)]
+    /// Hot `rc -= 1` path for shared objects; reclamation (`rc` reaching zero) stays cold.
+    #[inline]
     fn release_ref(&mut self, idx: u32) {
         let Ok(slot_pos) = usize::try_from(idx) else {
             return;
@@ -367,8 +393,10 @@ impl Heap {
         let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
             return;
         };
-        slot.rc = slot.rc.saturating_sub(1);
-        if slot.rc == 0 {
+        if slot.rc > 1 {
+            slot.rc = slot.rc.wrapping_sub(1);
+        } else {
+            slot.rc = 0;
             self.free_tree(idx);
         }
     }
@@ -378,6 +406,7 @@ impl Heap {
     /// Visits objects in exactly the order of a depth-first work stack seeded with `root`;
     /// the work stack only allocates when a reclaimed container holds heap children.
     #[cold]
+    #[inline(never)]
     fn free_tree(&mut self, root: u32) {
         let mut work: Vec<u32> = Vec::new();
         self.free_slot(root, &mut work);
@@ -462,33 +491,25 @@ impl Heap {
     /// Push `val` onto a uniquely owned (`rc == 1`) list, reserving one element's logical
     /// bytes. Returns `false` (leaving all state unchanged) if shared, non-list, or OOM.
     pub(crate) fn unique_list_push(&mut self, idx: u32, val: Value) -> bool {
-        let Ok(slot_pos) = usize::try_from(idx) else {
+        let Some(Some(slot)) = usize::try_from(idx)
+            .ok()
+            .and_then(|pos| self.slots.get_mut(pos))
+        else {
             return false;
         };
-        let is_unique_list = self
-            .slots
-            .get(slot_pos)
-            .and_then(Option::as_ref)
-            .is_some_and(|s| s.rc == 1 && matches!(s.obj, HeapObj::List(_)));
-        if !is_unique_list {
+        if slot.rc != 1 {
             return false;
         }
+        let HeapObj::List(items) = &mut slot.obj else {
+            return false;
+        };
         let elem_bytes = list_logical_bytes(1).saturating_sub(list_logical_bytes(0));
         if self.meter.reserve_mem(elem_bytes).is_err() {
             return false;
         }
-        let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
-            self.meter.release_mem(elem_bytes);
-            return false;
-        };
-        if let HeapObj::List(items) = &mut slot.obj {
-            items.push(val);
-            slot.logical_bytes = slot.logical_bytes.saturating_add(elem_bytes);
-            true
-        } else {
-            self.meter.release_mem(elem_bytes);
-            false
-        }
+        items.push(val);
+        slot.logical_bytes = slot.logical_bytes.saturating_add(elem_bytes);
+        true
     }
 
     /// Elements of list `idx` for in-place mutation, only when it is uniquely owned

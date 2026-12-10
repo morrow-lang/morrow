@@ -18,7 +18,10 @@ use crate::builtins::{
     map_entries, none, record_fields, search_entries, some_owned, str_len, values_equal,
     variant_fields, variant_tag,
 };
-use crate::fast::{FastOp, FastPlan, IntBin, IntCmp};
+use crate::fast::{
+    ArithStore, FastFunc, FastOp, FastPlan, IntBin, IntCmp, IntSrc, LeafPath, LoopEffect, LoopPlan,
+    LoopTest, ValSrc,
+};
 use crate::heap::{Heap, HeapObj, Value};
 use crate::host::{
     Host, HostCtx, HostReply, Outcome, PendingCall, Step, export_host_value, export_uncharged,
@@ -38,8 +41,236 @@ const BUILTIN_STRING_ENDS_WITH: u32 = BuiltinId::StringEndsWith.id();
 const BUILTIN_STRING_MATCHES_GLOB: u32 = BuiltinId::StringMatchesGlob.id();
 const BUILTIN_LIST_IS_EMPTY: u32 = BuiltinId::ListIsEmpty.id();
 
+/// Fuel of a leaf callee's entry test (`LOAD 0; CONST k; LT_I|LE_I; JUMP_IF_*`).
+const LEAF_ENTRY_FUEL: u64 = 4;
+/// Fuel of the entry test plus a two-instruction return (`LOAD 0|CONST k; RET`).
+const LEAF_RETURN_FUEL: u64 = 6;
+/// `pc` of a leaf callee's entry branch, reported as `last_pc` after folding it.
+const LEAF_ENTRY_LAST_PC: usize = 3;
+
+/// How a guarded loop superinstruction stopped.
+enum LoopRun {
+    /// No iteration ran; execute the head instruction normally.
+    Miss,
+    /// One or more full iterations ran; execution continues at the loop head.
+    AtHead,
+    /// The exit test was taken.
+    Exited,
+}
+
+/// Run whole iterations of the guarded loop `lp` over a frame's `locals`, charging each
+/// iteration's fuel to `fuel` only if it ends by `stop`.
+///
+/// Every iteration is checked in full (types, list uniqueness, bounds, memory, overflow,
+/// and fuel) before it changes anything, so stopping always leaves the state exactly as
+/// single-stepping would at the loop head. The integer test, step, and any integer effect
+/// are computed first; a list effect then checks its own guards before writing, and only
+/// after it succeeds are the integer results stored.
+#[inline(never)] // keeps the shared dispatch loop small; one call runs many iterations
+fn run_loop(
+    lp: &LoopPlan,
+    locals: &mut [Value],
+    heap: &mut Heap,
+    fuel: &mut u64,
+    stop: u64,
+) -> LoopRun {
+    let mut ran = false;
+    loop {
+        let at_head = if ran { LoopRun::AtHead } else { LoopRun::Miss };
+        let Some(it) = pure_iteration(lp, locals) else {
+            return at_head;
+        };
+        let need = if it.exit { lp.exit_fuel } else { lp.full_fuel };
+        if fuel.saturating_add(need) > stop {
+            return at_head;
+        }
+        if !(it.exit && lp.test_first) {
+            let applied = match lp.effect {
+                LoopEffect::None => true,
+                LoopEffect::Arith(st) => {
+                    set_int(locals, st.dst, it.effect);
+                    true
+                }
+                LoopEffect::ListSet { list, idx, val } => {
+                    loop_list_set(locals, heap, list, idx, val)
+                }
+                LoopEffect::ListPush { list, val } => loop_list_push(locals, heap, list, val),
+            };
+            if !applied {
+                return at_head;
+            }
+        }
+        *fuel = fuel.wrapping_add(need);
+        if it.exit {
+            return LoopRun::Exited;
+        }
+        set_int(locals, lp.step.dst, it.step);
+        ran = true;
+    }
+}
+
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn set_int(locals: &mut [Value], slot: u16, n: i64) {
+    if let Some(dst) = locals.get_mut(usize::from(slot)) {
+        *dst = Value::Int(n);
+    }
+}
+
+/// The value a fused list effect stores, retained when it is a heap value.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn loop_value(locals: &[Value], heap: &mut Heap, val: ValSrc) -> Option<Value> {
+    let v = match val {
+        ValSrc::Local(s) => *locals.get(usize::from(s))?,
+        ValSrc::Imm(v) => v,
+    };
+    heap.retain(v).ok()?;
+    Some(v)
+}
+
+/// `TAKE list; LOAD idx; <val>; LIST_SET; STORE list` on a unique list. Returns `false`,
+/// with no state changed, if any guard fails.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn loop_list_set(locals: &[Value], heap: &mut Heap, list: u16, idx: u16, val: ValSrc) -> bool {
+    let (Some(&Value::HeapRef(list)), Some(&Value::Int(i))) =
+        (locals.get(usize::from(list)), locals.get(usize::from(idx)))
+    else {
+        return false;
+    };
+    let Some(v) = loop_value(locals, heap, val) else {
+        return false;
+    };
+    let Some(slot) = heap
+        .unique_list_mut(list)
+        .and_then(|items| checked_index(i, items.len()).and_then(|k| items.get_mut(k)))
+    else {
+        heap.release(v);
+        return false;
+    };
+    let old = mem::replace(slot, v);
+    heap.release(old);
+    true
+}
+
+/// `TAKE list; <val>; LIST_PUSH; STORE list` on a unique list. Returns `false`, with no
+/// state changed, if any guard (including the memory limit) fails.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn loop_list_push(locals: &[Value], heap: &mut Heap, list: u16, val: ValSrc) -> bool {
+    let Some(&Value::HeapRef(list)) = locals.get(usize::from(list)) else {
+        return false;
+    };
+    let Some(v) = loop_value(locals, heap, val) else {
+        return false;
+    };
+    if heap.unique_list_push(list, v) {
+        return true;
+    }
+    heap.release(v);
+    false
+}
+
+/// The pure part of one loop iteration: whether the test exits, the integer effect's
+/// result (if the loop has one), and the step's result (when the loop continues).
+struct Iteration {
+    exit: bool,
+    effect: i64,
+    step: i64,
+}
+
+/// Evaluate a loop iteration's integer test, integer effect, and step over `locals`
+/// without changing anything. `None` if an operand is not an integer, a destination holds
+/// a heap value, or the arithmetic overflows.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn pure_iteration(lp: &LoopPlan, locals: &[Value]) -> Option<Iteration> {
+    let int_at = |slot: u16| match locals.get(usize::from(slot)) {
+        Some(&Value::Int(n)) => Some(n),
+        _ => None,
+    };
+    let plain = |slot: u16| locals.get(usize::from(slot)).is_some_and(|v| !v.is_heap());
+    if lp.test_first && loop_exits(&lp.test, int_at)? {
+        return Some(Iteration {
+            exit: true,
+            effect: 0,
+            step: 0,
+        });
+    }
+    // Reads after the effect see an integer update it made.
+    let (effect, wrote) = match lp.effect {
+        LoopEffect::Arith(st) => {
+            if !plain(st.dst) {
+                return None;
+            }
+            (arith_store(st, int_at)?, Some(st.dst))
+        }
+        LoopEffect::None | LoopEffect::ListSet { .. } | LoopEffect::ListPush { .. } => (0, None),
+    };
+    let after = |slot: u16| {
+        if wrote == Some(slot) {
+            Some(effect)
+        } else {
+            int_at(slot)
+        }
+    };
+    if !lp.test_first && loop_exits(&lp.test, after)? {
+        return Some(Iteration {
+            exit: true,
+            effect,
+            step: 0,
+        });
+    }
+    if !plain(lp.step.dst) {
+        return None;
+    }
+    Some(Iteration {
+        exit: false,
+        effect,
+        step: arith_store(lp.step, after)?,
+    })
+}
+
+/// Whether a loop test, reading its operands through `read`, takes its branch.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn loop_exits(test: &LoopTest, read: impl Fn(u16) -> Option<i64>) -> Option<bool> {
+    let a = read(test.a)?;
+    let b = match test.b {
+        IntSrc::Local(s) => read(s)?,
+        IntSrc::Imm(k) => k,
+    };
+    let cond = match test.cmp {
+        IntCmp::Lt => a < b,
+        IntCmp::Le => a <= b,
+        IntCmp::Eq => a == b,
+    };
+    Some(cond == test.jump_if)
+}
+
+/// Result of an `ArithStore` reading its operands through `read`.
+#[allow(clippy::inline_always)] // per-iteration body of the fused loop
+#[inline(always)]
+fn arith_store(st: ArithStore, read: impl Fn(u16) -> Option<i64>) -> Option<i64> {
+    let a = read(st.a)?;
+    let b = match st.b {
+        IntSrc::Local(s) => read(s)?,
+        IntSrc::Imm(k) => k,
+    };
+    match st.op {
+        IntBin::Add => a.checked_add(b),
+        IntBin::Sub => a.checked_sub(b),
+        IntBin::Mul => a.checked_mul(b),
+        _ => None,
+    }
+}
+
 /// One active call frame. Locals and operand stack live in shared vectors; the frame records
 /// where its segment starts.
+///
+/// The code range and logical frame size are immutable per function, so they are derived
+/// from the function table (or the frame's own slot counts) instead of being stored here.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Frame {
     pub(crate) func_idx: u32,
@@ -47,14 +278,82 @@ pub(crate) struct Frame {
     pub(crate) pc: u32,
     /// Instruction currently (or most recently) executing; reported in traps.
     pub(crate) last_pc: u32,
-    pub(crate) code_start: usize,
-    code_end: usize,
-    code_len: u32,
+    /// Validated copies of the function's slot counts, kept for hot-path local and stack
+    /// bounds checks.
+    local_count: u32,
+    max_stack: u32,
     pub(crate) locals_base: usize,
-    pub(crate) local_count: usize,
     pub(crate) stack_base: usize,
-    max_stack: usize,
-    bytes: u64,
+}
+
+impl Frame {
+    /// A frame for `func_idx` whose function table entry has `local_count` locals and
+    /// `max_stack` operand slots.
+    pub(crate) const fn new(
+        func_idx: u32,
+        (local_count, max_stack): (u32, u32),
+        locals_base: usize,
+        stack_base: usize,
+    ) -> Self {
+        Self {
+            func_idx,
+            pc: 0,
+            last_pc: 0,
+            local_count,
+            max_stack,
+            locals_base,
+            stack_base,
+        }
+    }
+
+    /// Number of local slots.
+    pub(crate) fn local_count(&self) -> usize {
+        usize::try_from(self.local_count).unwrap_or(usize::MAX)
+    }
+
+    /// Operand stack capacity.
+    pub(crate) fn max_stack(&self) -> usize {
+        usize::try_from(self.max_stack).unwrap_or(usize::MAX)
+    }
+
+    /// Logical bytes charged for this frame.
+    pub(crate) fn bytes(&self) -> u64 {
+        frame_logical_bytes(self.local_count, self.max_stack)
+    }
+}
+
+/// Index range of function `func_idx` in `Program::code` (and in a plan's ops).
+fn code_range(program: &Program, func_idx: u32) -> Option<core::ops::Range<usize>> {
+    let func = program.funcs.get(usize::try_from(func_idx).ok()?)?;
+    let start = usize::try_from(func.code_start).ok()?;
+    let end = start.checked_add(usize::try_from(func.code_len).ok()?)?;
+    Some(start..end)
+}
+
+/// Like [`code_range`], reading the plan's pre-validated layout when it has one.
+#[inline]
+fn plan_code_range(
+    plan: &FastPlan,
+    program: &Program,
+    func_idx: u32,
+) -> Option<core::ops::Range<usize>> {
+    match plan.funcs.get(usize::try_from(func_idx).ok()?) {
+        Some(f) if f.valid => Some(f.code_start..f.code_end),
+        _ => code_range(program, func_idx),
+    }
+}
+
+/// Bytecode words of function `func_idx`.
+fn func_code(program: &Program, func_idx: u32) -> Result<&[u32], TrapKind> {
+    let func = program
+        .funcs
+        .get(to_usize(func_idx)?)
+        .ok_or(TrapKind::BadBytecode)?;
+    let start = to_usize(func.code_start)?;
+    let end = start
+        .checked_add(to_usize(func.code_len)?)
+        .ok_or(TrapKind::BadBytecode)?;
+    program.code.get(start..end).ok_or(TrapKind::BadBytecode)
 }
 
 /// Everything a suspended run needs to continue: frames, locals, operand stack, and the
@@ -402,7 +701,7 @@ fn unwind(
     locals: &mut Vec<Value>,
 ) {
     while let Some(frame) = frames.pop() {
-        heap.meter.release_mem(frame.bytes);
+        heap.meter.release_mem(frame.bytes());
     }
     while let Some(v) = stack.pop() {
         heap.release(v);
@@ -453,13 +752,11 @@ fn to_usize(n: u32) -> Result<usize, TrapKind> {
 }
 
 /// Validated layout of a function's frame.
-struct Layout {
-    code_start: usize,
-    code_end: usize,
-    code_len: u32,
-    local_count: usize,
-    max_stack: usize,
-    bytes: u64,
+pub(crate) struct Layout {
+    pub(crate) local_count: usize,
+    /// `(local_count, max_stack)` as stored in the function table.
+    pub(crate) slots: (u32, u32),
+    pub(crate) bytes: u64,
 }
 
 /// Validate `func`'s frame layout for a call with `argc` arguments.
@@ -480,11 +777,8 @@ fn layout_of(program: &Program, func: &FuncDesc, argc: usize) -> Result<Layout, 
         return bad();
     }
     Ok(Layout {
-        code_start,
-        code_end,
-        code_len: func.code_len,
         local_count,
-        max_stack: to_usize(func.max_stack)?,
+        slots: (func.local_count, func.max_stack),
         bytes: frame_logical_bytes(func.local_count, func.max_stack),
     })
 }
@@ -538,19 +832,12 @@ impl<'a> Interp<'a> {
             .checked_add(layout.local_count)
             .ok_or(TrapKind::BadBytecode)?;
         self.locals.resize(locals_end, Value::Unit);
-        self.frames.push(Frame {
+        self.frames.push(Frame::new(
             func_idx,
-            pc: 0,
-            last_pc: 0,
-            code_start: layout.code_start,
-            code_end: layout.code_end,
-            code_len: layout.code_len,
+            layout.slots,
             locals_base,
-            local_count: layout.local_count,
-            stack_base: self.stack.len(),
-            max_stack: layout.max_stack,
-            bytes: layout.bytes,
-        });
+            self.stack.len(),
+        ));
         Ok(())
     }
 
@@ -567,7 +854,7 @@ impl<'a> Interp<'a> {
                     self.heap.release(v);
                 }
             }
-            self.heap.meter.release_mem(frame.bytes);
+            self.heap.meter.release_mem(frame.bytes());
         }
     }
 
@@ -635,7 +922,7 @@ impl<'a> Interp<'a> {
         let fits = self
             .frames
             .last()
-            .is_some_and(|f| self.stack.len().saturating_sub(f.stack_base) < f.max_stack);
+            .is_some_and(|f| self.stack.len().saturating_sub(f.stack_base) < f.max_stack());
         if fits {
             self.stack.push(v);
             Ok(())
@@ -750,7 +1037,7 @@ impl<'a> Interp<'a> {
     fn local_pos(&self, slot: u32) -> Result<usize, TrapKind> {
         let frame = self.frame()?;
         let slot = to_usize(slot)?;
-        if slot >= frame.local_count {
+        if slot >= frame.local_count() {
             return bad();
         }
         frame
@@ -818,10 +1105,7 @@ impl<'a> Interp<'a> {
             let (word, pc) = {
                 let frame = self.frames.last_mut().ok_or(TrapKind::BadBytecode)?;
                 let pc = to_usize(frame.pc)?;
-                let code = program
-                    .code
-                    .get(frame.code_start..frame.code_end)
-                    .ok_or(TrapKind::BadBytecode)?;
+                let code = func_code(program, frame.func_idx)?;
                 let &word = code.get(pc).ok_or(TrapKind::BadBytecode)?;
                 frame.last_pc = frame.pc;
                 frame.pc = frame.pc.wrapping_add(1);
@@ -895,19 +1179,22 @@ impl<'a> Interp<'a> {
                 cur_func_idx = f.func_idx;
                 pc = to_usize(f.pc).unwrap_or(usize::MAX);
                 last_pc = to_usize(f.last_pc).unwrap_or(usize::MAX);
-                let Some(fc) = plan.ops.get(f.code_start..f.code_end) else {
+                let Some(range) = plan_code_range(plan, program, f.func_idx) else {
                     fail!(TrapKind::BadBytecode);
                 };
-                let Some(rc) = program.code.get(f.code_start..f.code_end) else {
+                let Some(fc) = plan.ops.get(range.clone()) else {
+                    fail!(TrapKind::BadBytecode);
+                };
+                let Some(rc) = program.code.get(range) else {
                     fail!(TrapKind::BadBytecode);
                 };
                 fast_code = fc;
                 raw_code = rc;
                 locals_base = f.locals_base;
-                local_count = f.local_count;
+                local_count = f.local_count();
                 stack_base = f.stack_base;
-                stack_limit = f.stack_base.saturating_add(f.max_stack);
-                frame_bytes = f.bytes;
+                stack_limit = f.stack_base.saturating_add(f.max_stack());
+                frame_bytes = f.bytes();
             }};
         }
         macro_rules! pop_nested_frame {
@@ -945,20 +1232,55 @@ impl<'a> Interp<'a> {
                 last_pc = to_usize($parent.last_pc).unwrap_or(usize::MAX);
                 if $parent.func_idx != cur_func_idx {
                     cur_func_idx = $parent.func_idx;
-                    let Some(fc) = plan.ops.get($parent.code_start..$parent.code_end) else {
+                    let Some(range) = plan_code_range(plan, program, cur_func_idx) else {
                         fail!(TrapKind::BadBytecode);
                     };
-                    let Some(rc) = program.code.get($parent.code_start..$parent.code_end) else {
+                    let Some(fc) = plan.ops.get(range.clone()) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    let Some(rc) = program.code.get(range) else {
                         fail!(TrapKind::BadBytecode);
                     };
                     fast_code = fc;
                     raw_code = rc;
                 }
                 locals_base = $parent.locals_base;
-                local_count = $parent.local_count;
+                local_count = $parent.local_count();
                 stack_base = $parent.stack_base;
-                stack_limit = $parent.stack_base.saturating_add($parent.max_stack);
-                frame_bytes = $parent.bytes;
+                stack_limit = $parent.stack_base.saturating_add($parent.max_stack());
+                frame_bytes = $parent.bytes();
+            }};
+        }
+
+        macro_rules! enter_frame {
+            ($func_idx:expr, $callee:expr, $locals_base:expr, $stack_base:expr, $pc:expr, $last_pc:expr) => {{
+                let callee: &FastFunc = $callee;
+                let new_locals_base: usize = $locals_base;
+                let new_stack_base: usize = $stack_base;
+                self.frames.push(Frame::new(
+                    $func_idx,
+                    (callee.raw_local_count, callee.raw_max_stack),
+                    new_locals_base,
+                    new_stack_base,
+                ));
+                pc = $pc;
+                last_pc = $last_pc;
+                if $func_idx != cur_func_idx {
+                    cur_func_idx = $func_idx;
+                    let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
+                        fail!(TrapKind::BadBytecode);
+                    };
+                    fast_code = fc;
+                    raw_code = rc;
+                }
+                locals_base = new_locals_base;
+                local_count = callee.local_count;
+                stack_base = new_stack_base;
+                stack_limit = new_stack_base.saturating_add(callee.max_stack);
+                frame_bytes = callee.bytes;
             }};
         }
 
@@ -1156,13 +1478,11 @@ impl<'a> Interp<'a> {
                     func_idx,
                     imm,
                 } => 'f: {
-                    let Some(&callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
+                    let Some(callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
                     else {
                         break 'f false;
                     };
-                    let extra = 3u64.saturating_add(callee.alloc_fuel);
-                    if used.saturating_add(extra) > stop
-                        || self.stack.len().saturating_add(2) > stack_limit
+                    if self.stack.len().saturating_add(2) > stack_limit
                         || u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth
                     {
                         break 'f false;
@@ -1179,48 +1499,58 @@ impl<'a> Interp<'a> {
                     }) else {
                         break 'f false;
                     };
-                    if self.heap.meter.reserve_mem(callee.bytes).is_err() {
+                    // LOAD, CONST, ADD_I|SUB_I, then CALL with its frame charge.
+                    let call_extra = 3u64.saturating_add(callee.alloc_fuel);
+                    let call_pc = cur_pc.wrapping_add(3);
+                    let path = callee.leaf.map(|leaf| leaf.path(r));
+                    if let Some(LeafPath::ReturnArg | LeafPath::ReturnImm(_)) = path
+                        && used.saturating_add(call_extra.saturating_add(LEAF_RETURN_FUEL)) <= stop
+                        && self.heap.meter.touch_mem(callee.bytes)
+                    {
+                        let result = match path {
+                            Some(LeafPath::ReturnImm(v)) => v,
+                            _ => Value::Int(r),
+                        };
+                        self.stack.push(result);
+                        used = used.wrapping_add(call_extra.wrapping_add(LEAF_RETURN_FUEL));
+                        last_pc = call_pc;
+                        pc = call_pc.wrapping_add(1);
+                        break 'f true;
+                    }
+                    let (entry_pc, entry_last_pc, extra) = match path {
+                        Some(LeafPath::Enter(entry))
+                            if used.saturating_add(call_extra.saturating_add(LEAF_ENTRY_FUEL))
+                                <= stop =>
+                        {
+                            (
+                                to_usize(entry).unwrap_or(usize::MAX),
+                                LEAF_ENTRY_LAST_PC,
+                                call_extra.wrapping_add(LEAF_ENTRY_FUEL),
+                            )
+                        }
+                        _ => (0, 0, call_extra),
+                    };
+                    if used.saturating_add(extra) > stop
+                        || self.heap.meter.reserve_mem(callee.bytes).is_err()
+                    {
                         break 'f false;
                     }
                     used = used.wrapping_add(extra);
                     if let Some(f) = self.frames.last_mut() {
-                        f.pc = u32::try_from(cur_pc.wrapping_add(4)).unwrap_or(u32::MAX);
-                        f.last_pc = u32::try_from(cur_pc.wrapping_add(3)).unwrap_or(u32::MAX);
+                        f.pc = u32::try_from(call_pc.wrapping_add(1)).unwrap_or(u32::MAX);
+                        f.last_pc = u32::try_from(call_pc).unwrap_or(u32::MAX);
                     }
                     let new_locals_base = self.locals.len();
                     let new_stack_base = self.stack.len();
                     self.locals.push(Value::Int(r));
-                    self.frames.push(Frame {
+                    enter_frame!(
                         func_idx,
-                        pc: 0,
-                        last_pc: 0,
-                        code_start: callee.code_start,
-                        code_end: callee.code_end,
-                        code_len: callee.code_len,
-                        locals_base: new_locals_base,
-                        local_count: 1,
-                        stack_base: new_stack_base,
-                        max_stack: callee.max_stack,
-                        bytes: callee.bytes,
-                    });
-                    pc = 0;
-                    last_pc = 0;
-                    if func_idx != cur_func_idx {
-                        cur_func_idx = func_idx;
-                        let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
-                            fail!(TrapKind::BadBytecode);
-                        };
-                        let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
-                            fail!(TrapKind::BadBytecode);
-                        };
-                        fast_code = fc;
-                        raw_code = rc;
-                    }
-                    locals_base = new_locals_base;
-                    local_count = 1;
-                    stack_base = new_stack_base;
-                    stack_limit = new_stack_base.saturating_add(callee.max_stack);
-                    frame_bytes = callee.bytes;
+                        callee,
+                        new_locals_base,
+                        new_stack_base,
+                        entry_pc,
+                        entry_last_pc
+                    );
                     true
                 }
                 FastOp::AddConstPush { a, is_sub, imm } => 'f: {
@@ -1259,7 +1589,7 @@ impl<'a> Interp<'a> {
                     else {
                         break 'f false;
                     };
-                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack) {
+                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack()) {
                         break 'f false;
                     }
                     let Some(&v) = self.locals.get(locals_base.wrapping_add(usize::from(a))) else {
@@ -1286,7 +1616,7 @@ impl<'a> Interp<'a> {
                     else {
                         break 'f false;
                     };
-                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack) {
+                    if stack_base >= parent.stack_base.saturating_add(parent.max_stack()) {
                         break 'f false;
                     }
                     let [.., Value::Int(a), Value::Int(b)] = *self.stack.as_slice() else {
@@ -1501,6 +1831,69 @@ impl<'a> Interp<'a> {
                     used = used.wrapping_add(1);
                     last_pc = cur_pc.wrapping_add(1);
                     pc = cur_pc.wrapping_add(2);
+                    true
+                }
+                FastOp::ListGetBranch {
+                    list,
+                    idx,
+                    branch_on,
+                    extra,
+                    target,
+                } => 'f: {
+                    let extra_u64 = u64::from(extra);
+                    if used.saturating_add(extra_u64) > stop
+                        || self.stack.len().saturating_add(2) > stack_limit
+                    {
+                        break 'f false;
+                    }
+                    let Some(&Value::HeapRef(obj_idx)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(list)))
+                    else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Int(i)) =
+                        self.locals.get(locals_base.wrapping_add(usize::from(idx)))
+                    else {
+                        break 'f false;
+                    };
+                    let Ok(HeapObj::List(items)) = self.heap.get(obj_idx) else {
+                        break 'f false;
+                    };
+                    let Some(&Value::Bool(b)) =
+                        checked_index(i, items.len()).and_then(|k| items.get(k))
+                    else {
+                        break 'f false;
+                    };
+                    used = used.wrapping_add(extra_u64);
+                    last_pc = cur_pc.wrapping_add(usize::from(extra));
+                    pc = if b == branch_on {
+                        to_usize(target).unwrap_or(usize::MAX)
+                    } else {
+                        last_pc.wrapping_add(1)
+                    };
+                    true
+                }
+                FastOp::Loop(loop_idx) => 'f: {
+                    let Some(lp) = plan.loops.get(to_usize(loop_idx).unwrap_or(usize::MAX)) else {
+                        break 'f false;
+                    };
+                    if self.stack.len().saturating_add(lp.stack_need) > stack_limit {
+                        break 'f false;
+                    }
+                    // Fuel before this op's dispatch unit; each iteration charges in full.
+                    let mut fuel = used.wrapping_sub(1);
+                    match self.run_loop(lp, locals_base, &mut fuel, stop) {
+                        LoopRun::Exited => {
+                            last_pc = to_usize(lp.test_jump_pc).unwrap_or(usize::MAX);
+                            pc = to_usize(lp.test.target).unwrap_or(usize::MAX);
+                        }
+                        LoopRun::AtHead => {
+                            last_pc = to_usize(lp.back_jump_pc).unwrap_or(usize::MAX);
+                            pc = cur_pc;
+                        }
+                        LoopRun::Miss => break 'f false,
+                    }
+                    used = fuel;
                     true
                 }
                 FastOp::Load(slot) => 'f: {
@@ -1995,7 +2388,7 @@ impl<'a> Interp<'a> {
                     }
                 }
                 FastOp::Call(func_idx) => 'f: {
-                    let Some(&callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
+                    let Some(callee) = plan.funcs.get(to_usize(func_idx).unwrap_or(usize::MAX))
                     else {
                         break 'f false;
                     };
@@ -2009,11 +2402,46 @@ impl<'a> Interp<'a> {
                     };
                     if u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= self.max_depth
                         || limit.saturating_sub(used) < callee.alloc_fuel
-                        || self.heap.meter.reserve_mem(callee.bytes).is_err()
                     {
                         break 'f false;
                     }
-                    used = used.wrapping_add(callee.alloc_fuel);
+                    // A leaf plan implies one argument and one local, so the argument is the
+                    // top of the stack.
+                    let path = match (callee.leaf, self.stack.last()) {
+                        (Some(leaf), Some(&Value::Int(n))) => Some(leaf.path(n)),
+                        _ => None,
+                    };
+                    if let Some(LeafPath::ReturnArg | LeafPath::ReturnImm(_)) = path
+                        && used.saturating_add(callee.alloc_fuel.saturating_add(LEAF_RETURN_FUEL))
+                            <= stop
+                        && self.heap.meter.touch_mem(callee.bytes)
+                    {
+                        if let (Some(LeafPath::ReturnImm(v)), Some(top)) =
+                            (path, self.stack.last_mut())
+                        {
+                            *top = v;
+                        }
+                        used = used.wrapping_add(callee.alloc_fuel.wrapping_add(LEAF_RETURN_FUEL));
+                        break 'f true;
+                    }
+                    let (entry_pc, entry_last_pc, extra) = match path {
+                        Some(LeafPath::Enter(entry))
+                            if used.saturating_add(
+                                callee.alloc_fuel.saturating_add(LEAF_ENTRY_FUEL),
+                            ) <= stop =>
+                        {
+                            (
+                                to_usize(entry).unwrap_or(usize::MAX),
+                                LEAF_ENTRY_LAST_PC,
+                                callee.alloc_fuel.wrapping_add(LEAF_ENTRY_FUEL),
+                            )
+                        }
+                        _ => (0, 0, callee.alloc_fuel),
+                    };
+                    if self.heap.meter.reserve_mem(callee.bytes).is_err() {
+                        break 'f false;
+                    }
+                    used = used.wrapping_add(extra);
                     if let Some(f) = self.frames.last_mut() {
                         f.pc = u32::try_from(pc).unwrap_or(u32::MAX);
                         f.last_pc = u32::try_from(last_pc).unwrap_or(u32::MAX);
@@ -2035,37 +2463,14 @@ impl<'a> Interp<'a> {
                             );
                         }
                     }
-                    self.frames.push(Frame {
+                    enter_frame!(
                         func_idx,
-                        pc: 0,
-                        last_pc: 0,
-                        code_start: callee.code_start,
-                        code_end: callee.code_end,
-                        code_len: callee.code_len,
-                        locals_base: new_locals_base,
-                        local_count: callee.local_count,
-                        stack_base: args_start,
-                        max_stack: callee.max_stack,
-                        bytes: callee.bytes,
-                    });
-                    pc = 0;
-                    last_pc = 0;
-                    if func_idx != cur_func_idx {
-                        cur_func_idx = func_idx;
-                        let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
-                            fail!(TrapKind::BadBytecode);
-                        };
-                        let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
-                            fail!(TrapKind::BadBytecode);
-                        };
-                        fast_code = fc;
-                        raw_code = rc;
-                    }
-                    locals_base = new_locals_base;
-                    local_count = callee.local_count;
-                    stack_base = args_start;
-                    stack_limit = args_start.saturating_add(callee.max_stack);
-                    frame_bytes = callee.bytes;
+                        callee,
+                        new_locals_base,
+                        args_start,
+                        entry_pc,
+                        entry_last_pc
+                    );
                     true
                 }
                 FastOp::Ret => 'f: {
@@ -2078,7 +2483,7 @@ impl<'a> Interp<'a> {
                         break 'f false;
                     };
                     if self.stack.len() <= stack_base
-                        || stack_base >= parent.stack_base.saturating_add(parent.max_stack)
+                        || stack_base >= parent.stack_base.saturating_add(parent.max_stack())
                     {
                         break 'f false;
                     }
@@ -2103,12 +2508,31 @@ impl<'a> Interp<'a> {
                 fail!(TrapKind::BadBytecode);
             };
             flush!();
+            let depth = self.frames.len();
             match self.step(op, operand, host)? {
                 Flow::Continue => {}
                 flow => return Ok(flow),
             }
             used = self.heap.meter.fuel_used();
-            load_frame!();
+            // Only `CALL` and `RET` change the frame stack; every other instruction keeps
+            // the current frame and at most moves its pc.
+            if self.frames.len() == depth
+                && let Some(f) = self.frames.last()
+            {
+                pc = to_usize(f.pc).unwrap_or(usize::MAX);
+                last_pc = to_usize(f.last_pc).unwrap_or(usize::MAX);
+            } else {
+                load_frame!();
+            }
+        }
+    }
+
+    /// Run the guarded loop `lp` in the frame whose locals start at `base`; see
+    /// [`run_loop`].
+    fn run_loop(&mut self, lp: &LoopPlan, base: usize, fuel: &mut u64, stop: u64) -> LoopRun {
+        match self.locals.get_mut(base..) {
+            Some(locals) => run_loop(lp, locals, self.heap, fuel, stop),
+            None => LoopRun::Miss,
         }
     }
 
@@ -2288,8 +2712,14 @@ impl<'a> Interp<'a> {
     }
 
     fn jump(&mut self, target: u32) -> Result<(), TrapKind> {
+        let program = self.program;
         let frame = self.frames.last_mut().ok_or(TrapKind::BadBytecode)?;
-        if target >= frame.code_len {
+        let code_len = program
+            .funcs
+            .get(to_usize(frame.func_idx)?)
+            .ok_or(TrapKind::BadBytecode)?
+            .code_len;
+        if target >= code_len {
             return bad();
         }
         frame.pc = target;

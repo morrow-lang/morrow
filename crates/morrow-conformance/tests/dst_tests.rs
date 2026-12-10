@@ -60,7 +60,7 @@ fn dst_workload3_stepped_slicing_and_cancellation() {
         report(&stats.failures)
     );
     assert_eq!(stats.seeds, config.seeds);
-    assert_eq!(stats.programs, config.seeds.saturating_mul(2));
+    assert_eq!(stats.programs, config.seeds.saturating_mul(3));
     if config.seeds >= 20 {
         assert!(
             stats.cancelled_mid_run > 0,
@@ -74,6 +74,23 @@ fn dst_workload3_stepped_slicing_and_cancellation() {
         assert!(
             stats.single_step_slices > stats.random_slices,
             "single-instruction slicing did not split runs"
+        );
+        assert!(stats.lockstep_runs > 0, "no planned/unplanned lockstep run");
+        assert!(
+            stats.checkpoint_parity > 0,
+            "no checkpoint parity comparison"
+        );
+        assert!(
+            stats.restores > 0,
+            "no lockstep run continued after a restore"
+        );
+        assert!(
+            stats.recorded_host_calls > 0,
+            "no host call sequence was compared"
+        );
+        assert!(
+            stats.boundary_traps > 0,
+            "no lockstep run hit a fuel or memory boundary"
         );
     }
 }

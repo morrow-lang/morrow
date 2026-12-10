@@ -1397,55 +1397,57 @@ fn list_sort_by_keys(program: &Program, heap: &mut Heap, args: &[Value]) -> Resu
     let (kind, total) = sort_measure(heap, program, keys)?;
     heap.meter.charge_fuel(sort_fuel(len_u64(len), total))?;
     ensure_alloc(heap, list_logical_bytes(len_u64(len)))?;
+    let items = list_items(heap, list_val)?;
+    let keys = list_items(heap, keys_val)?;
+    // Each scratch entry pairs a key with its original position. Breaking ties by that
+    // position makes an in-place unstable sort produce exactly the stable order, without
+    // the merge buffer a stable sort allocates. Integer and float entries are as large as
+    // a `Value`, so gathering the result reuses the scratch allocation.
     let sorted = match kind {
         None => Vec::new(),
         Some(SortKind::Int) => {
-            let items = list_items(heap, list_val)?;
-            let keys = list_items(heap, keys_val)?;
-            let mut pairs: Vec<(i64, Value)> = keys
+            let mut order: Vec<(i64, usize)> = keys
                 .iter()
-                .zip(items.iter())
-                .map(|(k, &v)| {
-                    let n = match *k {
-                        Value::Int(n) => n,
-                        _ => 0,
-                    };
-                    (n, v)
+                .enumerate()
+                .map(|(i, k)| match *k {
+                    Value::Int(n) => (n, i),
+                    _ => (0, i),
                 })
                 .collect();
-            pairs.sort_by_key(|&(k, _)| k);
-            pairs.into_iter().map(|(_, v)| v).collect()
+            order.sort_unstable();
+            gather(items, order.into_iter().map(|(_, i)| i))?
         }
         Some(SortKind::Float) => {
-            let items = list_items(heap, list_val)?;
-            let keys = list_items(heap, keys_val)?;
-            let mut pairs: Vec<(f64, Value)> = keys
+            let mut order: Vec<(f64, usize)> = keys
                 .iter()
-                .zip(items.iter())
-                .map(|(k, &v)| {
-                    let x = match *k {
-                        Value::Float(x) => x,
-                        _ => 0.0,
-                    };
-                    (x, v)
+                .enumerate()
+                .map(|(i, k)| match *k {
+                    Value::Float(x) => (x, i),
+                    _ => (0.0, i),
                 })
                 .collect();
-            pairs.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-            pairs.into_iter().map(|(_, v)| v).collect()
+            order.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
+            gather(items, order.into_iter().map(|(_, i)| i))?
         }
         Some(SortKind::Str) => {
-            let items = list_items(heap, list_val)?;
-            let keys = list_items(heap, keys_val)?;
-            let mut pairs: Vec<(&str, Value)> = keys
+            let mut order: Vec<(&[u8], usize)> = keys
                 .iter()
-                .zip(items.iter())
-                .map(|(&k, &v)| heap.str_ref(k, program).map(|s| (s, v)))
+                .enumerate()
+                .map(|(i, &k)| heap.str_ref(k, program).map(|s| (s.as_bytes(), i)))
                 .collect::<Result<_, _>>()?;
-            pairs.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
-            pairs.into_iter().map(|(_, v)| v).collect()
+            order.sort_unstable();
+            gather(items, order.iter().map(|&(_, i)| i))?
         }
     };
     alloc_list_retaining(heap, sorted).map(Out::fresh)
+}
+
+/// The elements of `items` at the positions `order` yields, in that order. Collecting
+/// from a vector's `into_iter` reuses its allocation when the entry size allows.
+fn gather(items: &[Value], order: impl Iterator<Item = usize>) -> Result<Vec<Value>, TrapKind> {
+    order
+        .map(|i| items.get(i).copied().ok_or(TrapKind::BadBytecode))
+        .collect()
 }
 
 fn strip_affix(

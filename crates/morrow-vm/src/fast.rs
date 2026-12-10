@@ -5,6 +5,20 @@
 //! fuel, memory, trap, and slice-yield behavior of the underlying MRBC instructions: when a
 //! fused sequence would cross a fuel/slice boundary or hit any slow/error path, the VM falls
 //! back to single-instruction execution at the same `pc` with zero observable state change.
+//!
+//! Three plan-level fusions go beyond straight-line superinstructions:
+//!
+//! - **Guarded loops** ([`LoopPlan`]): a back-edge loop made of one integer exit test, at
+//!   most one effect (unique-list store or append, or an integer update), and an integer
+//!   step followed by `JUMP head`. The VM runs whole iterations at once, but only after
+//!   checking fuel, slice capacity, list uniqueness, bounds, and overflow for the iteration;
+//!   on any miss it stops at the loop head, the same state single-stepping would reach.
+//! - **Branch on a list element** ([`FastOp::ListGetBranch`]): `list[i]` / `!list[i]`
+//!   tests that feed a conditional jump.
+//! - **Scalar leaf calls** ([`LeafPlan`]): a one-argument callee whose body starts with an
+//!   integer compare-and-branch. The caller folds that entry test into the call, and when
+//!   the taken path immediately returns the argument or a scalar constant, it skips the
+//!   physical frame while still charging the frame's fuel, depth check, and memory peak.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -77,17 +91,152 @@ pub(crate) enum IntBin {
     Le,
 }
 
+/// Integer operand of a fused sequence: a local slot or an immediate constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntSrc {
+    Local(u16),
+    Imm(i64),
+}
+
+/// Value stored or appended by a fused list effect: a local slot or a scalar constant.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ValSrc {
+    Local(u16),
+    Imm(Value),
+}
+
+/// `LOAD a; LOAD b|CONST k; ADD_I|SUB_I|MUL_I; STORE dst` (4 instructions, 4 fuel).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ArithStore {
+    pub(crate) a: u16,
+    pub(crate) b: IntSrc,
+    pub(crate) op: IntBin,
+    pub(crate) dst: u16,
+}
+
+/// `LOAD a; LOAD b|CONST k; LT_I|LE_I|EQ; JUMP_IF_FALSE|TRUE target` (4 instructions).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoopTest {
+    pub(crate) a: u16,
+    pub(crate) b: IntSrc,
+    pub(crate) cmp: IntCmp,
+    pub(crate) jump_if: bool,
+    pub(crate) target: u32,
+    /// 4, or 5 for `EQ` (which charges one extra unit on integers).
+    pub(crate) fuel: u64,
+}
+
+/// The single side effect a fused loop iteration may perform besides its step.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LoopEffect {
+    None,
+    /// `TAKE list; LOAD idx; <val>; LIST_SET; STORE list` (5 fuel).
+    ListSet {
+        list: u16,
+        idx: u16,
+        val: ValSrc,
+    },
+    /// `TAKE list; <val>; LIST_PUSH; STORE list` (4 fuel).
+    ListPush {
+        list: u16,
+        val: ValSrc,
+    },
+    /// An integer update such as `count += 1` (4 fuel).
+    Arith(ArithStore),
+}
+
+impl LoopEffect {
+    const fn fuel(&self) -> u64 {
+        match self {
+            Self::None => 0,
+            Self::ListSet { .. } => 5,
+            Self::ListPush { .. } | Self::Arith(_) => 4,
+        }
+    }
+
+    const fn stack_need(&self) -> usize {
+        match self {
+            Self::ListSet { .. } => 3,
+            Self::None | Self::ListPush { .. } | Self::Arith(_) => 2,
+        }
+    }
+}
+
+/// A guarded back-edge loop starting at its head `pc`.
+///
+/// `test_first` loops are `head: test; [effect]; step; JUMP head` (`while` shape); the
+/// others are `head: effect; test; step; JUMP head` (inclusive-range `for` shape). The
+/// test's taken branch leaves the fused op; falling through continues the iteration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LoopPlan {
+    pub(crate) test_first: bool,
+    pub(crate) test: LoopTest,
+    pub(crate) effect: LoopEffect,
+    pub(crate) step: ArithStore,
+    /// `pc` of the test's conditional jump (`last_pc` after the loop exits).
+    pub(crate) test_jump_pc: u32,
+    /// `pc` of the closing `JUMP head` (`last_pc` after a completed iteration).
+    pub(crate) back_jump_pc: u32,
+    /// Fuel of an iteration that leaves through the test.
+    pub(crate) exit_fuel: u64,
+    /// Fuel of a full iteration that jumps back to the head.
+    pub(crate) full_fuel: u64,
+    /// Operand stack slots the unfused instructions need.
+    pub(crate) stack_need: usize,
+}
+
+/// What a leaf callee does after its entry compare-and-branch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LeafPath {
+    /// Continue executing the callee at this `pc` in a real frame.
+    Enter(u32),
+    /// `LOAD 0; RET`: return the argument (2 fuel).
+    ReturnArg,
+    /// `TRUE|FALSE|UNIT|CONST k; RET`: return a scalar constant (2 fuel).
+    ReturnImm(Value),
+}
+
+/// Entry test of a one-argument, one-local callee:
+/// `LOAD 0; CONST imm; LT_I|LE_I; JUMP_IF_FALSE|TRUE target` (4 fuel).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LeafPlan {
+    pub(crate) cmp: IntCmp,
+    pub(crate) imm: i64,
+    pub(crate) jump_if: bool,
+    pub(crate) taken: LeafPath,
+    pub(crate) fallthrough: LeafPath,
+}
+
+impl LeafPlan {
+    /// Path the callee takes for integer argument `arg`.
+    pub(crate) const fn path(&self, arg: i64) -> LeafPath {
+        let cond = match self.cmp {
+            IntCmp::Lt => arg < self.imm,
+            IntCmp::Le => arg <= self.imm,
+            IntCmp::Eq => arg == self.imm,
+        };
+        if cond == self.jump_if {
+            self.taken
+        } else {
+            self.fallthrough
+        }
+    }
+}
+
 /// Pre-validated frame layout for a compiled function.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FastFunc {
     pub(crate) code_start: usize,
     pub(crate) code_end: usize,
-    pub(crate) code_len: u32,
     pub(crate) argc: usize,
     pub(crate) local_count: usize,
     pub(crate) max_stack: usize,
+    /// `local_count` and `max_stack` as stored in the function table.
+    pub(crate) raw_local_count: u32,
+    pub(crate) raw_max_stack: u32,
     pub(crate) bytes: u64,
     pub(crate) alloc_fuel: u64,
+    pub(crate) leaf: Option<LeafPlan>,
     pub(crate) valid: bool,
 }
 
@@ -95,12 +244,14 @@ impl FastFunc {
     const INVALID: Self = Self {
         code_start: 0,
         code_end: 0,
-        code_len: 0,
         argc: 0,
         local_count: 0,
         max_stack: 0,
+        raw_local_count: 0,
+        raw_max_stack: 0,
         bytes: 0,
         alloc_fuel: 0,
+        leaf: None,
         valid: false,
     };
 
@@ -131,18 +282,79 @@ impl FastFunc {
             return Self::INVALID;
         };
         let bytes = frame_logical_bytes(func.local_count, func.max_stack);
+        let leaf = if argc == 1 && local_count == 1 && max_stack >= 2 {
+            program
+                .code
+                .get(code_start..code_end)
+                .and_then(|code| leaf_plan(program, code))
+        } else {
+            None
+        };
         Self {
             code_start,
             code_end,
-            code_len: func.code_len,
             argc,
             local_count,
             max_stack,
+            raw_local_count: func.local_count,
+            raw_max_stack: func.max_stack,
             bytes,
             alloc_fuel: alloc_fuel(bytes),
+            leaf,
             valid: true,
         }
     }
+}
+
+/// Recognize the entry compare-and-branch of a one-argument, one-local function body.
+fn leaf_plan(program: &Program, code: &[u32]) -> Option<LeafPlan> {
+    let [w0, w1, w2, w3, ..] = *code else {
+        return None;
+    };
+    if split_word(w0) != (OP_LOAD, 0) {
+        return None;
+    }
+    let (op1, k) = split_word(w1);
+    if op1 != OP_CONST {
+        return None;
+    }
+    let imm = const_int(program, k)?;
+    let cmp = match split_word(w2).0 {
+        OP_LT_I => IntCmp::Lt,
+        OP_LE_I => IntCmp::Le,
+        _ => return None,
+    };
+    let (op3, target) = split_word(w3);
+    if !matches!(op3, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE) {
+        return None;
+    }
+    let path = |pc: u32| -> Option<LeafPath> {
+        let at = usize::try_from(pc).ok()?;
+        let &head = code.get(at)?;
+        let ret = code
+            .get(at.checked_add(1)?)
+            .is_some_and(|&w| split_word(w).0 == OP_RET);
+        let (op, arg) = split_word(head);
+        let imm_value = match op {
+            OP_TRUE => Some(Value::Bool(true)),
+            OP_FALSE => Some(Value::Bool(false)),
+            OP_UNIT => Some(Value::Unit),
+            OP_CONST => const_value(program, arg),
+            _ => None,
+        };
+        Some(match (ret, op, imm_value) {
+            (true, OP_LOAD, _) if arg == 0 => LeafPath::ReturnArg,
+            (true, _, Some(v)) => LeafPath::ReturnImm(v),
+            _ => LeafPath::Enter(pc),
+        })
+    };
+    Some(LeafPlan {
+        cmp,
+        imm,
+        jump_if: op3 == OP_JUMP_IF_TRUE,
+        taken: path(target)?,
+        fallthrough: path(4)?,
+    })
 }
 
 /// Pre-decoded fast instruction or fused superinstruction at a single bytecode `pc`.
@@ -236,6 +448,17 @@ pub(crate) enum FastOp {
         rec: u16,
         field: u16,
     },
+    /// `LOAD list; LOAD idx; LIST_GET; [NOT;] JUMP_IF_FALSE|TRUE target` on a `Bool`
+    /// element (4 or 5 ops). Branches when the element equals `branch_on`.
+    ListGetBranch {
+        list: u16,
+        idx: u16,
+        branch_on: bool,
+        extra: u8,
+        target: u32,
+    },
+    /// Guarded loop superinstruction; index into [`FastPlan::loops`].
+    Loop(u32),
 
     // --- Single pre-decoded fast instructions ---
     Nop,
@@ -278,6 +501,7 @@ pub(crate) enum FastOp {
 pub struct FastPlan {
     pub(crate) funcs: Vec<FastFunc>,
     pub(crate) ops: Vec<FastOp>,
+    pub(crate) loops: Vec<LoopPlan>,
 }
 
 impl FastPlan {
@@ -289,6 +513,7 @@ impl FastPlan {
             .map(|f| FastFunc::from_desc(program, f))
             .collect();
         let mut ops = vec![FastOp::Slow; program.code.len()];
+        let mut loops = Vec::new();
         for func in &funcs {
             if !func.valid {
                 continue;
@@ -300,8 +525,9 @@ impl FastPlan {
                 continue;
             };
             decode_function(program, &funcs, func, code, dst);
+            fuse_loops(program, func, code, dst, &mut loops);
         }
-        Self { funcs, ops }
+        Self { funcs, ops, loops }
     }
 }
 
@@ -612,6 +838,9 @@ fn fuse_load(
             });
         }
         if op2 == OP_LIST_GET {
+            if let Some(op) = fuse_list_get_branch(code, pc, a, b, code_len) {
+                return Some(op);
+            }
             if let Some(&w3) = code.get(pc.wrapping_add(3))
                 && let (OP_STORE, arg3) = split_word(w3)
                 && let Some(dst) = local_u16(arg3, local_count)
@@ -688,4 +917,232 @@ fn fuse_take(code: &[u32], pc: usize, list: u16, local_count: usize) -> Option<F
         }
     }
     None
+}
+
+/// `LOAD list; LOAD idx; LIST_GET` at `pc`, followed by `[NOT;] JUMP_IF_FALSE|TRUE target`.
+fn fuse_list_get_branch(
+    code: &[u32],
+    pc: usize,
+    list: u16,
+    idx: u16,
+    code_len: usize,
+) -> Option<FastOp> {
+    let (op3, arg3) = split_word(*code.get(pc.wrapping_add(3))?);
+    let (negate, extra, (jop, target)) = if op3 == OP_NOT {
+        (true, 4, split_word(*code.get(pc.wrapping_add(4))?))
+    } else {
+        (false, 3, (op3, arg3))
+    };
+    if !matches!(jop, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
+        || usize::try_from(target).map_or(true, |t| t >= code_len)
+    {
+        return None;
+    }
+    let jump_if = jop == OP_JUMP_IF_TRUE;
+    Some(FastOp::ListGetBranch {
+        list,
+        idx,
+        branch_on: jump_if != negate,
+        extra,
+        target,
+    })
+}
+
+fn int_src(program: &Program, word: u32, local_count: usize) -> Option<IntSrc> {
+    match split_word(word) {
+        (OP_LOAD, slot) => local_u16(slot, local_count).map(IntSrc::Local),
+        (OP_CONST, k) => const_int(program, k).map(IntSrc::Imm),
+        _ => None,
+    }
+}
+
+fn val_src(program: &Program, word: u32, local_count: usize) -> Option<ValSrc> {
+    match split_word(word) {
+        (OP_LOAD, slot) => local_u16(slot, local_count).map(ValSrc::Local),
+        (OP_TRUE, _) => Some(ValSrc::Imm(Value::Bool(true))),
+        (OP_FALSE, _) => Some(ValSrc::Imm(Value::Bool(false))),
+        (OP_UNIT, _) => Some(ValSrc::Imm(Value::Unit)),
+        (OP_CONST, k) => const_value(program, k).map(ValSrc::Imm),
+        _ => None,
+    }
+}
+
+/// Words `pc..pc + N` of `code`.
+fn words<const N: usize>(code: &[u32], pc: usize) -> Option<[u32; N]> {
+    code.get(pc..pc.checked_add(N)?)?.try_into().ok()
+}
+
+fn parse_arith(program: &Program, code: &[u32], pc: usize, locals: usize) -> Option<ArithStore> {
+    let [w0, w1, w2, w3] = words::<4>(code, pc)?;
+    let (OP_LOAD, a) = split_word(w0) else {
+        return None;
+    };
+    let op = match split_word(w2).0 {
+        OP_ADD_I => IntBin::Add,
+        OP_SUB_I => IntBin::Sub,
+        OP_MUL_I => IntBin::Mul,
+        _ => return None,
+    };
+    let (OP_STORE, dst) = split_word(w3) else {
+        return None;
+    };
+    Some(ArithStore {
+        a: local_u16(a, locals)?,
+        b: int_src(program, w1, locals)?,
+        op,
+        dst: local_u16(dst, locals)?,
+    })
+}
+
+fn parse_test(program: &Program, code: &[u32], pc: usize, locals: usize) -> Option<LoopTest> {
+    let [w0, w1, w2, w3] = words::<4>(code, pc)?;
+    let (OP_LOAD, a) = split_word(w0) else {
+        return None;
+    };
+    let (cmp, fuel) = match split_word(w2).0 {
+        OP_LT_I => (IntCmp::Lt, 4),
+        OP_LE_I => (IntCmp::Le, 4),
+        OP_EQ => (IntCmp::Eq, 5),
+        _ => return None,
+    };
+    let (jop, target) = split_word(w3);
+    if !matches!(jop, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
+        || usize::try_from(target).map_or(true, |t| t >= code.len())
+    {
+        return None;
+    }
+    Some(LoopTest {
+        a: local_u16(a, locals)?,
+        b: int_src(program, w1, locals)?,
+        cmp,
+        jump_if: jop == OP_JUMP_IF_TRUE,
+        target,
+        fuel,
+    })
+}
+
+/// A list store or append effect at `pc` and its length in words.
+fn parse_list_effect(
+    program: &Program,
+    code: &[u32],
+    pc: usize,
+    locals: usize,
+) -> Option<(LoopEffect, usize)> {
+    let (OP_TAKE, list) = split_word(*code.get(pc)?) else {
+        return None;
+    };
+    let list = local_u16(list, locals)?;
+    let not_list = |v: ValSrc| !matches!(v, ValSrc::Local(s) if s == list);
+    if let Some([w1, w2, w3, w4]) = words::<4>(code, pc.wrapping_add(1))
+        && let (OP_LOAD, idx) = split_word(w1)
+        && split_word(w3).0 == OP_LIST_SET
+        && split_word(w4) == (OP_STORE, u32::from(list))
+        && let Some(idx) = local_u16(idx, locals)
+        && idx != list
+        && let Some(val) = val_src(program, w2, locals).filter(|&v| not_list(v))
+    {
+        return Some((LoopEffect::ListSet { list, idx, val }, 5));
+    }
+    let [w1, w2, w3] = words::<3>(code, pc.wrapping_add(1))?;
+    if split_word(w2).0 == OP_LIST_PUSH && split_word(w3) == (OP_STORE, u32::from(list)) {
+        let val = val_src(program, w1, locals).filter(|&v| not_list(v))?;
+        return Some((LoopEffect::ListPush { list, val }, 4));
+    }
+    None
+}
+
+/// `step; JUMP head` at `pc`; returns the step and the `pc` of its `JUMP`.
+fn parse_step(
+    program: &Program,
+    code: &[u32],
+    pc: usize,
+    head: usize,
+    locals: usize,
+) -> Option<(ArithStore, usize)> {
+    let step = parse_arith(program, code, pc, locals)?;
+    let jump_pc = pc.checked_add(4)?;
+    let (OP_JUMP, target) = split_word(*code.get(jump_pc)?) else {
+        return None;
+    };
+    (usize::try_from(target).ok()? == head).then_some((step, jump_pc))
+}
+
+/// Recognize a guarded loop whose back edge jumps to `head`.
+fn parse_loop(program: &Program, code: &[u32], head: usize, locals: usize) -> Option<LoopPlan> {
+    let (test_first, test, test_pc, effect, step, jump_pc) = if let Some(test) =
+        parse_test(program, code, head, locals)
+    {
+        let body = head.checked_add(4)?;
+        if let Some((step, jump_pc)) = parse_step(program, code, body, head, locals) {
+            (true, test, head, LoopEffect::None, step, jump_pc)
+        } else {
+            let (effect, len) = match parse_list_effect(program, code, body, locals) {
+                Some(found) => found,
+                None => (
+                    LoopEffect::Arith(parse_arith(program, code, body, locals)?),
+                    4,
+                ),
+            };
+            let (step, jump_pc) = parse_step(program, code, body.checked_add(len)?, head, locals)?;
+            (true, test, head, effect, step, jump_pc)
+        }
+    } else {
+        let (effect, len) = parse_list_effect(program, code, head, locals)?;
+        let test_pc = head.checked_add(len)?;
+        let test = parse_test(program, code, test_pc, locals)?;
+        let (step, jump_pc) = parse_step(program, code, test_pc.checked_add(4)?, head, locals)?;
+        (false, test, test_pc, effect, step, jump_pc)
+    };
+    let effect_fuel = effect.fuel();
+    let exit_fuel = if test_first {
+        test.fuel
+    } else {
+        test.fuel.saturating_add(effect_fuel)
+    };
+    Some(LoopPlan {
+        test_first,
+        test,
+        effect,
+        step,
+        test_jump_pc: u32::try_from(test_pc.checked_add(3)?).ok()?,
+        back_jump_pc: u32::try_from(jump_pc).ok()?,
+        exit_fuel,
+        // The step is four instructions plus the closing `JUMP`.
+        full_fuel: test.fuel.saturating_add(effect_fuel).saturating_add(5),
+        stack_need: effect.stack_need(),
+    })
+}
+
+/// Replace the op at every recognized loop head with a [`FastOp::Loop`].
+fn fuse_loops(
+    program: &Program,
+    func: &FastFunc,
+    code: &[u32],
+    out: &mut [FastOp],
+    loops: &mut Vec<LoopPlan>,
+) {
+    for (jump_pc, &word) in code.iter().enumerate() {
+        let (OP_JUMP, target) = split_word(word) else {
+            continue;
+        };
+        let Ok(head) = usize::try_from(target) else {
+            continue;
+        };
+        if head >= jump_pc || matches!(out.get(head), Some(FastOp::Loop(_))) {
+            continue;
+        }
+        let Some(plan) = parse_loop(program, code, head, func.local_count) else {
+            continue;
+        };
+        if usize::try_from(plan.back_jump_pc).ok() != Some(jump_pc) {
+            continue;
+        }
+        let Ok(idx) = u32::try_from(loops.len()) else {
+            return;
+        };
+        if let Some(slot) = out.get_mut(head) {
+            *slot = FastOp::Loop(idx);
+            loops.push(plan);
+        }
+    }
 }
