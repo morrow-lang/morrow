@@ -1,6 +1,6 @@
 //! `morrow`: check, format, compile, run, test, inspect, replay, fix, explain, and disassemble
-//! Morrow scripts, evaluate pure configs, generate typed host bindings, and serve the
-//! language server and the time-travel debug adapter.
+//! Morrow scripts, evaluate pure configs, generate typed host bindings and host interfaces, and
+//! serve the language server and the time-travel debug adapter.
 
 mod args;
 mod bindgen;
@@ -10,6 +10,7 @@ mod dap;
 mod debug_cmd;
 mod explain;
 mod fix;
+mod interface_cmd;
 mod repl;
 mod replay_diff_cmd;
 mod report;
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         Command::Fix(a) => fix::fix(a),
         Command::Explain(a) => explain::explain(a),
         Command::Bindgen(a) => bindgen::bindgen(a),
+        Command::Interface(a) => interface_cmd::interface(a),
         Command::Config(a) => config_cmd::config(a),
         Command::Repl(a) => repl::repl(a),
         Command::Skills(a) => skills::skills(a),

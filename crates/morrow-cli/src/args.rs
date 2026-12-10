@@ -21,6 +21,7 @@ pub enum Sub {
     Fix,
     Explain,
     Bindgen,
+    Interface,
     Config,
     Repl,
     Skills,
@@ -44,6 +45,7 @@ impl Sub {
             "fix" => Some(Self::Fix),
             "explain" => Some(Self::Explain),
             "bindgen" => Some(Self::Bindgen),
+            "interface" => Some(Self::Interface),
             "config" => Some(Self::Config),
             "repl" => Some(Self::Repl),
             "skills" => Some(Self::Skills),
@@ -68,6 +70,7 @@ impl Sub {
             Self::Fix => "fix",
             Self::Explain => "explain",
             Self::Bindgen => "bindgen",
+            Self::Interface => "interface",
             Self::Config => "config",
             Self::Repl => "repl",
             Self::Skills => "skills",
@@ -125,6 +128,10 @@ impl Sub {
                  [--package <name>] [--namespace <name>] [--lib <name>=<path>]... \
                  [--out <path> | --check <path>]"
             }
+            Self::Interface => {
+                "morrow interface from-mcp|from-json-schema <input.json> [--out <path.mr> | \
+                 --check <path.mr>] [--json] (see `morrow interface --help`)"
+            }
             Self::Config => {
                 "morrow config eval|diff|schema [options] <file.mr> (see `morrow config --help`)"
             }
@@ -154,6 +161,7 @@ impl Sub {
             Self::Fix => FIX_HELP,
             Self::Explain => EXPLAIN_HELP,
             Self::Bindgen => BINDGEN_HELP,
+            Self::Interface => INTERFACE_HELP,
             Self::Config => CONFIG_HELP,
             Self::Repl => REPL_HELP,
             Self::Skills => SKILLS_HELP,
@@ -184,6 +192,7 @@ Commands:
   fix       Apply machine-applicable compiler fixes to a script
   explain   Explain an error code with a broken and a fixed example
   bindgen   Generate typed host bindings (Rust, Go, TS, Python, Swift, C#, Zig)
+  interface Generate a .mr host interface from MCP tools/list or JSON Schema
   config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
   repl      Start an interactive type-checked Morrow shell
   skills    List, inspect, or install bundled AI agent skills
@@ -647,6 +656,46 @@ Options:
 Inside the REPL, type :help for meta-commands (:type, :fuel, :reach, :load, :reset, :quit).
 ";
 
+const INTERFACE_HELP: &str = "\
+Generate a Morrow host interface module offline from MCP tool definitions or JSON Schema.
+
+Usage:
+  morrow interface from-mcp <tools.json> [--expect <fn>] [--direct]
+                   [--out <path.mr> | --check <path.mr>] [--json]
+  morrow interface from-json-schema <schema.json> [--name <Root>]
+                   [--out <path.mr> | --check <path.mr>] [--json]
+
+Commands:
+  from-mcp           Read a captured MCP `tools/list` result ({\"tools\": [...]}, the
+                     JSON-RPC response, or a bare array) and emit one `pub extern fn` per
+                     tool plus the records and enums its input and output schemas need
+  from-json-schema   Read a JSON Schema document and emit `pub record` and `pub enum`
+                     declarations for its root and every `$defs` entry
+
+Options:
+  --expect <fn>      from-mcp: also emit `expect pub fn <fn>(task: String)`, a starter
+                     contract for the guest script's entry point
+  --direct           from-mcp: return the tool result directly instead of
+                     `Result<T, String>`
+  --name <Root>      from-json-schema: name of the root type (default: the schema
+                     `title`, else the input file stem)
+  -o, --out <path>   Write the interface to <path>, creating parent directories
+                     (default: print to stdout)
+  --check <path>     Exit 0 if <path> already holds exactly this output, else exit 1
+                     (the interface drifted from the schema)
+  --json             Print a JSON report (types, functions, warnings, and the source
+                     unless --out or --check is given) instead of the module text
+  -h, --help         Print help
+
+Generation is offline and deterministic: no network access, sorted output, and
+`morrow fmt`-clean text. The input must stay inside a strict JSON Schema subset;
+recursive `$ref`s, open objects, and unions other than nullable `[T, null]` are
+rejected with the JSON pointer of the offending schema. Validation keywords such as
+`pattern` or `minimum` are accepted but reported as warnings, because the Morrow
+type does not enforce them, and a tool without an `outputSchema` returns its text
+content as `String` (also reported).
+";
+
 const SKILLS_HELP: &str = "\
 List, print, or install bundled AI agent skills shipped inside the `morrow` binary.
 
@@ -1075,6 +1124,38 @@ pub struct BindgenArgs {
     pub check: Option<PathBuf>,
 }
 
+/// Input format of `morrow interface`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceFrom {
+    Mcp,
+    JsonSchema,
+}
+
+impl InterfaceFrom {
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::Mcp => "from-mcp",
+            Self::JsonSchema => "from-json-schema",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceArgs {
+    pub from: InterfaceFrom,
+    pub input: PathBuf,
+    /// Root type name (`--name`, JSON Schema only).
+    pub name: Option<String>,
+    /// Starter `expect pub fn` name (`--expect`, MCP only).
+    pub expect: Option<String>,
+    /// Return tool results directly instead of `Result<T, String>` (`--direct`, MCP only).
+    pub direct: bool,
+    pub out: Option<PathBuf>,
+    /// Compare the output with this file instead of writing it.
+    pub check: Option<PathBuf>,
+    pub json: bool,
+}
+
 /// One `--arg <name>=<json>` of `morrow config`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigArg {
@@ -1197,6 +1278,7 @@ pub enum Command {
     Fix(FixArgs),
     Explain(ExplainArgs),
     Bindgen(BindgenArgs),
+    Interface(InterfaceArgs),
     Config(ConfigArgs),
     Repl(ReplArgs),
     Skills(SkillsArgs),
@@ -1219,6 +1301,7 @@ impl Command {
             Self::ReplayDiff(a) => a.json,
             Self::Resume(a) => a.run.json,
             Self::Fix(a) => a.json,
+            Self::Interface(a) => a.json,
             Self::Config(ConfigArgs::Diff(a)) => a.json,
             Self::Skills(SkillsArgs::List(a)) => a.json,
             Self::Skills(SkillsArgs::Show(a)) => a.json,
@@ -1427,6 +1510,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Fix => parse_fix(&mut tokens),
         Sub::Explain => parse_explain(&mut tokens),
         Sub::Bindgen => parse_bindgen(&mut tokens),
+        Sub::Interface => parse_interface_cmd(&mut tokens),
         Sub::Config => parse_config(&mut tokens),
         Sub::Repl => parse_repl(&mut tokens),
         Sub::Skills => parse_skills(&mut tokens),
@@ -2343,6 +2427,90 @@ fn parse_repl(t: &mut Tokens) -> Result<Command, UsageError> {
         }
     }
     Ok(Command::Repl(ReplArgs { libs, limits }))
+}
+
+fn parse_interface_cmd(t: &mut Tokens) -> Result<Command, UsageError> {
+    let help = Ok(Command::Help(Some(Sub::Interface)));
+    let Some(action) = t.items.next() else {
+        return Err(UsageError::new(
+            t.sub,
+            "missing interface command (`from-mcp` or `from-json-schema`)",
+        ));
+    };
+    let from = match action.as_str() {
+        "-h" | "--help" | "help" => return help,
+        "from-mcp" => InterfaceFrom::Mcp,
+        "from-json-schema" => InterfaceFrom::JsonSchema,
+        _ => {
+            return Err(UsageError::new(
+                t.sub,
+                format!(
+                    "unknown interface command `{action}` (expected `from-mcp` or \
+                     `from-json-schema`)"
+                ),
+            ));
+        }
+    };
+    let mut args = InterfaceArgs {
+        from,
+        input: PathBuf::new(),
+        name: None,
+        expect: None,
+        direct: false,
+        out: None,
+        check: None,
+        json: false,
+    };
+    let mut input = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    args.json = true;
+                }
+                "--direct" => {
+                    t.switch(&name, inline.as_ref())?;
+                    args.direct = true;
+                }
+                "--name" => args.name = Some(t.value(&name, inline)?),
+                "--expect" => args.expect = Some(t.value(&name, inline)?),
+                "-o" | "--out" => args.out = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--check" => args.check = Some(PathBuf::from(t.value(&name, inline)?)),
+                "-h" | "--help" => return help,
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => t.set_input(&mut input, value)?,
+        }
+    }
+    args.input = t.require_input(input)?;
+    validate_interface(t.sub, &args)?;
+    Ok(Command::Interface(args))
+}
+
+fn validate_interface(sub: Option<Sub>, args: &InterfaceArgs) -> Result<(), UsageError> {
+    if args.out.is_some() && args.check.is_some() {
+        return Err(UsageError::new(
+            sub,
+            "`--out` and `--check` cannot be combined",
+        ));
+    }
+    let only = |flag: &str, given: bool, from: InterfaceFrom| {
+        if given && args.from != from {
+            Err(UsageError::new(
+                sub,
+                format!(
+                    "`{flag}` only applies to `morrow interface {}`",
+                    from.command()
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    only("--name", args.name.is_some(), InterfaceFrom::JsonSchema)?;
+    only("--expect", args.expect.is_some(), InterfaceFrom::Mcp)?;
+    only("--direct", args.direct, InterfaceFrom::Mcp)
 }
 
 fn parse_skills(t: &mut Tokens) -> Result<Command, UsageError> {

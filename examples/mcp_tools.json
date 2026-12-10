@@ -1,0 +1,150 @@
+{
+  "tools": [
+    {
+      "name": "read_ticket",
+      "title": "Read ticket",
+      "description": "Fetch one support ticket with its customer and current status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "description": "Ticket identifier such as `T-1042`.",
+            "pattern": "^T-[0-9]+$"
+          }
+        },
+        "required": ["ticket_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "subject": { "type": "string" },
+          "body": { "type": "string", "description": "First message from the customer." },
+          "status": { "$ref": "#/$defs/TicketStatus" },
+          "priority": {
+            "type": "string",
+            "enum": ["low", "normal", "high", "urgent"],
+            "default": "normal"
+          },
+          "customerId": { "type": "string", "description": "Customer who opened the ticket." },
+          "assignee": {
+            "type": ["string", "null"],
+            "description": "Agent handling the ticket, or null while unassigned."
+          },
+          "tags": { "type": "array", "items": { "type": "string" }, "default": [] }
+        },
+        "required": ["id", "subject", "body", "status", "customerId", "assignee"],
+        "$defs": {
+          "TicketStatus": {
+            "type": "string",
+            "description": "Where a ticket is in the support workflow.",
+            "enum": ["open", "pending", "solved", "closed"]
+          }
+        }
+      },
+      "annotations": { "readOnlyHint": true, "idempotentHint": true }
+    },
+    {
+      "name": "list_orders",
+      "description": "List a customer's recent orders, newest first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "customer_id": { "type": "string" },
+          "status": {
+            "$ref": "#/$defs/OrderStatus",
+            "description": "Only return orders in this status."
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+        },
+        "required": ["customer_id"],
+        "$defs": {
+          "OrderStatus": {
+            "type": "string",
+            "enum": ["pending", "shipped", "delivered", "refunded"]
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "orders": { "type": "array", "items": { "$ref": "#/$defs/Order" } },
+          "next_cursor": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "description": "Pass to the next call to fetch older orders."
+          }
+        },
+        "required": ["orders"],
+        "$defs": {
+          "Order": {
+            "type": "object",
+            "properties": {
+              "order_id": { "type": "string" },
+              "status": { "$ref": "#/$defs/OrderStatus" },
+              "total": { "type": "number", "description": "Order total in `currency`." },
+              "currency": { "type": "string", "default": "EUR" },
+              "items": { "type": "array", "items": { "$ref": "#/$defs/LineItem" } }
+            },
+            "required": ["order_id", "status", "total", "items"]
+          },
+          "LineItem": {
+            "type": "object",
+            "properties": {
+              "sku": { "type": "string" },
+              "quantity": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["sku", "quantity"]
+          },
+          "OrderStatus": {
+            "type": "string",
+            "enum": ["pending", "shipped", "delivered", "refunded"]
+          }
+        }
+      },
+      "annotations": { "readOnlyHint": true }
+    },
+    {
+      "name": "post_reply",
+      "description": "Post a reply on a ticket, optionally closing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": { "type": "string" },
+          "body": { "type": "string", "description": "Markdown reply text.", "minLength": 1 },
+          "visibility": {
+            "type": "string",
+            "enum": ["public", "internal"],
+            "default": "public",
+            "description": "`internal` notes are hidden from the customer."
+          },
+          "close_ticket": { "type": "boolean", "default": false }
+        },
+        "required": ["ticket_id", "body"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "reply_id": { "type": "string" },
+          "ticket_status": { "type": "string", "enum": ["open", "pending", "solved", "closed"] }
+        },
+        "required": ["reply_id", "ticket_status"]
+      },
+      "annotations": { "destructiveHint": false, "openWorldHint": true }
+    },
+    {
+      "name": "delete_database",
+      "description": "Drop a whole support database. Irreversible.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": { "type": "string" },
+          "confirm": { "type": "boolean" }
+        },
+        "required": ["database", "confirm"]
+      },
+      "annotations": { "destructiveHint": true, "idempotentHint": false }
+    }
+  ]
+}
