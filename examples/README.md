@@ -31,6 +31,19 @@ morrow check --lib lithra=examples/lithra.mr examples/lithra_package.mr
 morrow disasm --lib lithra=examples/lithra.mr examples/lithra_package.mr
 ```
 
+## Interfaces from MCP tools and JSON Schema
+
+An AI agent host often already describes its tools with MCP. `morrow interface from-mcp` turns a captured `tools/list` result into a typed interface module, offline: one `pub extern fn` per tool, plus the records and enums its `inputSchema` and `outputSchema` need. `mcp_tools.json` is a support desk with four tools (`read_ticket`, `list_orders`, `post_reply`, and `delete_database`), and `mcp_tools.mr` is the interface generated from it. `agent_triage.mr` is the script an agent writes against that interface, with tests that mock every tool.
+
+```sh
+morrow interface from-mcp examples/mcp_tools.json --expect triage --out examples/mcp_tools.mr
+morrow interface from-mcp examples/mcp_tools.json --expect triage --check examples/mcp_tools.mr
+morrow test --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr
+morrow reach --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr triage
+```
+
+`--check` fails when the checked-in interface no longer matches the schema. `morrow reach` prints `read_ticket`, `list_orders`, and `post_reply`: the script cannot call `delete_database`. `morrow interface from-json-schema <schema.json>` does the same for a plain JSON Schema document. Schemas Morrow cannot type exactly, such as recursive `$ref`s or unions other than `[T, null]`, fail with the JSON pointer of the offending schema, and validation keywords the types do not enforce are reported as warnings.
+
 ## Built-in tests
 
 Each plugin ends with `test "..."` blocks. A `mock` line inside a test answers one host function with a lambda, so the test runs entirely in the sandbox:

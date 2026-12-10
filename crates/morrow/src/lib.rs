@@ -8,7 +8,8 @@
 //! exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test runner
 //! ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
-//! and a fingerprinted bytecode cache envelope ([`cache`]).
+//! a fingerprinted bytecode cache envelope ([`cache`]), and an offline generator of host
+//! interfaces from MCP `tools/list` results and JSON Schema ([`interface_gen`]).
 
 pub mod cache;
 pub mod config;
@@ -16,6 +17,7 @@ pub mod contract;
 #[cfg(feature = "debug")]
 pub mod debug;
 pub mod fuzz;
+pub mod interface_gen;
 mod json_read;
 pub mod linker;
 pub mod schema;
@@ -46,6 +48,10 @@ pub use debug::{
     StopState, TimelinePoint,
 };
 pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
+pub use interface_gen::{
+    GeneratedFn, GeneratedInterface, INTERFACE_REPORT_VERSION, InterfaceError, InterfaceWarning,
+    McpOptions, ReturnStyle, SchemaOptions, interface_from_json_schema, interface_from_mcp,
+};
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
     DebugSidecar, DecodeError, LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc,

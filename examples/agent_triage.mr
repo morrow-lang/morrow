@@ -1,0 +1,116 @@
+/// Support-triage agent script for the MCP tools in `mcp_tools.json`.
+///
+/// `mcp_tools.mr` is generated offline from the captured `tools/list` result:
+///
+///     morrow interface from-mcp examples/mcp_tools.json --expect triage --out examples/mcp_tools.mr
+///     morrow check --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr
+///     morrow test --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr
+///     morrow reach --lib mcp_tools=examples/mcp_tools.mr examples/agent_triage.mr triage
+///
+/// `morrow reach` shows the script can read tickets, list orders, and post replies, and that
+/// `delete_database` is unreachable.
+
+import mcp_tools
+
+fn is_resolved(status: mcp_tools.TicketStatus) -> Bool {
+    match status {
+        mcp_tools.TicketStatus::Solved | mcp_tools.TicketStatus::Closed => true,
+        _ => false,
+    }
+}
+
+fn is_urgent(priority: mcp_tools.ReadTicketOutputPriority) -> Bool {
+    match priority {
+        mcp_tools.ReadTicketOutputPriority::Urgent => true,
+        _ => false,
+    }
+}
+
+/// One sentence about the customer's newest order.
+fn order_update(orders: List<mcp_tools.Order>) -> String {
+    let Some(order) = orders.first() else {
+        return "I could not find any orders on your account yet."
+    }
+    let state = match order.status {
+        mcp_tools.OrderStatus::Pending => "is being prepared",
+        mcp_tools.OrderStatus::Shipped => "is on its way",
+        mcp_tools.OrderStatus::Delivered => "was delivered",
+        mcp_tools.OrderStatus::Refunded => "was refunded",
+    }
+    f"Your latest order {order.order_id} {state}."
+}
+
+/// Answer one ticket. Urgent tickets get an internal note for a human instead of a reply.
+pub fn triage(task: String) -> Result<String, String> {
+    let ticket = mcp_tools.read_ticket(task)?
+    if is_resolved(ticket.status) {
+        return Ok(f"{ticket.id}: already resolved")
+    }
+    let query = mcp_tools.ListOrdersInput(customer_id: ticket.customer_id, limit: 1)
+    let update = order_update(mcp_tools.list_orders(query)?.orders)
+    let reply = if is_urgent(ticket.priority) {
+        mcp_tools.PostReplyInput(
+            ticket_id: ticket.id,
+            body: "Urgent ticket, needs a human. " + update,
+            visibility: mcp_tools.PostReplyInputVisibility::Internal,
+        )
+    } else {
+        mcp_tools.PostReplyInput(ticket_id: ticket.id, body: "Hi! " + update, close_ticket: true)
+    }
+    let posted = mcp_tools.post_reply(reply)?
+    Ok(f"{ticket.id}: posted {posted.reply_id}")
+}
+
+fn ticket(
+    status: mcp_tools.TicketStatus,
+    priority: mcp_tools.ReadTicketOutputPriority,
+) -> mcp_tools.ReadTicketOutput {
+    mcp_tools.ReadTicketOutput(
+        id: "T-1042",
+        subject: "Where is my order?",
+        body: "I ordered a week ago.",
+        status: status,
+        priority: priority,
+        customer_id: "C-7",
+        assignee: None,
+    )
+}
+
+fn shipped() -> mcp_tools.ListOrdersOutput {
+    let item = mcp_tools.LineItem(sku: "MUG-01", quantity: 2)
+    let order = mcp_tools.Order(
+        order_id: "O-981",
+        status: mcp_tools.OrderStatus::Shipped,
+        total: 24.5,
+        items: [item],
+    )
+    mcp_tools.ListOrdersOutput(orders: [order])
+}
+
+fn posted(status: mcp_tools.PostReplyOutputTicketStatus) -> mcp_tools.PostReplyOutput {
+    mcp_tools.PostReplyOutput(reply_id: "R-1", ticket_status: status)
+}
+
+test "replies with the latest order and closes the ticket" {
+    mock mcp_tools.read_ticket = |id| Ok(ticket(mcp_tools.TicketStatus::Open, mcp_tools.ReadTicketOutputPriority::Normal))
+    mock mcp_tools.list_orders = |input| if input.customer_id == "C-7" { Ok(shipped()) } else { Err("unknown customer") }
+    mock mcp_tools.post_reply = |input| if input.close_ticket && input.body == "Hi! Your latest order O-981 is on its way." { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Solved)) } else { Err("unexpected reply") }
+    assert_eq(triage("T-1042"), Ok("T-1042: posted R-1"))
+}
+
+test "urgent tickets get an internal note" {
+    mock mcp_tools.read_ticket = |id| Ok(ticket(mcp_tools.TicketStatus::Pending, mcp_tools.ReadTicketOutputPriority::Urgent))
+    mock mcp_tools.list_orders = |input| Ok(mcp_tools.ListOrdersOutput(orders: []))
+    mock mcp_tools.post_reply = |input| if input.close_ticket { Err("must stay open") } else { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Pending)) }
+    assert_eq(triage("T-1042"), Ok("T-1042: posted R-1"))
+}
+
+test "resolved tickets are left alone" {
+    mock mcp_tools.read_ticket = |id| Ok(ticket(mcp_tools.TicketStatus::Closed, mcp_tools.ReadTicketOutputPriority::Low))
+    assert_eq(triage("T-1042"), Ok("T-1042: already resolved"))
+}
+
+test "tool errors stop the script" {
+    mock mcp_tools.read_ticket = |id| Err(f"ticket {id} not found")
+    assert_eq(triage("T-9"), Err("ticket T-9 not found"))
+}
