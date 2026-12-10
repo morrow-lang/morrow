@@ -1,0 +1,24 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main(20)
+//! expect: value "21:42"
+// `pure fn` and single/multi-line `uses [...]` capability ceilings verified statically
+// and executed cleanly under blocking and deferred host calls.
+import testhost
+
+pure fn increment(n: Int) -> Int {
+    n + 1
+}
+
+fn echo_doubled(n: Int) -> Int uses [testhost.echo_int] {
+    testhost.echo_int(n * 2)
+}
+
+pub fn main(n: Int) -> String uses [
+    testhost.echo_int,
+    testhost.echo_str,
+] {
+    let a = increment(n)
+    let b = echo_doubled(a)
+    testhost.echo_str(f"{a}:{b}")
+}

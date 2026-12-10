@@ -133,11 +133,11 @@ fn hex_digits(text: String, radix: Int) -> Option<Int> {
     }
     let mut n = 0
     for c in text.bytes() {
-        let d = if c >= 48 && c <= 57 {
-            c - 48
-        } else if c >= 97 && c <= 102 {
+        let d = if c >= b'0' && c <= b'9' {
+            c - b'0'
+        } else if c >= b'a' && c <= b'f' {
             c - 87
-        } else if c >= 65 && c <= 70 {
+        } else if c >= b'A' && c <= b'F' {
             c - 55
         } else {
             99
@@ -422,15 +422,15 @@ fn flow_plain_len(text: String) -> Int {
     while j < n {
         let c = b[j]
         // `,` `[` `]` `{` `}` and line breaks end it.
-        if c == 44 || c == 91 || c == 93 || c == 123 || c == 125 || c == 10 {
+        if c == b',' || c == b'[' || c == b']' || c == b'{' || c == b'}' || c == b'\n' {
             return j
         }
         // `:` ends it when followed by a space, a flow indicator, or the end.
-        if c == 58 && (j + 1 >= n || b[j + 1] == 32 || b[j + 1] == 9 || b[j + 1] == 10 || b[j + 1] == 44 || b[j + 1] == 93 || b[j + 1] == 125) {
+        if c == b':' && (j + 1 >= n || b[j + 1] == b' ' || b[j + 1] == b'\t' || b[j + 1] == b'\n' || b[j + 1] == b',' || b[j + 1] == b']' || b[j + 1] == b'}') {
             return j
         }
         // `#` after whitespace starts a comment.
-        if c == 35 && j > 0 && (b[j - 1] == 32 || b[j - 1] == 9) {
+        if c == b'#' && j > 0 && (b[j - 1] == b' ' || b[j - 1] == b'\t') {
             return j
         }
         j += 1

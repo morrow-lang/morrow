@@ -23,7 +23,8 @@ morrow config schema deploy.mr --of input                           # JSON Schem
 
 ## Authoring guidelines
 
-- **Use typed records with defaults and `..base` overrides** to avoid copy-pasted environment blocks and catch typos at `morrow check`.
+- **Use typed records with defaults, field puns, `impl` helpers, and `..base` overrides** to avoid copy-pasted environment blocks and catch typos at `morrow check`. Annotate config entry points with `pub pure fn` to enforce zero host calls at compile time.
+- **Generate starter schemas from existing JSON Schema:** run `morrow interface from-json-schema schema.json --out types.mr` (`--check` in CI) to turn an existing Draft 2020-12 JSON Schema into typed Morrow records and enums.
 - **Return `Result<Config, String>`** when validating invariants (port ranges, non-overlapping CIDRs, valid durations/sizes). `morrow config eval` unwraps `Ok(v)` and fails cleanly with the `Err(msg)` string.
 - **Parse units and network specs with `std.*`:** `std.duration.parse("30s")`, `std.size.parse("512MiB")`, `std.net.parse_cidr("10.0.0.0/8")`, `std.url.parse(...)`, `std.cron.parse(...)`.
 - **Remember TOML/KDL root rules:** TOML and KDL require a record or map at the root. TOML omits `None` record fields and rejects `None` inside lists.
@@ -44,7 +45,7 @@ pub record Service {
     labels: Map<String, String> = [:],
 }
 
-pub fn render(replicas: Int) -> Result<Service, String> {
+pub pure fn render(replicas: Int) -> Result<Service, String> {
     let vpc = net.parse_cidr("10.24.0.0/16")?
     let pod = net.parse_ip("10.24.8.14")?
     if !net.contains(vpc, pod) {
@@ -59,10 +60,10 @@ pub fn render(replicas: Int) -> Result<Service, String> {
         memory_bytes: size.parse("512MiB")?,
         labels: ["tier": "backend"],
     )
-    Ok(Service(..base, replicas: replicas))
+    Ok(Service(..base, replicas))
 }
 
-pub fn main() -> Result<Service, String> {
+pub pure fn main() -> Result<Service, String> {
     render(4)
 }
 

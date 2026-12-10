@@ -41,15 +41,15 @@ fn cut(text: String, start: Int, end: Int) -> String {
 }
 
 fn digit(b: Int) -> Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 fn hex_digit(b: Int) -> Int {
     if digit(b) {
-        b - 48
-    } else if b >= 65 && b <= 70 {
+        b - b'0'
+    } else if b >= b'A' && b <= b'F' {
         b - 55
-    } else if b >= 97 && b <= 102 {
+    } else if b >= b'a' && b <= b'f' {
         b - 87
     } else {
         -1
@@ -76,7 +76,7 @@ fn codepoint(bytes: List<Int>, at: Int) -> Int {
 }
 
 fn space(cp: Int) -> Bool {
-    cp == 32 || cp == 9 || cp == 160 || cp == 5760 || cp >= 8192 && cp <= 8202 || cp == 8239 || cp == 8287 || cp == 12288
+    cp == b' ' || cp == b'\t' || cp == 160 || cp == 5760 || cp >= 8192 && cp <= 8202 || cp == 8239 || cp == 8287 || cp == 12288
 }
 
 fn forbidden(cp: Int) -> Bool {
@@ -100,7 +100,7 @@ fn integer(bytes: List<Int>, start: Int, base: Int, negative: Bool) -> Option<In
     let mut i = start
     while i < bytes.len() {
         let b = bytes[i]
-        if b != 95 {
+        if b != b'_' {
             let d = hex_digit(b)
             if d < 0 || d >= base || value < (min + d) / base {
                 return None
@@ -117,7 +117,7 @@ fn decimal_run(bytes: List<Int>, start: Int) -> Int {
         return start
     }
     let mut i = start + 1
-    while i < bytes.len() && (digit(bytes[i]) || bytes[i] == 95) {
+    while i < bytes.len() && (digit(bytes[i]) || bytes[i] == b'_') {
         i += 1
     }
     i
@@ -127,11 +127,11 @@ fn kdl_number(text: String) -> Result<Scalar, String> {
     let bytes = text.bytes()
     let negative = text.starts_with("-")
     let start = if negative || text.starts_with("+") { 1 } else { 0 }
-    let radix = if bytes.get(start) == Some(48) {
+    let radix = if bytes.get(start) == Some(b'0') {
         match bytes.get(start + 1).unwrap_or(0) {
-            120 => 16,
-            111 => 8,
-            98 => 2,
+            b'x' => 16,
+            b'o' => 8,
+            b'b' => 2,
             _ => 10,
         }
     } else {
@@ -149,7 +149,7 @@ fn kdl_number(text: String) -> Result<Scalar, String> {
         return Err("expected a digit before the decimal point")
     }
     let mut float = false
-    if bytes.get(end) == Some(46) {
+    if bytes.get(end) == Some(b'.') {
         let fraction = decimal_run(bytes, end + 1)
         if fraction == end + 1 {
             return Err("expected digits after the decimal point")
@@ -157,9 +157,9 @@ fn kdl_number(text: String) -> Result<Scalar, String> {
         end = fraction
         float = true
     }
-    if bytes.get(end) == Some(101) || bytes.get(end) == Some(69) {
+    if bytes.get(end) == Some(b'e') || bytes.get(end) == Some(b'E') {
         let sign = bytes.get(end + 1).unwrap_or(0)
-        let exponent = end + if sign == 43 || sign == 45 { 2 } else { 1 }
+        let exponent = end + if sign == b'+' || sign == b'-' { 2 } else { 1 }
         end = decimal_run(bytes, exponent)
         if end == exponent {
             return Err("expected digits in the exponent")
@@ -181,18 +181,18 @@ fn reserved(text: String) -> Bool {
 
 fn number_like(bytes: List<Int>) -> Bool {
     let first = bytes.first().unwrap_or(0)
-    let sign = if first == 43 || first == 45 { 1 } else { 0 }
-    let start = if bytes.get(sign) == Some(46) { sign + 1 } else { sign }
+    let sign = if first == b'+' || first == b'-' { 1 } else { 0 }
+    let start = if bytes.get(sign) == Some(b'.') { sign + 1 } else { sign }
     digit(bytes.get(start).unwrap_or(0))
 }
 
 fn punctuation(b: Int) -> Bool {
-    b == 34 || b == 40 || b == 41 || b == 47 || b == 59 || b == 61 || b == 91 || b == 92 || b == 93 || b == 123 || b == 125
+    b == b'"' || b == b'(' || b == b')' || b == b'/' || b == b';' || b == b'=' || b == b'[' || b == b'\\' || b == b']' || b == b'{' || b == b'}'
 }
 
 // Most identifiers and numbers only use these one-byte characters.
 fn ascii_word(b: Int) -> Bool {
-    b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 45 || b == 46 || b == 95
+    b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z' || b >= b'0' && b <= b'9' || b == b'-' || b == b'.' || b == b'_'
 }
 
 fn bare_scalar(word: String) -> Result<Scalar, String> {
@@ -238,12 +238,12 @@ fn scalar_text(cp: Int) -> Option<String> {
 }
 
 fn unicode_escape(bytes: List<Int>, start: Int) -> Result<TextCut, String> {
-    if bytes.get(start) != Some(123) {
+    if bytes.get(start) != Some(b'{') {
         return Err("expected `{` in KDL Unicode escape")
     }
     let mut i = start + 1
     let mut cp = 0
-    while i < bytes.len() && i <= start + 6 && bytes[i] != 125 {
+    while i < bytes.len() && i <= start + 6 && bytes[i] != b'}' {
         let d = hex_digit(bytes[i])
         if d < 0 {
             return Err("expected hexadecimal digits in KDL Unicode escape")
@@ -251,7 +251,7 @@ fn unicode_escape(bytes: List<Int>, start: Int) -> Result<TextCut, String> {
         cp = cp * 16 + d
         i += 1
     }
-    if i == start + 1 || bytes.get(i) != Some(125) {
+    if i == start + 1 || bytes.get(i) != Some(b'}') {
         return Err("expected one to six hexadecimal digits and `}` in KDL Unicode escape")
     }
     let text = scalar_text(cp).ok_or("KDL Unicode escape is not a Unicode scalar")?
@@ -261,7 +261,7 @@ fn unicode_escape(bytes: List<Int>, start: Int) -> Result<TextCut, String> {
 fn escape_space_end(bytes: List<Int>, start: Int) -> Int {
     let mut i = start
     let mut cp = codepoint(bytes, i)
-    while cp == 10 || space(cp) {
+    while cp == b'\n' || space(cp) {
         i += utf8_width(bytes[i])
         cp = codepoint(bytes, i)
     }
@@ -278,7 +278,7 @@ fn unescape(text: String, whitespace_only: Bool) -> Result<String, String> {
     let mut start = 0
     let mut i = 0
     while i < bytes.len() {
-        if bytes[i] != 92 {
+        if bytes[i] != b'\\' {
             i += 1
             continue
         }
@@ -295,20 +295,20 @@ fn unescape(text: String, whitespace_only: Bool) -> Result<String, String> {
         }
         parts.push(cut(text, start, i))
         let escape = bytes.get(i + 1).unwrap_or(0)
-        if escape == 117 {
+        if escape == b'u' {
             let escaped = unicode_escape(bytes, i + 2)?
             parts.push(escaped.value)
             i = escaped.end
         } else {
             let value = match escape {
-                34 => "\"",
-                92 => "\\",
-                98 => "\u{8}",
-                102 => "\u{c}",
-                110 => "\n",
-                114 => "\r",
-                115 => " ",
-                116 => "\t",
+                b'"' => "\"",
+                b'\\' => "\\",
+                b'b' => "\u{8}",
+                b'f' => "\u{c}",
+                b'n' => "\n",
+                b'r' => "\r",
+                b's' => " ",
+                b't' => "\t",
                 _ => {
                     return Err("invalid KDL string escape")
                 },
@@ -365,11 +365,11 @@ fn run_end(bytes: List<Int>, start: Int, byte: Int) -> Int {
 
 fn read_string(text: String, bytes: List<Int>, at: Int, quote: Int) -> Result<TextCut, SyntaxError> {
     let hashes = quote - at
-    let multiline = bytes.get(quote + 1) == Some(34) && bytes.get(quote + 2) == Some(34)
+    let multiline = bytes.get(quote + 1) == Some(b'"') && bytes.get(quote + 2) == Some(b'"')
     let quotes = if multiline { 3 } else { 1 }
     let mut start = quote + quotes
     if multiline {
-        if bytes.get(start) != Some(10) {
+        if bytes.get(start) != Some(b'\n') {
             return Err(err(start, "multiline KDL string must start with a newline"))
         }
         start += 1
@@ -377,9 +377,9 @@ fn read_string(text: String, bytes: List<Int>, at: Int, quote: Int) -> Result<Te
     let mut i = start
     while i < bytes.len() {
         let b = bytes[i]
-        if b == 34 && (!multiline || bytes.get(i + 1) == Some(34) && bytes.get(i + 2) == Some(34)) {
+        if b == b'"' && (!multiline || bytes.get(i + 1) == Some(b'"') && bytes.get(i + 2) == Some(b'"')) {
             let after = i + quotes
-            if hashes == 0 || run_end(bytes, after, 35) - after >= hashes {
+            if hashes == 0 || run_end(bytes, after, b'#') - after >= hashes {
                 let body = cut(text, start, i)
                 let value = if multiline && hashes == 0 {
                     unescape(body, true).and_then(|s| dedent(s)).and_then(|s| unescape(s, false))
@@ -393,7 +393,7 @@ fn read_string(text: String, bytes: List<Int>, at: Int, quote: Int) -> Result<Te
                 return Ok(TextCut(value: value.map_err(|message| err(at, message))?, end: after + hashes))
             }
         }
-        if b == 92 && hashes == 0 {
+        if b == b'\\' && hashes == 0 {
             let end = escape_space_end(bytes, i + 1)
             if end != i + 1 {
                 i = end
@@ -407,7 +407,7 @@ fn read_string(text: String, bytes: List<Int>, at: Int, quote: Int) -> Result<Te
             }
         } else {
             let cp = codepoint(bytes, i)
-            if cp == 10 && !multiline {
+            if cp == b'\n' && !multiline {
                 return Err(err(i, "newline in single-line KDL string"))
             }
             if forbidden(cp) {
@@ -444,10 +444,10 @@ fn block_comment(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
     while i < bytes.len() {
         let b = bytes[i]
         let next = bytes.get(i + 1).unwrap_or(0)
-        if b == 47 && next == 42 {
+        if b == b'/' && next == b'*' {
             depth += 1
             i += 2
-        } else if b == 42 && next == 47 {
+        } else if b == b'*' && next == b'/' {
             depth -= 1
             i += 2
             if depth == 0 {
@@ -465,7 +465,7 @@ fn block_comment(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
 
 fn line_comment(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
     let mut i = at + 2
-    while i < bytes.len() && bytes[i] != 10 {
+    while i < bytes.len() && bytes[i] != b'\n' {
         if forbidden(codepoint(bytes, i)) {
             return Err(err(i, "disallowed literal code point in KDL comment"))
         }
@@ -478,13 +478,13 @@ fn continuation(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
     let mut i = at + 1
     while i < bytes.len() {
         let cp = codepoint(bytes, i)
-        if cp == 10 {
+        if cp == b'\n' {
             return Ok(i + 1)
         }
-        if cp == 47 && bytes.get(i + 1) == Some(47) {
+        if cp == b'/' && bytes.get(i + 1) == Some(b'/') {
             return Ok((line_comment(bytes, i)? + 1).min(bytes.len()))
         }
-        if cp == 47 && bytes.get(i + 1) == Some(42) {
+        if cp == b'/' && bytes.get(i + 1) == Some(b'*') {
             i = block_comment(bytes, i)?
         } else if space(cp) {
             i += utf8_width(bytes[i])
@@ -503,7 +503,7 @@ fn word_end(bytes: List<Int>, at: Int) -> Result<Int, SyntaxError> {
             i += 1
             continue
         }
-        if b == 10 || punctuation(b) || b == 35 && i != at {
+        if b == b'\n' || punctuation(b) || b == b'#' && i != at {
             break
         }
         let cp = codepoint(bytes, i)
@@ -532,45 +532,45 @@ fn lex(text: String) -> Result<List<Token>, SyntaxError> {
             gap = true
             continue
         }
-        if cp == 92 {
+        if cp == b'\\' {
             i = continuation(bytes, i)?
             gap = true
             continue
         }
-        if cp == 47 && next == 42 {
+        if cp == b'/' && next == b'*' {
             i = block_comment(bytes, i)?
             gap = true
             continue
         }
-        if cp == 47 && next == 47 {
+        if cp == b'/' && next == b'/' {
             // The newline, if present, will emit the terminator.
             i = line_comment(bytes, i)?
             continue
         }
         i += 1
         let kind = match cp {
-            10 => Kind::Line,
-            59 => Kind::Semicolon,
-            123 => Kind::Open,
-            125 => Kind::Close,
-            40 => Kind::TypeOpen,
-            41 => Kind::TypeClose,
-            61 => Kind::Equals,
-            47 => {
-                if next != 45 {
+            b'\n' => Kind::Line,
+            b';' => Kind::Semicolon,
+            b'{' => Kind::Open,
+            b'}' => Kind::Close,
+            b'(' => Kind::TypeOpen,
+            b')' => Kind::TypeClose,
+            b'=' => Kind::Equals,
+            b'/' => {
+                if next != b'-' {
                     return Err(err(at, "unexpected `/` in KDL document"))
                 }
                 i += 1
                 Kind::Dash
             },
             _ => {
-                let quote = if cp == 35 { run_end(bytes, at, 35) } else { at }
-                if bytes.get(quote) == Some(34) {
+                let quote = if cp == b'#' { run_end(bytes, at, b'#') } else { at }
+                if bytes.get(quote) == Some(b'"') {
                     let s = read_string(text, bytes, at, quote)?
                     i = s.end
                     Kind::Atom(Scalar::Str(s.value))
                 } else {
-                    if cp == 114 && (next == 35 || next == 34) {
+                    if cp == b'r' && (next == b'#' || next == b'"') {
                         return Err(err(at, "KDL v2 raw strings start with `#`, without the v1 `r` prefix"))
                     }
                     i = word_end(bytes, at)?
@@ -1071,7 +1071,7 @@ fn json_space(bytes: List<Int>, at: Int) -> Int {
     let mut i = at
     while i < bytes.len() {
         let b = bytes[i]
-        if b != 9 && b != 10 && b != 13 && b != 32 {
+        if b != b'\t' && b != b'\n' && b != b'\r' && b != b' ' {
             break
         }
         i += 1
@@ -1080,16 +1080,16 @@ fn json_space(bytes: List<Int>, at: Int) -> Int {
 }
 
 fn json_string(text: String, bytes: List<Int>, at: Int) -> Result<TextCut, String> {
-    if bytes.get(at) != Some(34) {
+    if bytes.get(at) != Some(b'"') {
         return Err(f"expected a JSON string at byte {at}")
     }
     let mut i = at + 1
     while i < bytes.len() {
-        if bytes[i] == 34 {
+        if bytes[i] == b'"' {
             let value: String = cut(text, at, i + 1).parse_json()?
             return Ok(TextCut(value: value, end: i + 1))
         }
-        if bytes[i] == 92 {
+        if bytes[i] == b'\\' {
             i += 2
         } else {
             i += 1
@@ -1116,14 +1116,14 @@ fn parse_json_scalar(source: String) -> Result<Scalar, String> {
 }
 
 fn json_scalar_at(text: String, bytes: List<Int>, at: Int) -> Result<ScalarCut, String> {
-    if bytes.get(at) == Some(34) {
+    if bytes.get(at) == Some(b'"') {
         let s = json_string(text, bytes, at)?
         return Ok(ScalarCut(value: Scalar::Str(s.value), end: s.end))
     }
     let mut i = at
     while i < bytes.len() {
         let b = bytes[i]
-        if b == 44 || b == 93 || b == 125 || b == 9 || b == 10 || b == 13 || b == 32 {
+        if b == b',' || b == b']' || b == b'}' || b == b'\t' || b == b'\n' || b == b'\r' || b == b' ' {
             break
         }
         i += 1
@@ -1135,7 +1135,7 @@ fn json_scalar_at(text: String, bytes: List<Int>, at: Int) -> Result<ScalarCut, 
 fn read_json(text: String) -> Result<List<JsonEntry>, String> {
     let bytes = text.bytes()
     let start = json_space(bytes, 0)
-    if bytes.get(start) != Some(123) {
+    if bytes.get(start) != Some(b'{') {
         return Err("KDL conversion requires a JSON object at the root")
     }
     let mut entries = [JsonEntry(name: "", kind: JsonKind::Object, end: 0)]
@@ -1143,7 +1143,7 @@ fn read_json(text: String) -> Result<List<JsonEntry>, String> {
     let mut i = start + 1
     while let Some(frame) = stack.last() {
         let object = entries[frame.entry].kind == JsonKind::Object
-        let close = if object { 125 } else { 93 }
+        let close = if object { b'}' } else { b']' }
         i = json_space(bytes, i)
         if bytes.get(i) == Some(close) {
             entries[frame.entry].end = entries.len()
@@ -1152,7 +1152,7 @@ fn read_json(text: String) -> Result<List<JsonEntry>, String> {
             continue
         }
         if frame.items > 0 {
-            if bytes.get(i) != Some(44) {
+            if bytes.get(i) != Some(b',') {
                 return Err(f"expected a comma or closing delimiter at JSON byte {i}")
             }
             i = json_space(bytes, i + 1)
@@ -1162,7 +1162,7 @@ fn read_json(text: String) -> Result<List<JsonEntry>, String> {
             let key = json_string(text, bytes, i)?
             name = key.value
             i = json_space(bytes, key.end)
-            if bytes.get(i) != Some(58) {
+            if bytes.get(i) != Some(b':') {
                 return Err(f"expected `:` at JSON byte {i}")
             }
             i = json_space(bytes, i + 1)
@@ -1172,8 +1172,8 @@ fn read_json(text: String) -> Result<List<JsonEntry>, String> {
         stack.set(stack.len() - 1, parent)
         let idx = entries.len()
         let next = bytes.get(i).unwrap_or(0)
-        if next == 123 || next == 91 {
-            let kind = if next == 123 { JsonKind::Object } else { JsonKind::Array }
+        if next == b'{' || next == b'[' {
+            let kind = if next == b'{' { JsonKind::Object } else { JsonKind::Array }
             entries.push(JsonEntry(name: name, kind: kind, end: 0))
             stack.push(JsonFrame(entry: idx, items: 0))
             i += 1

@@ -1,4 +1,4 @@
-# Morrow v0.1 VM Semantics, Determinism & Resource Limits
+# Morrow v0.9 VM Semantics, Determinism & Resource Limits
 
 ## 1. Deterministic Value Semantics
 
@@ -15,7 +15,7 @@
   - If `x == 0.0`, normalize `-0.0` to `+0.0` (`0x0000_0000_0000_0000`).
 - Every float value has a single canonical bit representation. `==` is reflexive and `<` is a strict total order.
 - `Float.to_int()` truncates toward zero and traps with `IntegerOverflow` if out of `i64` range (`< -9223372036854775808.0` or `>= 9223372036854775808.0`).
-- Formatting (`ToDisplay` / `Float.to_string()`): shortest round-trip decimal representation; integer-valued floats always include `.0` (e.g. `1.0`, `0.0`).
+- Formatting (`ToDisplay` / `Float.to_string()`): shortest round-trip decimal representation; integer-valued floats always include `.0` (for example `1.0`, `0.0`).
 - Ports must disable FMA contraction (`-ffp-contract=off` in C/Zig).
 
 ### `Map<K, V>`
@@ -29,6 +29,10 @@
 - `byte_len()` returns byte length; `char_len()` counts Unicode scalar values.
 - `slice(lo, hi)` takes byte offsets and returns `None` if `lo < 0`, `hi < lo`, `hi > byte_len`, or either offset is not a UTF-8 char boundary.
 - `trim()`, `to_ascii_lower()`, `to_ascii_upper()` are ASCII-only (no Unicode version tables).
+
+### Bounded Formatting (`Format.debug` & `Format.spec`)
+- `Format.debug` (`{x:?}`, builtin `65`) renders any value deterministically without truncation using an iterative two-pass traversal (no native recursion). Pass 1 walks the value graph, charges per-node and string-scan fuel, and checks the exact resulting logical string bytes against `limits.memory_bytes` before allocating output memory. Pass 2 writes the string into the pre-sized buffer.
+- `Format.spec` (`{x:spec}`, builtin `66`) formats `Int`, `Float`, `Bool`, and `String` under a validated `PackedFormatSpec` (`width <= 256`, `precision <= 256`). Fuel and output logical bytes are charged before allocating the formatted string. Invalid packed bits trap with `BadBytecode`.
 
 ## 2. Reference-Counted Copy-On-Write Arena
 
@@ -81,16 +85,16 @@ Helper functions:
 | Any heap allocation or COW shallow copy of size `S` | `+ alloc_fuel(S)` |
 | `Call` | `+ alloc_fuel(frame_bytes)` |
 | `Concat(n)` | `+ alloc_fuel(result_bytes)` |
-| `Eq` (structural) | `+ 1` per node visited + `work_fuel(min(len_a, len_b))` per string pair (never short-circuits on pointer identity!) |
+| `Eq` (structural) | `+ 1` per node visited + `work_fuel(min(len_a, len_b))` per string pair (never short-circuits on pointer identity) |
 | `LtS`, `LeS` | `+ work_fuel(min(len_a, len_b))` |
 | `MapGet`, `MapTake` | `+ log2_ceil(len) * key_cost` (`1` for `Int`, `1 + work_fuel(key_bytes)` for `String`) |
 | `MapInsert`, `MapRemove` | `+ lookup_cost + ceil(len / 4)` |
 | `CallHost` | `+ 1 + work_fuel(args_logical_bytes)` before call, plus any fuel charged by host via `HostCtx::charge_fuel`, plus `1 + work_fuel(result_logical_bytes)` on return |
-| Builtins (`String`, `List`, `Map`, etc.) | Exact deterministic formulas defined in `morrow_core::costs` (single source of truth) |
+| Builtins (`String`, `List`, `Map`, `Regex`, `Format`, etc.) | Exact deterministic formulas defined in `morrow_core::costs` and `format_builtin.rs` (single source of truth) |
 
 ## 5. Trap Model
 
-Traps are terminal and uncatchable in v0.1. Every `Trap` carries:
+Traps are terminal and uncatchable. Every `Trap` carries:
 - `kind: TrapKind` (stable `u32` code shared with `morrow.h`):
   - `1 = OutOfFuel`
   - `2 = OutOfMemory`
@@ -112,14 +116,14 @@ Traps are terminal and uncatchable in v0.1. Every `Trap` carries:
 
 `Vm::start`, `Vm::resume(program, host, slice_fuel)`, `Vm::provide(program, reply, host_fuel)`, and `Vm::cancel` expose the VM as an explicit state machine:
 
-- `Step::Done(Outcome)` — run completed cleanly; arena live count is `0`.
-- `Step::Yielded` — soft fuel slice reached between instructions; run remains suspended and can be resumed or cancelled.
-- `Step::HostCall(PendingCall)` — an `extern fn` returned `HostReply::Pending`; the host supplies the answer asynchronously via `Vm::provide` or cancels the run via `Vm::cancel`.
+- `Step::Done(Outcome)`: run completed cleanly; arena live count is `0`.
+- `Step::Yielded`: soft fuel slice reached between instructions; run remains suspended and can be resumed or cancelled.
+- `Step::HostCall(PendingCall)`: an `extern fn` returned `HostReply::Pending`; the host supplies the answer asynchronously via `Vm::provide` or cancels the run via `Vm::cancel`.
 - **Slicing invariance:** Executing any program with any positive `slice_fuel` (down to `1`) and any mix of synchronous and deferred host replies yields bit-for-bit identical output, trap, `fuel_used`, and `mem_peak`.
 
 ## 7. Execution Checkpoints (`MRCK` v1)
 
-A suspended run (after `Vm::start`, `Step::Yielded`, or `Step::HostCall`) can be frozen into an `MRCK` checkpoint with `Vm::snapshot(program, pending)` and thawed with `Vm::restore(program, bytes, max_limits)` in another process, on another architecture, or in WASM. Continuing a restored run is bit for bit identical to continuing the original: same output or trap, `fuel_used`, and `mem_peak`. The feature sits behind the `snapshot` cargo feature of `morrow-vm` (on by default in `morrow`).
+A suspended run (after `Vm::start`, `Step::Yielded`, or `Step::HostCall`) can be frozen into an `MRCK` checkpoint with `Vm::snapshot(program, pending)` and thawed with `Vm::restore(program, bytes, max_limits)` in another process, on another architecture, or in WASM. Continuing a restored run is bit-for-bit identical to continuing the original: same output or trap, `fuel_used`, and `mem_peak`. The feature sits behind the `snapshot` cargo feature of `morrow-vm` (on by default in `morrow`).
 
 ### Layout
 
@@ -153,4 +157,33 @@ Restore treats the bytes as hostile and validates everything before touching the
 - logical memory above `mem_limit` or above the recorded `mem_peak`, charged before each allocation;
 - a pending section whose extern is not the one called at the top frame's call site, whose argument count differs, or whose arguments do not match the declared parameter types.
 
-Restore cannot tell a forged but well-formed state from a genuine one. Hosts that keep checkpoints in untrusted storage must authenticate them, for example with an HMAC. Host state is not part of a checkpoint: hosts restore their own state and re-bind their functions.
+`MRCK` v1 validates structural integrity, program digest, and limits, but cannot tell a forged well-formed state from a genuine one. Hosts that store or transmit checkpoints across untrusted boundaries should wrap them in `MRSE` v1 (Section 8). Host state is not part of a checkpoint: hosts restore their own state and re-bind their functions.
+
+## 8. Sealed Execution Checkpoints (`MRSE` v1)
+
+`MRSE` v1 is a versioned, HMAC-SHA256 authenticated binary envelope around an unchanged `MRCK` v1 checkpoint (`morrow::sealed`, C ABI `morrow_vm_snapshot_sealed` / `morrow_vm_restore_sealed` / `morrow_sealed_inspect`, and CLI `--seal-key` / `--seal-key-env` / `--seal-key-id` / `--seal-workflow`).
+
+### Layout
+
+All integers are fixed-width little-endian. Minimum length is 56 bytes (empty metadata and empty payload).
+
+| Field | Size | Description |
+| --- | --- | --- |
+| `magic` | 4 | ASCII `"MRSE"` |
+| `version` | 2 | `u16` format version (`1`) |
+| `flags` | 2 | `u16` reserved flags (must be `0`) |
+| `key_id_len` | 2 | `u16` UTF-8 byte length of `key_id` |
+| `key_id` | `key_id_len` | UTF-8 key identifier for host key rotation |
+| `workflow_id_len` | 2 | `u16` UTF-8 byte length of `workflow_id` |
+| `workflow_id` | `workflow_id_len` | UTF-8 workflow or run identifier bound into the MAC |
+| `created_at_ms` | 8 | `u64` caller-supplied timestamp in milliseconds |
+| `payload_len` | 4 | `u32` byte length of `payload` |
+| `payload` | `payload_len` | Unchanged `MRCK` v1 checkpoint bytes |
+| `tag` | 32 | HMAC-SHA256 over all preceding bytes (header + metadata + payload) |
+
+### Verification & Responsibilities
+
+- **Header inspection:** Hosts may inspect `key_id`, `workflow_id`, and `created_at_ms` before verification so they can look up the matching key during rotation. Inspection parses bounds and UTF-8 only; it does not authenticate the envelope.
+- **Authenticate before restore:** `open_sealed` / `restore_sealed` verifies exact length (no truncation or trailing bytes), rejects empty keys and non-zero flags, checks the HMAC-SHA256 tag in constant time over the entire envelope prefix, and checks any expected `workflow_id` before passing `payload` to `MRCK` restore. A failed check leaves the VM untouched.
+- **Sans-I/O timestamp:** `created_at_ms` is always supplied by the host; Morrow never reads a wall clock inside its core library or VM.
+- **Host responsibilities:** Hosts remain responsible for key generation, secret storage, key rotation, replay protection (for example single-use nonces or monotonic sequence tracking), and external side-effect deduplication.

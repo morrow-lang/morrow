@@ -1,0 +1,49 @@
+//! call: main()
+//! expect: value [0, 7, 12, 20, 42]
+// Same-module static `impl` blocks on records and enums with `self` methods,
+// associated functions, `pure` annotations, and generic methods.
+record Point {
+    x: Int,
+    y: Int,
+}
+
+enum Shape {
+    Unit,
+    Rect(Int, Int),
+}
+
+impl Point {
+    pure fn origin() -> Point {
+        Point(x: 0, y: 0)
+    }
+
+    pure fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    pure fn shift(self, dx: Int, dy: Int) -> Point {
+        Point(..self, x: self.x + dx, y: self.y + dy)
+    }
+
+    pure fn tag_with<T>(self, item: T) -> List<T> {
+        [item]
+    }
+}
+
+impl Shape {
+    pure fn area(self) -> Int {
+        match self {
+            Shape::Unit => 1,
+            Shape::Rect(w, h) => w * h,
+        }
+    }
+}
+
+pub pure fn main() -> List<Int> {
+    let o = Point.origin()
+    let p = o.shift(3, 4)
+    let q = p.shift(2, 3)
+    let rect = Shape::Rect(4, 5)
+    let tagged = p.tag_with(42)
+    [o.sum(), p.sum(), q.sum(), rect.area(), tagged[0]]
+}

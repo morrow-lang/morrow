@@ -1,0 +1,8 @@
+//! lib: host=selective_import_extern/host.mr
+//! expect: diagnostics E0106
+// Selective imports reject `extern fn` items so host calls stay module-qualified.
+import host { ping }
+
+pub fn main() -> Int {
+    0
+}

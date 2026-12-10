@@ -20,11 +20,11 @@ fn validate_bytes(bytes: List<Int>, label: String) -> Result<Unit, String> {
 }
 
 fn hex_nibble(b: Int) -> Option<Int> {
-    if b >= 48 && b <= 57 {
-        Some(b - 48)
-    } else if b >= 97 && b <= 102 {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
         Some(b - 87)
-    } else if b >= 65 && b <= 70 {
+    } else if b >= b'A' && b <= b'F' {
         Some(b - 55)
     } else {
         None

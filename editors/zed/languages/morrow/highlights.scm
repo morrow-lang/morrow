@@ -10,6 +10,10 @@
 (parameter
   name: (identifier) @variable.parameter)
 
+(self_parameter) @variable.builtin
+
+(self) @variable.builtin
+
 (lambda_parameter
   name: (identifier) @variable.parameter)
 
@@ -48,6 +52,9 @@
 (type_alias_declaration
   name: (type_identifier) @type.definition)
 
+(impl_declaration
+  type: (type_identifier) @type)
+
 (enum_variant
   name: (identifier) @constructor)
 
@@ -58,6 +65,16 @@
 
 (import_declaration
   alias: (identifier) @module)
+
+(import_list
+  (identifier) @function
+  (#match? @function "^[a-z_]"))
+
+(capability_path
+  (identifier) @module)
+
+(capability_path
+  (identifier) @function .)
 
 (qualified_identifier
   module: (identifier) @module)
@@ -83,8 +100,19 @@
 (function_declaration
   name: (identifier) @function)
 
+(method_declaration
+  name: (identifier) @function.method)
+
 (extern_function_declaration
   name: (identifier) @function)
+
+(expect_fn_declaration
+  name: (identifier) @function)
+
+(expect_const_declaration
+  name: (identifier) @constant)
+
+(optional_marker) @punctuation.special
 
 (call_expression
   function: (identifier) @function.call)
@@ -121,6 +149,12 @@
     value: (identifier) @module
     field: (field_identifier) @type))
 
+; Static associated function calls: `Point::origin()`, `mod.Point::origin()`.
+(call_expression
+  function: (variant_expression
+    name: (identifier) @function.call)
+  (#match? @function.call "^[a-z_]"))
+
 (constructor_pattern
   type: (identifier) @constructor)
 
@@ -144,6 +178,8 @@
 
 (integer) @number
 
+(byte_literal) @number
+
 (float) @number.float
 
 (boolean) @boolean
@@ -164,9 +200,13 @@
   "{" @punctuation.special
   "}" @punctuation.special)
 
+(format_spec) @string.special
+
 (wildcard_pattern) @variable.builtin
 
 ; ----- comments ----------------------------------------------------------------
+
+(shebang) @keyword.directive
 
 (comment) @comment
 
@@ -185,6 +225,7 @@
 [
   "const"
   "type"
+  "impl"
   "let"
   "test"
   "mock"
@@ -201,6 +242,8 @@
 
 "extern" @keyword.modifier
 
+"expect" @keyword.modifier
+
 [
   "if"
   "else"
@@ -216,6 +259,11 @@
 ] @keyword.repeat
 
 (visibility_modifier) @keyword.modifier
+
+(pure_modifier) @keyword.modifier
+
+(uses_clause
+  "uses" @keyword.modifier)
 
 (mutable_specifier) @keyword.modifier
 
@@ -268,6 +316,10 @@
 ] @punctuation.bracket
 
 (type_arguments
+  "<" @punctuation.bracket
+  ">" @punctuation.bracket)
+
+(type_parameters
   "<" @punctuation.bracket
   ">" @punctuation.bracket)
 

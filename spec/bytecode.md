@@ -1,4 +1,4 @@
-# Morrow v0.1 Bytecode Format & ISA
+# Morrow v0.9 Bytecode Format & ISA
 
 ## 1. Instruction Encoding
 
@@ -86,51 +86,77 @@ For `MakeVariant`, `operand = (type_id << 8) | variant_idx` (`type_id: u16`, `va
 
 `>` compiles as `Le` + `Not`; `>=` compiles as `Lt` + `Not`; `!=` compiles as `Eq` + `Not`. Because floats are finite-only, these identities are exact for `Int`, `Float`, and `String`.
 
-## 3. Builtin ID Table (Version 2)
+## 3. Builtin ID Table (Versions 2 and 3)
 
-| ID | Name | Arity | ID | Name | Arity |
-| --- | --- | --- | --- | --- | --- |
-| `0` | `IntToString` | 1 | `28` | `ListIsEmpty` | 1 |
-| `1` | `IntToFloat` | 1 | `29` | `ListGetOpt` | 2 |
-| `2` | `IntAbs` | 1 | `30` | `ListSlice` | 3 |
-| `3` | `IntMin` | 2 | `31` | `ListConcat` | 2 |
-| `4` | `IntMax` | 2 | `32` | `ListContains` | 2 |
-| `5` | `FloatToString` | 1 | `33` | `ListReverse` | 1 |
-| `6` | `FloatToInt` | 1 | `34` | `ListJoin` | 2 |
-| `7` | `FloatAbs` | 1 | `35` | `MapIsEmpty` | 1 |
-| `8` | `FloatFloor` | 1 | `36` | `MapGetOpt` | 2 |
-| `9` | `FloatCeil` | 1 | `37` | `MapContainsKey` | 2 |
-| `10` | `FloatRound` | 1 | `38` | `MapKeys` | 1 |
-| `11` | `FloatTrunc` | 1 | `39` | `MapValues` | 1 |
-| `12` | `FloatSqrt` | 1 | `40` | `OptionIsSome` | 1 |
-| `13` | `BoolToString` | 1 | `41` | `OptionIsNone` | 1 |
-| `14` | `StringByteLen` | 1 | `42` | `OptionUnwrapOr` | 2 |
-| `15` | `StringCharLen` | 1 | `43` | `ResultIsOk` | 1 |
-| `16` | `StringIsEmpty` | 1 | `44` | `ResultIsErr` | 1 |
-| `17` | `StringStartsWith` | 2 | `45` | `ResultUnwrapOr` | 2 |
-| `18` | `StringEndsWith` | 2 | `46` | `ListSort` | 1 |
-| `19` | `StringContains` | 2 | `47` | `ListSortByKeys` | 2 |
-| `20` | `StringSlice` | 3 | `48` | `ListFirst` | 1 |
-| `21` | `StringSplit` | 2 | `49` | `ListLast` | 1 |
-| `22` | `StringTrim` | 1 | `50` | `StringStripPrefix` | 2 |
-| `23` | `StringToAsciiLower` | 1 | `51` | `StringStripSuffix` | 2 |
-| `24` | `StringToAsciiUpper` | 1 | `52` | `StringFind` | 2 |
-| `25` | `StringReplace` | 3 | `53` | `StringLines` | 1 |
-| `26` | `StringParseInt` | 1 | `54` | `StringMatchesGlob` | 2 |
-| `27` | `StringParseFloat` | 1 | `55` | `StringSha256` | 1 |
+Builtins `0..=58` belong to builtin table version `2`. Builtins `59..=66` require builtin table version `3` (and therefore `MRBC` format version `3`).
 
-## 4. `MRBC` Binary Image Format (Version 2)
+| ID | Name | Arity | Table | ID | Name | Arity | Table |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `0` | `IntToString` | 1 | v2 | `34` | `ListJoin` | 2 | v2 |
+| `1` | `IntToFloat` | 1 | v2 | `35` | `MapIsEmpty` | 1 | v2 |
+| `2` | `IntAbs` | 1 | v2 | `36` | `MapGetOpt` | 2 | v2 |
+| `3` | `IntMin` | 2 | v2 | `37` | `MapContainsKey` | 2 | v2 |
+| `4` | `IntMax` | 2 | v2 | `38` | `MapKeys` | 1 | v2 |
+| `5` | `FloatToString` | 1 | v2 | `39` | `MapValues` | 1 | v2 |
+| `6` | `FloatToInt` | 1 | v2 | `40` | `OptionIsSome` | 1 | v2 |
+| `7` | `FloatAbs` | 1 | v2 | `41` | `OptionIsNone` | 1 | v2 |
+| `8` | `FloatFloor` | 1 | v2 | `42` | `OptionUnwrapOr` | 2 | v2 |
+| `9` | `FloatCeil` | 1 | v2 | `43` | `ResultIsOk` | 1 | v2 |
+| `10` | `FloatRound` | 1 | v2 | `44` | `ResultIsErr` | 1 | v2 |
+| `11` | `FloatTrunc` | 1 | v2 | `45` | `ResultUnwrapOr` | 2 | v2 |
+| `12` | `FloatSqrt` | 1 | v2 | `46` | `ListSort` | 1 | v2 |
+| `13` | `BoolToString` | 1 | v2 | `47` | `ListSortByKeys` | 2 | v2 |
+| `14` | `StringByteLen` | 1 | v2 | `48` | `ListFirst` | 1 | v2 |
+| `15` | `StringCharLen` | 1 | v2 | `49` | `ListLast` | 1 | v2 |
+| `16` | `StringIsEmpty` | 1 | v2 | `50` | `StringStripPrefix` | 2 | v2 |
+| `17` | `StringStartsWith` | 2 | v2 | `51` | `StringStripSuffix` | 2 | v2 |
+| `18` | `StringEndsWith` | 2 | v2 | `52` | `StringFind` | 2 | v2 |
+| `19` | `StringContains` | 2 | v2 | `53` | `StringLines` | 1 | v2 |
+| `20` | `StringSlice` | 3 | v2 | `54` | `StringMatchesGlob` | 2 | v2 |
+| `21` | `StringSplit` | 2 | v2 | `55` | `StringSha256` | 1 | v2 |
+| `22` | `StringTrim` | 1 | v2 | `56` | `StringBytes` | 1 | v2 |
+| `23` | `StringToAsciiLower` | 1 | v2 | `57` | `StringChars` | 1 | v2 |
+| `24` | `StringToAsciiUpper` | 1 | v2 | `58` | `ListToUtf8` | 1 | v2 |
+| `25` | `StringReplace` | 3 | v2 | `59` | `RegexIsMatch` | 2 | v3 |
+| `26` | `StringParseInt` | 1 | v2 | `60` | `RegexFind` | 3 | v3 |
+| `27` | `StringParseFloat` | 1 | v2 | `61` | `ListSha256` | 1 | v3 |
+| `28` | `ListIsEmpty` | 1 | v2 | `62` | `ListUnique` | 1 | v3 |
+| `29` | `ListGetOpt` | 2 | v2 | `63` | `ListChunk` | 2 | v3 |
+| `30` | `ListSlice` | 3 | v2 | `64` | `MapMerge` | 2 | v3 |
+| `31` | `ListConcat` | 2 | v2 | `65` | `FormatDebug` | 1 | v3 |
+| `32` | `ListContains` | 2 | v2 | `66` | `FormatSpec` | 2 | v3 |
+| `33` | `ListReverse` | 1 | v2 | | | | |
+
+### `PackedFormatSpec` Encoding (`FormatSpec`, ID `66`)
+
+`FormatSpec` pops `(value, packed_spec_int)` where `packed_spec_int` is a non-negative `i64` constant encoding:
+
+- Bits `0..=1`: `align` (`0` = default, `1` = left `<`, `2` = right `>`, `3` = center `^`)
+- Bit `2`: `zero_pad` (`0` or `1`; must be `0` when `align != 0`)
+- Bits `3..=5`: `radix` (`0` = dec, `1` = lower hex `x`, `2` = upper hex `X`, `3` = bin `b`, `4` = oct `o`)
+- Bit `6`: `has_precision` (`0` or `1`)
+- Bits `8..=16`: `width` (`0..=256`)
+- Bits `20..=28`: `precision` (`0..=256`; must be `0` when `has_precision == 0`)
+- All other bits must be `0`.
+
+## 4. `MRBC` Binary Image Format (Versions 2 and 3)
+
+`encode` writes the lowest `(format_version, builtin_table_version)` that can represent a program:
+
+- **Format v2 (9 sections):** used when `pub_consts` is empty and no builtin with ID `>= 59` is called (byte-for-byte compatible with Morrow v0.2).
+- **Format v3 (10 sections):** used when the program declares root `pub const` values or calls any v3 builtin (`59..=66`). `builtin_table_version` is `3` only when a v3 builtin is actually called; otherwise it remains `2`.
+- `decode` accepts both v2 and v3 and rejects headers claiming a higher version than the program requires, so `encode(decode(bytes)) == bytes`.
 
 Little-endian binary layout:
 
 - **Header (20 bytes):**
   - Magic: `[b'M', b'R', b'B', b'C']`
-  - `format_version: u16` (`2`)
+  - `format_version: u16` (`2` or `3`)
   - `fuel_schedule_version: u16` (`1`)
-  - `builtin_table_version: u16` (`2`)
+  - `builtin_table_version: u16` (`2` or `3`)
   - `flags: u16` (`0`)
   - `total_len: u32` (must equal exact input byte slice length; max 4 MiB)
-  - `section_count: u32` (`9`)
+  - `section_count: u32` (`9` for v2, `10` for v3)
 - **Sections (fixed order):**
   1. `STRINGS`: `u32` count, followed by `(u32 byte_len, UTF-8 bytes)` entries.
   2. `CONSTS`: `u32` count, followed by tagged entries (`0 = Int(i64)`, `1 = Float(f64 bits, finite & non-negative zero)`, `2 = String(u32 str_idx)`).
@@ -141,14 +167,15 @@ Little-endian binary layout:
   7. `DEBUG`: `u32` source name count + names, followed by `u32` entry count of `(func_idx, pc, source_id, byte_start, byte_end, line, col)`.
   8. `TYPEREFS`: `u32` count of `TypeRef` descriptors referenced by `JsonDecode` / `JsonEncode`.
   9. `TESTS`: `u32` count of `(name, func_idx, mocks: [(extern_idx, mock_func_idx)])` (empty in production builds).
+  10. `PUBLIC_CONSTS` (v3 only): `u32` count, then per entry `(u32 name_len, UTF-8 name, u8 tag, payload)` where tag is `0` Unit, `1` Bool (`u8` 0/1), `2` Int (`i64`), `3` Float (`f64` bits), `4` String (`u32` string index), or `5` `List<String>` (`u32` length, then `u32` string indices).
 
 ## 5. Canonical Lowering & Load-Time Verification
 
-- **No optimizer in v0.1:** Fuel and peak logical memory are observable, so lowering is fixed and unoptimized.
+- **Deterministic lowering:** Fuel and peak logical memory are observable, so lowering is fixed and canonical. Static `impl` methods, record field puns, irrefutable `let` destructuring, ASCII byte literals, selective imports, named combinator function references, and monomorphized generic functions all lower to the existing instruction set with no new opcodes.
 - **COW local mutation:** `xs.push(v)` lowers to `Take xs; <v>; ListPush; Store xs`. Nested `a.b[i] = v` uses `Take a; FieldTake b; <i>; <v>; ListSet; FieldSet b; Store a`.
 - **Loops:** `for x in list` evaluates `list` into a hidden local snapshot, loops `idx = 0..len` via `Load snap; Load idx; ListGet`. `for k, v in map` uses `MapEntryAt`. `for i in lo..hi` evaluates `lo` and `hi` once.
 - **Verification on load (`decode` / `validate`):**
-  1. Checks magic, versions, exact total length, hard caps (4 MiB image, 4,096 locals+stack per frame, type depth <= 32, acyclic type graph).
+  1. Checks magic, minimal required versions, exact total length, hard caps (4 MiB image, 4,096 locals+stack per frame, type depth <= 32, acyclic type graph).
   2. Checks every UTF-8 string, finite normalized float constant, and table index bound.
-  3. Verifies every function's jump targets, fallthrough termination (`Ret` or `Trap`), and abstract stack-height consistency at every PC and control-flow join (zero underflow, never exceeds `max_stack`).
+  3. Verifies every function's jump targets, fallthrough termination (`Ret` or `Trap`), builtin table version compatibility, and abstract stack-height consistency at every PC and control-flow join (zero underflow, never exceeds `max_stack`).
   4. Only validated images produce a `Program`.

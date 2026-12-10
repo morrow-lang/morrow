@@ -1,0 +1,32 @@
+//! call: main()
+//! expect: value ["1,2", "a,b", "3", "hi", "2"]
+// Compile-time monomorphized generic functions across multiple concrete instantiations.
+record Tag {
+    name: String,
+}
+
+pure fn take_top<T>(xs: List<T>, n: Int) -> List<T> {
+    xs.slice(0, n)
+}
+
+pure fn pick_first<A, B>(a: A, b: B) -> A {
+    let _ = b
+    a
+}
+
+pure fn count_items<T>(xs: List<T>) -> Int {
+    if xs.is_empty() {
+        0
+    } else {
+        1 + count_items(xs.slice(1, xs.len()))
+    }
+}
+
+pub pure fn main() -> List<String> {
+    let top_ints = take_top([1, 2, 3, 4], 2).map(|n| n.to_string()).join(",")
+    let top_strs = take_top(["a", "b", "c"], 2).join(",")
+    let first_num = pick_first(3, "ignored")
+    let first_tag = pick_first(Tag(name: "hi"), 99)
+    let counted = count_items([Tag(name: "x"), Tag(name: "y")])
+    [top_ints, top_strs, f"{first_num}", first_tag.name, f"{counted}"]
+}

@@ -39,11 +39,11 @@ record Bound {
 }
 
 fn is_digits(s: String) -> Bool {
-    !s.is_empty() && s.bytes().all(|b| b >= 48 && b <= 57)
+    !s.is_empty() && s.bytes().all(|b| b >= b'0' && b <= b'9')
 }
 
 fn is_ident_byte(b: Int) -> Bool {
-    b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45
+    b >= b'0' && b <= b'9' || b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z' || b == b'-'
 }
 
 /// A numeric version component: digits only, no leading zero, fits in `Int`.

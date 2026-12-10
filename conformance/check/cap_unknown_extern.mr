@@ -1,0 +1,9 @@
+//! expect: diagnostics E0341
+// Unknown extern names inside `uses [...]` emit `E0341`.
+fn c() -> Int uses [missing] {
+    1
+}
+
+pub fn main() -> Int {
+    c()
+}

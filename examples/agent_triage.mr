@@ -12,14 +12,14 @@
 
 import mcp_tools
 
-fn is_resolved(status: mcp_tools.TicketStatus) -> Bool {
+pure fn is_resolved(status: mcp_tools.TicketStatus) -> Bool {
     match status {
         mcp_tools.TicketStatus::Solved | mcp_tools.TicketStatus::Closed => true,
         _ => false,
     }
 }
 
-fn is_urgent(priority: mcp_tools.ReadTicketOutputPriority) -> Bool {
+pure fn is_urgent(priority: mcp_tools.ReadTicketOutputPriority) -> Bool {
     match priority {
         mcp_tools.ReadTicketOutputPriority::Urgent => true,
         _ => false,
@@ -27,7 +27,7 @@ fn is_urgent(priority: mcp_tools.ReadTicketOutputPriority) -> Bool {
 }
 
 /// One sentence about the customer's newest order.
-fn order_update(orders: List<mcp_tools.Order>) -> String {
+pure fn order_update(orders: List<mcp_tools.Order>) -> String {
     let Some(order) = orders.first() else {
         return "I could not find any orders on your account yet."
     }
@@ -41,7 +41,11 @@ fn order_update(orders: List<mcp_tools.Order>) -> String {
 }
 
 /// Answer one ticket. Urgent tickets get an internal note for a human instead of a reply.
-pub fn triage(task: String) -> Result<String, String> {
+pub fn triage(task: String) -> Result<String, String> uses [
+    mcp_tools.read_ticket,
+    mcp_tools.list_orders,
+    mcp_tools.post_reply,
+] {
     let ticket = mcp_tools.read_ticket(task)?
     if is_resolved(ticket.status) {
         return Ok(f"{ticket.id}: already resolved")
@@ -61,7 +65,7 @@ pub fn triage(task: String) -> Result<String, String> {
     Ok(f"{ticket.id}: posted {posted.reply_id}")
 }
 
-fn ticket(
+pure fn ticket(
     status: mcp_tools.TicketStatus,
     priority: mcp_tools.ReadTicketOutputPriority,
 ) -> mcp_tools.ReadTicketOutput {
@@ -69,8 +73,8 @@ fn ticket(
         id: "T-1042",
         subject: "Where is my order?",
         body: "I ordered a week ago.",
-        status: status,
-        priority: priority,
+        status,
+        priority,
         customer_id: "C-7",
         assignee: None,
     )

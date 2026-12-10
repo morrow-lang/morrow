@@ -1,0 +1,5 @@
+//! expect: diagnostics E0018
+// Byte literals must contain a single printable ASCII character or valid byte escape.
+pub fn main() -> Int {
+    b'ab'
+}

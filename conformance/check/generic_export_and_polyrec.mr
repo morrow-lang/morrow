@@ -1,0 +1,13 @@
+//! expect: diagnostics E0350,E0351
+// Root `pub fn` exports cannot be generic (`E0350`), and polymorphic recursion is rejected (`E0351`).
+pub fn id<T>(x: T) -> T {
+    x
+}
+
+fn grow<T>(x: T) -> Int {
+    grow([x])
+}
+
+pub fn main() -> Int {
+    grow(1)
+}

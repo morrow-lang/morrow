@@ -1,0 +1,564 @@
+================================================================================
+Contextual pure and uses capability clauses
+================================================================================
+
+expect pub pure fn render(n: Int) -> String
+
+expect pub fn complete(line: String) -> List<String> uses [
+    zdeck.env,
+    sys.read_text,
+]
+
+expect pub fn multiline_expect(line: String) -> List<String>
+    uses [
+        zdeck.env,
+        sys.read_text,
+    ]
+
+expect pub fn after_expect() -> Int
+
+pub pure fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn fetch() -> String
+    uses [
+        zdeck.env,
+        sys.read_text,
+    ]
+{
+    "ok"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expect_fn_declaration
+    (visibility_modifier)
+    (pure_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier))
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (uses_clause
+      (capability_path
+        (identifier)
+        (identifier))
+      (capability_path
+        (identifier)
+        (identifier))))
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (uses_clause
+      (capability_path
+        (identifier)
+        (identifier))
+      (capability_path
+        (identifier)
+        (identifier))))
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters)
+    (type_identifier))
+  (function_declaration
+    (visibility_modifier)
+    (pure_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (uses_clause
+      (capability_path
+        (identifier)
+        (identifier))
+      (capability_path
+        (identifier)
+        (identifier)))
+    (block
+      (expression_statement
+        (string
+          (string_content))))))
+
+================================================================================
+Pure and uses remain contextual identifiers
+================================================================================
+
+record Config {
+    pure: Bool,
+    uses: Int,
+}
+
+fn uses(pure: Int) -> Int {
+    let uses = [pure, 1]
+    uses[0]
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (record_declaration
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (list_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (index_expression
+          (identifier)
+          (integer))))))
+
+================================================================================
+Impl blocks with self, associated functions, and capabilities
+================================================================================
+
+pub record Point {
+    x: Int,
+    y: Int,
+}
+
+impl Point {
+    pub pure fn origin() -> Point {
+        Point(x: 0, y: 0)
+    }
+
+    pub fn sum(self) -> Int {
+        self.x + self.y
+    }
+
+    pub fn shift(self, dx: Int, dy: Int) -> Point {
+        Point(..self, x: self.x + dx, y: self.y + dy)
+    }
+
+    fn log_me<T>(self, tag: T) -> T
+        uses [host.log]
+    {
+        host.log("p")
+        tag
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (record_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (impl_declaration
+    (type_identifier)
+    (impl_body
+      (method_declaration
+        (visibility_modifier)
+        (pure_modifier)
+        (identifier)
+        (method_parameters)
+        (type_identifier)
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (named_argument
+                  (field_identifier)
+                  (integer))
+                (named_argument
+                  (field_identifier)
+                  (integer)))))))
+      (method_declaration
+        (visibility_modifier)
+        (identifier)
+        (method_parameters
+          (self_parameter))
+        (type_identifier)
+        (block
+          (expression_statement
+            (binary_expression
+              (field_expression
+                (self)
+                (field_identifier))
+              (field_expression
+                (self)
+                (field_identifier))))))
+      (method_declaration
+        (visibility_modifier)
+        (identifier)
+        (method_parameters
+          (self_parameter)
+          (parameter
+            (identifier)
+            (type_identifier))
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (type_identifier)
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (spread_argument
+                  (self))
+                (named_argument
+                  (field_identifier)
+                  (binary_expression
+                    (field_expression
+                      (self)
+                      (field_identifier))
+                    (identifier)))
+                (named_argument
+                  (field_identifier)
+                  (binary_expression
+                    (field_expression
+                      (self)
+                      (field_identifier))
+                    (identifier))))))))
+      (method_declaration
+        (identifier)
+        (type_parameters
+          (type_identifier))
+        (method_parameters
+          (self_parameter)
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (type_identifier)
+        (uses_clause
+          (capability_path
+            (identifier)
+            (identifier)))
+        (block
+          (expression_statement
+            (call_expression
+              (field_expression
+                (identifier)
+                (field_identifier))
+              (arguments
+                (string
+                  (string_content)))))
+          (expression_statement
+            (identifier)))))))
+
+================================================================================
+Selective imports, generic functions, field puns, and irrefutable let destructuring
+================================================================================
+
+import zdeck { Candidate, Kind }
+import std.toml { Doc, }
+
+fn take_top<T, U>(xs: List<T>, fallback: U) -> List<T> {
+    let x = 1
+    let y = 2
+    let p = Point(x, y)
+    let q = Point(..p, x)
+    let c = Candidate(value, kind: k)
+    let Point(x: a, y: b) = q
+    let Point(x, ..) = p
+    let _ = a + b + x
+    xs
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier))
+    (import_list
+      (identifier)
+      (identifier)))
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (import_list
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (type_parameters
+      (type_identifier)
+      (type_identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (identifier))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (spread_argument
+              (identifier))
+            (identifier))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (named_argument
+              (field_identifier)
+              (identifier)))))
+      (let_statement
+        (constructor_pattern
+          (identifier)
+          (field_pattern
+            (field_identifier)
+            (identifier))
+          (field_pattern
+            (field_identifier)
+            (identifier)))
+        (identifier))
+      (let_statement
+        (constructor_pattern
+          (identifier)
+          (identifier)
+          (rest_pattern))
+        (identifier))
+      (let_statement
+        (wildcard_pattern)
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier)))
+      (expression_statement
+        (identifier)))))
+
+================================================================================
+ASCII byte literals and byte range patterns
+================================================================================
+
+const COMMA = b','
+
+fn classify(b: Int) -> Int {
+    let samples = [b'a', b'\n', b'\r', b'\t', b'\\', b'\'', b'\0', b'\x1f', b'\xFF']
+    match b {
+        b'0'..=b'9' => 1,
+        b'a'..=b'z' => 2,
+        b',' => 3,
+        _ => samples.len(),
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (byte_literal))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (list_expression
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)
+          (byte_literal)))
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_block
+            (match_arm
+              (range_pattern
+                (byte_literal)
+                (byte_literal))
+              (integer))
+            (match_arm
+              (range_pattern
+                (byte_literal)
+                (byte_literal))
+              (integer))
+            (match_arm
+              (byte_literal)
+              (integer))
+            (match_arm
+              (wildcard_pattern)
+              (call_expression
+                (field_expression
+                  (identifier)
+                  (field_identifier))
+                (arguments)))))))))
+
+================================================================================
+Format string specs and debug formatting
+================================================================================
+
+fn show(n: Int, f: Float, s: String) -> String {
+    let a = f"{n:?} {n:04x} {n:^8} {f:08.2} {f:.2} {s:<10} {Color::Red:?}"
+    let b = f"{b'a':x} {b':':02X} {b'}'} {Point(x: 1, y: 2):?}"
+    a + b
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (format_string
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (variant_expression
+              (identifier)
+              (identifier))
+            (format_spec))))
+      (let_statement
+        (identifier)
+        (format_string
+          (interpolation
+            (byte_literal)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (byte_literal)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (byte_literal))
+          (string_content)
+          (interpolation
+            (call_expression
+              (identifier)
+              (arguments
+                (named_argument
+                  (field_identifier)
+                  (integer))
+                (named_argument
+                  (field_identifier)
+                  (integer))))
+            (format_spec))))
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (identifier))))))

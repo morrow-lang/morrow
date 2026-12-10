@@ -1,0 +1,16 @@
+// Library module for `selective_imports.mr`.
+pub const BASE: Int = 10
+
+pub enum Tag {
+    Plain,
+    Marked(Int),
+}
+
+pub record Pair {
+    left: Int,
+    right: Int,
+}
+
+pub pure fn add(a: Int, b: Int) -> Int {
+    a + b
+}

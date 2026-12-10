@@ -4,7 +4,9 @@
 
 [
   (source_file)
+  (impl_declaration)
   (function_declaration)
+  (method_declaration)
   (test_declaration)
   (block)
   (lambda_expression)
@@ -22,6 +24,9 @@
 
 (import_declaration
   alias: (identifier) @local.definition.import)
+
+(import_list
+  (identifier) @local.definition.import)
 
 (const_declaration
   name: (identifier) @local.definition.constant)
@@ -43,6 +48,12 @@
 
 (function_declaration
   name: (identifier) @local.definition.function)
+
+(method_declaration
+  name: (identifier) @local.definition.method)
+
+(type_parameters
+  (type_identifier) @local.definition.type)
 
 (extern_function_declaration
   name: (identifier) @local.definition.function)

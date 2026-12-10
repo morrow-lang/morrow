@@ -22,10 +22,10 @@ fn ipv4(text: String) -> Result<Int, String> {
         }
         let mut octet = 0
         for b in part.bytes() {
-            if b < 48 || b > 57 {
+            if b < b'0' || b > b'9' {
                 return Err(f"invalid IPv4 octet `{part}`")
             }
-            octet = octet * 10 + b - 48
+            octet = octet * 10 + b - b'0'
         }
         if octet > 255 {
             return Err(f"IPv4 octet `{part}` exceeds 255")
@@ -36,11 +36,11 @@ fn ipv4(text: String) -> Result<Int, String> {
 }
 
 fn hex_digit(b: Int) -> Int {
-    if b >= 48 && b <= 57 {
-        b - 48
-    } else if b >= 65 && b <= 70 {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'A' && b <= b'F' {
         b - 55
-    } else if b >= 97 && b <= 102 {
+    } else if b >= b'a' && b <= b'f' {
         b - 87
     } else {
         -1
@@ -196,7 +196,7 @@ pub fn parse_cidr(text: String) -> Result<Cidr, String> {
     }
     let ip = parse_ip(parts[0])?
     let suffix = parts[1]
-    if suffix.is_empty() || !suffix.bytes().all(|b| b >= 48 && b <= 57) {
+    if suffix.is_empty() || !suffix.bytes().all(|b| b >= b'0' && b <= b'9') {
         return Err("CIDR prefix must be an unsigned decimal integer")
     }
     let prefix = suffix.parse_int().unwrap_or(-1)

@@ -73,15 +73,15 @@ pub fn parse(text: String) -> Result<List<Entry>, ParseError> {
 }
 
 fn is_alpha(b: Int) -> Bool {
-    b >= 65 && b <= 90 || b >= 97 && b <= 122
+    b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
 }
 
 fn is_alnum(b: Int) -> Bool {
-    is_alpha(b) || b >= 48 && b <= 57
+    is_alpha(b) || b >= b'0' && b <= b'9'
 }
 
 fn is_blank(b: Int) -> Bool {
-    b == 32 || b == 9
+    b == b' ' || b == b'\t'
 }
 
 /// A Git key name: an ASCII letter followed by letters, digits, and `-`.
@@ -101,7 +101,7 @@ fn parse_header(line: String, line_no: Int) -> Result<Header, ParseError> {
     let b = line.bytes()
     let n = b.len()
     let mut i = 1
-    while i < n && (is_alnum(b[i]) || b[i] == 45 || b[i] == 46) {
+    while i < n && (is_alnum(b[i]) || b[i] == b'-' || b[i] == b'.') {
         i += 1
     }
     let name = line.slice(1, i).unwrap_or("").to_ascii_lower()
@@ -111,7 +111,7 @@ fn parse_header(line: String, line_no: Int) -> Result<Header, ParseError> {
     if name.is_empty() {
         return Err(fail(line_no, "section name is empty or has invalid characters"))
     }
-    if b[i] == 93 {
+    if b[i] == b']' {
         let rest = line.slice(i + 1, n).unwrap_or("")
         let Some(dot) = name.find(".") else {
             return Ok(Header(section: name, subsection: None, rest: rest))
@@ -126,14 +126,14 @@ fn parse_header(line: String, line_no: Int) -> Result<Header, ParseError> {
     while i < n && is_blank(b[i]) {
         i += 1
     }
-    if i >= n || b[i] != 34 {
+    if i >= n || b[i] != b'"' {
         return Err(fail(line_no, "expected a quoted subsection after the section name"))
     }
     i += 1
     let mut parts: List<String> = []
     let mut run = i
-    while i < n && b[i] != 34 {
-        if b[i] == 92 {
+    while i < n && b[i] != b'"' {
+        if b[i] == b'\\' {
             parts.push(line.slice(run, i).unwrap_or(""))
             run = i + 1
             i += 1
@@ -148,7 +148,7 @@ fn parse_header(line: String, line_no: Int) -> Result<Header, ParseError> {
     while i < n && is_blank(b[i]) {
         i += 1
     }
-    if i >= n || b[i] != 93 {
+    if i >= n || b[i] != b']' {
         return Err(fail(line_no, "expected `]` after the subsection"))
     }
     let rest = line.slice(i + 1, n).unwrap_or("")
@@ -190,8 +190,8 @@ fn scan_value(piece: String, state: ValueState) -> ValueState {
     while i < n {
         let c = b[i]
         let blank = !quoted && is_blank(c)
-        let comment = !quoted && (c == 35 || c == 59)
-        if !blank && !comment && c != 34 && c != 92 {
+        let comment = !quoted && (c == b'#' || c == b';')
+        if !blank && !comment && c != b'"' && c != b'\\' {
             i += 1
             continue
         }
@@ -213,7 +213,7 @@ fn scan_value(piece: String, state: ValueState) -> ValueState {
             run = i
             continue
         }
-        if c == 34 {
+        if c == b'"' {
             quoted = !quoted
             i += 1
             run = i
@@ -223,11 +223,11 @@ fn scan_value(piece: String, state: ValueState) -> ValueState {
             return ValueState(parts: parts, spaces: spaces, quoted: quoted, continued: true, error: None)
         }
         let escaped = match b[i + 1] {
-            110 => "\n",
-            116 => "\t",
-            98 => "\u{8}",
-            92 => "\\",
-            34 => "\"",
+            b'n' => "\n",
+            b't' => "\t",
+            b'b' => "\u{8}",
+            b'\\' => "\\",
+            b'"' => "\"",
             _ => "",
         }
         if escaped.is_empty() {

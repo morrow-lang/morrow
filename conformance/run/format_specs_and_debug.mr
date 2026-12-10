@@ -1,0 +1,39 @@
+//! call: main()
+//! expect: value ["00ff", "00FF", "1010", "755", "3.14", "00003.14", "hi    ", "    hi", "  hi   ", "3A", "Point(x: 1, y: 2)", "Color::Red", "\"a\\nb\"", "[1, 2]", "Some(7)"]
+// Bounded f-string scalar format specifiers and deterministic `{x:?}` debug formatting.
+record Point {
+    x: Int,
+    y: Int,
+}
+
+enum Color {
+    Red,
+}
+
+pub pure fn main() -> List<String> {
+    let n = 255
+    let pi = 3.14159
+    let s = "hi"
+    let p = Point(x: 1, y: 2)
+    let c = Color::Red
+    let escaped = "a\nb"
+    let xs = [1, 2]
+    let opt = Some(7)
+    [
+        f"{n:04x}",
+        f"{n:04X}",
+        f"{10:b}",
+        f"{493:o}",
+        f"{pi:.2}",
+        f"{pi:08.2}",
+        f"{s:<6}",
+        f"{s:>6}",
+        f"{s:^7}",
+        f"{b':':02X}",
+        f"{p:?}",
+        f"{c:?}",
+        f"{escaped:?}",
+        f"{xs:?}",
+        f"{opt:?}",
+    ]
+}
