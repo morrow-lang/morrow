@@ -13,6 +13,7 @@
 //! - `E0015`: invalid escape sequence.
 //! - `E0016`: malformed `f"..."` interpolation.
 //! - `E0017`: malformed numeric literal.
+//! - `E0018`: malformed ASCII byte literal (`b'...'`).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -22,8 +23,8 @@ use morrow_core::{Diagnostic, SourceId, Span};
 use crate::token::{FStringTokenPart, Token, TokenKind};
 
 /// Words reserved for future versions of the language.
-pub const RESERVED_WORDS: [&str; 10] = [
-    "async", "await", "trait", "impl", "comptime", "defer", "loop", "struct", "self", "Self",
+pub const RESERVED_WORDS: [&str; 8] = [
+    "async", "await", "trait", "comptime", "defer", "loop", "struct", "Self",
 ];
 
 /// Magnitude of `i64::MIN`, valid only as the operand of unary minus.
@@ -115,6 +116,8 @@ pub(crate) fn keyword(word: &str) -> Option<TokenKind> {
         "true" => TokenKind::True,
         "false" => TokenKind::False,
         "type" => TokenKind::Type,
+        "impl" => TokenKind::Impl,
+        "self" => TokenKind::SelfValue,
         _ => return None,
     };
     Some(kind)
@@ -268,6 +271,10 @@ impl Lexer<'_, '_> {
         }
         if word == "r" && self.raw_string_hashes().is_some() {
             self.raw_string(start);
+            return;
+        }
+        if word == "b" && self.peek() == Some('\'') {
+            self.byte_lit(start);
             return;
         }
         if let Some(kind) = keyword(word) {
@@ -577,6 +584,131 @@ impl Lexer<'_, '_> {
         self.error("E0014", start, self.pos, "unterminated string literal");
     }
 
+    /// Lex an ASCII byte literal `b'...'` as an `Int` constant (`0..=255`); the `b` prefix
+    /// has already been consumed and the current char is `'`.
+    fn byte_lit(&mut self, start: usize) {
+        self.bump(); // opening '\''
+        let byte: u8 = match self.peek() {
+            Some('\'') => {
+                self.bump();
+                self.error("E0018", start, self.pos, "empty byte literal");
+                self.push(TokenKind::Int(0), start);
+                return;
+            }
+            None | Some('\n' | '\r') => {
+                self.error("E0018", start, self.pos, "unterminated byte literal");
+                self.push(TokenKind::Int(0), start);
+                return;
+            }
+            Some('\\') => self.byte_escape(),
+            Some(c) => {
+                let c_start = self.pos;
+                self.bump();
+                if let Some(b) = u8::try_from(u32::from(c))
+                    .ok()
+                    .filter(|b| (0x20..=0x7E).contains(b))
+                {
+                    b
+                } else {
+                    self.error(
+                        "E0018",
+                        c_start,
+                        self.pos,
+                        "byte literal must be a printable ASCII character (use `\\xHH` or an escape for other bytes)",
+                    );
+                    0
+                }
+            }
+        };
+        if self.peek() == Some('\'') {
+            self.bump();
+            self.push(TokenKind::Int(i64::from(byte)), start);
+            return;
+        }
+        let mut closed = false;
+        while let Some(c) = self.peek() {
+            if c == '\'' {
+                self.bump();
+                closed = true;
+                break;
+            }
+            if c == '\n' || c == '\r' {
+                break;
+            }
+            self.bump();
+            if c == '\\' && self.peek().is_some_and(|n| n != '\n' && n != '\r') {
+                self.bump();
+            }
+        }
+        if closed {
+            self.error(
+                "E0018",
+                start,
+                self.pos,
+                "byte literal may only contain a single ASCII character",
+            );
+        } else {
+            self.error("E0018", start, self.pos, "unterminated byte literal");
+        }
+        self.push(TokenKind::Int(i64::from(byte)), start);
+    }
+
+    /// Lex one escape sequence inside `b'...'`; the current char is `\`.
+    fn byte_escape(&mut self) -> u8 {
+        let start = self.pos;
+        self.bump();
+        let Some(c) = self.peek() else {
+            return 0;
+        };
+        let simple = match c {
+            'n' => Some(b'\n'),
+            'r' => Some(b'\r'),
+            't' => Some(b'\t'),
+            '\\' => Some(b'\\'),
+            '\'' => Some(b'\''),
+            '"' => Some(b'"'),
+            '0' => Some(b'\0'),
+            _ => None,
+        };
+        if let Some(b) = simple {
+            self.bump();
+            return b;
+        }
+        if c == 'x' {
+            self.bump();
+            let hi = self.peek().and_then(|d| d.to_digit(16));
+            if hi.is_some() {
+                self.bump();
+            }
+            let lo = self.peek().and_then(|d| d.to_digit(16));
+            if lo.is_some() {
+                self.bump();
+            }
+            if let (Some(h), Some(l)) = (hi, lo)
+                && let Ok(val) = u8::try_from(h.saturating_mul(16).saturating_add(l))
+            {
+                return val;
+            }
+            self.error(
+                "E0015",
+                start,
+                self.pos,
+                "invalid hex byte escape; expected `\\xHH` with two hex digits",
+            );
+            return 0;
+        }
+        if c != '\n' && c != '\r' {
+            self.bump();
+            self.error(
+                "E0015",
+                start,
+                self.pos,
+                format!("unknown escape sequence `\\{c}` in byte literal"),
+            );
+        }
+        0
+    }
+
     fn string(&mut self, start: usize) {
         self.bump();
         let mut value = String::new();
@@ -742,6 +874,25 @@ impl Lexer<'_, '_> {
                 None | Some('\n') => {
                     self.unterminated(string_start);
                     return HoleEnd::StringEnded;
+                }
+                Some('b') if self.peek_at(1) == Some('\'') => {
+                    // Skip over an ASCII byte literal `b'...'` so `b'}'`, `b'{'`, `b'"'` do
+                    // not prematurely close or break the interpolation hole.
+                    self.bump();
+                    self.bump();
+                    while let Some(c) = self.peek() {
+                        if c == '\'' {
+                            self.bump();
+                            break;
+                        }
+                        if c == '\n' {
+                            break;
+                        }
+                        self.bump();
+                        if c == '\\' && self.peek().is_some_and(|n| n != '\n') {
+                            self.bump();
+                        }
+                    }
                 }
                 Some(_) => {
                     self.bump();

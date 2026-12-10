@@ -27,9 +27,10 @@ use core::fmt::Write as _;
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceId, Span};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, Item, LValue,
-    LValueStep, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
-    StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind, UnaryOp,
+    AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, Ident,
+    ImplDecl, ImplMethod, Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind,
+    RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind,
+    UnaryOp,
 };
 use crate::lexer::{lex, shebang_line};
 use crate::parser::parse;
@@ -219,6 +220,7 @@ const fn item_span(item: &Item) -> Span {
         Item::TypeAlias(d) => d.span,
         Item::ExpectFn(d) => d.span,
         Item::ExpectConst(d) => d.span,
+        Item::Impl(d) => d.span,
     }
 }
 
@@ -319,18 +321,44 @@ impl Formatter<'_> {
         self.has_newline(start, end) || self.has_comment_in(start, end)
     }
 
-    /// Source spelling of a numeric literal, falling back to `fallback`.
+    /// Source spelling of a numeric or ASCII byte literal, falling back to `fallback`.
     fn number_text(&self, span: Span, fallback: impl FnOnce() -> String) -> String {
-        let cleaned: String = self
-            .src(span.start, span.end)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let raw = self.src(span.start, span.end).trim();
+        if raw.starts_with("b'") && raw.ends_with('\'') && raw.len() >= 3 {
+            return raw.to_string();
+        }
+        let cleaned: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+        let is_radix = cleaned.starts_with("0x")
+            || cleaned.starts_with("0X")
+            || cleaned.starts_with("0b")
+            || cleaned.starts_with("0B")
+            || cleaned.starts_with("0o")
+            || cleaned.starts_with("0O");
         let valid = !cleaned.is_empty()
-            && cleaned
-                .chars()
-                .all(|c| c.is_ascii_digit() || matches!(c, '_' | '.' | 'e' | 'E' | '+' | '-'));
+            && (is_radix
+                || cleaned
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '_' | '.' | 'e' | 'E' | '+' | '-')));
         if valid { cleaned } else { fallback() }
+    }
+
+    /// Source spelling of an integer or byte range pattern (`0..=9`, `b'0'..=b'9'`).
+    fn int_range_text(&self, span: Span, start: i64, end: i64, sep: &str) -> String {
+        let raw = self.src(span.start, span.end).trim();
+        if let Some((lhs, rhs)) = raw.split_once(sep) {
+            let lhs = lhs.trim();
+            let rhs = rhs.trim();
+            let valid_side = |s: &str| {
+                (s.starts_with("b'") && s.ends_with('\'') && s.len() >= 3)
+                    || (!s.is_empty()
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            };
+            if valid_side(lhs) && valid_side(rhs) {
+                return format!("{lhs}{sep}{rhs}");
+            }
+        }
+        format!("{start}{sep}{end}")
     }
 
     /// Spelling of a string literal token at `span`: raw strings keep their source.
@@ -467,7 +495,23 @@ impl Formatter<'_> {
             Item::Import(d) => {
                 self.push("import ");
                 self.push(&d.module_name());
-                if let Some(alias) = &d.alias {
+                if d.is_selective() {
+                    self.push(" ");
+                    let brace_start = d.path_span().end;
+                    let multi = self.region_is_multiline(brace_start, d.span.end);
+                    self.delimited(
+                        ListLayout {
+                            open: if multi { "{" } else { "{ " },
+                            close: if multi { "}" } else { " }" },
+                            multi,
+                            end: d.span.end,
+                            indent: 0,
+                        },
+                        &d.items,
+                        |item| item.span,
+                        |f, item, _| f.push(&item.name),
+                    );
+                } else if let Some(alias) = &d.alias {
                     self.push(" as ");
                     self.push(&alias.name);
                 }
@@ -484,14 +528,25 @@ impl Formatter<'_> {
             Item::Enum(d) => self.enum_decl(d),
             Item::Fn(d) => {
                 self.visibility(d.is_pub);
+                if matches!(d.caps, Some(CapSpec::Pure(_))) {
+                    self.push("pure ");
+                }
                 self.push("fn ");
                 self.push(&d.name);
+                self.type_params(&d.type_params);
+                let uses_start = match &d.caps {
+                    Some(CapSpec::Uses { span, .. }) => Some(span.start),
+                    _ => None,
+                };
                 let header_end = d
                     .ret_ty
                     .as_ref()
-                    .map_or(d.body.span.start, |t| t.span.start);
-                self.params(&d.params, d.span.start, header_end);
+                    .map(|t| t.span.start)
+                    .or(uses_start)
+                    .unwrap_or(d.body.span.start);
+                self.params(&d.params, d.span.start, header_end, 0);
                 self.ret_ty(d.ret_ty.as_ref());
+                self.uses_clause(d.caps.as_ref(), 0);
                 self.push(" ");
                 self.block(&d.body, 0, true);
             }
@@ -500,16 +555,30 @@ impl Formatter<'_> {
                 self.push("extern fn ");
                 self.push(&d.name);
                 let header_end = d.ret_ty.as_ref().map_or(d.span.end, |t| t.span.start);
-                self.params(&d.params, d.span.start, header_end);
+                self.params(&d.params, d.span.start, header_end, 0);
                 self.ret_ty(d.ret_ty.as_ref());
             }
             Item::Test(d) => self.test_decl(d),
             Item::ExpectFn(d) => {
-                self.push("expect pub fn ");
+                self.push("expect pub ");
+                if matches!(d.caps, Some(CapSpec::Pure(_))) {
+                    self.push("pure ");
+                }
+                self.push("fn ");
                 self.push(&d.name);
-                let header_end = d.ret_ty.as_ref().map_or(d.span.end, |t| t.span.start);
-                self.params(&d.params, d.span.start, header_end);
+                let uses_start = match &d.caps {
+                    Some(CapSpec::Uses { span, .. }) => Some(span.start),
+                    _ => None,
+                };
+                let header_end = d
+                    .ret_ty
+                    .as_ref()
+                    .map(|t| t.span.start)
+                    .or(uses_start)
+                    .unwrap_or(d.span.end);
+                self.params(&d.params, d.span.start, header_end, 0);
                 self.ret_ty(d.ret_ty.as_ref());
+                self.uses_clause(d.caps.as_ref(), 0);
             }
             Item::ExpectConst(d) => {
                 self.push("expect pub const ");
@@ -520,6 +589,7 @@ impl Formatter<'_> {
                 self.push(": ");
                 self.type_expr(&d.ty);
             }
+            Item::Impl(d) => self.impl_decl(d),
         }
     }
 
@@ -527,7 +597,7 @@ impl Formatter<'_> {
         self.push("test ");
         self.push(&quoted(&d.name));
         if !d.params.is_empty() {
-            self.params(&d.params, d.span.start, d.body.span.start);
+            self.params(&d.params, d.span.start, d.body.span.start, 0);
         }
         self.push(" ");
         if d.mocks.is_empty() {
@@ -565,19 +635,147 @@ impl Formatter<'_> {
         }
     }
 
-    fn params(&mut self, params: &[Param], start: u32, end: u32) {
+    fn type_params(&mut self, params: &[Ident]) {
+        if params.is_empty() {
+            return;
+        }
+        self.push("<");
+        for (i, p) in params.iter().enumerate() {
+            if i > 0 {
+                self.push(", ");
+            }
+            self.push(&p.name);
+        }
+        self.push(">");
+    }
+
+    fn uses_clause(&mut self, caps: Option<&CapSpec>, indent: usize) {
+        let Some(CapSpec::Uses { caps, span }) = caps else {
+            return;
+        };
+        self.push(" uses ");
+        let multi = !caps.is_empty() && self.region_is_multiline(span.start, span.end);
+        self.delimited(
+            ListLayout {
+                open: "[",
+                close: "]",
+                multi,
+                end: span.end,
+                indent,
+            },
+            caps,
+            |cap| cap.span,
+            |f, cap, _| {
+                let name = cap.canonical_name();
+                f.push(&name);
+            },
+        );
+    }
+
+    fn impl_decl(&mut self, d: &ImplDecl) {
+        self.push("impl ");
+        self.push(&d.target.name);
+        self.push(" ");
+        if d.methods.is_empty() && !self.has_comment_in(d.span.start, d.span.end) {
+            self.push("{}");
+            return;
+        }
+        self.push("{\n");
+        let mut seq = Seq::default();
+        for (idx, method) in d.methods.iter().enumerate() {
+            if idx > 0 {
+                let prev_end = seq.last_end.unwrap_or(0);
+                if !self.blank_between(prev_end, method.span.start) {
+                    self.out.push('\n');
+                }
+            }
+            self.seq_start(&mut seq, method.span.start, 1);
+            self.impl_method(method);
+            self.seq_end(&mut seq, method.span.end, 1);
+        }
+        self.seq_comments(&mut seq, d.span.end, 1);
+        self.push("}");
+    }
+
+    fn impl_method(&mut self, m: &ImplMethod) {
+        self.visibility(m.is_pub);
+        if matches!(m.caps, Some(CapSpec::Pure(_))) {
+            self.push("pure ");
+        }
+        self.push("fn ");
+        self.push(&m.name);
+        self.type_params(&m.type_params);
+        let uses_start = match &m.caps {
+            Some(CapSpec::Uses { span, .. }) => Some(span.start),
+            _ => None,
+        };
+        let header_end = m
+            .ret_ty
+            .as_ref()
+            .map(|t| t.span.start)
+            .or(uses_start)
+            .unwrap_or(m.body.span.start);
+        self.impl_params(m.self_param, &m.params, m.span.start, header_end, 1);
+        self.ret_ty(m.ret_ty.as_ref());
+        self.uses_clause(m.caps.as_ref(), 1);
+        self.push(" ");
+        self.block(&m.body, 1, true);
+    }
+
+    fn impl_params(
+        &mut self,
+        self_param: Option<Span>,
+        params: &[Param],
+        start: u32,
+        end: u32,
+        indent: usize,
+    ) {
+        let Some(self_span) = self_param else {
+            self.params(params, start, end, indent);
+            return;
+        };
+        let multi = self.region_is_multiline(start, end);
+        self.push("(");
+        if multi {
+            let inner = indent.saturating_add(1);
+            self.out.push('\n');
+            let mut seq = Seq::default();
+            self.seq_start(&mut seq, self_span.start, inner);
+            self.push("self,");
+            self.seq_end(&mut seq, self_span.end, inner);
+            for param in params {
+                self.seq_start(&mut seq, param.span.start, inner);
+                self.param(param);
+                self.push(",");
+                self.seq_end(&mut seq, param.span.end, inner);
+            }
+            self.seq_comments(&mut seq, end, inner);
+            self.indent(indent);
+        } else {
+            self.push("self");
+            for param in params {
+                self.push(", ");
+                self.param(param);
+            }
+        }
+        self.push(")");
+    }
+
+    fn params(&mut self, params: &[Param], start: u32, end: u32, indent: usize) {
         let multi = !params.is_empty() && self.region_is_multiline(start, end);
         self.push("(");
         if multi {
+            let inner = indent.saturating_add(1);
             self.out.push('\n');
             let mut seq = Seq::default();
             for param in params {
-                self.seq_start(&mut seq, param.span.start, 1);
+                self.seq_start(&mut seq, param.span.start, inner);
                 self.param(param);
                 self.push(",");
-                self.seq_end(&mut seq, param.span.end, 1);
+                self.seq_end(&mut seq, param.span.end, inner);
             }
-            self.seq_comments(&mut seq, end, 1);
+            self.seq_comments(&mut seq, end, inner);
+            self.indent(indent);
         } else {
             for (i, param) in params.iter().enumerate() {
                 if i > 0 {
@@ -828,6 +1026,12 @@ impl Formatter<'_> {
                 self.push(" else ");
                 self.block(else_block, indent, false);
             }
+            StmtKind::LetPattern { pattern, value } => {
+                self.push("let ");
+                self.pattern(pattern);
+                self.push(" = ");
+                self.expr(value, indent);
+            }
             StmtKind::Assign { target, op, value } => {
                 self.lvalue(target, indent);
                 self.push(assign_str(*op));
@@ -1066,10 +1270,14 @@ impl Formatter<'_> {
                     },
                     fields,
                     |(_, _, span)| *span,
-                    |f, (field, value, _), ind| {
+                    |f, (field, value, entry_span), ind| {
                         f.push(field);
-                        f.push(": ");
-                        f.expr(value, ind);
+                        if !(*entry_span == value.span
+                            && matches!(&value.kind, ExprKind::Ident(n) if n == field))
+                        {
+                            f.push(": ");
+                            f.expr(value, ind);
+                        }
                     },
                 );
             }
@@ -1231,10 +1439,14 @@ impl Formatter<'_> {
                     f.push("..");
                     f.expr(base, ind);
                 }
-                UpdatePart::Field((field, value, _)) => {
+                UpdatePart::Field((field, value, entry_span)) => {
                     f.push(field);
-                    f.push(": ");
-                    f.expr(value, ind);
+                    if !(*entry_span == value.span
+                        && matches!(&value.kind, ExprKind::Ident(n) if n == field))
+                    {
+                        f.push(": ");
+                        f.expr(value, ind);
+                    }
                 }
             },
         );
@@ -1366,6 +1578,13 @@ impl Formatter<'_> {
                     self.expr(expr, indent);
                     self.push("}");
                 }
+                StringPart::Formatted { expr, spec } => {
+                    self.push("{");
+                    self.expr(expr, indent);
+                    self.push(":");
+                    self.push(&spec.canonical_text());
+                    self.push("}");
+                }
             }
         }
         self.push("\"");
@@ -1432,7 +1651,7 @@ impl Formatter<'_> {
                 inclusive,
             } => {
                 let sep = if *inclusive { "..=" } else { ".." };
-                let text = self.number_text(pattern.span, || format!("{start}{sep}{end}"));
+                let text = self.int_range_text(pattern.span, *start, *end, sep);
                 self.push(&text);
             }
             PatternKind::String(s) => {

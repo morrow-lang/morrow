@@ -581,18 +581,44 @@ pub fn visit_expr(expr: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
     }
 }
 
-/// Indices of the internal functions and externs called directly by `func`.
-pub fn direct_calls(func: &HirFn) -> (Vec<u32>, Vec<u32>) {
-    let mut fns = Vec::new();
-    let mut externs = Vec::new();
+/// One direct call edge from a function to another internal function or host extern,
+/// preserving the earliest source call-site span for multi-span diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallEdge {
+    pub target: u32,
+    pub span: Span,
+}
+
+/// Direct internal-function and extern call edges from `func`, sorted and deduplicated by
+/// target while preserving the first (source-order) call-site span for each target.
+pub fn direct_call_edges(func: &HirFn) -> (Vec<CallEdge>, Vec<CallEdge>) {
+    let mut fns: alloc::collections::BTreeMap<u32, Span> = alloc::collections::BTreeMap::new();
+    let mut externs: alloc::collections::BTreeMap<u32, Span> = alloc::collections::BTreeMap::new();
     visit_block(&func.body, &mut |e| match &e.kind {
-        HirExprKind::CallFn { func_idx, .. } => fns.push(*func_idx),
-        HirExprKind::CallExtern { extern_idx, .. } => externs.push(*extern_idx),
+        HirExprKind::CallFn { func_idx, .. } => {
+            fns.entry(*func_idx).or_insert(e.span);
+        }
+        HirExprKind::CallExtern { extern_idx, .. } => {
+            externs.entry(*extern_idx).or_insert(e.span);
+        }
         _ => {}
     });
-    fns.sort_unstable();
-    fns.dedup();
-    externs.sort_unstable();
-    externs.dedup();
-    (fns, externs)
+    let fn_edges = fns
+        .into_iter()
+        .map(|(target, span)| CallEdge { target, span })
+        .collect();
+    let ext_edges = externs
+        .into_iter()
+        .map(|(target, span)| CallEdge { target, span })
+        .collect();
+    (fn_edges, ext_edges)
+}
+
+/// Indices of the internal functions and externs called directly by `func`.
+pub fn direct_calls(func: &HirFn) -> (Vec<u32>, Vec<u32>) {
+    let (fn_edges, ext_edges) = direct_call_edges(func);
+    (
+        fn_edges.into_iter().map(|e| e.target).collect(),
+        ext_edges.into_iter().map(|e| e.target).collect(),
+    )
 }

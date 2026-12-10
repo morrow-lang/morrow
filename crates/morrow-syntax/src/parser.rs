@@ -31,14 +31,15 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use morrow_core::{CompileLimits, Diagnostic, SourceId, Span};
+use morrow_core::{Applicability, CompileLimits, Diagnostic, Fix, SourceId, Span, TextEdit};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, ConstDecl, ConstLit, ConstStr, EnumDecl, ExpectConstDecl, ExpectFnDecl,
-    Expr, ExprKind, ExternFnDecl, FieldDecl, FnDecl, Ident, ImportDecl, Item, LValue, LValueStep,
-    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt,
-    StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl,
-    WhileLetStmt,
+    AssignOp, BinOp, Block, CapName, CapSpec, ConstDecl, ConstLit, ConstStr, EnumDecl,
+    ExpectConstDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FieldDecl, FnDecl, FormatAlign,
+    FormatRadix, FormatSpec, Ident, ImplDecl, ImplMethod, ImportDecl, Item, LValue, LValueStep,
+    MAX_FORMAT_PRECISION, MAX_FORMAT_WIDTH, MatchArm, MockDecl, Module, Param, Pattern,
+    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl,
+    TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::{lex, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -184,7 +185,7 @@ const fn suppresses_newline(kind: &T) -> bool {
 const fn is_item_start(kind: &T) -> bool {
     matches!(
         kind,
-        T::Import | T::Pub | T::Const | T::Record | T::Enum | T::Fn | T::Extern | T::Type
+        T::Import | T::Pub | T::Const | T::Record | T::Enum | T::Fn | T::Extern | T::Type | T::Impl
     )
 }
 
@@ -198,6 +199,20 @@ const fn assign_op(kind: &T) -> Option<AssignOp> {
         T::PercentEq => Some(AssignOp::RemAssign),
         _ => None,
     }
+}
+
+/// Parsed `uses [...]` clause before merging with `pure`.
+enum ParsedUses {
+    Absent,
+    Present { span: Span, caps: Vec<CapName> },
+}
+
+/// Parsed function signature with optional type parameters.
+struct FnSignature {
+    name: String,
+    type_params: Vec<Ident>,
+    params: Vec<Param>,
+    ret_ty: Option<TypeExpr>,
 }
 
 /// Lambda parameter: name, optional type annotation, and span.
@@ -227,6 +242,8 @@ fn describe(kind: &T) -> String {
         T::True => "`true`",
         T::False => "`false`",
         T::Type => "`type`",
+        T::Impl => "`impl`",
+        T::SelfValue => "`self`",
         T::Ident(name) => return format!("identifier `{name}`"),
         T::Int(_) | T::IntMinMagnitude => "integer literal",
         T::Float(_) => "float literal",
@@ -305,6 +322,14 @@ fn import_bindings(tokens: &[Token]) -> Vec<String> {
         {
             last = Some(alias);
             i = i.saturating_add(2);
+        }
+        // Selective imports (`import m { A, B }`) bind only the listed items, not `m`.
+        let mut next = i;
+        while matches!(tokens.get(next).map(|t| &t.kind), Some(T::Newline)) {
+            next = next.saturating_add(1);
+        }
+        if matches!(tokens.get(next).map(|t| &t.kind), Some(T::LBrace)) {
+            continue;
         }
         if let Some(name) = last {
             out.push(name.clone());
@@ -571,7 +596,10 @@ impl<'d> Parser<'d> {
             if matches!(kind, T::Eof)
                 || (i >= min
                     && braces == 0
-                    && (is_item_start(kind) || self.is_test_start(i) || self.is_expect_start(i)))
+                    && (is_item_start(kind)
+                        || self.is_test_start(i)
+                        || self.is_expect_start(i)
+                        || self.is_pure_fn_start(i)))
             {
                 break;
             }
@@ -635,6 +663,22 @@ impl<'d> Parser<'d> {
             && matches!(self.kind_at(i.saturating_add(1)), T::Pub)
     }
 
+    /// Whether token `i` starts a contextual `pure fn ...` declaration.
+    fn is_pure_fn_start(&self, i: usize) -> bool {
+        matches!(self.kind_at(i), T::Ident(name) if name == "pure")
+            && matches!(self.kind_at(i.saturating_add(1)), T::Fn)
+    }
+
+    /// Whether a contextual `uses [...]` capability clause follows (allowing leading newlines).
+    fn at_uses_clause(&self) -> bool {
+        let next = self.skip_newlines_from(self.pos);
+        matches!(self.kind_at(next), T::Ident(word) if word == "uses")
+            && matches!(
+                self.kind_at(self.skip_newlines_from(next.saturating_add(1))),
+                T::LBracket
+            )
+    }
+
     fn parse_items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         loop {
@@ -663,7 +707,12 @@ impl<'d> Parser<'d> {
             T::Const => self.parse_const(start, is_pub).map(Item::Const),
             T::Record => self.parse_record(start, is_pub).map(Item::Record),
             T::Enum => self.parse_enum(start, is_pub).map(Item::Enum),
-            T::Fn => self.parse_fn(start, is_pub).map(Item::Fn),
+            T::Impl if !is_pub => self.parse_impl(start).map(Item::Impl),
+            T::Fn => self.parse_fn(start, is_pub, None).map(Item::Fn),
+            T::Ident(_) if self.is_pure_fn_start(self.effective()) => {
+                let pure_span = self.bump().span;
+                self.parse_fn(start, is_pub, Some(pure_span)).map(Item::Fn)
+            }
             T::Ident(_) if !is_pub && self.is_test_start(self.effective()) => {
                 self.parse_test(start).map(Item::Test)
             }
@@ -688,23 +737,32 @@ impl<'d> Parser<'d> {
         }
     }
 
-    /// Parse `expect pub fn name(params) [-> Ret]` or `expect pub const NAME[?]: Type`;
-    /// the current tokens are `expect pub`.
+    /// Parse `expect pub [pure] fn name(params) [-> Ret] [uses [...]]` or
+    /// `expect pub const NAME[?]: Type`; the current tokens are `expect pub`.
     fn parse_expect(&mut self, start: Span) -> Option<Item> {
         self.bump();
         self.bump();
+        let pure_span = if self.is_pure_fn_start(self.effective()) {
+            Some(self.bump().span)
+        } else {
+            None
+        };
         match self.peek() {
             T::Fn => {
-                self.bump();
+                let fn_span = self.bump().span;
                 let (name, params, ret_ty) = self.parse_signature()?;
+                let before_uses_end = self.prev_end;
+                let uses_clause = self.parse_optional_uses()?;
+                let caps = self.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
                 Some(Item::ExpectFn(ExpectFnDecl {
                     name,
                     params,
                     ret_ty,
+                    caps,
                     span: self.span_from(start),
                 }))
             }
-            T::Const => {
+            T::Const if pure_span.is_none() => {
                 self.bump();
                 let (name, _) = self.expect_ident("constant name")?;
                 let optional = self.eat(&T::Question);
@@ -724,7 +782,7 @@ impl<'d> Parser<'d> {
         }
     }
 
-    /// Parse `import a.b [as alias]`; the current token is `import`.
+    /// Parse `import a.b [as alias]` or `import a.b { Item1, Item2 }`; current token is `import`.
     fn parse_import(&mut self, start: Span) -> Option<ImportDecl> {
         self.bump();
         let (first, first_span) = self.expect_ident("module name after `import`")?;
@@ -737,16 +795,31 @@ impl<'d> Parser<'d> {
             let (name, span) = self.expect_ident("module path segment after `.`")?;
             path.push(Ident { name, span });
         }
-        let alias = if matches!(self.peek(), T::Ident(word) if word == "as") {
+        let (alias, items) = if self.at(&T::LBrace) {
+            let open = self.bump();
+            let (items, _) = self.comma_list(&T::RBrace, "`}`", |p| {
+                let (name, span) = p.expect_ident("imported item name")?;
+                Some(Ident { name, span })
+            })?;
+            if items.is_empty() {
+                self.error(
+                    "E0030",
+                    open.span,
+                    "selective import `{}` must name at least one item",
+                );
+            }
+            (None, items)
+        } else if matches!(self.peek(), T::Ident(word) if word == "as") {
             self.bump();
             let (name, span) = self.expect_ident("alias name after `as`")?;
-            Some(Ident { name, span })
+            (Some(Ident { name, span }), Vec::new())
         } else {
-            None
+            (None, Vec::new())
         };
         Some(ImportDecl {
             path,
             alias,
+            items,
             span: self.span_from(start),
         })
     }
@@ -959,18 +1032,257 @@ impl<'d> Parser<'d> {
         }
     }
 
-    fn parse_fn(&mut self, start: Span, is_pub: bool) -> Option<FnDecl> {
-        self.bump();
-        let (name, params, ret_ty) = self.parse_signature()?;
+    fn parse_fn(&mut self, start: Span, is_pub: bool, pure_span: Option<Span>) -> Option<FnDecl> {
+        let fn_span = self.bump().span;
+        let sig = self.parse_fn_signature()?;
+        let before_uses_end = self.prev_end;
+        let uses_clause = self.parse_optional_uses()?;
+        let caps = self.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
         let body = self.parse_block()?;
         Some(FnDecl {
             is_pub,
-            name,
-            params,
-            ret_ty,
+            name: sig.name,
+            type_params: sig.type_params,
+            params: sig.params,
+            ret_ty: sig.ret_ty,
+            caps,
             body,
             span: self.span_from(start),
         })
+    }
+
+    /// Parse `impl TypeName { [pub] [pure] fn method(...) ... }`; current token is `impl`.
+    fn parse_impl(&mut self, start: Span) -> Option<ImplDecl> {
+        self.bump();
+        let (target_name, target_span) = self.expect_ident("record or enum name after `impl`")?;
+        if self.at(&T::Dot) {
+            let dot_span = self.peek_span();
+            self.error(
+                "E0030",
+                target_span.merge(dot_span),
+                "`impl` blocks are only allowed on a `record` or `enum` defined in the same module",
+            );
+            return None;
+        }
+        self.skip_newlines_before_brace();
+        let open = self.expect(&T::LBrace, "`{` after `impl` type name")?;
+        let methods = self.guarded(|p| {
+            p.grow(open.span)?;
+            p.with_mode(Mode::Block, |p| {
+                let mut methods = Vec::new();
+                loop {
+                    p.skip_separators();
+                    if p.at(&T::RBrace) || matches!(p.peek(), T::Eof) {
+                        break;
+                    }
+                    let method_start = p.peek_span();
+                    let is_pub = p.eat(&T::Pub);
+                    let pure_span = if p.is_pure_fn_start(p.effective()) {
+                        Some(p.bump().span)
+                    } else {
+                        None
+                    };
+                    if !p.at(&T::Fn) {
+                        p.error_expected("`fn` method inside `impl` block");
+                        return None;
+                    }
+                    let fn_span = p.bump().span;
+                    let (name, name_span) = p.expect_ident("method name")?;
+                    let type_params = p.parse_type_params()?;
+                    p.expect(&T::LParen, "`(`")?;
+                    let (self_param, params) = p.parse_impl_params()?;
+                    let ret_ty = if p.eat(&T::Arrow) {
+                        Some(p.parse_type()?)
+                    } else {
+                        None
+                    };
+                    let before_uses_end = p.prev_end;
+                    let uses_clause = p.parse_optional_uses()?;
+                    let caps = p.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
+                    let body = p.parse_block()?;
+                    methods.push(ImplMethod {
+                        is_pub,
+                        name,
+                        name_span,
+                        type_params,
+                        self_param,
+                        params,
+                        ret_ty,
+                        caps,
+                        body,
+                        span: p.span_from(method_start),
+                    });
+                }
+                p.expect(&T::RBrace, "`}`")?;
+                Some(methods)
+            })
+        })?;
+        Some(ImplDecl {
+            target: Ident {
+                name: target_name,
+                span: target_span,
+            },
+            methods,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Parse `([self [,]] param: Type, ...)` after opening `(` of an `impl` method.
+    fn parse_impl_params(&mut self) -> Option<(Option<Span>, Vec<Param>)> {
+        self.with_mode(Mode::Delim, |p| {
+            let self_param = if p.at(&T::SelfValue) {
+                let tok = p.bump();
+                if p.at(&T::Colon) {
+                    p.error(
+                        "E0030",
+                        p.peek_span(),
+                        "`self` parameter does not take a type annotation; write plain `self`",
+                    );
+                    return None;
+                }
+                if !p.eat(&T::Comma) {
+                    p.expect(&T::RParen, "`,` or `)` after `self`")?;
+                    return Some((Some(tok.span), Vec::new()));
+                }
+                Some(tok.span)
+            } else {
+                None
+            };
+            let (params, _) = p.comma_list(&T::RParen, "`)`", |p| {
+                let (name, name_span) = p.expect_ident("parameter name")?;
+                p.expect(&T::Colon, "`:`")?;
+                let ty = p.parse_type()?;
+                Some(Param {
+                    name,
+                    ty,
+                    span: p.span_from(name_span),
+                })
+            })?;
+            Some((self_param, params))
+        })
+    }
+
+    /// Parse optional `<T, U>` type parameters after a function or method name.
+    fn parse_type_params(&mut self) -> Option<Vec<Ident>> {
+        if !self.eat(&T::Lt) {
+            return Some(Vec::new());
+        }
+        let open_span = Span::new(self.source, self.prev_end.saturating_sub(1), self.prev_end);
+        self.with_mode(Mode::Delim, |p| {
+            let mut params = Vec::new();
+            while !matches!(p.peek(), T::Gt | T::GtEq) {
+                if matches!(p.peek(), T::Eof) {
+                    p.error_expected("`>` to close type parameter list");
+                    return None;
+                }
+                let (name, span) = p.expect_ident("type parameter name")?;
+                params.push(Ident { name, span });
+                if !p.eat(&T::Comma) {
+                    break;
+                }
+            }
+            p.expect_close_angle()?;
+            if params.is_empty() {
+                p.error(
+                    "E0030",
+                    open_span,
+                    "type parameter list `<>` must declare at least one type parameter",
+                );
+            }
+            Some(params)
+        })
+    }
+
+    /// Parse optional `uses [cap1, cap2, ...]` clause, allowing multi-line continuation.
+    fn parse_optional_uses(&mut self) -> Option<ParsedUses> {
+        if !self.at_uses_clause() {
+            return Some(ParsedUses::Absent);
+        }
+        self.skip_newlines();
+        let kw_span = self.bump().span;
+        self.skip_newlines();
+        self.expect(&T::LBracket, "`[` after `uses`")?;
+        let (caps, close_span) = self.comma_list(&T::RBracket, "`]`", |p| {
+            let (first, first_span) = p.expect_ident("extern capability name")?;
+            let mut path = alloc::vec![Ident {
+                name: first,
+                span: first_span,
+            }];
+            while p.eat(&T::Dot) {
+                let (seg, seg_span) = p.expect_ident("capability path segment after `.`")?;
+                path.push(Ident {
+                    name: seg,
+                    span: seg_span,
+                });
+            }
+            Some(CapName {
+                span: p.span_from(first_span),
+                path,
+            })
+        })?;
+        Some(ParsedUses::Present {
+            span: kw_span.merge(close_span),
+            caps,
+        })
+    }
+
+    /// Validate and combine `pure` and `uses [...]` clauses, enforcing one canonical spelling.
+    fn finish_caps(
+        &mut self,
+        fn_span: Span,
+        pure_span: Option<Span>,
+        before_uses_end: u32,
+        uses_clause: ParsedUses,
+    ) -> Option<CapSpec> {
+        match (pure_span, uses_clause) {
+            (Some(ps), ParsedUses::Present { span: us, .. }) => {
+                let remove_span = Span::new(self.source, before_uses_end, us.end);
+                let diag = Diagnostic::error(
+                    "E0340",
+                    us,
+                    "cannot combine `pure` and `uses [...]` on the same function",
+                )
+                .with_label("`uses [...]` conflicts with `pure`")
+                .with_secondary_label(ps, "marked `pure` here")
+                .with_hint(
+                    "use `pure fn` for no host capabilities, or remove `pure` and keep `uses [...]`",
+                )
+                .with_fix(Fix::single(
+                    "remove `uses [...]` and keep `pure fn`",
+                    Applicability::MaybeIncorrect,
+                    remove_span,
+                    "",
+                ));
+                self.report(diag);
+                Some(CapSpec::Pure(ps))
+            }
+            (None, ParsedUses::Present { span: us, caps }) if caps.is_empty() => {
+                let insert_pure = Span::new(self.source, fn_span.start, fn_span.start);
+                let remove_uses = Span::new(self.source, before_uses_end, us.end);
+                let diag = Diagnostic::error(
+                    "E0340",
+                    us,
+                    "`uses []` is not allowed; use `pure fn` to declare an empty capability ceiling",
+                )
+                .with_label("empty capability list")
+                .with_hint("write `pure fn` instead of `uses []`")
+                .with_fix(Fix::new(
+                    "replace `uses []` with `pure fn`",
+                    Applicability::MachineApplicable,
+                    alloc::vec![
+                        TextEdit::new(insert_pure, "pure "),
+                        TextEdit::new(remove_uses, ""),
+                    ],
+                ));
+                self.report(diag);
+                Some(CapSpec::Pure(us))
+            }
+            (Some(ps), ParsedUses::Absent) => Some(CapSpec::Pure(ps)),
+            (None, ParsedUses::Present { span: us, caps }) => {
+                Some(CapSpec::Uses { caps, span: us })
+            }
+            (None, ParsedUses::Absent) => None,
+        }
     }
 
     /// Parse `test "name"[(params)] { mock ... stmts }`; the current token is `test`.
@@ -1068,6 +1380,25 @@ impl<'d> Parser<'d> {
             None
         };
         Some((name, params, ret_ty))
+    }
+
+    /// Parse `NAME [<T, ...>] ( params ) [-> Type]`.
+    fn parse_fn_signature(&mut self) -> Option<FnSignature> {
+        let (name, _) = self.expect_ident("function name")?;
+        let type_params = self.parse_type_params()?;
+        self.expect(&T::LParen, "`(`")?;
+        let params = self.parse_params()?;
+        let ret_ty = if self.eat(&T::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        Some(FnSignature {
+            name,
+            type_params,
+            params,
+            ret_ty,
+        })
     }
 
     // ----- types -------------------------------------------------------------
@@ -1282,12 +1613,17 @@ impl<'d> Parser<'d> {
             let pattern = self.parse_pattern()?;
             self.expect(&T::Eq, "`=`")?;
             let value = self.parse_expr()?;
-            self.expect(&T::Else, "`else` after refutable `let` pattern")?;
-            let else_block = self.parse_block()?;
-            return Some(StmtKind::LetElse {
+            if self.eat(&T::Else) {
+                let else_block = self.parse_block()?;
+                return Some(StmtKind::LetElse {
+                    pattern: Box::new(pattern),
+                    value: Box::new(value),
+                    else_block: Box::new(else_block),
+                });
+            }
+            return Some(StmtKind::LetPattern {
                 pattern: Box::new(pattern),
                 value: Box::new(value),
-                else_block: Box::new(else_block),
             });
         }
         let (name, name_span) = self.expect_ident("binding name")?;
@@ -1486,14 +1822,46 @@ impl<'d> Parser<'d> {
         })
     }
 
-    /// Whether the upcoming `(` starts a named-field record literal (`Name(field: ...)`).
+    /// Whether the upcoming `(` starts a named-field record literal (`Name(field: ...)` or
+    /// mixed punned/named `Name(value, kind: k)`).
     fn at_record_init(&self) -> bool {
         let open = self.effective();
-        let name = self.skip_newlines_from(open.saturating_add(1));
-        let colon = self.skip_newlines_from(name.saturating_add(1));
-        matches!(self.kind_at(open), T::LParen)
-            && matches!(self.kind_at(name), T::Ident(_))
-            && matches!(self.kind_at(colon), T::Colon)
+        if !matches!(self.kind_at(open), T::LParen) {
+            return false;
+        }
+        let mut i = open.saturating_add(1);
+        let mut depth: u32 = 0;
+        let mut at_arg_start = true;
+        loop {
+            i = self.skip_newlines_from(i);
+            let kind = self.kind_at(i);
+            match kind {
+                T::Eof => return false,
+                T::RParen if depth == 0 => return false,
+                T::LParen | T::LBracket | T::LBrace => {
+                    depth = depth.saturating_add(1);
+                    at_arg_start = false;
+                }
+                T::RParen | T::RBracket | T::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    at_arg_start = false;
+                }
+                T::Comma if depth == 0 => {
+                    at_arg_start = true;
+                }
+                T::Ident(_) if depth == 0 && at_arg_start => {
+                    let next = self.skip_newlines_from(i.saturating_add(1));
+                    if matches!(self.kind_at(next), T::Colon) {
+                        return true;
+                    }
+                    at_arg_start = false;
+                }
+                _ => {
+                    at_arg_start = false;
+                }
+            }
+            i = i.saturating_add(1);
+        }
     }
 
     /// Whether the upcoming `(` starts a record update (`Name(..base, ...)`).
@@ -1592,6 +1960,29 @@ impl<'d> Parser<'d> {
         Some(args)
     }
 
+    fn parse_record_field_init(&mut self) -> Option<(String, Expr, Span)> {
+        let (field, field_span) = self.expect_ident("field name")?;
+        if self.eat(&T::Colon) {
+            let value = self.parse_expr()?;
+            Some((field, value, self.span_from(field_span)))
+        } else if matches!(self.peek(), T::Comma | T::RParen) {
+            let value = Expr {
+                kind: ExprKind::Ident(field.clone()),
+                span: field_span,
+            };
+            Some((field, value, field_span))
+        } else {
+            self.error(
+                "E0206",
+                self.peek_span(),
+                format!(
+                    "expected `:` after field `{field}` (only bare field names may omit `: value`)"
+                ),
+            );
+            None
+        }
+    }
+
     fn parse_record_init(
         &mut self,
         module: Option<String>,
@@ -1599,12 +1990,7 @@ impl<'d> Parser<'d> {
         start: Span,
     ) -> Option<Expr> {
         self.bump();
-        let (fields, _) = self.comma_list(&T::RParen, "`)`", |p| {
-            let (field, field_span) = p.expect_ident("field name")?;
-            p.expect(&T::Colon, "`:`")?;
-            let value = p.parse_expr()?;
-            Some((field, value, p.span_from(field_span)))
-        })?;
+        let (fields, _) = self.comma_list(&T::RParen, "`)`", Self::parse_record_field_init)?;
         Some(Expr {
             span: self.span_from(start),
             kind: ExprKind::RecordInit {
@@ -1627,13 +2013,8 @@ impl<'d> Parser<'d> {
             p.expect(&T::DotDot, "`..`")?;
             let base = p.parse_expr()?;
             let fields = if p.eat(&T::Comma) {
-                p.comma_list(&T::RParen, "`)`", |p| {
-                    let (field, field_span) = p.expect_ident("field name")?;
-                    p.expect(&T::Colon, "`:`")?;
-                    let value = p.parse_expr()?;
-                    Some((field, value, p.span_from(field_span)))
-                })?
-                .0
+                p.comma_list(&T::RParen, "`)`", Self::parse_record_field_init)?
+                    .0
             } else {
                 p.expect(&T::RParen, "`,` or `)`")?;
                 Vec::new()
@@ -1779,6 +2160,7 @@ impl<'d> Parser<'d> {
                 self.bump();
                 return self.parse_ident_expr(name, span);
             }
+            T::SelfValue => ExprKind::Ident(String::from("self")),
             T::LParen => return self.parse_paren(),
             T::LBracket => return self.parse_list_or_map(),
             T::LBrace => {
@@ -2038,8 +2420,8 @@ impl<'d> Parser<'d> {
             match part {
                 FStringTokenPart::Literal(text) => out.push(StringPart::Literal(text)),
                 FStringTokenPart::Expr { text, start_offset } => {
-                    let expr = self.parse_hole(&text, start_offset)?;
-                    out.push(StringPart::Expr(expr));
+                    let part = self.parse_hole(&text, start_offset)?;
+                    out.push(part);
                 }
             }
         }
@@ -2049,8 +2431,32 @@ impl<'d> Parser<'d> {
         })
     }
 
-    /// Parse the expression inside one `{...}` interpolation hole.
-    fn parse_hole(&mut self, text: &str, base: u32) -> Option<Expr> {
+    /// Parse one `{expr}` or `{expr:spec}` interpolation hole, splitting at the first depth-0 `:`.
+    fn parse_hole(&mut self, text: &str, base: u32) -> Option<StringPart> {
+        if let Some(colon_idx) = find_format_colon(text) {
+            let expr_text = text.get(..colon_idx).unwrap_or("");
+            let spec_start_idx = colon_idx.saturating_add(1);
+            let spec_text = text.get(spec_start_idx..).unwrap_or("");
+            let colon_offset = base.saturating_add(u32::try_from(colon_idx).unwrap_or(0));
+            let spec_base = colon_offset.saturating_add(1);
+            if expr_text.trim().is_empty() {
+                self.error(
+                    "E0016",
+                    Span::new(self.source, base, colon_offset.saturating_add(1)),
+                    "missing expression before `:` in f-string interpolation",
+                );
+                return None;
+            }
+            let expr = self.parse_hole_expr(expr_text, base)?;
+            let spec = self.parse_format_spec(spec_text, spec_base)?;
+            return Some(StringPart::Formatted { expr, spec });
+        }
+        let expr = self.parse_hole_expr(text, base)?;
+        Some(StringPart::Expr(expr))
+    }
+
+    /// Parse the expression portion inside one `{...}` interpolation hole.
+    fn parse_hole_expr(&mut self, text: &str, base: u32) -> Option<Expr> {
         let mut lex_diags = Vec::new();
         let tokens = lex_with_base(self.source, text, base, &mut lex_diags);
         let had_lex_errors = !lex_diags.is_empty();
@@ -2091,6 +2497,154 @@ impl<'d> Parser<'d> {
         self.pos = saved_pos;
         (self.prev_end, self.prev_suppresses) = saved_prev;
         result
+    }
+
+    /// Parse a bounded format specifier after `:` in an `f"..."` hole.
+    #[allow(clippy::too_many_lines)]
+    fn parse_format_spec(&mut self, text: &str, base: u32) -> Option<FormatSpec> {
+        let len = u32::try_from(text.len()).unwrap_or(0);
+        let span = Span::new(self.source, base, base.saturating_add(len));
+        if text.is_empty() {
+            self.error(
+                "E0016",
+                span,
+                "empty format specifier after `:` in f-string",
+            );
+            return None;
+        }
+        if text == "?" {
+            return Some(FormatSpec::Debug { span });
+        }
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        let align = match bytes.get(i) {
+            Some(b'<') => {
+                i = i.saturating_add(1);
+                Some(FormatAlign::Left)
+            }
+            Some(b'>') => {
+                i = i.saturating_add(1);
+                Some(FormatAlign::Right)
+            }
+            Some(b'^') => {
+                i = i.saturating_add(1);
+                Some(FormatAlign::Center)
+            }
+            _ => None,
+        };
+        let zero_pad = if bytes.get(i) == Some(&b'0')
+            && bytes
+                .get(i.saturating_add(1))
+                .is_some_and(u8::is_ascii_digit)
+        {
+            i = i.saturating_add(1);
+            true
+        } else {
+            false
+        };
+        if zero_pad && align.is_some() {
+            self.error(
+                "E0016",
+                span,
+                "cannot combine alignment (`<`, `>`, `^`) with `0` zero-padding in format specifier",
+            );
+            return None;
+        }
+        let width_start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i = i.saturating_add(1);
+        }
+        let width = if i > width_start {
+            let num_str = text.get(width_start..i).unwrap_or("");
+            let parsed = num_str.parse::<u32>().unwrap_or(u32::MAX);
+            if parsed > u32::from(MAX_FORMAT_WIDTH) {
+                self.error(
+                    "E0016",
+                    span,
+                    format!("format width `{num_str}` exceeds the maximum of {MAX_FORMAT_WIDTH}"),
+                );
+                return None;
+            }
+            u16::try_from(parsed).ok()
+        } else {
+            None
+        };
+        let precision = if bytes.get(i) == Some(&b'.') {
+            i = i.saturating_add(1);
+            let prec_start = i;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i = i.saturating_add(1);
+            }
+            if i == prec_start {
+                self.error(
+                    "E0016",
+                    span,
+                    "expected precision digits after `.` in format specifier",
+                );
+                return None;
+            }
+            let num_str = text.get(prec_start..i).unwrap_or("");
+            let parsed = num_str.parse::<u32>().unwrap_or(u32::MAX);
+            if parsed > u32::from(MAX_FORMAT_PRECISION) {
+                self.error(
+                    "E0016",
+                    span,
+                    format!(
+                        "format precision `.{num_str}` exceeds the maximum of {MAX_FORMAT_PRECISION}"
+                    ),
+                );
+                return None;
+            }
+            u16::try_from(parsed).ok()
+        } else {
+            None
+        };
+        let radix = match bytes.get(i) {
+            Some(b'x') => {
+                i = i.saturating_add(1);
+                Some(FormatRadix::LowerHex)
+            }
+            Some(b'X') => {
+                i = i.saturating_add(1);
+                Some(FormatRadix::UpperHex)
+            }
+            Some(b'b') => {
+                i = i.saturating_add(1);
+                Some(FormatRadix::Binary)
+            }
+            Some(b'o') => {
+                i = i.saturating_add(1);
+                Some(FormatRadix::Octal)
+            }
+            _ => None,
+        };
+        if i != bytes.len()
+            || (align.is_none()
+                && !zero_pad
+                && width.is_none()
+                && precision.is_none()
+                && radix.is_none())
+        {
+            self.report(
+                Diagnostic::error(
+                    "E0016",
+                    span,
+                    format!("invalid format specifier `:{text}`"),
+                )
+                .with_hint(
+                    "use `:?` for debug formatting, or `[<|>|^][0][width][.precision][x|X|b|o]`",
+                ),
+            );
+            return None;
+        }
+        Some(FormatSpec::Scalar {
+            align,
+            zero_pad,
+            width,
+            precision,
+            radix,
+            span,
+        })
     }
 
     // ----- patterns ----------------------------------------------------------
@@ -2271,4 +2825,49 @@ impl<'d> Parser<'d> {
             has_rest,
         })
     }
+}
+
+/// Find the byte index of the first depth-0 single `:` (not `::`) in an `f"..."` hole,
+/// ignoring `:` inside `(...)`, `[...]`, or `b'...'` byte literals.
+fn find_format_colon(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth: u32 = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'b' if bytes.get(i.saturating_add(1)) == Some(&b'\'') => {
+                // Skip ASCII byte literal `b'...'`.
+                i = i.saturating_add(2);
+                while let Some(&c) = bytes.get(i) {
+                    if c == b'\\' {
+                        i = i.saturating_add(2);
+                    } else if c == b'\'' {
+                        i = i.saturating_add(1);
+                        break;
+                    } else {
+                        i = i.saturating_add(1);
+                    }
+                }
+            }
+            b'(' | b'[' => {
+                depth = depth.saturating_add(1);
+                i = i.saturating_add(1);
+            }
+            b')' | b']' => {
+                depth = depth.saturating_sub(1);
+                i = i.saturating_add(1);
+            }
+            b':' if depth == 0 => {
+                if bytes.get(i.saturating_add(1)) == Some(&b':') {
+                    i = i.saturating_add(2);
+                } else {
+                    return Some(i);
+                }
+            }
+            _ => {
+                i = i.saturating_add(1);
+            }
+        }
+    }
+    None
 }

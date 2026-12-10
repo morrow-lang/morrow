@@ -70,6 +70,7 @@ fn contract_manifest(model: &Model) -> ContractManifest {
             signature: f.contract.signature.clone(),
             types: f.contract.types.clone(),
         },
+        uses: f.uses.clone(),
     };
     ContractManifest::new(
         Some(model.interface.clone()),
@@ -296,6 +297,7 @@ pub struct Function {
     pub ret: Ty,
     pub doc: Option<String>,
     pub contract: Contract,
+    pub uses: Option<Vec<String>>,
 }
 
 impl Function {
@@ -529,6 +531,7 @@ fn function(
         sig,
         names,
         docs.and_then(|d| d.doc.clone()),
+        None,
     )
 }
 
@@ -539,6 +542,7 @@ fn function_with_docs(
     sig: &FnSig,
     names: impl IntoIterator<Item = String>,
     doc: Option<String>,
+    uses: Option<Vec<String>>,
 ) -> Result<Function, Failure> {
     let params = sig
         .params
@@ -558,6 +562,7 @@ fn function_with_docs(
         ret: Ty::from_ref(types, &sig.ret)?,
         doc,
         contract: contract(types, sig),
+        uses,
     })
 }
 
@@ -659,6 +664,7 @@ fn interface_contract(
                 &export.sig(),
                 export.params.iter().map(|(name, _)| name.clone()),
                 export.doc.clone(),
+                export.uses.clone(),
             )
         })
         .collect::<Result<_, _>>()?;

@@ -411,8 +411,10 @@ pub fn func_vis(
     Item::Fn(FnDecl {
         is_pub,
         name: name.to_owned(),
+        type_params: Vec::new(),
         params: params(ps),
         ret_ty: ret,
+        caps: None,
         body,
         span: sp(),
     })
@@ -473,6 +475,7 @@ pub fn import(name: &str) -> Item {
             })
             .collect(),
         alias: None,
+        items: Vec::new(),
         span: sp(),
     })
 }

@@ -2026,3 +2026,91 @@ fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn bindgen_contract_includes_expect_capability_ceilings() {
+    let dir = scratch("capability_ceilings");
+    let plain_path = dir.join("host_plain.mr");
+    let capped_path = dir.join("host.mr");
+    fs::write(
+        &plain_path,
+        "pub extern fn env(key: String) -> Option<String>\n\
+         pub extern fn exec(cmd: String) -> String\n\
+         expect pub fn render(s: String) -> String\n\
+         expect pub fn lookup(s: String) -> String\n",
+    )
+    .unwrap();
+    fs::write(
+        &capped_path,
+        "pub extern fn env(key: String) -> Option<String>\n\
+         pub extern fn exec(cmd: String) -> String\n\
+         expect pub pure fn render(s: String) -> String\n\
+         expect pub fn lookup(s: String) -> String uses [host.env]\n",
+    )
+    .unwrap();
+
+    let plain_contract_out = morrow(&[
+        "bindgen",
+        "--lang",
+        "contract",
+        "--interface",
+        &format!("host={}", plain_path.display()),
+    ]);
+    assert_exit(&plain_contract_out, 0);
+    let plain_contract = text(&plain_contract_out.stdout);
+
+    let capped_contract_out = morrow(&[
+        "bindgen",
+        "--lang",
+        "contract",
+        "--interface",
+        &capped_path.display().to_string(),
+    ]);
+    assert_exit(&capped_contract_out, 0);
+    let capped_contract = text(&capped_contract_out.stdout);
+
+    assert!(!plain_contract.contains("\"uses\""));
+    assert!(capped_contract.contains("\"uses\":[]"), "{capped_contract}");
+    assert!(
+        capped_contract.contains("\"uses\":[\"host.env\"]"),
+        "{capped_contract}"
+    );
+    assert_ne!(plain_contract, capped_contract);
+
+    let rust_out = morrow(&[
+        "bindgen",
+        "--lang",
+        "rust",
+        "--interface",
+        &capped_path.display().to_string(),
+    ]);
+    assert_exit(&rust_out, 0);
+    let rust_src = text(&rust_out.stdout);
+    assert!(rust_src.contains("BINDGEN_EXPORT_USES"), "{rust_src}");
+    assert!(rust_src.contains("host.env"), "{rust_src}");
+
+    // Verify a compiled plugin against the generated `--lang contract` manifest!
+    let mut sources = morrow::SourceSet::new();
+    sources
+        .add(
+            "host",
+            "pub extern fn env(key: String) -> Option<String>\n\
+             pub extern fn exec(cmd: String) -> String\n",
+        )
+        .unwrap();
+    sources
+        .add(
+            "plugin",
+            "import host\n\
+             pub fn render(s: String) -> String { s }\n\
+             pub fn lookup(s: String) -> String { host.exec(s) }\n",
+        )
+        .unwrap();
+    let rogue = morrow::compile(&sources, "plugin", &morrow::CompileLimits::default()).unwrap();
+    let errs = morrow::verify_contract(&rogue, &capped_contract).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("lookup") && e.contains("host.exec")),
+        "expected capability violation for `lookup`: {errs:#?}"
+    );
+}

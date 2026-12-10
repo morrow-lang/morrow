@@ -25,6 +25,70 @@ pub enum Item {
     ExpectFn(ExpectFnDecl),
     /// Contextual interface contract `expect pub const NAME[?]: Type`.
     ExpectConst(ExpectConstDecl),
+    /// Same-module static `impl TypeName { ... }` block.
+    Impl(ImplDecl),
+}
+
+/// One canonical extern capability name inside `uses [...]` (e.g. `zdeck.env`, `sys.read_text`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapName {
+    pub path: Vec<Ident>,
+    pub span: Span,
+}
+
+impl CapName {
+    /// Canonical dotted capability name (`zdeck.env`).
+    pub fn canonical_name(&self) -> String {
+        let mut out = String::new();
+        for (idx, seg) in self.path.iter().enumerate() {
+            if idx > 0 {
+                out.push('.');
+            }
+            out.push_str(&seg.name);
+        }
+        out
+    }
+}
+
+/// Compile-time capability ceiling on a function, `impl` method, or `expect pub fn`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapSpec {
+    /// `pure fn ...` — empty ceiling (no host externs reachable).
+    Pure(Span),
+    /// `uses [cap1, cap2, ...]` — allowed host extern ceiling.
+    Uses { caps: Vec<CapName>, span: Span },
+}
+
+impl CapSpec {
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Pure(span) | Self::Uses { span, .. } => *span,
+        }
+    }
+}
+
+/// Same-module static `impl TypeName { ... }` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDecl {
+    pub target: Ident,
+    pub methods: Vec<ImplMethod>,
+    pub span: Span,
+}
+
+/// One method or associated function inside an `impl TypeName` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplMethod {
+    pub is_pub: bool,
+    pub name: String,
+    pub name_span: Span,
+    pub type_params: Vec<Ident>,
+    /// Span of the leading `self` parameter for instance methods; `None` for associated functions.
+    pub self_param: Option<Span>,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub caps: Option<CapSpec>,
+    pub body: Block,
+    pub span: Span,
 }
 
 /// Identifier with its exact source span.
@@ -63,16 +127,22 @@ pub struct TestDecl {
     pub span: Span,
 }
 
-/// `import a.b` or `import a.b as alias`.
+/// `import a.b`, `import a.b as alias`, or `import a.b { Item1, Item2 }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportDecl {
     /// Dotted module path segments (never empty for a parsed import).
     pub path: Vec<Ident>,
     pub alias: Option<Ident>,
+    /// Selectively imported item names (`import a.b { Foo, Bar }`); empty for module imports.
+    pub items: Vec<Ident>,
     pub span: Span,
 }
 
 impl ImportDecl {
+    /// Whether this is a selective item import (`import m { A, B }`).
+    pub const fn is_selective(&self) -> bool {
+        !self.items.is_empty()
+    }
     /// Canonical dotted module name (`a.b`).
     pub fn module_name(&self) -> String {
         let mut out = String::new();
@@ -182,8 +252,10 @@ pub struct Param {
 pub struct FnDecl {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<Ident>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    pub caps: Option<CapSpec>,
     pub body: Block,
     pub span: Span,
 }
@@ -207,6 +279,7 @@ pub struct ExpectFnDecl {
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    pub caps: Option<CapSpec>,
     pub span: Span,
 }
 
@@ -292,6 +365,11 @@ pub enum StmtKind {
         value: Box<Expr>,
         else_block: Box<Block>,
     },
+    /// Irrefutable destructuring `let <Pattern> = <Expr>` without `else`.
+    LetPattern {
+        pattern: Box<Pattern>,
+        value: Box<Expr>,
+    },
     Assign {
         target: LValue,
         op: AssignOp,
@@ -348,10 +426,99 @@ pub enum BinOp {
     RangeInclusive,
 }
 
+/// Maximum padding width permitted in an `f"..."` format specifier.
+pub const MAX_FORMAT_WIDTH: u16 = 256;
+/// Maximum float precision permitted in an `f"..."` format specifier.
+pub const MAX_FORMAT_PRECISION: u16 = 256;
+
+/// Alignment option in an `f"..."` scalar format specifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatAlign {
+    Left,
+    Right,
+    Center,
+}
+
+/// Integer radix option in an `f"..."` format specifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatRadix {
+    LowerHex,
+    UpperHex,
+    Binary,
+    Octal,
+}
+
+/// Parsed bounded format specifier after `:` in an `f"..."` interpolation hole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatSpec {
+    /// `{x:?}` — deterministic debug rendering of any Morrow value.
+    Debug { span: Span },
+    /// Bounded scalar formatting (`<`, `>`, `^`, `0`, width <= 256, `.N`, `x`/`X`/`b`/`o`).
+    Scalar {
+        align: Option<FormatAlign>,
+        zero_pad: bool,
+        width: Option<u16>,
+        precision: Option<u16>,
+        radix: Option<FormatRadix>,
+        span: Span,
+    },
+}
+
+impl FormatSpec {
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Debug { span } | Self::Scalar { span, .. } => *span,
+        }
+    }
+
+    /// Canonical source spelling of this specifier (without the leading `:`).
+    pub fn canonical_text(&self) -> String {
+        match self {
+            Self::Debug { .. } => String::from("?"),
+            Self::Scalar {
+                align,
+                zero_pad,
+                width,
+                precision,
+                radix,
+                ..
+            } => {
+                let mut out = String::new();
+                if let Some(a) = align {
+                    out.push(match a {
+                        FormatAlign::Left => '<',
+                        FormatAlign::Right => '>',
+                        FormatAlign::Center => '^',
+                    });
+                }
+                if *zero_pad {
+                    out.push('0');
+                }
+                if let Some(w) = width {
+                    let _ = core::fmt::Write::write_fmt(&mut out, format_args!("{w}"));
+                }
+                if let Some(p) = precision {
+                    let _ = core::fmt::Write::write_fmt(&mut out, format_args!(".{p}"));
+                }
+                if let Some(r) = radix {
+                    out.push(match r {
+                        FormatRadix::LowerHex => 'x',
+                        FormatRadix::UpperHex => 'X',
+                        FormatRadix::Binary => 'b',
+                        FormatRadix::Octal => 'o',
+                    });
+                }
+                out
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum StringPart {
     Literal(String),
     Expr(Expr),
+    Formatted { expr: Expr, spec: FormatSpec },
 }
 
 #[derive(Debug, Clone, PartialEq)]
