@@ -1,3 +1,4 @@
 wrangler.jsonc
 .assetsignore
 tests/
+.wrangler/

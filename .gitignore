@@ -22,3 +22,4 @@ zig-out/
 .vscode/
 *.swp
 *.swo
+.wrangler/
