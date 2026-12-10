@@ -318,6 +318,49 @@ morrow_status morrow_vm_restore(
     const morrow_limits *max_limits,
     morrow_step_kind *out_kind
 );
+/* Sealed execution checkpoints (MRSE v1).
+ *
+ * Wraps unchanged MRCK v1 checkpoint bytes in a versioned, HMAC-SHA256 authenticated outer
+ * envelope carrying key_id, workflow_id, and caller-supplied created_at_ms.
+ *
+ * morrow_checkpoint_seal signs checkpoint_bytes with non-empty key and writes the MRSE v1
+ * envelope to *out_sealed (owned by caller).
+ *
+ * morrow_checkpoint_inspect_sealed parses unauthenticated header metadata so a host can
+ * look up the verification key by key_id before opening. Each out-parameter may be NULL;
+ * returned morrow_str views borrow directly from sealed_bytes. Do not trust metadata until
+ * morrow_checkpoint_open succeeds.
+ *
+ * morrow_checkpoint_open verifies framing, HMAC-SHA256 tag (constant-time), and optional
+ * expected_workflow_id (pass { NULL, 0 } to skip workflow matching; any non-NULL pointer
+ * requires an exact match), writing the inner MRCK v1 bytes to *out_checkpoint (owned by
+ * caller). Failures report MORROW_ERR_CHECKPOINT (or MORROW_ERR_INVALID_ARG / MORROW_ERR_UTF8)
+ * with details in morrow_last_error. */
+morrow_status morrow_checkpoint_seal(
+    const uint8_t *checkpoint_bytes,
+    size_t checkpoint_len,
+    const uint8_t *key,
+    size_t key_len,
+    morrow_str key_id,
+    morrow_str workflow_id,
+    uint64_t created_at_ms,
+    morrow_buffer **out_sealed
+);
+morrow_status morrow_checkpoint_inspect_sealed(
+    const uint8_t *sealed_bytes,
+    size_t sealed_len,
+    morrow_str *out_key_id,
+    morrow_str *out_workflow_id,
+    uint64_t *out_created_at_ms
+);
+morrow_status morrow_checkpoint_open(
+    const uint8_t *sealed_bytes,
+    size_t sealed_len,
+    const uint8_t *key,
+    size_t key_len,
+    morrow_str expected_workflow_id,
+    morrow_buffer **out_checkpoint
+);
 void morrow_vm_free(morrow_vm *vm);
 
 /* Trap inspection */

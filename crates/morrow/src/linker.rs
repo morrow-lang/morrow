@@ -264,6 +264,44 @@ impl<S> Instance<S> {
         vm.restore(&self.program, bytes, max_limits)
     }
 
+    /// Freeze the run suspended on `vm` into an HMAC-SHA256 sealed `MRSE` v1 checkpoint.
+    ///
+    /// Wraps [`Instance::snapshot`] with [`crate::seal_checkpoint`]. The run is untouched.
+    #[cfg(feature = "snapshot")]
+    pub fn snapshot_sealed(
+        &self,
+        vm: &Vm,
+        pending: Option<&morrow_vm::PendingCall>,
+        key: &[u8],
+        meta: &crate::SealMeta,
+    ) -> Result<Vec<u8>, crate::SealedCheckpointError> {
+        crate::sealed::snapshot_sealed(vm, &self.program, pending, key, meta)
+    }
+
+    /// Authenticate an `MRSE` v1 envelope, verify `expected_workflow_id` if given, and thaw its
+    /// inner `MRCK` checkpoint into the idle `vm`.
+    ///
+    /// Rejects tampered, wrong-key, wrong-workflow, or over-limit checkpoints without touching
+    /// `vm`.
+    #[cfg(feature = "snapshot")]
+    pub fn restore_sealed(
+        &self,
+        vm: &mut Vm,
+        sealed_bytes: &[u8],
+        key: &[u8],
+        expected_workflow_id: Option<&str>,
+        max_limits: Limits,
+    ) -> Result<(crate::SealMeta, morrow_vm::RestoredState), crate::SealedCheckpointError> {
+        crate::sealed::restore_sealed(
+            vm,
+            &self.program,
+            sealed_bytes,
+            key,
+            expected_workflow_id,
+            max_limits,
+        )
+    }
+
     /// Host adapter dispatching to this instance's bindings with `state`.
     pub(crate) fn host<'a>(&'a self, state: &'a mut S) -> InstanceHost<'a, S> {
         InstanceHost {

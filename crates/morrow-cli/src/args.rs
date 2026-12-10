@@ -86,7 +86,9 @@ impl Sub {
             Self::Run => {
                 "morrow run [--json] [--plan] [--allow-*]... [--lib <name>=<path>]... \
                  [--fn <export>] [--fuel <N>] [--memory <N>] [--depth <N>] \
-                 [--record <transcript.json>] [--pause-after <N> --save-checkpoint <path>] \
+                 [--record <transcript.json>] [--pause-after <N> --save-checkpoint <path> \
+                 [--seal-key <key> | --seal-key-env <VAR>] [--seal-key-id <id>] \
+                 [--seal-workflow <id>]] \
                  (<file.mr|file.mrb> [--] [args...] | -e <expr>)"
             }
             Self::Disasm => "morrow disasm [--lib <name>=<path>]... <file.mr|file.mrb>",
@@ -108,8 +110,9 @@ impl Sub {
             Self::Resume => {
                 "morrow resume [--json] [--allow-*]... [--lib <name>=<path>]... [--fn <export>] \
                  [--max-fuel <N>] [--max-memory <N>] [--max-depth <N>] \
-                 [--pause-after <N> --save-checkpoint <path>] <checkpoint.mrck> \
-                 <file.mr|file.mrb> [--] [args...]"
+                 [--seal-key <key> | --seal-key-env <VAR>] [--seal-key-id <id>] \
+                 [--seal-workflow <id>] [--pause-after <N> --save-checkpoint <path>] \
+                 <checkpoint.mrck|mrse> <file.mr|file.mrb> [--] [args...]"
             }
             Self::Fix => "morrow fix [--dry-run] [--json] [--lib <name>=<path>]... <file.mr>",
             Self::Explain => "morrow explain [--list] <CODE>",
@@ -264,6 +267,12 @@ Options:
                         `morrow resume`)
   --save-checkpoint <path>
                         Where --pause-after writes the MRCK checkpoint (mode 0600)
+  --seal-key <hex-or-utf8>
+                        Wrap the saved checkpoint in an HMAC-SHA256 MRSE v1 envelope
+                        (hex:, 0x, utf8:, 32+ hex chars, or UTF-8; prefer --seal-key-env)
+  --seal-key-env <VAR>  Read the MRSE v1 HMAC key from environment variable <VAR>
+  --seal-key-id <id>    Key identifier stored in the MRSE v1 header (for key rotation)
+  --seal-workflow <id>  Workflow identifier authenticated in the MRSE v1 header
   --json                Print the value or trap as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
@@ -312,6 +321,11 @@ Options:
                         (requires --save-checkpoint)
   --save-checkpoint <path>
                         Where --pause-after writes the next checkpoint (mode 0600)
+  --seal-key <hex-or-utf8>
+                        Authenticate an MRSE v1 sealed checkpoint (and re-seal if saving)
+  --seal-key-env <VAR>  Read the MRSE v1 HMAC key from environment variable <VAR>
+  --seal-key-id <id>    Require matching key_id on open (and tag saved checkpoint)
+  --seal-workflow <id>  Require matching workflow_id on open (and tag saved checkpoint)
   --json                Print the value or trap as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
@@ -799,6 +813,25 @@ pub struct RunArgs {
     pub script_args: Vec<String>,
     /// Pause into a checkpoint (`--pause-after` with `--save-checkpoint`).
     pub pause: Option<PauseArgs>,
+    /// Optional `MRSE` v1 sealed-checkpoint options (`--seal-key` / `--seal-key-env`).
+    pub seal: Option<SealArgs>,
+}
+
+/// Key source for sealing or authenticating an `MRSE` v1 checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealKeySource {
+    /// Literal key (`--seal-key <hex-or-utf8>`).
+    Literal(String),
+    /// Environment variable containing the key (`--seal-key-env <VAR>`).
+    Env(String),
+}
+
+/// `--seal-key` / `--seal-key-env` and optional metadata flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealArgs {
+    pub key: SealKeySource,
+    pub key_id: Option<String>,
+    pub workflow_id: Option<String>,
 }
 
 /// `--pause-after <N> --save-checkpoint <path>`.
@@ -1466,6 +1499,7 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut plan = false;
     let mut script_args = Vec::new();
     let mut pause = PauseFlags::default();
+    let mut seal = SealFlags::default();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -1491,6 +1525,9 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
                 }
                 "--record" => record = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--pause-after" | "--save-checkpoint" => pause.set(t, &name, inline)?,
+                "--seal-key" | "--seal-key-env" | "--seal-key-id" | "--seal-workflow" => {
+                    seal.set(t, &name, inline)?;
+                }
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Run))),
                 _ => {
                     if !permission_flag(t, &name, inline, &mut permissions, &mut allow_all)? {
@@ -1510,24 +1547,8 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
     if allow_all {
         permissions = Permissions::all();
     }
-    let pause = pause.finish(t.sub)?;
-    if pause.is_some() {
-        let conflict = if record.is_some() {
-            Some("--record")
-        } else if plan {
-            Some("--plan")
-        } else if eval.is_some() {
-            Some("-e")
-        } else {
-            None
-        };
-        if let Some(flag) = conflict {
-            return Err(UsageError::new(
-                t.sub,
-                format!("`--pause-after` cannot be combined with `{flag}`"),
-            ));
-        }
-    }
+    let (pause, seal) =
+        finish_run_checkpoint_flags(t.sub, pause, seal, record.is_some(), plan, eval.is_some())?;
     // A positional after `-e` is a script argument, so `input` and `eval` never both exist.
     let source = match (input, eval) {
         (_, Some(code)) => RunSource::Eval(code),
@@ -1550,7 +1571,98 @@ fn parse_run(t: &mut Tokens) -> Result<Command, UsageError> {
         plan,
         script_args,
         pause,
+        seal,
     }))
+}
+
+/// Validate `--pause-after` / `--save-checkpoint` and `--seal-*` combinations for `morrow run`.
+fn finish_run_checkpoint_flags(
+    sub: Option<Sub>,
+    pause: PauseFlags,
+    seal: SealFlags,
+    has_record: bool,
+    plan: bool,
+    has_eval: bool,
+) -> Result<(Option<PauseArgs>, Option<SealArgs>), UsageError> {
+    let pause = pause.finish(sub)?;
+    let seal = seal.finish(sub)?;
+    if seal.is_some() && pause.is_none() {
+        return Err(UsageError::new(
+            sub,
+            "`--seal-key` / `--seal-key-env` require `--save-checkpoint <path>` (with `--pause-after <N>`)",
+        ));
+    }
+    if pause.is_some() {
+        let conflict = if has_record {
+            Some("--record")
+        } else if plan {
+            Some("--plan")
+        } else if has_eval {
+            Some("-e")
+        } else {
+            None
+        };
+        if let Some(flag) = conflict {
+            return Err(UsageError::new(
+                sub,
+                format!("`--pause-after` cannot be combined with `{flag}`"),
+            ));
+        }
+    }
+    Ok((pause, seal))
+}
+
+/// `--seal-key`, `--seal-key-env`, `--seal-key-id`, and `--seal-workflow`.
+#[derive(Default)]
+struct SealFlags {
+    literal: Option<String>,
+    env: Option<String>,
+    key_id: Option<String>,
+    workflow_id: Option<String>,
+}
+
+impl SealFlags {
+    fn set(
+        &mut self,
+        t: &mut Tokens,
+        flag: &str,
+        inline: Option<String>,
+    ) -> Result<(), UsageError> {
+        let value = t.value(flag, inline)?;
+        match flag {
+            "--seal-key" => self.literal = Some(value),
+            "--seal-key-env" => self.env = Some(value),
+            "--seal-key-id" => self.key_id = Some(value),
+            _ => self.workflow_id = Some(value),
+        }
+        Ok(())
+    }
+
+    fn finish(self, sub: Option<Sub>) -> Result<Option<SealArgs>, UsageError> {
+        let key = match (self.literal, self.env) {
+            (Some(_), Some(_)) => {
+                return Err(UsageError::new(
+                    sub,
+                    "cannot combine `--seal-key` and `--seal-key-env`",
+                ));
+            }
+            (Some(value), None) => Some(SealKeySource::Literal(value)),
+            (None, Some(var)) => Some(SealKeySource::Env(var)),
+            (None, None) => None,
+        };
+        match key {
+            Some(key) => Ok(Some(SealArgs {
+                key,
+                key_id: self.key_id,
+                workflow_id: self.workflow_id,
+            })),
+            None if self.key_id.is_some() || self.workflow_id.is_some() => Err(UsageError::new(
+                sub,
+                "`--seal-key-id` and `--seal-workflow` require `--seal-key` or `--seal-key-env`",
+            )),
+            None => Ok(None),
+        }
+    }
 }
 
 /// `--pause-after` and `--save-checkpoint`, which only make sense together.
@@ -1636,6 +1748,7 @@ fn parse_resume(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut permissions = Permissions::default();
     let mut allow_all = false;
     let mut pause = PauseFlags::default();
+    let mut seal = SealFlags::default();
     let mut checkpoint: Option<PathBuf> = None;
     let mut input: Option<PathBuf> = None;
     let mut script_args = Vec::new();
@@ -1654,6 +1767,9 @@ fn parse_resume(t: &mut Tokens) -> Result<Command, UsageError> {
                     set_limit(t.sub, &mut limits, &limit, &value)?;
                 }
                 "--pause-after" | "--save-checkpoint" => pause.set(t, &name, inline)?,
+                "--seal-key" | "--seal-key-env" | "--seal-key-id" | "--seal-workflow" => {
+                    seal.set(t, &name, inline)?;
+                }
                 "-h" | "--help" => return Ok(Command::Help(Some(Sub::Resume))),
                 _ => {
                     if !permission_flag(t, &name, inline, &mut permissions, &mut allow_all)? {
@@ -1694,6 +1810,7 @@ fn parse_resume(t: &mut Tokens) -> Result<Command, UsageError> {
             plan: false,
             script_args,
             pause: pause.finish(t.sub)?,
+            seal: seal.finish(t.sub)?,
         },
     }))
 }

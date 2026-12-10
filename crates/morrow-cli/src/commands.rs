@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use morrow::{
     CompileLimits, CompileOptions, FuzzOptions, Host, HostValue, Limits, Outcome, Program,
-    PublicConstValue, ReachSnapshot, RestoredState, SourceSet, Step, TestCaseResult, TestReport,
-    Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm,
+    PublicConstValue, ReachSnapshot, RestoredState, SealMeta, SourceSet, Step, TestCaseResult,
+    TestReport, Transcript, Trap, TrapKind, TypeDef, TypeRef, Vm, inspect_sealed_checkpoint,
+    is_sealed_checkpoint, open_sealed_checkpoint, seal_checkpoint,
 };
 use morrow_core::json::JsonWriter;
 use morrow_project::{LimitKeys, Manifest};
 
 use crate::args::{
     CheckArgs, CompileArgs, DisasmArgs, FailOn, FmtArgs, FmtMode, Lib, PauseArgs, Permissions,
-    ReachArgs, ReachDiffArgs, ReplayArgs, ResumeArgs, RunArgs, RunSource, SchemaArgs, SeedArg,
-    TestArgs,
+    ReachArgs, ReachDiffArgs, ReplayArgs, ResumeArgs, RunArgs, RunSource, SchemaArgs, SealArgs,
+    SealKeySource, SeedArg, TestArgs,
 };
 use crate::report::{self, Failure, Stream, json_str};
 use crate::sys::{self, Capability, Plan, SysHost};
@@ -334,15 +335,23 @@ pub fn run(args: &RunArgs) -> Result<(), Failure> {
             };
             match pause {
                 None => vm.call(program, &mut host, export_idx, &call_args, limits),
-                Some(pause) => match vm.start(program, export_idx, &call_args, limits) {
-                    Ok(()) => {
-                        match run_stepped(&mut vm, program, &mut host, Some(pause), args.json)? {
+                Some(pause) => {
+                    let seal = args.seal.as_ref().map(resolve_seal_for_save).transpose()?;
+                    match vm.start(program, export_idx, &call_args, limits) {
+                        Ok(()) => match run_stepped(
+                            &mut vm,
+                            program,
+                            &mut host,
+                            Some(pause),
+                            seal.as_ref(),
+                            args.json,
+                        )? {
                             Stepped::Finished(result) => result,
                             Stepped::Paused => return Ok(()),
-                        }
+                        },
+                        Err(trap) => Err(trap),
                     }
-                    Err(trap) => Err(trap),
-                },
+                }
             }
         }
     };
@@ -401,6 +410,101 @@ fn report_result(
     }
 }
 
+/// Resolved `MRSE` v1 signing key and metadata for saving a sealed checkpoint.
+struct ResolvedSeal {
+    key: Vec<u8>,
+    key_id: String,
+    workflow_id: String,
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => b.checked_sub(b'0'),
+        b'a'..=b'f' => b.checked_sub(b'a').and_then(|v| v.checked_add(10)),
+        b'A'..=b'F' => b.checked_sub(b'A').and_then(|v| v.checked_add(10)),
+        _ => None,
+    }
+}
+
+fn decode_hex_key(hex: &str) -> Result<Vec<u8>, Failure> {
+    if hex.is_empty() {
+        return Err(Failure::Error(String::from("seal key must not be empty")));
+    }
+    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err(Failure::Error(String::from(
+            "hex seal key must have an even number of hex digits",
+        )));
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        let Some(h) = hex_nibble(hi) else {
+            return Err(Failure::Error(String::from(
+                "invalid hex character in seal key",
+            )));
+        };
+        let Some(l) = hex_nibble(lo) else {
+            return Err(Failure::Error(String::from(
+                "invalid hex character in seal key",
+            )));
+        };
+        out.push((h << 4) | l);
+    }
+    Ok(out)
+}
+
+fn decode_seal_key(raw: &str) -> Result<Vec<u8>, Failure> {
+    if let Some(hex) = raw
+        .strip_prefix("hex:")
+        .or_else(|| raw.strip_prefix("0x"))
+        .or_else(|| raw.strip_prefix("0X"))
+    {
+        return decode_hex_key(hex);
+    }
+    if let Some(utf8) = raw.strip_prefix("utf8:") {
+        if utf8.is_empty() {
+            return Err(Failure::Error(String::from("seal key must not be empty")));
+        }
+        return Ok(utf8.as_bytes().to_vec());
+    }
+    if raw.is_empty() {
+        return Err(Failure::Error(String::from("seal key must not be empty")));
+    }
+    if raw.len() >= 32 && raw.len().is_multiple_of(2) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return decode_hex_key(raw);
+    }
+    Ok(raw.as_bytes().to_vec())
+}
+
+fn resolve_seal_key(source: &SealKeySource) -> Result<Vec<u8>, Failure> {
+    match source {
+        SealKeySource::Literal(raw) => decode_seal_key(raw),
+        SealKeySource::Env(var) => {
+            let raw = std::env::var(var).map_err(|_| {
+                Failure::Error(format!(
+                    "environment variable `{var}` is not set for `--seal-key-env`"
+                ))
+            })?;
+            decode_seal_key(&raw)
+        }
+    }
+}
+
+fn resolve_seal_for_save(args: &SealArgs) -> Result<ResolvedSeal, Failure> {
+    Ok(ResolvedSeal {
+        key: resolve_seal_key(&args.key)?,
+        key_id: args.key_id.clone().unwrap_or_default(),
+        workflow_id: args.workflow_id.clone().unwrap_or_default(),
+    })
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// How a stepped run ended: finished, or paused into a checkpoint that was saved.
 enum Stepped {
     Finished(Result<Outcome, Trap>),
@@ -414,13 +518,14 @@ fn run_stepped(
     program: &Program,
     host: &mut SysHost,
     pause: Option<&PauseArgs>,
+    seal: Option<&ResolvedSeal>,
     json: bool,
 ) -> Result<Stepped, Failure> {
     loop {
         let used = vm.stats().fuel_used;
         let slice = match pause {
             Some(pause) if used >= pause.after => {
-                return save_checkpoint(vm, program, pause, json).map(|()| Stepped::Paused);
+                return save_checkpoint(vm, program, pause, seal, json).map(|()| Stepped::Paused);
             }
             Some(pause) => pause.after.saturating_sub(used),
             None => u64::MAX,
@@ -455,11 +560,21 @@ fn save_checkpoint(
     vm: &mut Vm,
     program: &Program,
     pause: &PauseArgs,
+    seal: Option<&ResolvedSeal>,
     json: bool,
 ) -> Result<(), Failure> {
-    let bytes = vm
+    let mrck = vm
         .snapshot(program, None)
         .map_err(|err| Failure::Error(format!("cannot save checkpoint: {err}")))?;
+    let (bytes, sealed_meta) = match seal {
+        Some(seal) => {
+            let meta = SealMeta::new(seal.key_id.clone(), seal.workflow_id.clone(), now_unix_ms());
+            let sealed = seal_checkpoint(&mrck, &seal.key, &meta)
+                .map_err(|err| Failure::Error(format!("cannot seal checkpoint: {err}")))?;
+            (sealed, Some(meta))
+        }
+        None => (mrck, None),
+    };
     let stats = vm.stats();
     vm.cancel();
     let path = &pause.checkpoint;
@@ -473,12 +588,25 @@ fn save_checkpoint(
         w.push_str(&shown);
         w.push_raw(",\"checkpoint_bytes\":");
         w.push_u64(size);
+        if let Some(meta) = &sealed_meta {
+            w.push_raw(",\"sealed\":true,\"key_id\":");
+            w.push_str(&meta.key_id);
+            w.push_raw(",\"workflow_id\":");
+            w.push_str(&meta.workflow_id);
+        }
         w.push_raw(",\"fuel_used\":");
         w.push_u64(stats.fuel_used);
         w.push_raw(",\"mem_peak\":");
         w.push_u64(stats.mem_peak);
         w.push_raw("}\n");
         report::stdout(w.as_str())
+    } else if sealed_meta.is_some() {
+        report::stderr(&format!(
+            "paused after {} fuel; sealed checkpoint saved to {shown} ({size} bytes)\n\
+             continue with `morrow resume --seal-key-env <VAR> {shown} <program>`\n",
+            stats.fuel_used
+        ));
+        Ok(())
     } else {
         report::stderr(&format!(
             "paused after {} fuel; checkpoint saved to {shown} ({size} bytes)\n\
@@ -487,6 +615,49 @@ fn save_checkpoint(
         ));
         Ok(())
     }
+}
+
+fn open_resume_checkpoint(
+    checkpoint: &Path,
+    seal: Option<&SealArgs>,
+) -> Result<(Vec<u8>, Option<ResolvedSeal>), Failure> {
+    let raw_bytes = read_bytes(checkpoint)?;
+    if let Some(seal_args) = seal {
+        let key = resolve_seal_key(&seal_args.key)?;
+        let (meta, mrck) =
+            open_sealed_checkpoint(&raw_bytes, &key, seal_args.workflow_id.as_deref()).map_err(
+                |err| Failure::Error(format!("cannot resume `{}`: {err}", checkpoint.display())),
+            )?;
+        if let Some(expected_key_id) = &seal_args.key_id
+            && meta.key_id != *expected_key_id
+        {
+            return Err(Failure::Error(format!(
+                "cannot resume `{}`: sealed checkpoint key_id mismatch: expected `{expected_key_id}`, got `{}`",
+                checkpoint.display(),
+                meta.key_id
+            )));
+        }
+        let next_seal = ResolvedSeal {
+            key,
+            key_id: seal_args.key_id.clone().unwrap_or(meta.key_id),
+            workflow_id: seal_args.workflow_id.clone().unwrap_or(meta.workflow_id),
+        };
+        return Ok((mrck, Some(next_seal)));
+    }
+    if is_sealed_checkpoint(&raw_bytes) {
+        let detail = match inspect_sealed_checkpoint(&raw_bytes) {
+            Ok(meta) if !meta.key_id.is_empty() || !meta.workflow_id.is_empty() => format!(
+                " (key_id=`{}`, workflow_id=`{}`)",
+                meta.key_id, meta.workflow_id
+            ),
+            _ => String::new(),
+        };
+        return Err(Failure::Error(format!(
+            "cannot resume `{}`: checkpoint is sealed (MRSE v1){detail}; pass `--seal-key` or `--seal-key-env`",
+            checkpoint.display()
+        )));
+    }
+    Ok((raw_bytes, None))
 }
 
 /// `morrow resume`: thaw a checkpoint over the same program and finish (or pause) the run.
@@ -502,9 +673,9 @@ pub fn resume(args: &ResumeArgs) -> Result<(), Failure> {
         return Err(Failure::Error(plan.refusal(&run.export)));
     }
     let ceilings = run_limits(run, &loaded, plan.uses_sys());
-    let bytes = read_bytes(&args.checkpoint)?;
+    let (mrck_bytes, save_seal) = open_resume_checkpoint(&args.checkpoint, run.seal.as_ref())?;
     let mut vm = Vm::new();
-    let restored = vm.restore(program, &bytes, ceilings).map_err(|err| {
+    let restored = vm.restore(program, &mrck_bytes, ceilings).map_err(|err| {
         Failure::Error(format!(
             "cannot resume `{}`: {err}",
             args.checkpoint.display()
@@ -538,7 +709,14 @@ pub fn resume(args: &ResumeArgs) -> Result<(), Failure> {
         run.script_args.clone(),
         limits.memory_bytes,
     )?;
-    match run_stepped(&mut vm, program, &mut host, run.pause.as_ref(), run.json)? {
+    match run_stepped(
+        &mut vm,
+        program,
+        &mut host,
+        run.pause.as_ref(),
+        save_seal.as_ref(),
+        run.json,
+    )? {
         Stepped::Finished(result) => report_result(run, &loaded, &host, result),
         Stepped::Paused => Ok(()),
     }

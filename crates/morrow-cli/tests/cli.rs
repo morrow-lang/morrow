@@ -209,6 +209,7 @@ fn examples_are_canonically_formatted() {
         "zdeck_completer.mr",
         "lithra.mr",
         "lithra_package.mr",
+        "durable_approval.mr",
     ] {
         let path = example(name);
         let out = morrow(&["fmt", "--check", &path]);
@@ -506,6 +507,7 @@ fn test_runs_every_example_suite() {
         (None, "hello.mr", 5),
         (Some(zdeck_lib()), "zdeck_completer.mr", 6),
         (Some(lithra_lib()), "lithra_package.mr", 7),
+        (None, "durable_approval.mr", 2),
     ] {
         let mut args = vec![String::from("test")];
         if let Some(lib) = &lib {
@@ -1870,4 +1872,275 @@ fn resume_rejects_corrupted_foreign_and_over_limit_checkpoints() {
     let out = morrow(&["resume", &path]);
     assert_exit(&out, 2);
     assert!(stdout(&morrow(&["resume", "--help"])).contains("--max-fuel"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn run_and_resume_sealed_checkpoints() {
+    let dir = scratch("run_and_resume_sealed_checkpoints");
+    let script = dir.join("count.mr");
+    fs::write(&script, CHECKPOINT_SCRIPT).unwrap();
+    let script = script.display().to_string();
+    let plain = morrow(&["run", &script, "x", "y"]);
+    assert_exit(&plain, 0);
+
+    let first = dir.join("first.mrse");
+    let first_str = first.display().to_string();
+    let hex_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let paused = morrow(&[
+        "run",
+        "--pause-after",
+        "1500",
+        "--save-checkpoint",
+        &first_str,
+        "--seal-key",
+        hex_key,
+        "--seal-key-id",
+        "k-2026-q4",
+        "--seal-workflow",
+        "wf-cli-1",
+        &script,
+        "x",
+        "y",
+    ]);
+    assert_exit(&paused, 0);
+    assert!(
+        stderr(&paused).contains("sealed checkpoint saved to"),
+        "{}",
+        stderr(&paused)
+    );
+    let sealed_bytes = fs::read(&first).unwrap();
+    assert_eq!(&sealed_bytes[..4], b"MRSE");
+    let meta = morrow::inspect_sealed_checkpoint(&sealed_bytes).unwrap();
+    assert_eq!(meta.key_id, "k-2026-q4");
+    assert_eq!(meta.workflow_id, "wf-cli-1");
+    assert!(meta.created_at_ms > 0);
+
+    // Resume via --seal-key-env (with hex: prefix) and re-seal a second checkpoint preserving metadata.
+    let second = dir.join("second.mrse");
+    let second_str = second.display().to_string();
+    let middle = Command::new(env!("CARGO_BIN_EXE_morrow"))
+        .args([
+            "resume",
+            "--seal-key-env",
+            "MORROW_TEST_SEAL_KEY",
+            "--seal-workflow",
+            "wf-cli-1",
+            "--pause-after",
+            "3000",
+            "--save-checkpoint",
+            &second_str,
+            &first_str,
+            &script,
+            "x",
+            "y",
+        ])
+        .env("MORROW_TEST_SEAL_KEY", format!("hex:{hex_key}"))
+        .output()
+        .unwrap();
+    assert_exit(&middle, 0);
+    let second_bytes = fs::read(&second).unwrap();
+    let second_meta = morrow::inspect_sealed_checkpoint(&second_bytes).unwrap();
+    assert_eq!(second_meta.key_id, "k-2026-q4");
+    assert_eq!(second_meta.workflow_id, "wf-cli-1");
+
+    let last = Command::new(env!("CARGO_BIN_EXE_morrow"))
+        .args([
+            "resume",
+            "--seal-key-env",
+            "MORROW_TEST_SEAL_KEY",
+            "--seal-key-id",
+            "k-2026-q4",
+            "--seal-workflow",
+            "wf-cli-1",
+            &second_str,
+            &script,
+            "x",
+            "y",
+        ])
+        .env("MORROW_TEST_SEAL_KEY", hex_key)
+        .output()
+        .unwrap();
+    assert_exit(&last, 0);
+    assert_eq!(
+        format!("{}{}{}", stdout(&paused), stdout(&middle), stdout(&last)),
+        stdout(&plain)
+    );
+
+    // JSON output reports sealed metadata.
+    let compute = dir.join("compute.mr");
+    fs::write(
+        &compute,
+        CHECKPOINT_SCRIPT.replace(
+            "sys.println(f\"round {round}: {spin(50 + round)}\")",
+            "let _ = spin(50 + round)",
+        ),
+    )
+    .unwrap();
+    let compute = compute.display().to_string();
+    let json_ck = dir.join("json.mrse").display().to_string();
+    let json_paused = morrow(&[
+        "run",
+        "--json",
+        "--pause-after",
+        "700",
+        "--save-checkpoint",
+        &json_ck,
+        "--seal-key",
+        "utf8-passphrase",
+        "--seal-key-id",
+        "k-json",
+        "--seal-workflow",
+        "wf-json",
+        &compute,
+    ]);
+    assert_exit(&json_paused, 0);
+    assert!(stdout(&json_paused).contains("\"sealed\":true"));
+    assert!(stdout(&json_paused).contains("\"key_id\":\"k-json\""));
+    assert!(stdout(&json_paused).contains("\"workflow_id\":\"wf-json\""));
+    let json_resumed = morrow(&[
+        "resume",
+        "--json",
+        "--seal-key",
+        "utf8-passphrase",
+        "--seal-workflow",
+        "wf-json",
+        &json_ck,
+        &compute,
+    ]);
+    assert_exit(&json_resumed, 0);
+    assert_eq!(
+        stdout(&json_resumed),
+        stdout(&morrow(&["run", "--json", &compute]))
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn resume_rejects_tampered_and_invalid_sealed_checkpoints() {
+    let dir = scratch("resume_rejects_tampered_and_invalid_sealed_checkpoints");
+    let script = dir.join("count.mr");
+    fs::write(&script, CHECKPOINT_SCRIPT).unwrap();
+    let script = script.display().to_string();
+
+    let first = dir.join("first.mrse");
+    let first_str = first.display().to_string();
+    let hex_key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let paused = morrow(&[
+        "run",
+        "--pause-after",
+        "1500",
+        "--save-checkpoint",
+        &first_str,
+        "--seal-key",
+        hex_key,
+        "--seal-key-id",
+        "k-2026-q4",
+        "--seal-workflow",
+        "wf-cli-1",
+        &script,
+    ]);
+    assert_exit(&paused, 0);
+    let mut tampered = fs::read(&first).unwrap();
+
+    // Missing key, wrong key, wrong workflow, wrong key_id, tampered bytes, downgrade, unset env.
+    let no_key = morrow(&["resume", &first_str, &script]);
+    assert_exit(&no_key, 1);
+    assert!(stderr(&no_key).contains("checkpoint is sealed"));
+    assert!(stderr(&no_key).contains("k-2026-q4"));
+
+    let wrong_key = morrow(&["resume", "--seal-key", "wrong", &first_str, &script]);
+    assert_exit(&wrong_key, 1);
+    assert!(stderr(&wrong_key).contains("authentication failed"));
+
+    let wrong_wf = morrow(&[
+        "resume",
+        "--seal-key",
+        hex_key,
+        "--seal-workflow",
+        "wf-other",
+        &first_str,
+        &script,
+    ]);
+    assert_exit(&wrong_wf, 1);
+    assert!(stderr(&wrong_wf).contains("workflow mismatch"));
+
+    let wrong_kid = morrow(&[
+        "resume",
+        "--seal-key",
+        hex_key,
+        "--seal-key-id",
+        "k-wrong",
+        &first_str,
+        &script,
+    ]);
+    assert_exit(&wrong_kid, 1);
+    assert!(stderr(&wrong_kid).contains("key_id mismatch"));
+
+    let tampered_path = dir.join("tampered.mrse");
+    let idx = tampered.len() - 40;
+    tampered[idx] ^= 1;
+    fs::write(&tampered_path, &tampered).unwrap();
+    let tampered_out = morrow(&[
+        "resume",
+        "--seal-key",
+        hex_key,
+        &tampered_path.display().to_string(),
+        &script,
+    ]);
+    assert_exit(&tampered_out, 1);
+    assert!(stderr(&tampered_out).contains("authentication failed"));
+
+    // Unsealed MRCK rejected when --seal-key is supplied (no silent downgrade).
+    let plain_ck = dir.join("plain.mrck").display().to_string();
+    assert_exit(
+        &morrow(&[
+            "run",
+            "--pause-after",
+            "1500",
+            "--save-checkpoint",
+            &plain_ck,
+            &script,
+        ]),
+        0,
+    );
+    let downgrade = morrow(&["resume", "--seal-key", hex_key, &plain_ck, &script]);
+    assert_exit(&downgrade, 1);
+    assert!(stderr(&downgrade).contains("MRSE"));
+
+    let missing_env = Command::new(env!("CARGO_BIN_EXE_morrow"))
+        .args([
+            "resume",
+            "--seal-key-env",
+            "MORROW_DEFINITELY_UNSET_KEY_VAR",
+            &first_str,
+            &script,
+        ])
+        .env_remove("MORROW_DEFINITELY_UNSET_KEY_VAR")
+        .output()
+        .unwrap();
+    assert_exit(&missing_env, 1);
+    assert!(stderr(&missing_env).contains("not set"));
+
+    // Usage errors.
+    assert_exit(&morrow(&["run", "--seal-key", "abc", &script]), 2);
+    assert_exit(
+        &morrow(&[
+            "run",
+            "--pause-after",
+            "10",
+            "--save-checkpoint",
+            &first_str,
+            "--seal-key",
+            "a",
+            "--seal-key-env",
+            "B",
+            &script,
+        ]),
+        2,
+    );
+    assert_exit(
+        &morrow(&["resume", "--seal-workflow", "wf", &first_str, &script]),
+        2,
+    );
 }
