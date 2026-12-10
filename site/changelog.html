@@ -8,6 +8,11 @@
   <meta property="og:title" content="Morrow Changelog">
   <meta property="og:description" content="What changed in every Morrow release, in plain language.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:video" content="https://morrow-lang.org/assets/morrow-v0.9-launch.mp4">
+  <meta property="og:video:secure_url" content="https://morrow-lang.org/assets/morrow-v0.9-launch.mp4">
+  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video:width" content="1920">
+  <meta property="og:video:height" content="1080">
   <meta property="og:url" content="https://morrow-lang.org/changelog.html">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
@@ -90,6 +95,18 @@
             <div class="cl-body">
               <h2>Capability contracts, methods and generics, a deterministic profiler, sealed checkpoints, MCP interfaces, and regression replay</h2>
               <p class="cl-summary">Functions can now declare which host functions they may reach, and the compiler proves it. The language gains <code>impl</code> methods, generic functions, and smaller conveniences. The tooling gains an exact profiler with CI budgets, tamper-evident checkpoints, offline interface generation from MCP tool lists, and replay of production traces against new code. The bytecode, checkpoint, fuel, and memory formats stay compatible.</p>
+              <figure class="film cl-film">
+                <div class="film-frame">
+                  <video controls playsinline preload="none" width="1920" height="1080" poster="/assets/morrow-v0.9-launch-poster.jpg">
+                    <source src="/assets/morrow-v0.9-launch.mp4" type="video/mp4">
+                    <a href="/assets/morrow-v0.9-launch.mp4">Download the Morrow v0.9 launch film (MP4)</a>
+                  </video>
+                </div>
+                <figcaption>
+                  <span>The Morrow v0.9 launch film: "The Call That Never Ran." 87 seconds, narrated with sound.</span>
+                  <a class="card-link" href="/assets/morrow-v0.9-launch.mp4" download>Download MP4 &rarr;</a>
+                </figcaption>
+              </figure>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge lang">Language</span>

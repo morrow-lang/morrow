@@ -79,7 +79,7 @@ error: could not check `triage` due to 1 error
     <img src="docs/assets/morrow-v0.9-launch-poster.jpg" alt="Watch the Morrow v0.9 launch film at morrow-lang.org" width="760">
   </a>
   <br>
-  <sub>Watch the 87-second narrated Morrow v0.9 launch film ("The Call That Never Ran") at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>.</sub>
+  <sub>Watch the 87-second narrated Morrow v0.9 launch film ("The Call That Never Ran") at <a href="https://morrow-lang.org/#film">morrow-lang.org</a> or <a href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-v0.9-launch.mp4">download the MP4</a>.</sub>
 </p>
 
 ## Install
