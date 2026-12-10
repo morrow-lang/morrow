@@ -119,11 +119,11 @@ pub fn from_seed(seed: Int) -> Rng {
 }
 
 fn hex_nibble(b: Int) -> Int {
-    if b >= 48 && b <= 57 {
-        b - 48
-    } else if b >= 97 && b <= 102 {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'a' && b <= b'f' {
         b - 87
-    } else if b >= 65 && b <= 70 {
+    } else if b >= b'A' && b <= b'F' {
         b - 55
     } else {
         0

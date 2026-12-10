@@ -1,5 +1,5 @@
 /**
- * @file Tree-sitter grammar for Morrow v0.2
+ * @file Tree-sitter grammar for Morrow v0.9
  * @license MIT
  *
  * Statement termination mirrors the reference lexer/parser in
@@ -96,6 +96,7 @@ module.exports = grammar({
       $.type_alias_declaration,
       $.record_declaration,
       $.enum_declaration,
+      $.impl_declaration,
       $.function_declaration,
       $.extern_function_declaration,
       $.expect_fn_declaration,
@@ -105,10 +106,21 @@ module.exports = grammar({
 
     visibility_modifier: _ => 'pub',
 
+    pure_modifier: _ => 'pure',
+
     import_declaration: $ => seq(
       'import',
       field('path', $.module_path),
-      optional(seq('as', field('alias', $.identifier))),
+      optional(choice(
+        seq('as', field('alias', $.identifier)),
+        field('items', $.import_list),
+      )),
+    ),
+
+    import_list: $ => seq(
+      '{',
+      commaSep1($.identifier),
+      '}',
     ),
 
     module_path: $ => sep1($.identifier, '.'),
@@ -170,12 +182,57 @@ module.exports = grammar({
 
     variant_payload: $ => seq('(', commaSep($._type), ')'),
 
-    function_declaration: $ => seq(
+    impl_declaration: $ => seq(
+      'impl',
+      field('type', $._type_identifier),
+      field('body', $.impl_body),
+    ),
+
+    impl_body: $ => seq(
+      '{',
+      repeat(choice($.method_declaration, ';')),
+      '}',
+    ),
+
+    method_declaration: $ => seq(
       optional($.visibility_modifier),
+      optional($.pure_modifier),
       'fn',
       field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      field('parameters', $.method_parameters),
+      optional(seq('->', field('return_type', $._type))),
+      optional(field('uses', $.uses_clause)),
+      field('body', $.block),
+    ),
+
+    method_parameters: $ => seq(
+      '(',
+      optional(choice(
+        seq($.self_parameter, optional(',')),
+        seq($.self_parameter, ',', commaSep1($.parameter)),
+        commaSep1($.parameter),
+      )),
+      ')',
+    ),
+
+    self_parameter: _ => 'self',
+
+    type_parameters: $ => seq('<', commaSep1($._type_identifier), '>'),
+
+    uses_clause: $ => seq('uses', '[', commaSep($.capability_path), ']'),
+
+    capability_path: $ => sep1($.identifier, '.'),
+
+    function_declaration: $ => seq(
+      optional($.visibility_modifier),
+      optional($.pure_modifier),
+      'fn',
+      field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
+      optional(field('uses', $.uses_clause)),
       field('body', $.block),
     ),
 
@@ -192,10 +249,12 @@ module.exports = grammar({
     expect_fn_declaration: $ => seq(
       'expect',
       $.visibility_modifier,
+      optional($.pure_modifier),
       'fn',
       field('name', $.identifier),
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
+      optional(field('uses', $.uses_clause)),
     ),
 
     expect_const_declaration: $ => seq(
@@ -333,7 +392,9 @@ module.exports = grammar({
 
     _expression: $ => choice(
       $.identifier,
+      $.self,
       $.integer,
+      $.byte_literal,
       $.float,
       $.boolean,
       $.string,
@@ -357,6 +418,8 @@ module.exports = grammar({
       $.try_expression,
       $.variant_expression,
     ),
+
+    self: _ => 'self',
 
     unit: _ => seq('(', ')'),
 
@@ -513,6 +576,7 @@ module.exports = grammar({
       $.identifier,
       $.wildcard_pattern,
       $.integer,
+      $.byte_literal,
       $.negative_literal,
       $.range_pattern,
       $.float,
@@ -529,9 +593,9 @@ module.exports = grammar({
     negative_literal: $ => seq('-', choice($.integer, $.float)),
 
     range_pattern: $ => seq(
-      field('start', choice($.integer, $.negative_literal)),
+      field('start', choice($.integer, $.byte_literal, $.negative_literal)),
       field('operator', choice('..', '..=')),
-      field('end', choice($.integer, $.negative_literal)),
+      field('end', choice($.integer, $.byte_literal, $.negative_literal)),
     ),
 
     or_pattern: $ => prec.left(seq($._pattern, '|', $._pattern)),
@@ -575,6 +639,16 @@ module.exports = grammar({
       /[0-9][0-9_]*/,
     )),
 
+    byte_literal: _ => token(seq(
+      "b'",
+      choice(
+        /[\x20-\x26\x28-\x5b\x5d-\x7e]/,
+        /\\[nrt0\\'"]/,
+        /\\x[0-9a-fA-F]{2}/,
+      ),
+      "'",
+    )),
+
     float: _ => token(choice(
       /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?/,
       /[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*/,
@@ -614,8 +688,20 @@ module.exports = grammar({
     interpolation: $ => seq(
       token.immediate('{'),
       field('expression', $._expression),
+      optional(field('format_spec', $.format_spec)),
       '}',
     ),
+
+    format_spec: _ => token(seq(
+      ':',
+      choice(
+        '?',
+        /[<>^]([0-9]+)?(\.[0-9]+)?[xXbo]?/,
+        /[0-9]+(\.[0-9]+)?[xXbo]?/,
+        /\.[0-9]+[xXbo]?/,
+        /[xXbo]/,
+      ),
+    )),
 
     // ----- names and comments ------------------------------------------------
 

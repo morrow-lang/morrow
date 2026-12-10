@@ -1,0 +1,15 @@
+//! expect: diagnostics E0340
+// `uses []` and combining `pure` with `uses [...]` emit `E0340`.
+extern fn ping() -> Int
+
+fn a() -> Int uses [] {
+    1
+}
+
+pure fn b() -> Int uses [ping] {
+    1
+}
+
+pub fn main() -> Int {
+    a() + b()
+}

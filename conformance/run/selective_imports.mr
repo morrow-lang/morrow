@@ -1,0 +1,15 @@
+//! lib: helpers=selective_imports/helpers.mr
+//! call: main()
+//! expect: value 37
+// Selective imports bring non-extern types, constants, and plain functions into scope directly.
+import helpers { BASE, Pair, Tag, add }
+
+pub pure fn main() -> Int {
+    let p = Pair(left: BASE, right: 20)
+    let t = Tag::Marked(7)
+    let extra = match t {
+        Tag::Plain => 0,
+        Tag::Marked(n) => n,
+    }
+    add(p.left + p.right, extra)
+}

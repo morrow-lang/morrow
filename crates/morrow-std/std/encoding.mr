@@ -49,11 +49,11 @@ pub fn hex_encode(bytes: List<Int>) -> Result<String, DecodeError> {
 
 /// Value of one ASCII hex digit byte, accepting both cases.
 fn hex_value(b: Int) -> Option<Int> {
-    if b >= 48 && b <= 57 {
-        Some(b - 48)
-    } else if b >= 97 && b <= 102 {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
         Some(b - 87)
-    } else if b >= 65 && b <= 70 {
+    } else if b >= b'A' && b <= b'F' {
         Some(b - 55)
     } else {
         None
@@ -151,15 +151,15 @@ pub fn base64_encode(bytes: List<Int>) -> Result<String, DecodeError> {
 
 /// Value of one Base64 alphabet byte (`A-Z`, `a-z`, `0-9`, `+`, `/`).
 fn base64_value(b: Int) -> Option<Int> {
-    if b >= 65 && b <= 90 {
-        Some(b - 65)
-    } else if b >= 97 && b <= 122 {
+    if b >= b'A' && b <= b'Z' {
+        Some(b - b'A')
+    } else if b >= b'a' && b <= b'z' {
         Some(b - 71)
-    } else if b >= 48 && b <= 57 {
+    } else if b >= b'0' && b <= b'9' {
         Some(b + 4)
-    } else if b == 43 {
+    } else if b == b'+' {
         Some(62)
-    } else if b == 47 {
+    } else if b == b'/' {
         Some(63)
     } else {
         None
@@ -188,7 +188,7 @@ pub fn base64_decode(text: String) -> Result<List<Int>, DecodeError> {
         for k in 0..4 {
             let at = i + k
             let b = chars[at]
-            if b == 61 {
+            if b == b'=' {
                 if !last_quad || k < 2 {
                     return Err(base64_error("unexpected padding", at))
                 }

@@ -22,27 +22,27 @@ record Parts {
 }
 
 fn digit(b: Int) -> Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 fn alpha(b: Int) -> Bool {
-    b >= 65 && b <= 90 || b >= 97 && b <= 122
+    b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
 }
 
 fn unreserved(b: Int) -> Bool {
-    alpha(b) || digit(b) || b == 45 || b == 46 || b == 95 || b == 126
+    alpha(b) || digit(b) || b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
 fn sub_delim(b: Int) -> Bool {
-    b == 33 || b == 36 || b == 38 || b == 39 || b >= 40 && b <= 44 || b == 59 || b == 61
+    b == b'!' || b == b'$' || b == b'&' || b == b'\'' || b >= b'(' && b <= b',' || b == b';' || b == b'='
 }
 
 fn hex_digit(b: Int) -> Int {
     if digit(b) {
-        b - 48
-    } else if b >= 65 && b <= 70 {
+        b - b'0'
+    } else if b >= b'A' && b <= b'F' {
         b - 55
-    } else if b >= 97 && b <= 102 {
+    } else if b >= b'a' && b <= b'f' {
         b - 87
     } else {
         -1
@@ -97,7 +97,7 @@ pub fn percent_decode(text: String) -> Result<String, String> {
     let mut out: List<Int> = []
     let mut i = 0
     while i < bytes.len() {
-        if bytes[i] == 37 {
+        if bytes[i] == b'%' {
             let b = escaped(bytes, i).ok_or(f"invalid percent escape at byte {i}")?
             out.push(b)
             i += 3
@@ -111,7 +111,7 @@ pub fn percent_decode(text: String) -> Result<String, String> {
 
 fn valid_scheme(text: String) -> Bool {
     let bytes = text.bytes()
-    alpha(bytes.first().unwrap_or(0)) && bytes.all(|b| alpha(b) || digit(b) || b == 43 || b == 45 || b == 46)
+    alpha(bytes.first().unwrap_or(0)) && bytes.all(|b| alpha(b) || digit(b) || b == b'+' || b == b'-' || b == b'.')
 }
 
 fn valid_component(text: String, path: Bool, question: Bool) -> Bool {
@@ -119,13 +119,13 @@ fn valid_component(text: String, path: Bool, question: Bool) -> Bool {
     let mut i = 0
     while i < bytes.len() {
         let b = bytes[i]
-        if b == 37 {
+        if b == b'%' {
             if escaped(bytes, i).is_none() {
                 return false
             }
             i += 3
         } else {
-            if !(unreserved(b) || sub_delim(b) || path && (b == 47 || b == 58 || b == 64) || question && b == 63) {
+            if !(unreserved(b) || sub_delim(b) || path && (b == b'/' || b == b':' || b == b'@') || question && b == b'?') {
                 return false
             }
             i += 1

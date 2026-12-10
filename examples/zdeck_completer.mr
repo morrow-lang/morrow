@@ -8,15 +8,15 @@ import zdeck
 
 const MAX_ROWS = 12
 
-fn candidate(value: String, description: String, kind: zdeck.Kind) -> zdeck.Candidate {
+pure fn candidate(value: String, description: String, kind: zdeck.Kind) -> zdeck.Candidate {
     zdeck.Candidate(
-        value: value,
+        value,
         description: if description.is_empty() { None } else { Some(description) },
-        kind: kind,
+        kind,
     )
 }
 
-fn subcommands() -> Map<String, String> {
+pure fn subcommands() -> Map<String, String> {
     [
         "checkout": "switch branches or restore files",
         "commit": "record changes to the repository",
@@ -27,7 +27,7 @@ fn subcommands() -> Map<String, String> {
     ]
 }
 
-fn flags_for(sub: String) -> List<String> {
+pure fn flags_for(sub: String) -> List<String> {
     match sub {
         "commit" => ["--all", "--amend", "--message", "--no-verify"],
         "push" => ["--force-with-lease", "--set-upstream", "--tags"],
@@ -37,22 +37,22 @@ fn flags_for(sub: String) -> List<String> {
 }
 
 /// Best rows first, at most `MAX_ROWS` of them.
-fn ranked(rows: List<zdeck.Candidate>) -> List<zdeck.Candidate> {
+pure fn ranked(rows: List<zdeck.Candidate>) -> List<zdeck.Candidate> {
     rows.sort_by_key(|c| -c.weight).slice(0, MAX_ROWS)
 }
 
-fn subcommand_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+pure fn subcommand_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
     let about = subcommands()
     let names = about.keys().filter(|name| name.starts_with(ctx.current))
     names.map(|name| candidate(name, about.get(name).unwrap_or(""), zdeck.Kind::Subcommand))
 }
 
-fn flag_rows(sub: String, ctx: zdeck.Context) -> List<zdeck.Candidate> {
+pure fn flag_rows(sub: String, ctx: zdeck.Context) -> List<zdeck.Candidate> {
     let flags = flags_for(sub).filter(|flag| flag.starts_with(ctx.current))
     flags.map(|flag| candidate(flag, "", zdeck.Kind::Flag))
 }
 
-fn branch_row(branch: String, default_branch: String) -> zdeck.Candidate {
+pure fn branch_row(branch: String, default_branch: String) -> zdeck.Candidate {
     let base = candidate(branch, "", zdeck.Kind::Branch)
     if branch == default_branch {
         zdeck.Candidate(..base, description: Some("default branch"), weight: 1000)
@@ -75,7 +75,11 @@ fn remote_rows(ctx: zdeck.Context) -> List<zdeck.Candidate> {
 }
 
 /// Entry point called by the zdeck host for every completion request.
-pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
+pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> uses [
+    zdeck.env,
+    zdeck.git_branches,
+    zdeck.git_remotes,
+] {
     let Some("git") = ctx.words.first() else {
         return []
     }
@@ -94,11 +98,11 @@ pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
     }
 }
 
-fn at(words: List<String>, current: String) -> zdeck.Context {
-    zdeck.Context(words: words, current: current, cwd: "/repo")
+pure fn at(words: List<String>, current: String) -> zdeck.Context {
+    zdeck.Context(words, current, cwd: "/repo")
 }
 
-fn values(rows: List<zdeck.Candidate>) -> List<String> {
+pure fn values(rows: List<zdeck.Candidate>) -> List<String> {
     rows.map(|row| row.value)
 }
 

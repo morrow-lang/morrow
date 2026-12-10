@@ -1,0 +1,27 @@
+//! call: main()
+//! expect: value [1, 2, 10, 2, 42, 7]
+// Record field-pun construction (`Point(x, y)`, `Point(..p, x)`, mixed `Entry(name, count: n)`)
+// and irrefutable `let <Pattern> = <Expr>` destructuring without `else`.
+record Point {
+    x: Int,
+    y: Int,
+}
+
+record Wrapper {
+    label: String,
+    point: Point,
+    bonus: Int = 7,
+}
+
+pub pure fn main() -> List<Int> {
+    let x = 1
+    let y = 2
+    let p = Point(x, y)
+    let Point(x: px, y: py) = p
+    let x2 = 10
+    let q = Point(..p, x: x2)
+    let Point(x: qx, y: qy) = q
+    let w = Wrapper(label: "ok", point: Point(x: 42, y: 0))
+    let Wrapper(point: Point(x: inner_x, ..), bonus, ..) = w
+    [px, py, qx, qy, inner_x, bonus]
+}

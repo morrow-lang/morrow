@@ -1,0 +1,39 @@
+//! call: main()
+//! expect: value ["4,8,12", "12", "1,2,3", "10", "20"]
+// Named function references work directly in List, Option, and Result combinators.
+record Scale {
+    factor: Int,
+}
+
+impl Scale {
+    pure fn twice(n: Int) -> Int {
+        n * 2
+    }
+}
+
+pure fn is_even(n: Int) -> Bool {
+    n % 2 == 0
+}
+
+pure fn add(acc: Int, x: Int) -> Int {
+    acc + x
+}
+
+pure fn neg(n: Int) -> Int {
+    -n
+}
+
+pure fn to_str(n: Int) -> String {
+    n.to_string()
+}
+
+pub pure fn main() -> List<String> {
+    let xs = [1, 2, 3, 4, 5, 6]
+    let evens_doubled = xs.filter(is_even).map(Scale.twice).map(to_str).join(",")
+    let total = xs.filter(is_even).fold(0, add)
+    let sorted = [3, 1, 2].sort_by_key(neg).reverse().map(to_str).join(",")
+    let opt = Some(5).map(Scale.twice).unwrap_or(0)
+    let res_in: Result<Int, String> = Ok(10)
+    let res = res_in.map(Scale.twice).unwrap_or(0)
+    [evens_doubled, f"{total}", sorted, f"{opt}", f"{res}"]
+}

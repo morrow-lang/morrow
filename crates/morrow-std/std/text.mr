@@ -70,11 +70,11 @@ pub fn pad_right(s: String, width: Int, pad: String) -> String {
 }
 
 fn is_digit_byte(b: Int) -> Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 fn is_alpha_byte(b: Int) -> Bool {
-    b >= 65 && b <= 90 || b >= 97 && b <= 122
+    b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
 }
 
 /// Whether every character of `s` is ASCII; `true` for `""`.
@@ -106,7 +106,7 @@ pub fn indent(s: String, prefix: String) -> String {
 fn leading_space(line: String) -> String {
     let mut end = 0
     for b in line.bytes() {
-        if b != 32 && b != 9 {
+        if b != b' ' && b != b'\t' {
             break
         }
         end += 1

@@ -364,9 +364,9 @@ fn hex_value(text: String) -> Option<Int> {
     }
     let mut n = 0
     for c in text.bytes() {
-        let d = if c <= 57 {
-            c - 48
-        } else if c <= 70 {
+        let d = if c <= b'9' {
+            c - b'0'
+        } else if c <= b'F' {
             c - 55
         } else {
             c - 87
@@ -538,8 +538,7 @@ pub fn parse_json_events(text: String) -> Result<List<Event>, ParseError> {
         while j < n {
             let c = b[j]
             j += 1
-            if c == 44 {
-                // `,`
+            if c == b',' {
                 if state != S_AFTER {
                     return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found `,`"))
                 }
@@ -548,23 +547,21 @@ pub fn parse_json_events(text: String) -> Result<List<Event>, ParseError> {
                 } else {
                     S_VALUE
                 }
-            } else if c == 32 || c == 10 || c == 13 || c == 9 {
+            } else if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
                 continue
-            } else if c == 58 {
-                // `:`
+            } else if c == b':' {
                 if state != S_COLON {
                     return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found `:`"))
                 }
                 state = S_VALUE
-            } else if c == 123 || c == 91 {
-                // `{` or `[`
+            } else if c == b'{' || c == b'[' {
                 if state != S_VALUE && state != S_FIRST_VALUE {
                     return Err(run_error(text, off, run, t, j - 1, f"{expected(state, top)}, found {char_at(t, j - 1)}"))
                 }
                 if stack.len() >= MAX_DEPTH {
                     return Err(run_error(text, off, run, t, j - 1, f"nesting is deeper than {MAX_DEPTH} levels"))
                 }
-                if c == 123 {
+                if c == b'{' {
                     top = OBJ
                     out.push(Event::ObjStart)
                     state = S_FIRST_KEY
@@ -574,9 +571,8 @@ pub fn parse_json_events(text: String) -> Result<List<Event>, ParseError> {
                     state = S_FIRST_VALUE
                 }
                 stack.push(top)
-            } else if c == 125 || c == 93 {
-                // `}` or `]`
-                let want = if c == 125 {
+            } else if c == b'}' || c == b']' {
+                let want = if c == b'}' {
                     OBJ
                 } else {
                     LIST
@@ -612,23 +608,23 @@ pub fn parse_json_events(text: String) -> Result<List<Event>, ParseError> {
                 if state != S_VALUE && state != S_FIRST_VALUE {
                     return Err(run_error(text, off, run, t, at, f"{expected(state, top)}, found {char_at(t, at)}"))
                 }
-                if c == 116 && t.slice(at, at + 4) == Some("true") {
+                if c == b't' && t.slice(at, at + 4) == Some("true") {
                     out.push(Event::Bool(true))
                     j = at + 4
-                } else if c == 102 && t.slice(at, at + 5) == Some("false") {
+                } else if c == b'f' && t.slice(at, at + 5) == Some("false") {
                     out.push(Event::Bool(false))
                     j = at + 5
-                } else if c == 110 && t.slice(at, at + 4) == Some("null") {
+                } else if c == b'n' && t.slice(at, at + 4) == Some("null") {
                     out.push(Event::Null)
                     j = at + 4
-                } else if c == 45 || c >= 48 && c <= 57 {
+                } else if c == b'-' || c >= b'0' && c <= b'9' {
                     // Scan digits, `-`, `+`, `.`, `e`, and `E`; `plain` stays true for integers.
                     let mut plain = true
                     while j < n {
                         let d = b[j]
-                        if d >= 48 && d <= 57 || d == 45 {
+                        if d >= b'0' && d <= b'9' || d == b'-' {
                             j += 1
-                        } else if d == 46 || d == 101 || d == 69 || d == 43 {
+                        } else if d == b'.' || d == b'e' || d == b'E' || d == b'+' {
                             plain = false
                             j += 1
                         } else {

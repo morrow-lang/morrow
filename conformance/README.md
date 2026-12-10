@@ -51,14 +51,15 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 ## Layout
 
-The corpus has 119 cases: 36 `check/`, 62 `run/`, 13 `limits/`, and 8 `host/`.
+The corpus has 136 cases: 43 `check/`, 71 `run/`, 13 `limits/`, and 9 `host/`.
 
-- `check/`: syntax, resolution, type, exhaustiveness, mutability, and `?` diagnostics.
+- `check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, and byte-literal diagnostics.
 - `run/`: arithmetic, floats, strings, lists, maps, records, enums, `match`, loops, `?`,
-  `while let`, type aliases, dotted imports, lazy combinators, `List<String>` constants,
-  and rich record field defaults.
+  `while let`, type aliases, dotted and selective imports, lazy combinators, named combinator refs,
+  `impl` methods, field puns, irrefutable `let` destructuring, ASCII byte literals, format specs and `{:?}`,
+  generic functions, `List<String>` constants, and rich record field defaults.
 - `limits/`: exact fuel and peak-memory goldens and their one-short boundaries.
-- `host/`: host callbacks, host fuel charging, host errors, and host type mismatches.
+- `host/`: host callbacks, host fuel charging, host errors, host type mismatches, and capability contracts (`pure`/`uses`).
 
 ### v0.2 coverage
 
@@ -76,6 +77,19 @@ The corpus has 119 cases: 36 `check/`, 62 `run/`, 13 `limits/`, and 8 `host/`.
 | `List.sort`, `first`, `last` | `run/list_sort_first_last.mr` |
 | `assert`, `assert_eq`, `test` blocks | `run/assert_ok.mr`, `run/assert_fail.mr`, `run/assert_eq_fail.mr`, `run/test_blocks_omitted.mr` |
 | v0.2 diagnostics `E0207`, `E0225`, `E0240`, `E0245`, `E0310`, `E0312`, `E0320` | `check/pipe_bad_rhs.mr`, `check/let_else_must_diverge.mr`, `check/guarded_match_not_exhaustive.mr`, `check/or_pattern_binding_rejected.mr`, `check/lambda_outside_hof.mr`, `check/lambda_capture_mutation.mr`, `check/json_unencodable_type.mr` |
+
+### v0.9 coverage
+
+| Feature | Cases |
+| --- | --- |
+| Static `impl` blocks (`self` methods, associated functions, generic methods) | `run/impl_methods.mr` |
+| Record field puns and irrefutable `let` destructuring | `run/field_puns_and_let_destructure.mr`, `check/let_refutable_without_else.mr` |
+| ASCII byte literals (`b'x'`) and byte range patterns (`b'0'..=b'9'`) | `run/byte_literals.mr`, `check/bad_byte_literal.mr` |
+| Selective non-extern imports (`import mod { A, B }`) | `run/selective_imports.mr`, `check/selective_import_extern.mr` |
+| Named function references in combinators | `run/named_combinator_refs.mr` |
+| Bounded `f"..."` format specs and `{x:?}` debug formatting | `run/format_specs_and_debug.mr` |
+| Monomorphized generic functions (`fn f<T>(...)`) | `run/generic_functions.mr`, `check/generic_export_and_polyrec.mr` |
+| Compile-time capability contracts (`pure fn`, `uses [...]`) | `host/capability_contracts.mr`, `check/cap_violation.mr`, `check/cap_spelling.mr`, `check/cap_unknown_extern.mr` |
 
 ## Deterministic simulation testing
 

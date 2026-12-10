@@ -30,8 +30,19 @@
 (enum_variant
   name: (_) @name) @item
 
+(impl_declaration
+  "impl" @context
+  type: (_) @name) @item
+
+(method_declaration
+  (visibility_modifier)? @context
+  (pure_modifier)? @context
+  "fn" @context
+  name: (_) @name) @item
+
 (function_declaration
   (visibility_modifier)? @context
+  (pure_modifier)? @context
   "fn" @context
   name: (_) @name) @item
 
@@ -39,6 +50,19 @@
   (visibility_modifier)? @context
   "extern" @context
   "fn" @context
+  name: (_) @name) @item
+
+(expect_fn_declaration
+  "expect" @context
+  (visibility_modifier) @context
+  (pure_modifier)? @context
+  "fn" @context
+  name: (_) @name) @item
+
+(expect_const_declaration
+  "expect" @context
+  (visibility_modifier) @context
+  "const" @context
   name: (_) @name) @item
 
 (test_declaration

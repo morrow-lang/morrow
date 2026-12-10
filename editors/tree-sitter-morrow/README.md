@@ -1,15 +1,15 @@
 # tree-sitter-morrow
 
-A [Tree-sitter](https://tree-sitter.github.io/) grammar for Morrow v0.2 (`.mr` files). Zed, Neovim, and Helix use it for syntax highlighting, indentation, bracket matching, and the symbol outline.
+A [Tree-sitter](https://tree-sitter.github.io/) grammar for Morrow v0.9 (`.mr` files). Zed, Neovim, and Helix use it for syntax highlighting, indentation, bracket matching, and the symbol outline.
 
 The generated parser (`src/parser.c`, `src/grammar.json`, `src/node-types.json`, and `src/tree_sitter/`) is committed. Editors compile it directly, so you do not need Node.js or the Tree-sitter CLI just to use the grammar.
 
 ## What it covers
 
-- Items: `import a.b [as alias]`, `[pub] const`, `[pub] type Name = Type`, `record` (with field defaults), `enum`, `fn`, `extern fn`, and `test "name" { mock ... }`.
-- Statements: `let [mut]`, `let PATTERN = value else { ... }`, assignments (`=`, `+=`, `-=`, `*=`, `/=`, `%=`), `for x in ...`, `for i, x in ...`, `while`, `while let`, `break`, `continue`, `return`.
-- Expressions: pipelines `|>`, lambdas `|x| ...` and `|| ...`, `if` and `if let`, `match` with guards and or-patterns, ranges `..` and `..=`, record literals `Name(field: v)` and updates `Name(..base, field: v)`, variants `Enum::Variant` and `module.Enum::Variant`, lists, maps (`[:]`, `["k": v]`), indexing, and `?`.
-- Literals: integers and floats with `_` separators, strings with escapes, f-strings `f"n={n + 1} {{literal}}"`, raw strings `r"..."` and `r#"..."#`, comments `//`, and doc comments `///`.
+- Items: `import a.b [as alias]` and selective `import a.b { A, B }`, `[pub] const`, `[pub] type Name = Type`, `record` (with field defaults), `enum`, `impl TypeName { ... }` (with `self` and associated functions), `[pub] [pure] fn name[<T>](...) [uses [...]]`, `extern fn`, `expect pub [pure] fn ... [uses [...]]`, `expect pub const`, and `test "name"[(params)] { mock ... }`.
+- Statements: `let [mut]`, irrefutable `let PATTERN = value` destructuring and `let PATTERN = value else { ... }`, assignments (`=`, `+=`, `-=`, `*=`, `/=`, `%=`), `for x in ...`, `for i, x in ...`, `while`, `while let`, `break`, `continue`, `return`.
+- Expressions: pipelines `|>`, lambdas `|x| ...` and `|| ...`, `if` and `if let`, `match` with guards, or-patterns, and range patterns (`0..=9`, `b'0'..=b'9'`), ranges `..` and `..=`, record literals `Name(field: v)` / field puns `Name(x, y: v)` and updates `Name(..base, x)`, variants `Enum::Variant` and `module.Enum::Variant`, lists, maps (`[:]`, `["k": v]`), indexing, and `?`.
+- Literals: integers and floats with `_` separators, ASCII byte literals (`b'a'`, `b'\n'`, `b'\x1f'`), strings with escapes, f-strings with format specs (`f"{x:?} {n:04x} {p:.2} {{literal}}"`), raw strings `r"..."` and `r#"..."#`, comments `//`, and doc comments `///`.
 
 ## How newlines work
 

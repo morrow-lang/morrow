@@ -1,5 +1,6 @@
-/// A short tour of Morrow: records with defaults, enums, `match`, lambdas, pipelines,
-/// f-strings, lists, maps, and built-in tests, including a property test.
+/// A short tour of Morrow: records with defaults, enums, `impl` methods, `pure fn`,
+/// field puns, `match`, lambdas, pipelines, f-strings, lists, maps, and built-in tests,
+/// including a property test.
 ///
 ///     morrow run examples/hello.mr
 ///     morrow test examples/hello.mr
@@ -18,15 +19,17 @@ record Planet {
     kind: Kind,
 }
 
-fn label(kind: Kind) -> String {
-    match kind {
-        Kind::Rocky => "rocky",
-        Kind::Giant(mass) if mass > 100.0 => "gas giant",
-        Kind::Giant(_) => "ice giant",
+impl Kind {
+    pure fn label(self) -> String {
+        match self {
+            Kind::Rocky => "rocky",
+            Kind::Giant(mass) if mass > 100.0 => "gas giant",
+            Kind::Giant(_) => "ice giant",
+        }
     }
 }
 
-fn planets() -> List<Planet> {
+pure fn planets() -> List<Planet> {
     [
         Planet(name: "Mercury", kind: Kind::Rocky),
         Planet(name: "Earth", moons: 1, kind: Kind::Rocky),
@@ -36,16 +39,16 @@ fn planets() -> List<Planet> {
 }
 
 /// Total moons per kind label, e.g. `["rocky": 1]`.
-fn moons_by_kind(worlds: List<Planet>) -> Map<String, Int> {
+pure fn moons_by_kind(worlds: List<Planet>) -> Map<String, Int> {
     let mut moons: Map<String, Int> = [:]
     for planet in worlds {
-        let kind = label(planet.kind)
+        let kind = planet.kind.label()
         moons.insert(kind, moons.get(kind).unwrap_or(0) + planet.moons)
     }
     moons
 }
 
-fn summary(moons: Map<String, Int>) -> String {
+pure fn summary(moons: Map<String, Int>) -> String {
     let mut parts: List<String> = []
     for kind, count in moons {
         parts.push(f"{kind}={count}")
@@ -53,7 +56,7 @@ fn summary(moons: Map<String, Int>) -> String {
     parts.join(", ")
 }
 
-pub fn main() -> String {
+pub pure fn main() -> String {
     let worlds = planets()
     let total = worlds.fold(0, |sum, p| sum + p.moons)
     let breakdown = worlds |> moons_by_kind |> summary
@@ -61,9 +64,9 @@ pub fn main() -> String {
 }
 
 test "giants are labelled by mass" {
-    assert_eq(label(Kind::Giant(317.8)), "gas giant")
-    assert_eq(label(Kind::Giant(17.1)), "ice giant")
-    assert_eq(label(Kind::Rocky), "rocky")
+    assert_eq(Kind::Giant(317.8).label(), "gas giant")
+    assert_eq(Kind::Giant(17.1).label(), "ice giant")
+    assert_eq(Kind::Rocky.label(), "rocky")
 }
 
 test "moons default to zero" {
@@ -73,8 +76,8 @@ test "moons default to zero" {
 }
 
 test "every kind of world has a label"(kind: Kind, moons: Int) {
-    let world = Planet(name: "X", moons: moons, kind: kind)
-    assert(!label(world.kind).is_empty())
+    let world = Planet(name: "X", moons, kind)
+    assert(!world.kind.label().is_empty())
     assert_eq(Planet(..world, moons: 0).kind, kind)
 }
 

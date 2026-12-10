@@ -1,0 +1,15 @@
+//! expect: diagnostics E0342
+// A `pure fn` that transitively reaches an `extern fn` fails compilation with `E0342`.
+extern fn clock() -> Int
+
+fn leaf() -> Int {
+    clock()
+}
+
+fn mid() -> Int {
+    leaf()
+}
+
+pub pure fn main() -> Int {
+    mid()
+}

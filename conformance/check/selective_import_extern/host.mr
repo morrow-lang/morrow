@@ -1,0 +1,2 @@
+// Host interface module for `selective_import_extern.mr`.
+pub extern fn ping() -> Int

@@ -40,16 +40,16 @@ fn split_fields(expr: String) -> Result<List<String>, String> {
     let mut i = 0
     while i < bytes.len() {
         let b = bytes[i]
-        if b == 10 || b == 13 {
+        if b == b'\n' || b == b'\r' {
             return Err("cron expression must be a single line")
         }
-        if b == 32 || b == 9 {
+        if b == b' ' || b == b'\t' {
             i += 1
             continue
         }
         let start = i
-        while i < bytes.len() && bytes[i] != 32 && bytes[i] != 9 {
-            if bytes[i] == 10 || bytes[i] == 13 {
+        while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b'\t' {
+            if bytes[i] == b'\n' || bytes[i] == b'\r' {
                 return Err("cron expression must be a single line")
             }
             i += 1
@@ -69,13 +69,13 @@ fn parse_uint(s: String) -> Option<Int> {
     }
     let mut n = 0
     for b in bytes {
-        if b < 48 || b > 57 {
+        if b < b'0' || b > b'9' {
             return None
         }
-        if n > (INT_MAX - (b - 48)) / 10 {
+        if n > (INT_MAX - (b - b'0')) / 10 {
             return None
         }
-        n = n * 10 + (b - 48)
+        n = n * 10 + (b - b'0')
     }
     Some(n)
 }

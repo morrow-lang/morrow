@@ -1,0 +1,33 @@
+//! call: main()
+//! expect: value [44, 97, 10, 13, 9, 92, 39, 0, 31, 255, 1, 2, 3, 0]
+// ASCII byte literals evaluate to `Int` values in `0..=255` and work in `const`,
+// expressions, and `match` patterns including inclusive/exclusive byte ranges.
+const COMMA = b','
+
+pure fn classify(b: Int) -> Int {
+    match b {
+        b'0'..=b'9' => 1,
+        b'a'..=b'z' => 2,
+        b',' => 3,
+        _ => 0,
+    }
+}
+
+pub pure fn main() -> List<Int> {
+    [
+        COMMA,
+        b'a',
+        b'\n',
+        b'\r',
+        b'\t',
+        b'\\',
+        b'\'',
+        b'\0',
+        b'\x1f',
+        b'\xFF',
+        classify(b'7'),
+        classify(b'k'),
+        classify(b','),
+        classify(b'!'),
+    ]
+}

@@ -20,7 +20,7 @@ fn scale_of(unit: String) -> Int {
 }
 
 fn digit(b: Int) -> Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 /// Parse a nonnegative byte size. Fractions of a byte are rounded down.
@@ -30,7 +30,7 @@ pub fn parse(text: String) -> Result<Int, String> {
     let mut i = 0
     let mut whole = 0
     while i < bytes.len() && digit(bytes[i]) {
-        let d = bytes[i] - 48
+        let d = bytes[i] - b'0'
         if whole > (MAX_INT - d) / 10 {
             return Err("size exceeds Int range")
         }
@@ -41,7 +41,7 @@ pub fn parse(text: String) -> Result<Int, String> {
         return Err("expected a nonnegative size")
     }
     let mut fraction = i
-    if i < bytes.len() && bytes[i] == 46 {
+    if i < bytes.len() && bytes[i] == b'.' {
         i += 1
         fraction = i
         while i < bytes.len() && digit(bytes[i]) {
@@ -61,7 +61,7 @@ pub fn parse(text: String) -> Result<Int, String> {
     let mut extra = 0
     while i > fraction {
         i -= 1
-        extra = ((bytes[i] - 48) * scale + extra) / 10
+        extra = ((bytes[i] - b'0') * scale + extra) / 10
     }
     if whole > (MAX_INT - extra) / scale {
         return Err("size exceeds Int range")

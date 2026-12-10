@@ -48,6 +48,44 @@
     "items": {
       "patterns": [
         {
+          "comment": "import a.b { A, B }",
+          "begin": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\.\\s*[A-Za-z_][A-Za-z0-9_]*)*)\\s*(\\{)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.control.import.morrow"
+            },
+            "2": {
+              "name": "entity.name.namespace.morrow"
+            },
+            "3": {
+              "name": "punctuation.brackets.curly.morrow"
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.brackets.curly.morrow"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "name": "entity.name.type.morrow",
+              "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "entity.name.function.morrow",
+              "match": "\\b[a-z_][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "punctuation.separator.comma.morrow",
+              "match": ","
+            }
+          ]
+        },
+        {
           "comment": "import a.b [as alias]",
           "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\.\\s*[A-Za-z_][A-Za-z0-9_]*)*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
           "captures": {
@@ -64,6 +102,87 @@
               "name": "entity.name.namespace.alias.morrow"
             }
           }
+        },
+        {
+          "comment": "expect pub [pure] fn / expect pub const",
+          "match": "^\\s*(expect)\\s+(pub)(?:\\s+(pure))?(?=\\s+(?:fn|const)\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.contract.morrow"
+            },
+            "2": {
+              "name": "storage.modifier.visibility.morrow"
+            },
+            "3": {
+              "name": "storage.modifier.capability.morrow"
+            }
+          }
+        },
+        {
+          "comment": "impl TypeName",
+          "match": "\\b(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.impl.morrow"
+            },
+            "2": {
+              "name": "entity.name.type.morrow"
+            }
+          }
+        },
+        {
+          "comment": "contextual pure fn",
+          "match": "\\b(pure)(?=\\s+fn\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.capability.morrow"
+            }
+          }
+        },
+        {
+          "comment": "contextual uses [cap1, cap2]",
+          "begin": "\\b(uses)\\s*(\\[)",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.modifier.capability.morrow"
+            },
+            "2": {
+              "name": "punctuation.brackets.square.morrow"
+            }
+          },
+          "end": "\\]",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.brackets.square.morrow"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "captures": {
+                "1": {
+                  "name": "entity.name.namespace.morrow"
+                },
+                "2": {
+                  "name": "punctuation.accessor.morrow"
+                },
+                "3": {
+                  "name": "entity.name.function.morrow"
+                }
+              }
+            },
+            {
+              "name": "entity.name.function.morrow",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "punctuation.separator.comma.morrow",
+              "match": ","
+            }
+          ]
         },
         {
           "comment": "[pub] type Name = Type (contextual keyword, only at item position)",
@@ -103,8 +222,8 @@
           }
         },
         {
-          "comment": "fn name(param: Type, ...)",
-          "begin": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+          "comment": "fn name[<T, ...>](param: Type, ...)",
+          "begin": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s*(<)([^>]+)(>))?\\s*(\\()",
           "beginCaptures": {
             "1": {
               "name": "storage.type.function.morrow"
@@ -113,6 +232,15 @@
               "name": "entity.name.function.morrow"
             },
             "3": {
+              "name": "punctuation.definition.typeparameters.begin.morrow"
+            },
+            "4": {
+              "name": "entity.name.type.parameter.morrow"
+            },
+            "5": {
+              "name": "punctuation.definition.typeparameters.end.morrow"
+            },
+            "6": {
               "name": "punctuation.definition.parameters.begin.morrow"
             }
           },
@@ -126,6 +254,10 @@
           "patterns": [
             {
               "include": "#comments"
+            },
+            {
+              "name": "variable.language.self.morrow",
+              "match": "\\bself\\b"
             },
             {
               "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
@@ -300,6 +432,10 @@
           "contentName": "source.morrow",
           "patterns": [
             {
+              "name": "constant.other.placeholder.format-spec.morrow",
+              "match": ":(?:\\?|[<>^](?:[0-9]+)?(?:\\.[0-9]+)?[xXbo]?|[0-9]+(?:\\.[0-9]+)?[xXbo]?|\\.[0-9]+[xXbo]?|[xXbo])(?=\\})"
+            },
+            {
               "include": "#expressions"
             }
           ]
@@ -348,6 +484,10 @@
     },
     "numbers": {
       "patterns": [
+        {
+          "name": "constant.character.byte.morrow",
+          "match": "\\bb'(?:\\\\(?:[nrt0\\\\'\"]|x[0-9a-fA-F]{2})|[\\x20-\\x26\\x28-\\x5b\\x5d-\\x7e])'"
+        },
         {
           "name": "constant.numeric.hex.morrow",
           "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b"
@@ -434,11 +574,15 @@
         },
         {
           "name": "storage.type.morrow",
-          "match": "\\b(let|const|fn|record|enum)\\b"
+          "match": "\\b(let|const|fn|record|enum|impl)\\b"
         },
         {
           "name": "storage.modifier.morrow",
           "match": "\\b(pub|extern|mut)\\b"
+        },
+        {
+          "name": "variable.language.self.morrow",
+          "match": "\\bself\\b"
         },
         {
           "name": "constant.language.boolean.morrow",
@@ -454,7 +598,7 @@
         },
         {
           "name": "invalid.illegal.reserved-word.morrow",
-          "match": "\\b(async|await|trait|impl|comptime|defer|loop|struct|self|Self)\\b"
+          "match": "\\b(async|await|trait|comptime|defer|loop|struct|Self)\\b"
         }
       ]
     },

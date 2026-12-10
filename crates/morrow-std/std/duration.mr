@@ -17,7 +17,7 @@ fn unit_ms(unit: String) -> Int {
 }
 
 fn digit(b: Int) -> Bool {
-    b >= 48 && b <= 57
+    b >= b'0' && b <= b'9'
 }
 
 /// Parse one or more adjacent nonnegative integer durations, such as `1h30m`.
@@ -35,7 +35,7 @@ pub fn parse(text: String) -> Result<Int, String> {
         }
         let mut amount = 0
         while i < bytes.len() && digit(bytes[i]) {
-            let d = bytes[i] - 48
+            let d = bytes[i] - b'0'
             if amount > (MAX_INT - d) / 10 {
                 return Err("duration exceeds Int range")
             }
