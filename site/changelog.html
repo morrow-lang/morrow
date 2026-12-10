@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Changelog | Morrow</title>
-  <meta name="description" content="Release history for Morrow: every milestone from the v0.2 bytecode VM through v0.6 standalone scripting, 17 host language bindings, 26 stdlib modules, and 20.6-year soak testing.">
+  <meta name="description" content="Release history for Morrow: every milestone from the v0.2 bytecode VM to v0.9.0 capability contracts, the deterministic profiler, sealed checkpoints, MCP interface generation, and regression replay.">
   <meta property="og:title" content="Morrow Changelog">
   <meta property="og:description" content="What changed in every Morrow release, in plain language.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -61,6 +61,7 @@
         </p>
         <nav class="cl-jump" aria-label="Jump to release">
           <span class="cl-jump-label">Jump to</span>
+          <a href="#v0.9.0">v0.9.0</a>
           <a href="#v0.8.0">v0.8.0</a>
           <a href="#v0.7.0">v0.7.0</a>
           <a href="#v0.6.0">v0.6.0</a>
@@ -77,12 +78,107 @@
       <div class="container">
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v0.8.0">
+          <article class="cl-entry is-latest" id="v0.9.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0" target="_blank" rel="noopener">v0.9.0</a>
+                <time datetime="2026-12-10">2026-12-10</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Capability contracts, methods and generics, a deterministic profiler, sealed checkpoints, MCP interfaces, and regression replay</h2>
+              <p class="cl-summary">Functions can now declare which host functions they may reach, and the compiler proves it. The language gains <code>impl</code> methods, generic functions, and smaller conveniences. The tooling gains an exact profiler with CI budgets, tamper-evident checkpoints, offline interface generation from MCP tool lists, and replay of production traces against new code. The bytecode, checkpoint, fuel, and memory formats stay compatible.</p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Language</span>
+                  <ul>
+                    <li>Added <strong>compile-time capability contracts</strong>. <code>pure fn</code> may not reach any host function, and <code>fn ... uses [tickets.read_ticket]</code> may reach only the listed ones. A call path to anything else fails to compile with <code>E0342</code>, which prints the shortest call chain and marks every hop in the source. <code>E0340</code> rejects <code>uses []</code> and <code>pure</code> combined with <code>uses</code>, and <code>E0341</code> rejects names that are not an <code>extern fn</code>. <a class="card-link" href="/docs.html#capability-contracts">Read the contract rules &rarr;</a></li>
+                    <li>Interface files can put the same ceiling on an <code>expect pub fn</code>. The compiler checks the guest export against it, and the shared contract verifier checks it again on loaded bytecode.</li>
+                    <li>Added static <strong><code>impl</code> blocks</strong> on records and enums: <code>self</code> methods called as <code>p.shift(1, 2)</code> and associated functions called as <code>Point.origin()</code>. Calls resolve at compile time, with no vtables.</li>
+                    <li>Added <strong>generic functions</strong> (<code>fn take_top&lt;T&gt;(xs: List&lt;T&gt;, n: Int)</code>). The compiler makes one concrete copy per type, named like <code>take_top&lt;Int&gt;</code> in stack traces. Exports stay concrete (<code>E0350</code>), and polymorphic recursion is rejected (<code>E0351</code>).</li>
+                    <li>Added field puns (<code>Point(x, y)</code>), irrefutable <code>let Point(x, y) = p</code> destructuring, ASCII byte literals (<code>b'a'</code>, <code>b'\n'</code>, <code>b'0'..=b'9'</code> in patterns), selective imports (<code>import std.text { pad_right }</code>), and named function references in combinators (<code>xs.map(double)</code>).</li>
+                    <li>Added f-string format specs (<code>{n:04x}</code>, <code>{ratio:.2}</code>, <code>{name:&lt;8}</code>) and deterministic debug output with <code>{value:?}</code> for any value, such as <code>Point(x: 1, y: 2)</code>.</li>
+                    <li>Added 17 shared conformance cases for the new syntax and diagnostics (136 of 136 pass), and the standard library now uses byte literals instead of raw ASCII numbers.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Profiler</span>
+                  <ul>
+                    <li>Added <strong><code>morrow profile</code></strong>: exact fuel, allocation, and peak memory per function, per call stack, and per source line. The same program and inputs always give byte-identical output. Profile a recorded production run offline with <code>--replay trace.json</code>.</li>
+                    <li><code>--html flame.html</code> writes a self-contained flame graph with hover, zoom, and search. <code>--json</code> writes a profile you can commit.</li>
+                    <li><code>morrow profile --diff base.json head.json</code> lists per-function regressions. With a budget such as <code>--max-fuel-regression-pct 5</code>, it exits 1 when the change goes over it, so CI can block slow changes without timing noise. <a class="card-link" href="/playground.html#profiler">Profile a script in the browser &rarr;</a></li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Sealed checkpoints</span>
+                  <ul>
+                    <li>Added <strong><code>MRSE</code> v1 sealed checkpoints</strong>: an HMAC-SHA256 envelope around an unchanged <code>MRCK</code> v1 checkpoint. The tag covers a <code>key_id</code> for key rotation, a <code>workflow_id</code> that binds the checkpoint to one workflow, a host-supplied <code>created_at_ms</code>, and the checkpoint bytes. Restore checks the tag before the VM reads a byte.</li>
+                    <li>New CLI flags <code>--seal-key-env</code>, <code>--seal-key</code>, <code>--seal-key-id</code>, and <code>--seal-workflow</code> on <code>morrow run</code> and <code>morrow resume</code>. Rust hosts get <code>seal_checkpoint</code>, <code>open_sealed_checkpoint</code>, and <code>Instance::snapshot_sealed</code> / <code>restore_sealed</code>. C hosts get <code>morrow_checkpoint_seal</code>, <code>morrow_checkpoint_inspect_sealed</code>, and <code>morrow_checkpoint_open</code>. <a class="card-link" href="/playground.html#checkpoint">Tamper with a sealed checkpoint &rarr;</a></li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">MCP interfaces</span>
+                  <ul>
+                    <li>Added <strong><code>morrow interface from-mcp tools.json</code></strong>: turns a captured MCP <code>tools/list</code> result into a typed host interface with one <code>extern fn</code> per tool and the records and enums its schemas need. <code>morrow interface from-json-schema</code> does the same for a JSON Schema document.</li>
+                    <li>Generation runs offline and gives the same <code>morrow fmt</code>-clean output every time. Schemas Morrow cannot type exactly fail with their JSON pointer, unenforced keywords such as <code>pattern</code> print a warning, and <code>--check</code> catches drift in CI. <a class="card-link" href="/scenarios.html#agents">See an AI agent scenario &rarr;</a></li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge testing">Regression replay</span>
+                  <ul>
+                    <li>Added <strong><code>morrow test --replay traces/</code></strong>: replay recorded production transcripts against changed code. Host calls are matched in order by name and arguments, and each trace reports output changes and exact fuel and memory deltas. Gate CI with <code>--max-fuel-regression-pct</code>, <code>--max-memory-regression-pct</code>, and <code>--allow-output-change</code>.</li>
+                    <li>Added <code>morrow replay --diff</code> to compare two transcripts, or the current program against one, down to the first host call that diverged. Rust hosts call <code>morrow::replay_regression</code> and <code>diff_transcripts</code>.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge perf">Performance</span>
+                  <ul>
+                    <li>Fused guarded loops, list-element branches, and one-argument scalar calls into single VM steps, and cut each call frame to 40 bytes. Every fused step still checks fuel, bounds, memory, and overflow first, and the simulation tests compare it step by step with the plain path.</li>
+                    <li><code>fib(22)</code> dropped from 1,269.51 &mu;s to <strong>812.84 &mu;s</strong> p50 (36% faster), and the 2,000-element sieve from 104.13 &mu;s to <strong>74.44 &mu;s</strong> (29% faster). Lua 5.5 is still faster on both (788.02 &mu;s and 38.11 &mu;s).</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Editors</span>
+                  <ul>
+                    <li>The language server shows a <strong>cost lens</strong> above each test with the fuel and peak memory of its sandboxed run. A <strong>capability lens</strong> above each <code>pub fn</code> shows <code>pure</code>, its <code>uses</code> list next to what it really reaches, or the inferred <code>may call</code> list.</li>
+                    <li>Hover compares a declared ceiling with the host functions a function reaches and explains generics, methods, and associated functions. Completion offers <code>impl</code> members after <code>Type.</code> and <code>value.</code>, selectively imported names, and the <code>pure</code> and <code>uses</code> keywords.</li>
+                    <li>Updated the Tree-sitter grammar, Zed queries, and VS Code TextMate grammar for all v0.9 syntax.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge host">Browser (WASM)</span>
+                  <ul>
+                    <li>Added the WebAssembly operations <code>profile_run</code>, <code>profile_diff</code>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, <code>checkpoint_open</code>, <code>interface_from_mcp</code>, and <code>replay_regression</code>.</li>
+                    <li>The browser bundle <code>morrow_wasm-0.9.0.wasm</code> is 2,014,020 bytes, or 605,958 bytes (about 592 KiB) with <code>gzip -9</code>.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge perf">Benchmarks</span>
+                  <ul>
+                    <li>Warm 50-branch completion: <strong>12.36 &mu;s</strong> p50 and <strong>12.56 &mu;s</strong> p95. The p95 beats Lua 5.5 (12.88 &mu;s), and Lua 5.5 still wins the p50 (8.74 &mu;s).</li>
+                    <li>Cold plugin call: <strong>18.67 &mu;s</strong> (Lua 5.5: 24.22 &mu;s). Warm JSON digest: <strong>1.87 &mu;s</strong> (Lua 5.5: 51.46 &mu;s).</li>
+                    <li>The VM-only build adds <strong>287,144 bytes (280 KiB)</strong> to a Rust binary, smaller than the 294 KiB <code>liblua</code> 5.5 shared library.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge site">Website</span>
+                  <ul>
+                    <li>The home page sandbox is now editable: it shows the multi-span <code>E0342</code> call-chain error and runs code in the VM with a deterministic fuel count.</li>
+                    <li>Added a <a class="card-link" href="/playground.html#profiler">Profiler lab</a> with a flame graph and a one-click <code>profile --diff</code>. The <a class="card-link" href="/playground.html#checkpoint">Checkpoint Handoff lab</a> now seals checkpoints and includes a tamper test.</li>
+                    <li>Added an <a class="card-link" href="/scenarios.html#agents">AI agent scenario</a> built on <code>uses [...]</code> contracts, <code>morrow interface from-mcp</code>, and regression replay.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v0.8.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0" target="_blank" rel="noopener">v0.8.0</a>
                 <time datetime="2026-12-09">2026-12-09</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
               </div>
             </div>
@@ -371,7 +467,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.8.0 &middot; MIT License &middot; 20.6 simulated years verified</div>
+      <div>Morrow v0.9.0 &middot; MIT License &middot; 20.6 simulated years verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
