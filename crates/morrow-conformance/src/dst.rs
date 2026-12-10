@@ -18,7 +18,12 @@
 //!   requires the exact value or trap, `fuel_used`, and `mem_peak` of a blocking call. It
 //!   then starts a run, steps `1..=5` slices (sometimes stopping at a pending host call),
 //!   cancels it, and requires an empty arena, an idle VM, and identical follow-up runs on
-//!   the same VM.
+//!   the same VM. It also replays a seeded program shaped to hit the VM's guarded fast
+//!   paths (fused loops, list-element branches, and scalar leaf calls), and drives a
+//!   planned VM (with its [`FastPlan`]) and an unplanned VM in lockstep: every step result,
+//!   trap call chain, recorded host-call sequence, and `MRCK` checkpoint must be identical,
+//!   with `slice_fuel = 1`, a random slice, a mid-run checkpoint restore, and exact and
+//!   random fuel and memory exhaustion.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,8 +31,9 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use morrow::{
-    CompileLimits, FastPlan, HostValue, Limits, NoopHost, Outcome, Program, RunStats, SourceId,
-    SourceSet, Step, Trap, TrapKind, TypeRef, Vm, compile, compile_single, format_source,
+    CompileLimits, FastPlan, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
+    Outcome, Program, RunStats, SourceId, SourceSet, Step, Trap, TrapKind, TypeRef, Vm, compile,
+    compile_single, format_source,
 };
 use morrow_bytecode::{ConstValue, Op, decode, encode, encode_inst};
 use morrow_syntax::ast::Module;
@@ -1463,11 +1469,22 @@ fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String>
             vm.live_bytes()
         ));
     }
+    let raw_out = vm.call(program, &mut NoopHost, idx, &[], limits);
+    // Traps must agree in full: kind, message, the call chain with each frame's pc, and
+    // the exact counters, including at exhausted fuel and memory boundaries.
+    if let (Err(planned), Err(raw)) = (&out, &raw_out)
+        && planned != raw
+    {
+        return Err(format!(
+            "FastPlan trap diverged from unplanned VM: planned {} vs raw {}",
+            trap_chain(planned),
+            trap_chain(raw)
+        ));
+    }
     let planned_run = match out {
         Ok(o) => (Ok(o.value), o.stats),
         Err(t) => (Err(t.kind), t.stats),
     };
-    let raw_out = vm.call(program, &mut NoopHost, idx, &[], limits);
     if vm.live_objects() != 0 || vm.live_bytes() != 0 {
         return Err(format!(
             "arena leak (unplanned): live_objects={} live_bytes={} (limits {limits:?})",
@@ -1487,6 +1504,20 @@ fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String>
         ));
     }
     Ok(planned_run)
+}
+
+/// A trap's kind, message, counters, and call chain (function and pc of every frame).
+fn trap_chain(trap: &Trap) -> String {
+    let frames = trap
+        .frames
+        .iter()
+        .map(|f| format!("{}@{} ({}:{})", f.func_name, f.pc, f.line, f.col))
+        .collect::<Vec<_>>()
+        .join(" <- ");
+    format!(
+        "{} `{}` (fuel {}, mem_peak {}) [{frames}] +{} omitted",
+        trap.kind, trap.message, trap.stats.fuel_used, trap.stats.mem_peak, trap.omitted_frames
+    )
 }
 
 fn describe(run: &Run) -> String {
@@ -2082,6 +2113,17 @@ pub struct Workload3Stats {
     pub cancelled_pending: u64,
     /// Runs that ended before the chosen number of slices, so `cancel` was a no-op.
     pub finished_before_cancel: u64,
+    /// Planned-versus-unplanned lockstep runs and the slices they compared.
+    pub lockstep_runs: u64,
+    pub lockstep_slices: u64,
+    /// Suspension points where both VMs produced byte-identical `MRCK` checkpoints.
+    pub checkpoint_parity: u64,
+    /// Lockstep runs that continued on a VM restored from a mid-run checkpoint.
+    pub restores: u64,
+    /// Host calls whose sequence (arguments and counters) matched across the two VMs.
+    pub recorded_host_calls: u64,
+    /// Lockstep runs cut short by an exact or random fuel or memory limit.
+    pub boundary_traps: u64,
     pub failures: Vec<DstFailure>,
 }
 
@@ -2091,7 +2133,9 @@ impl fmt::Display for Workload3Stats {
             f,
             "workload3: seeds={} programs={} values={} traps={:?} single_step_slices={} \
              random_slices={} provided={} cancelled_mid_run={} cancelled_pending={} \
-             finished_before_cancel={} failures={}",
+             finished_before_cancel={} lockstep_runs={} lockstep_slices={} \
+             checkpoint_parity={} restores={} recorded_host_calls={} boundary_traps={} \
+             failures={}",
             self.seeds,
             self.programs,
             self.values,
@@ -2102,6 +2146,12 @@ impl fmt::Display for Workload3Stats {
             self.cancelled_mid_run,
             self.cancelled_pending,
             self.finished_before_cancel,
+            self.lockstep_runs,
+            self.lockstep_slices,
+            self.checkpoint_parity,
+            self.restores,
+            self.recorded_host_calls,
+            self.boundary_traps,
             self.failures.len()
         )
     }
@@ -2275,7 +2325,7 @@ fn check_slicing(
     followup: &(std::sync::Arc<Program>, Result<Outcome, Trap>),
     rng: &mut Rng,
     stats: &mut Workload3Stats,
-) -> Result<(), String> {
+) -> Result<Result<Outcome, Trap>, String> {
     let mut vm = Vm::new();
     let blocking = execute_detailed(program, "main", &[], DST_LIMITS, true, &mut vm)?;
     tally(stats, &blocking);
@@ -2380,7 +2430,415 @@ fn check_slicing(
             describe_full(&blocking)
         ));
     }
+    Ok(blocking)
+}
+
+/// Host that records every call the VM makes, with the run's counters at that moment, so
+/// two VMs can be compared call for call.
+struct RecordingHost<'p> {
+    inner: TesthostDispatch<'p>,
+    log: Vec<String>,
+}
+
+impl<'p> RecordingHost<'p> {
+    const fn new(program: &'p Program, deferred: bool) -> Self {
+        Self {
+            inner: TesthostDispatch::new(program, deferred),
+            log: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, extern_idx: u32, args: &[HostValue], ctx: &HostCtx<'_>) {
+        let stats = ctx.stats();
+        let args = args
+            .iter()
+            .map(HostValue::format_canonical)
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.log.push(format!(
+            "extern {extern_idx}({args}) at fuel {} mem_peak {}",
+            stats.fuel_used, stats.mem_peak
+        ));
+    }
+}
+
+impl Host for RecordingHost<'_> {
+    fn call(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostValue, HostError> {
+        self.record(extern_idx, args, ctx);
+        self.inner.call(extern_idx, args, ctx)
+    }
+
+    fn call_step(
+        &mut self,
+        extern_idx: u32,
+        args: &[HostValue],
+        ctx: &mut HostCtx<'_>,
+    ) -> Result<HostReply, HostError> {
+        self.record(extern_idx, args, ctx);
+        self.inner.call_step(extern_idx, args, ctx)
+    }
+}
+
+/// How a lockstep run is sliced and checkpointed.
+#[derive(Debug, Clone, Copy)]
+struct LockstepPlan {
+    limits: Limits,
+    slice: u64,
+    mode: HostMode,
+    /// Compare checkpoints after every `snapshot_every`-th slice (and at every host call).
+    snapshot_every: u64,
+    /// Replace the planned VM with one restored from its checkpoint after this slice.
+    restore_at: Option<u64>,
+}
+
+/// Drive a planned VM and an unplanned VM side by side through `main`.
+///
+/// After every slice both must report the same step (value, host call, or trap with its
+/// call chain) and the same counters, and at sampled suspension points both must freeze to
+/// byte-identical checkpoints. Host replies are delivered identically to both, and the
+/// recorded host-call sequences must match. Returns the shared final result.
+#[allow(clippy::too_many_lines)] // one linear driver keeps the comparison order auditable
+fn lockstep(
+    program: &Program,
+    plan: &FastPlan,
+    how: LockstepPlan,
+    stats: &mut Workload3Stats,
+) -> Result<Result<Outcome, Trap>, String> {
+    let (export_idx, _) = program
+        .find_export("main")
+        .ok_or_else(|| String::from("export `main` missing"))?;
+    let deferred = how.mode == HostMode::Deferred;
+    let mut planned = Vm::new();
+    let mut raw = Vm::new();
+    let mut planned_host = RecordingHost::new(program, deferred);
+    let mut raw_host = RecordingHost::new(program, deferred);
+    let started = planned.start(program, export_idx, &[], how.limits);
+    if started != raw.start(program, export_idx, &[], how.limits) {
+        return Err(String::from(
+            "start differs between planned and unplanned VMs",
+        ));
+    }
+    if let Err(trap) = started {
+        return Ok(Err(trap));
+    }
+    stats.lockstep_runs = stats.lockstep_runs.saturating_add(1);
+    let max_slices = how.limits.fuel.saturating_add(2);
+    let mut n = 0u64;
+    let out = loop {
+        if n >= max_slices {
+            return Err(format!("lockstep run made no progress after {n} slices"));
+        }
+        n = n.saturating_add(1);
+        stats.lockstep_slices = stats.lockstep_slices.saturating_add(1);
+        let step = planned.resume_planned(program, plan, &mut planned_host, how.slice);
+        let raw_step = raw.resume(program, &mut raw_host, how.slice);
+        if step != raw_step {
+            let show = |s: &Result<Step, Trap>| match s {
+                Err(t) => trap_chain(t),
+                Ok(s) => format!("{s:?}"),
+            };
+            return Err(format!(
+                "slice {n} (slice_fuel {}): planned {} vs unplanned {}",
+                how.slice,
+                show(&step),
+                show(&raw_step)
+            ));
+        }
+        if planned.stats() != raw.stats() {
+            return Err(format!(
+                "slice {n}: counters differ: planned {:?} vs unplanned {:?}",
+                planned.stats(),
+                raw.stats()
+            ));
+        }
+        let pending = match step {
+            Ok(Step::Done(outcome)) => break Ok(outcome),
+            Err(trap) => break Err(trap),
+            Ok(Step::Yielded) => None,
+            Ok(Step::HostCall(call)) => Some(call),
+        };
+        let restore = how.restore_at == Some(n);
+        if pending.is_some() || restore || n.checked_rem(how.snapshot_every) == Some(0) {
+            let frozen = planned
+                .snapshot(program, pending.as_ref())
+                .map_err(|e| format!("planned snapshot after slice {n}: {e}"))?;
+            let raw_frozen = raw
+                .snapshot(program, pending.as_ref())
+                .map_err(|e| format!("unplanned snapshot after slice {n}: {e}"))?;
+            if frozen != raw_frozen {
+                return Err(format!(
+                    "checkpoints differ after slice {n} (slice_fuel {})",
+                    how.slice
+                ));
+            }
+            stats.checkpoint_parity = stats.checkpoint_parity.saturating_add(1);
+            if restore {
+                let mut thawed = Vm::new();
+                thawed
+                    .restore(program, &frozen, how.limits)
+                    .map_err(|e| format!("restore after slice {n}: {e}"))?;
+                planned.cancel();
+                planned = thawed;
+                stats.restores = stats.restores.saturating_add(1);
+            }
+        }
+        if let Some(call) = pending {
+            let name = planned_host
+                .inner
+                .extern_name(call.extern_idx)
+                .unwrap_or("");
+            let (reply, host_fuel) = deferred_reply(name, &call.args);
+            stats.provided = stats.provided.saturating_add(1);
+            let provided = planned.provide(program, reply.clone(), host_fuel);
+            if provided != raw.provide(program, reply, host_fuel) {
+                return Err(format!("slice {n}: provide differs"));
+            }
+            if let Err(trap) = provided {
+                break Err(trap);
+            }
+        }
+    };
+    if planned_host.log != raw_host.log {
+        return Err(format!(
+            "host call sequences differ:\n planned {:?}\n unplanned {:?}",
+            planned_host.log, raw_host.log
+        ));
+    }
+    stats.recorded_host_calls = stats
+        .recorded_host_calls
+        .saturating_add(u64::try_from(planned_host.log.len()).unwrap_or(u64::MAX));
+    for (vm, which) in [(&planned, "planned"), (&raw, "unplanned")] {
+        if vm.live_objects() != 0 || vm.live_bytes() != 0 || vm.is_suspended() {
+            return Err(format!("{which} VM not empty after a lockstep run"));
+        }
+    }
+    Ok(out)
+}
+
+/// Lockstep checks for one program against its blocking result: `slice_fuel = 1` and a
+/// random slice, each with sampled checkpoint comparisons and a mid-run restore, then exhaustion at fuel `F - 1`, a random fuel cut, and memory `M - 1`.
+fn check_lockstep(
+    program: &Program,
+    blocking: &Result<Outcome, Trap>,
+    rng: &mut Rng,
+    stats: &mut Workload3Stats,
+) -> Result<(), String> {
+    let plan = FastPlan::compile(program);
+    // Checkpoints hash the whole program, so they are sampled: every 32nd to 95th
+    // single-instruction slice, every 1st to 8th random slice, and every host call.
+    let single = LockstepPlan {
+        limits: DST_LIMITS,
+        slice: 1,
+        mode: HostMode::Sync,
+        snapshot_every: rng.below(64).saturating_add(32),
+        restore_at: Some(rng.below(256).saturating_add(1)),
+    };
+    let random = LockstepPlan {
+        slice: rng.below(36).saturating_add(2),
+        mode: if rng.chance(50) {
+            HostMode::Deferred
+        } else {
+            HostMode::Sync
+        },
+        snapshot_every: rng.below(8).saturating_add(1),
+        restore_at: Some(rng.below(16).saturating_add(1)),
+        ..single
+    };
+    for how in [single, random] {
+        let out = lockstep(program, &plan, how, stats)?;
+        if &out != blocking {
+            return Err(format!(
+                "lockstep {how:?} differs from blocking call: {} vs {}",
+                describe_full(&out),
+                describe_full(blocking)
+            ));
+        }
+    }
+    let Ok(done) = blocking else {
+        return Ok(());
+    };
+    let (fuel, mem) = (done.stats.fuel_used, done.stats.mem_peak);
+    let mut cuts = Vec::new();
+    if let Some(less) = fuel.checked_sub(1) {
+        cuts.push((
+            Limits {
+                fuel: less,
+                ..DST_LIMITS
+            },
+            TrapKind::OutOfFuel,
+        ));
+        let cut = rng.below(fuel);
+        cuts.push((
+            Limits {
+                fuel: cut,
+                ..DST_LIMITS
+            },
+            TrapKind::OutOfFuel,
+        ));
+    }
+    if let Some(less) = mem.checked_sub(1) {
+        cuts.push((
+            Limits {
+                memory_bytes: less,
+                ..DST_LIMITS
+            },
+            TrapKind::OutOfMemory,
+        ));
+    }
+    for (limits, expected) in cuts {
+        let how = LockstepPlan {
+            limits,
+            snapshot_every: 64,
+            restore_at: None,
+            ..random
+        };
+        match lockstep(program, &plan, how, stats)? {
+            Err(trap) if trap.kind == expected => {
+                stats.boundary_traps = stats.boundary_traps.saturating_add(1);
+            }
+            other => {
+                return Err(format!(
+                    "limits {limits:?} should trap {expected}, got {}",
+                    describe_full(&other)
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Programs shaped to exercise the VM's guarded fast paths: fused fill, append, counting,
+/// and overflowing loops, list-element branches on a shared (copy-on-write) list, scalar
+/// leaf calls, and recursion deep enough to exceed the call depth limit. The placeholders
+/// are replaced per seed so traps (index, overflow, call depth) appear on some seeds only.
+const FUSED_BASES: [&str; 3] = [
+    "pub fn main() -> Int {
+    let n = {N}
+    let mut flags: List<Bool> = []
+    for i in 0..=n {
+        flags.push(false)
+    }
+    let before = flags
+    let limit = n + {E}
+    let mut count = 0
+    for i in 2..=n {
+        if !flags[i] {
+            count += 1
+            let mut j = i * i
+            while j <= limit {
+                flags[j] = true
+                j += i
+            }
+        }
+    }
+    let mut k = 0
+    let mut hits = 0
+    while k < n {
+        hits += 1
+        k += 3
+    }
+    count * 1000 + hits + before.len()
+}
+",
+    "fn fib(n: Int) -> Int {
+    if n < 2 {
+        n
+    } else {
+        fib(n - 1) + fib(n - 2)
+    }
+}
+
+fn steps(n: Int) -> Int {
+    if n <= 0 {
+        0
+    } else {
+        1 + steps(n - 3)
+    }
+}
+
+fn small(n: Int) -> Bool {
+    if n < 5 {
+        true
+    } else {
+        false
+    }
+}
+
+fn deep(n: Int) -> Int {
+    if n < 1 {
+        7
+    } else {
+        deep(n - 1) + 1
+    }
+}
+
+pub fn main() -> Int {
+    let mut t = 0
+    for i in 0..{N} {
+        if small(i) {
+            t += 1
+        }
+    }
+    fib({F}) + steps({N} * 2) + deep({D}) + t
+}
+",
+    "import testhost
+
+pub fn main() -> Int {
+    let n = testhost.echo_int({N})
+    let word = testhost.echo_str(f\"w{n}\")
+    let mut names: List<String> = []
+    for i in 0..=n {
+        names.push(word)
+    }
+    let mut i = 0
+    while i < n {
+        names[i] = word
+        i += 2
+    }
+    let mut x = {BIG}
+    let mut m = 0
+    while m < 4 {
+        x = x * 3
+        m += 1
+    }
+    names.len() + x % 1000 + testhost.echo_int(m)
+}
+",
+];
+
+/// Source of the fast-path program workload 3 replays for `seed`.
+pub fn fused_base_program(seed: u64) -> String {
+    let len = u64::try_from(FUSED_BASES.len()).unwrap_or(1);
+    let pick = usize::try_from(seed.checked_rem(len).unwrap_or(0)).unwrap_or(0);
+    let n = seed.checked_rem(40).unwrap_or(0).saturating_add(3);
+    let extra = if seed.checked_rem(7) == Some(0) { 3 } else { 0 };
+    let depth = if seed.checked_rem(4) == Some(0) {
+        80
+    } else {
+        seed.checked_rem(30).unwrap_or(0)
+    };
+    let fib = seed.checked_rem(12).unwrap_or(0).saturating_add(5);
+    let big = if seed.checked_rem(2) == Some(0) {
+        // `i64::MAX / 3 + 1`: the first `* 3` overflows.
+        3_074_457_345_618_258_603
+    } else {
+        i64::try_from(seed.checked_rem(100).unwrap_or(0))
+            .unwrap_or(0)
+            .saturating_add(1)
+    };
+    FUSED_BASES.get(pick).map_or_else(String::new, |base| {
+        base.replace("{N}", &n.to_string())
+            .replace("{E}", &extra.to_string())
+            .replace("{D}", &depth.to_string())
+            .replace("{F}", &fib.to_string())
+            .replace("{BIG}", &big.to_string())
+    })
 }
 
 /// Source of the v0.2 base program workload 3 replays for `seed`.
@@ -2400,7 +2858,11 @@ pub fn check_slicing_seed(
     stats: &mut Workload3Stats,
 ) -> Result<(), DstFailure> {
     let mut rng = Rng::new(seed ^ 0x51_1CE5_CA9C_E100);
-    for src in [generate_program(seed), slice_base_program(seed)] {
+    for src in [
+        generate_program(seed),
+        slice_base_program(seed),
+        fused_base_program(seed),
+    ] {
         let fail = |message: String| DstFailure {
             workload: "workload3",
             seed,
@@ -2409,7 +2871,8 @@ pub fn check_slicing_seed(
         };
         let program = compile_with_testhost(&src).map_err(&fail)?;
         stats.programs = stats.programs.saturating_add(1);
-        check_slicing(&program, followup, &mut rng, stats).map_err(&fail)?;
+        let blocking = check_slicing(&program, followup, &mut rng, stats).map_err(&fail)?;
+        check_lockstep(&program, &blocking, &mut rng, stats).map_err(&fail)?;
     }
     Ok(())
 }
@@ -2480,6 +2943,16 @@ fn merge3(into: &mut Workload3Stats, from: &Workload3Stats) {
     into.finished_before_cancel = into
         .finished_before_cancel
         .saturating_add(from.finished_before_cancel);
+    into.lockstep_runs = into.lockstep_runs.saturating_add(from.lockstep_runs);
+    into.lockstep_slices = into.lockstep_slices.saturating_add(from.lockstep_slices);
+    into.checkpoint_parity = into
+        .checkpoint_parity
+        .saturating_add(from.checkpoint_parity);
+    into.restores = into.restores.saturating_add(from.restores);
+    into.recorded_host_calls = into
+        .recorded_host_calls
+        .saturating_add(from.recorded_host_calls);
+    into.boundary_traps = into.boundary_traps.saturating_add(from.boundary_traps);
 }
 
 #[cfg(test)]
@@ -2514,6 +2987,34 @@ mod tests {
             let value = out.unwrap().value.format_canonical();
             assert!(!value.contains("mismatch"), "seed {seed}: {value}");
             println!("seed {seed}: {value}");
+        }
+    }
+
+    #[test]
+    fn fused_bases_compile_and_hit_fast_paths() {
+        let mut kinds = BTreeMap::new();
+        for seed in 0..24u64 {
+            let src = fused_base_program(seed);
+            let program = compile_with_testhost(&src).unwrap();
+            let mut vm = Vm::new();
+            let out = execute_detailed(&program, "main", &[], DST_LIMITS, true, &mut vm).unwrap();
+            let key = match &out {
+                Ok(_) => String::from("value"),
+                Err(trap) => trap.kind.to_string(),
+            };
+            *kinds.entry(key).or_insert(0u32) += 1;
+        }
+        println!("{kinds:?}");
+        for kind in [
+            "value",
+            "IndexOutOfBounds",
+            "IntegerOverflow",
+            "CallDepthExceeded",
+        ] {
+            assert!(
+                kinds.contains_key(kind),
+                "no seed produced {kind}: {kinds:?}"
+            );
         }
     }
 

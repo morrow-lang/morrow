@@ -732,7 +732,7 @@ impl Vm {
                 .ok_or_else(|| invalid("operand stack does not match the frames"))?;
             let locals_end = frame
                 .locals_base
-                .checked_add(frame.local_count)
+                .checked_add(frame.local_count())
                 .ok_or(CheckpointError::TooLarge)?;
             let locals = run
                 .locals
@@ -1381,10 +1381,10 @@ fn decode(program: &Program, bytes: &[u8], max: Limits) -> Result<Restored, Chec
             .ok_or_else(|| invalid("frame function does not exist"))?;
         let layout = layout_of(program, desc, 0)
             .map_err(|_| invalid("frame function has an invalid layout"))?;
-        if pc >= layout.code_len {
+        if pc >= desc.code_len {
             return Err(invalid("frame pc is outside its function"));
         }
-        if to_usize(stack_len)? > layout.max_stack {
+        if stack_len > desc.max_stack {
             return Err(invalid("frame stack exceeds max_stack"));
         }
         check.charge(layout.bytes)?;
@@ -1394,21 +1394,12 @@ fn decode(program: &Program, bytes: &[u8], max: Limits) -> Result<Restored, Chec
             stack_len,
             func,
         });
-        frames.push(Frame {
-            func_idx,
-            pc,
-            // Non-top frames are suspended just after their call; a top frame's `last_pc`
-            // is overwritten before the next trap can report it.
-            last_pc: pc.saturating_sub(1),
-            code_start: layout.code_start,
-            code_end: layout.code_end,
-            code_len: layout.code_len,
-            locals_base: 0,
-            local_count: layout.local_count,
-            stack_base: 0,
-            max_stack: layout.max_stack,
-            bytes: layout.bytes,
-        });
+        let mut frame = Frame::new(func_idx, layout.slots, 0, 0);
+        frame.pc = pc;
+        // Non-top frames are suspended just after their call; a top frame's `last_pc` is
+        // overwritten before the next trap can report it.
+        frame.last_pc = pc.saturating_sub(1);
+        frames.push(frame);
     }
     if heads.first().map(|h| h.func_idx) != Some(export_idx) {
         return Err(invalid("root frame is not the export"));
@@ -1427,7 +1418,7 @@ fn decode(program: &Program, bytes: &[u8], max: Limits) -> Result<Restored, Chec
     let mut stack = Vec::new();
     for (frame, head) in frames.iter_mut().zip(&heads) {
         frame.locals_base = locals.len();
-        let frame_locals = check.values(&mut r, frame.local_count, object_count)?;
+        let frame_locals = check.values(&mut r, frame.local_count(), object_count)?;
         locals.extend(frame_locals);
         frame.stack_base = stack.len();
         let frame_stack = check.values(&mut r, to_usize(head.stack_len)?, object_count)?;

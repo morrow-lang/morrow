@@ -616,14 +616,16 @@ impl Vm {
             .and_then(|i| program.funcs.get(i))
             .map(|f| f.name.clone())
             .unwrap_or_default();
-        let word = usize::try_from(at_pc)
+        let word = usize::try_from(frame.func_idx)
             .ok()
-            .and_then(|pc| frame.code_start.checked_add(pc))
+            .and_then(|i| program.funcs.get(i))
+            .and_then(|f| f.code_start.checked_add(at_pc))
+            .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| program.code.get(i))
             .copied();
         let op_text = word.map_or_else(String::new, |w| instruction_text(program, w));
         let loc = program.lookup_debug_location(frame.func_idx, at_pc);
-        let locals_end = frame.locals_base.saturating_add(frame.local_count);
+        let locals_end = frame.locals_base.saturating_add(frame.local_count());
         let locals = self
             .run
             .locals
