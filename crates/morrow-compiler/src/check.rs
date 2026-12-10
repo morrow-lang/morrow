@@ -41,28 +41,176 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
-use morrow_bytecode::BuiltinId;
+use morrow_bytecode::{
+    BuiltinId, FORMAT_ALIGN_CENTER, FORMAT_ALIGN_DEFAULT, FORMAT_ALIGN_LEFT, FORMAT_ALIGN_RIGHT,
+    FORMAT_RADIX_BIN, FORMAT_RADIX_DEC, FORMAT_RADIX_LOWER_HEX, FORMAT_RADIX_OCT,
+    FORMAT_RADIX_UPPER_HEX, PackedFormatSpec,
+};
 use morrow_core::{
     Applicability, CompileLimits, Diagnostic, FieldDef, Fix, FnSig, MapKeyType, OPTION_TYPE_ID,
-    RESULT_TYPE_ID, Severity, SourceId, SourceSet, Span, TypeDef, TypeId, TypeRef, VariantDef,
+    RESULT_TYPE_ID, Severity, SourceId, SourceSet, Span, TextEdit, TypeDef, TypeId, TypeRef,
+    VariantDef,
 };
 use morrow_syntax::{
-    AssignOp, BinOp, Block, ConstLit, Expr, ExprKind, Item, MatchArm, MockDecl, Module, Param,
-    Pattern, PatternKind, RecordUpdateExpr, Stmt, StmtKind, StringPart, TypeExpr, UnaryOp,
-    WhileLetStmt,
+    AssignOp, BinOp, Block, ConstLit, Expr, ExprKind, FormatAlign, FormatRadix, FormatSpec, Item,
+    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordUpdateExpr, Stmt, StmtKind,
+    StringPart, TypeExpr, TypeExprKind, UnaryOp, WhileLetStmt,
 };
 
 use crate::CompileOptions;
+use crate::caps::verify_capabilities;
 use crate::hir::{
     HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
     HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram,
     HirPubConst, HirResultHofKind, HirStmt, HirStmtKind, HirTest,
 };
 use crate::resolve::{
-    DefaultState, Diags, FnEntry, Globals, ItemKind, Lookup, build_module_graph_with,
-    collect_globals, type_index, with_suggestion,
+    DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup,
+    ResolvedCaps, build_module_graph_with, collect_globals, type_index, with_suggestion,
 };
+
+/// Maximum total generic specializations emitted per compilation.
+const MAX_MONO_SPECIALIZATIONS: usize = 256;
+/// Maximum generic instantiation chain depth (guards against exponential/infinite chains).
+const MAX_MONO_DEPTH: usize = 32;
+
+/// Key identifying a generic function or generic `impl` method definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum GenericKey {
+    Fn(u32),
+    Method(u32),
+}
+
+/// One queued monomorphization specialization waiting to have its body checked.
+#[derive(Debug, Clone)]
+struct MonoJob {
+    key: GenericKey,
+    type_args: Vec<TypeRef>,
+    func_idx: u32,
+    display_name: String,
+    sig: FnSig,
+    /// Instantiation chain from the root call to this specialization.
+    chain: Vec<(GenericKey, Vec<TypeRef>)>,
+}
+
+/// Deterministic monomorphization worklist shared across a single compilation pass.
+#[derive(Debug)]
+struct MonoState {
+    base_fn_count: usize,
+    seen: Vec<(GenericKey, Vec<TypeRef>, u32)>,
+    jobs: Vec<MonoJob>,
+    results: Vec<Option<HirFn>>,
+    caps: Vec<Option<ResolvedCaps>>,
+    cursor: usize,
+}
+
+impl MonoState {
+    const fn new(base_fn_count: usize) -> Self {
+        Self {
+            base_fn_count,
+            seen: Vec::new(),
+            jobs: Vec::new(),
+            results: Vec::new(),
+            caps: Vec::new(),
+            cursor: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request(
+        &mut self,
+        g: &Globals<'_>,
+        key: GenericKey,
+        base_name: &str,
+        type_args: Vec<TypeRef>,
+        sig: FnSig,
+        caps: Option<ResolvedCaps>,
+        call_span: Span,
+        active_chain: &[(GenericKey, Vec<TypeRef>)],
+        d: &mut Diags<'_>,
+    ) -> Option<u32> {
+        if let Some((_, _, existing)) = self
+            .seen
+            .iter()
+            .find(|(k, args, _)| *k == key && *args == type_args)
+        {
+            return Some(*existing);
+        }
+        let display_name = format_spec_name(g, base_name, &type_args);
+        if let Some((_, prev_args)) = active_chain
+            .iter()
+            .find(|(k, args)| *k == key && args != &type_args)
+        {
+            let prev_name = format_spec_name(g, base_name, prev_args);
+            d.error_hint(
+                "E0351",
+                call_span,
+                format!(
+                    "polymorphic recursion detected in generic function `{base_name}`: `{prev_name}` instantiates `{display_name}`"
+                ),
+                "generic functions may recurse with identical type arguments, not growing or changing ones",
+            );
+            return None;
+        }
+        if active_chain.len() >= MAX_MONO_DEPTH {
+            d.error(
+                "E0351",
+                call_span,
+                format!(
+                    "generic specialization depth exceeded limit of {MAX_MONO_DEPTH} while instantiating `{display_name}`"
+                ),
+            );
+            return None;
+        }
+        if self.jobs.len() >= MAX_MONO_SPECIALIZATIONS {
+            d.error(
+                "E0351",
+                call_span,
+                format!(
+                    "generic specialization count exceeded limit of {MAX_MONO_SPECIALIZATIONS} while instantiating `{display_name}`"
+                ),
+            );
+            return None;
+        }
+        let slot = self.jobs.len();
+        let Some(func_idx) = self
+            .base_fn_count
+            .checked_add(slot)
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            d.error("E0104", call_span, "too many functions");
+            return None;
+        };
+        let mut chain = active_chain.to_vec();
+        chain.push((key, type_args.clone()));
+        self.seen.push((key, type_args.clone(), func_idx));
+        self.jobs.push(MonoJob {
+            key,
+            type_args,
+            func_idx,
+            display_name,
+            sig,
+            chain,
+        });
+        self.results.push(None);
+        self.caps.push(caps);
+        Some(func_idx)
+    }
+
+    fn next_job(&mut self) -> Option<(usize, MonoJob)> {
+        let idx = self.cursor;
+        let job = self.jobs.get(idx)?.clone();
+        self.cursor = idx.saturating_add(1);
+        Some((idx, job))
+    }
+}
+
+fn format_spec_name(g: &Globals<'_>, base: &str, type_args: &[TypeRef]) -> String {
+    let args: Vec<String> = type_args.iter().map(|t| g.display(t)).collect();
+    format!("{base}<{}>", args.join(", "))
+}
 
 /// Resolve modules and bidirectionally typecheck `root_module` with explicit options.
 ///
@@ -207,25 +355,59 @@ fn check_modules(
     let graph = build_module_graph_with(modules, root_module, candidates, false, &mut d)?;
     let globals = collect_globals(graph, limits, &mut d);
     let _ = lower_field_defaults(&globals, &mut d, false);
-    let mut funcs = Vec::with_capacity(globals.fns.len());
+    let mono = RefCell::new(MonoState::new(globals.fns.len()));
+    let mut all_funcs: Vec<Option<HirFn>> = Vec::with_capacity(globals.fns.len());
     for entry in &globals.fns {
         if !entry.sig_ok {
+            all_funcs.push(None);
             continue;
         }
         let mut fcx = Fcx::new(&globals, &mut d, entry.module, entry.sig.ret.clone());
+        fcx.mono = Some(&mono);
         if collect_locals {
             fcx.locals = Some(LocalTracker::default());
         }
-        if let Some(func) = fcx.check_fn(entry) {
-            funcs.push(func);
-        }
+        all_funcs.push(fcx.check_fn(entry));
     }
-    let mut tests = Vec::new();
+    let mut pending_tests = Vec::new();
     if options.include_tests {
-        check_tests(&globals, &mut d, &mut funcs, &mut tests);
+        check_tests(&globals, &mut d, Some(&mono), &mut pending_tests);
     }
+    drain_mono(&globals, &mut d, &mono, collect_locals, None);
+    let mono_state = mono.into_inner();
+    all_funcs.extend(mono_state.results);
+    let all_caps: Vec<Option<&ResolvedCaps>> = globals
+        .fns
+        .iter()
+        .map(|f| f.caps.as_ref())
+        .chain(mono_state.caps.iter().map(Option::as_ref))
+        .collect();
+    verify_capabilities(&globals, &all_funcs, &all_caps, &mut d);
     if d.has_errors() {
         return None;
+    }
+    let mut funcs: Vec<HirFn> = all_funcs.into_iter().flatten().collect();
+    let mut tests = Vec::with_capacity(pending_tests.len());
+    for pending in pending_tests {
+        let Ok(func_idx) = u32::try_from(funcs.len()) else {
+            d.error("E0104", pending.test_fn.span, "too many functions");
+            return None;
+        };
+        funcs.push(pending.test_fn);
+        let mut mocks = Vec::with_capacity(pending.mocks.len());
+        for (ext_idx, mock_fn) in pending.mocks {
+            let Ok(mock_idx) = u32::try_from(funcs.len()) else {
+                d.error("E0104", mock_fn.span, "too many functions");
+                return None;
+            };
+            funcs.push(mock_fn);
+            mocks.push((ext_idx, mock_idx));
+        }
+        tests.push(HirTest {
+            name: pending.name,
+            func_idx,
+            mocks,
+        });
     }
     Some(HirProgram {
         types: globals.table.clone(),
@@ -234,6 +416,97 @@ fn check_modules(
         tests,
         pub_consts: root_pub_consts(&globals),
     })
+}
+
+/// Drain all queued monomorphization specializations deterministically.
+fn drain_mono(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    mono: &RefCell<MonoState>,
+    collect_locals: bool,
+    mut record_out: Option<&mut Vec<BodyFacts>>,
+) {
+    loop {
+        let next = mono.borrow_mut().next_job();
+        let Some((slot, job)) = next else {
+            break;
+        };
+        let (module, type_param_names, self_param, self_ty, params, ret_ty_span, body, span) =
+            match job.key {
+                GenericKey::Fn(idx) => {
+                    let Some(entry) = usize::try_from(idx).ok().and_then(|i| g.generic_fns.get(i))
+                    else {
+                        continue;
+                    };
+                    (
+                        entry.module,
+                        &entry.type_params,
+                        None,
+                        None,
+                        entry.decl.params.as_slice(),
+                        entry.decl.ret_ty.as_ref().map(|t| t.span),
+                        &entry.decl.body,
+                        entry.decl.span,
+                    )
+                }
+                GenericKey::Method(idx) => {
+                    let Some(entry) = usize::try_from(idx)
+                        .ok()
+                        .and_then(|i| g.generic_methods.get(i))
+                    else {
+                        continue;
+                    };
+                    (
+                        entry.module,
+                        &entry.type_params,
+                        entry.decl.self_param,
+                        entry.self_ty.as_ref(),
+                        entry.decl.params.as_slice(),
+                        entry.decl.ret_ty.as_ref().map(|t| t.span),
+                        &entry.decl.body,
+                        entry.decl.span,
+                    )
+                }
+            };
+        let env: BTreeMap<String, TypeRef> = type_param_names
+            .iter()
+            .cloned()
+            .zip(job.type_args.iter().cloned())
+            .collect();
+        let mut fcx = Fcx::new(g, d, module, job.sig.ret.clone());
+        fcx.mono = Some(mono);
+        fcx.mono_chain = job.chain;
+        fcx.type_params = Some(env);
+        if collect_locals {
+            fcx.locals = Some(LocalTracker::default());
+        }
+        if record_out.is_some() {
+            fcx.rec = Some(Recorder::default());
+        }
+        let hir = fcx.check_fn_body(
+            &job.display_name,
+            false,
+            &job.sig,
+            self_param,
+            self_ty,
+            params,
+            ret_ty_span,
+            body,
+            span,
+        );
+        let rec = fcx.rec.take().unwrap_or_default();
+        if let Some(out) = record_out.as_deref_mut() {
+            out.push(BodyFacts {
+                module,
+                fn_index: usize::try_from(job.func_idx).ok(),
+                func: hir.clone(),
+                rec,
+            });
+        }
+        if let Some(res_slot) = mono.borrow_mut().results.get_mut(slot) {
+            *res_slot = hir;
+        }
+    }
 }
 
 /// Facts recorded while checking one function or test body for editor analysis.
@@ -258,15 +531,20 @@ pub(crate) fn analyze_bodies(
     d: &mut Diags<'_>,
     include_tests: bool,
 ) -> Vec<BodyFacts> {
+    let mono = RefCell::new(MonoState::new(g.fns.len()));
     let mut out = Vec::new();
+    let mut all_funcs: Vec<Option<HirFn>> = Vec::with_capacity(g.fns.len());
     for (idx, entry) in g.fns.iter().enumerate() {
         if !entry.sig_ok {
+            all_funcs.push(None);
             continue;
         }
         let mut fcx = Fcx::new(g, d, entry.module, entry.sig.ret.clone());
+        fcx.mono = Some(&mono);
         fcx.rec = Some(Recorder::default());
         let func = fcx.check_fn(entry);
         let rec = fcx.rec.take().unwrap_or_default();
+        all_funcs.push(func.clone());
         out.push(BodyFacts {
             module: entry.module,
             fn_index: Some(idx),
@@ -283,6 +561,7 @@ pub(crate) fn analyze_bodies(
                 };
                 let params = test_param_types(g, d, root, &test.params);
                 let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
+                fcx.mono = Some(&mono);
                 fcx.rec = Some(Recorder::default());
                 fcx.scopes.push(BTreeMap::new());
                 if let Some(params) = &params {
@@ -300,6 +579,16 @@ pub(crate) fn analyze_bodies(
             }
         }
     }
+    drain_mono(g, d, &mono, false, Some(&mut out));
+    let mono_state = mono.into_inner();
+    all_funcs.extend(mono_state.results);
+    let all_caps: Vec<Option<&ResolvedCaps>> = g
+        .fns
+        .iter()
+        .map(|f| f.caps.as_ref())
+        .chain(mono_state.caps.iter().map(Option::as_ref))
+        .collect();
+    verify_capabilities(g, &all_funcs, &all_caps, d);
     out
 }
 
@@ -365,13 +654,26 @@ pub(crate) fn lower_field_defaults(
 ///
 /// Field defaults are restricted to pure, side-effect-free literal and constructor forms so
 /// they can be evaluated at every construction site without observable effects.
+#[allow(clippy::too_many_lines)]
 fn default_form_error(g: &Globals<'_>, module: usize, expr: &Expr) -> Option<(Span, String)> {
     let item_kind = |qualifier: Option<&str>, name: &str| -> Option<ItemKind> {
-        let target = match qualifier {
-            Some(q) => g.imported_module(module, q)?,
-            None => module,
-        };
-        g.items.get(target)?.get(name).map(|e| e.kind)
+        match qualifier {
+            Some(q) => {
+                let target = g.imported_module(module, q)?;
+                g.items.get(target)?.get(name).map(|e| e.kind)
+            }
+            None => g
+                .items
+                .get(module)
+                .and_then(|ns| ns.get(name))
+                .map(|e| e.kind)
+                .or_else(|| {
+                    g.selective_items
+                        .get(module)
+                        .and_then(|sel| sel.get(name))
+                        .map(|s| s.entry.kind)
+                }),
+        }
     };
     let all = |exprs: &mut dyn Iterator<Item = &Expr>| {
         for e in exprs {
@@ -497,12 +799,20 @@ fn restamp(expr: &mut HirExpr, span: Span) {
     }
 }
 
-/// Check every `test` block of the root module, appending test and mock functions to `funcs`.
+/// Checked test body plus its mock functions, awaiting final `func_idx` assignment after
+/// monomorphization finishes.
+struct PendingTest {
+    name: String,
+    test_fn: HirFn,
+    mocks: Vec<(u32, HirFn)>,
+}
+
+/// Check every `test` block of the root module into [`PendingTest`] entries.
 fn check_tests(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
-    funcs: &mut Vec<HirFn>,
-    tests: &mut Vec<HirTest>,
+    mono: Option<&RefCell<MonoState>>,
+    out: &mut Vec<PendingTest>,
 ) {
     let root = g.graph.root;
     let Some(entry) = g.graph.modules.get(root) else {
@@ -526,6 +836,7 @@ fn check_tests(
             continue;
         };
         let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
+        fcx.mono = mono;
         fcx.scopes.push(BTreeMap::new());
         fcx.bind_params(&test.params, &params);
         let body = fcx.block_against(&test.body, &TypeRef::Unit);
@@ -534,11 +845,7 @@ fn check_tests(
         let Some((body, _)) = body else {
             continue;
         };
-        let Ok(func_idx) = u32::try_from(funcs.len()) else {
-            d.error("E0104", test.span, "too many functions");
-            return;
-        };
-        funcs.push(HirFn {
+        let test_fn = HirFn {
             name: format!("test {}", test.name),
             is_export: false,
             sig: FnSig {
@@ -549,10 +856,10 @@ fn check_tests(
             body,
             span: test.span,
             locals: Vec::new(),
-        });
-        let mut mocks: Vec<(u32, u32)> = Vec::with_capacity(test.mocks.len());
+        };
+        let mut mocks: Vec<(u32, HirFn)> = Vec::with_capacity(test.mocks.len());
         for mock in &test.mocks {
-            let Some((ext_idx, func)) = check_mock(g, d, mock, &test.name) else {
+            let Some((ext_idx, func)) = check_mock(g, d, mono, mock, &test.name) else {
                 continue;
             };
             if mocks.iter().any(|(e, _)| *e == ext_idx) {
@@ -566,16 +873,11 @@ fn check_tests(
                 );
                 continue;
             }
-            let Ok(mock_idx) = u32::try_from(funcs.len()) else {
-                d.error("E0104", mock.span, "too many functions");
-                return;
-            };
-            funcs.push(func);
-            mocks.push((ext_idx, mock_idx));
+            mocks.push((ext_idx, func));
         }
-        tests.push(HirTest {
+        out.push(PendingTest {
             name: test.name.clone(),
-            func_idx,
+            test_fn,
             mocks,
         });
     }
@@ -605,6 +907,7 @@ fn test_param_types(
 fn check_mock(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
+    mono: Option<&RefCell<MonoState>>,
     mock: &MockDecl,
     test_name: &str,
 ) -> Option<(u32, HirFn)> {
@@ -652,6 +955,7 @@ fn check_mock(
     }
     let ret = ext.sig.ret.clone();
     let mut fcx = Fcx::new(g, d, root, ret.clone());
+    fcx.mono = mono;
     fcx.scopes.push(BTreeMap::new());
     let (_, ok) = fcx.bind_lambda_params(&mock.params, &ext.sig.params);
     let body = fcx.expr_against(&mock.body, &ret);
@@ -821,6 +1125,12 @@ struct Fcx<'g, 'a, 'x, 'd> {
     locals: Option<LocalTracker>,
     /// Furthest source byte checked so far: closes the scopes of collected locals.
     high_water: u32,
+    /// Shared monomorphization worklist (present during function/test checking).
+    mono: Option<&'x RefCell<MonoState>>,
+    /// Active instantiation chain when checking a generic specialization.
+    mono_chain: Vec<(GenericKey, Vec<TypeRef>)>,
+    /// Concrete type-parameter bindings when checking a generic specialization body.
+    type_params: Option<BTreeMap<String, TypeRef>>,
 }
 
 /// Debug-local collection state of one function body.
@@ -847,6 +1157,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             in_default: false,
             locals: None,
             high_water: 0,
+            mono: None,
+            mono_chain: Vec::new(),
+            type_params: None,
+        }
+    }
+
+    fn resolve_ann(&mut self, ty: &TypeExpr) -> Option<TypeRef> {
+        if let Some(env) = &self.type_params {
+            self.g
+                .resolve_annotation_with_params(self.module, ty, env, self.d)
+        } else {
+            self.g.resolve_annotation(self.module, ty, self.d)
         }
     }
 
@@ -1101,7 +1423,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut slots = Vec::with_capacity(params.len());
         for ((name, ann, span), want) in params.iter().zip(tys) {
             if let Some(ann) = ann {
-                match self.g.resolve_annotation(self.module, ann, self.d) {
+                match self.resolve_ann(ann) {
                     Some(found) if found == *want => {}
                     Some(found) => {
                         let msg = format!(
@@ -1204,32 +1526,67 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     }
 
     fn check_fn(&mut self, entry: &FnEntry<'_>) -> Option<HirFn> {
-        let decl = entry.decl;
+        let ret_ty_span = match &entry.source {
+            FnSource::Fn(decl) => decl.ret_ty.as_ref().map(|t| t.span),
+            FnSource::ImplMethod { decl, .. } => decl.ret_ty.as_ref().map(|t| t.span),
+        };
+        self.check_fn_body(
+            &entry.name,
+            entry.is_export,
+            &entry.sig,
+            entry.source.self_param(),
+            entry.source.self_ty(),
+            entry.source.params(),
+            ret_ty_span,
+            entry.source.body(),
+            entry.source.span(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_fn_body(
+        &mut self,
+        name: &str,
+        is_export: bool,
+        sig: &FnSig,
+        self_param: Option<Span>,
+        self_ty: Option<&TypeRef>,
+        params: &[Param],
+        ret_ty_span: Option<Span>,
+        body_ast: &Block,
+        span: Span,
+    ) -> Option<HirFn> {
         self.scopes.push(BTreeMap::new());
-        self.bind_params(&decl.params, &entry.sig.params);
-        self.ret_span = decl.ret_ty.as_ref().map(|t| t.span);
-        let ret = entry.sig.ret.clone();
+        if let (Some(self_span), Some(sty)) = (self_param, self_ty) {
+            self.bind("self", Some(sty.clone()), false, BindSite::Param(self_span));
+            let rest_tys = sig.params.get(1..).unwrap_or(&[]);
+            self.bind_params(params, rest_tys);
+        } else {
+            self.bind_params(params, &sig.params);
+        }
+        self.ret_span = ret_ty_span;
+        let ret = sig.ret.clone();
         let start = self.d.len();
-        let body = self.block_against(&decl.body, &ret);
+        let body = self.block_against(body_ast, &ret);
         if let Some(ret_span) = self.ret_span {
             let msg = format!(
                 "expected `{}` because of this return type",
                 self.display(&ret)
             );
-            let at = decl.body.tail.as_ref().map_or(decl.body.span, |t| t.span);
+            let at = body_ast.tail.as_ref().map_or(body_ast.span, |t| t.span);
             self.label_mismatch(start, at, ret_span, &msg);
         }
-        self.note_end(decl.span.end);
+        self.note_end(span.end);
         self.pop_scope();
         let (body, _) = body?;
         let locals = self.locals.take().map(|t| t.done).unwrap_or_default();
         Some(HirFn {
-            name: entry.name.clone(),
-            is_export: entry.is_export,
-            sig: entry.sig.clone(),
+            name: String::from(name),
+            is_export,
+            sig: sig.clone(),
             local_count: self.next_slot,
             body,
-            span: decl.span,
+            span,
             locals,
         })
     }
@@ -1330,14 +1687,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 value,
             } => {
                 let mut ann_failed = false;
-                let ann = match ty {
-                    Some(te) => {
-                        let resolved = self.g.resolve_annotation(self.module, te, self.d);
-                        ann_failed = resolved.is_none();
-                        resolved
-                    }
-                    None => None,
-                };
+                let ann = ty.as_ref().and_then(|te| {
+                    let resolved = self.resolve_ann(te);
+                    ann_failed = resolved.is_none();
+                    resolved
+                });
                 let start = self.d.len();
                 let checked = match &ann {
                     Some(want) => self.expr_against(value, want),
@@ -1382,6 +1736,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 value,
                 else_block,
             } => self.let_else(pattern, value, else_block, span),
+            StmtKind::LetPattern { pattern, value } => self.let_pattern(pattern, value, span),
             StmtKind::Assign { target, op, value } => {
                 let steps: Vec<PathStep<'_>> = target
                     .steps
@@ -1680,6 +2035,90 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             },
         ];
         let div = value.div;
+        let matched = HirExpr {
+            kind: HirExprKind::Match {
+                scrutinee: bx(value.e),
+                arms,
+            },
+            ty: TypeRef::Unit,
+            span,
+        };
+        Some((
+            HirStmt {
+                kind: HirStmtKind::Expr(matched),
+                span,
+            },
+            div,
+        ))
+    }
+
+    /// Irrefutable `let PATTERN = value` destructuring (without `else`), verified via `PatSpace`.
+    fn let_pattern(
+        &mut self,
+        pattern: &Pattern,
+        value: &Expr,
+        span: Span,
+    ) -> Option<(HirStmt, bool)> {
+        let value_span = value.span;
+        let value = self.expr(value, None)?;
+        let ty = value.e.ty.clone();
+        self.scopes.push(BTreeMap::new());
+        let mut names = BTreeSet::new();
+        let pat = self.pattern(pattern, &ty, &mut names);
+        let bindings = self.scopes.pop().unwrap_or_default();
+        self.merge_popped_scope();
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.extend(bindings);
+        }
+        let pat = pat?;
+        let space = PatSpace { g: self.g };
+        let tys = core::slice::from_ref(&ty);
+        let rows = alloc::vec![alloc::vec![space.pat(&pat)]];
+        if space.useful(&rows, &[Pat::Wild], tys) {
+            let mut missing: Vec<String> = Vec::new();
+            if let Some(ctors) = space.ctors(&ty) {
+                for (c, payload) in ctors.iter().enumerate() {
+                    let Ok(c16) = u16::try_from(c) else {
+                        continue;
+                    };
+                    let probe = Pat::Ctor(c16, alloc::vec![Pat::Wild; payload.len()]);
+                    if space.useful(&rows, &[probe], tys) {
+                        missing.push(space.ctor_name(&ty, c16, payload.len()));
+                    }
+                }
+            }
+            let msg = if missing.is_empty() {
+                String::from("refutable pattern in `let` binding")
+            } else {
+                format!(
+                    "refutable pattern in `let` binding: missing `{}`",
+                    missing.join("`, `")
+                )
+            };
+            let at = Span::new(value_span.source, value_span.end, value_span.end);
+            let diag = Diagnostic::error("E0242", pattern.span, msg)
+                .with_label("pattern may fail to match")
+                .with_hint("add an `else { ... }` block that diverges, or use `match` / `if let`")
+                .with_fix(Fix::single(
+                    "add `else { ... }` for the unmatched case",
+                    Applicability::HasPlaceholders,
+                    at,
+                    " else { return }",
+                ));
+            self.d.report(diag);
+            return None;
+        }
+        let div = value.div;
+        let arms = alloc::vec![HirMatchArm {
+            pattern: pat,
+            guard: None,
+            body: HirExpr {
+                kind: HirExprKind::Unit,
+                ty: TypeRef::Unit,
+                span,
+            },
+            span,
+        }];
         let matched = HirExpr {
             kind: HirExprKind::Match {
                 scrutinee: bx(value.e),
@@ -2137,6 +2576,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn fstring(&mut self, parts: &[StringPart], span: Span) -> Option<Ck> {
         let mut ok = true;
         let mut div = false;
@@ -2167,12 +2607,65 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                                 "E0204",
                                 expr.span,
                                 msg,
-                                "only `Int`, `Float`, `Bool`, and `String` can be interpolated",
+                                "only `Int`, `Float`, `Bool`, and `String` can be interpolated directly; use `:?` for debug formatting",
                             );
                             ok = false;
                         }
                         div |= checked.div;
                         out.push(checked.e);
+                    }
+                    None => ok = false,
+                },
+                StringPart::Formatted { expr, spec } => match self.expr(expr, None) {
+                    Some(checked) => {
+                        div |= checked.div;
+                        match spec {
+                            FormatSpec::Debug { .. } => {
+                                out.push(HirExpr {
+                                    kind: HirExprKind::CallBuiltin {
+                                        builtin: BuiltinId::FormatDebug,
+                                        args: alloc::vec![checked.e],
+                                    },
+                                    ty: TypeRef::String,
+                                    span: expr.span,
+                                });
+                            }
+                            FormatSpec::Scalar {
+                                align,
+                                zero_pad,
+                                width,
+                                precision,
+                                radix,
+                                span: spec_span,
+                            } => {
+                                if let Some(packed) = self.check_scalar_format(
+                                    &checked.e.ty,
+                                    checked.div,
+                                    *align,
+                                    *zero_pad,
+                                    *width,
+                                    *precision,
+                                    *radix,
+                                    *spec_span,
+                                ) {
+                                    let spec_arg = HirExpr {
+                                        kind: HirExprKind::Int(packed.pack()),
+                                        ty: TypeRef::Int,
+                                        span: *spec_span,
+                                    };
+                                    out.push(HirExpr {
+                                        kind: HirExprKind::CallBuiltin {
+                                            builtin: BuiltinId::FormatSpec,
+                                            args: alloc::vec![checked.e, spec_arg],
+                                        },
+                                        ty: TypeRef::String,
+                                        span: expr.span,
+                                    });
+                                } else {
+                                    ok = false;
+                                }
+                            }
+                        }
                     }
                     None => ok = false,
                 },
@@ -2187,6 +2680,81 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             span,
             div,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_scalar_format(
+        &mut self,
+        ty: &TypeRef,
+        div: bool,
+        align: Option<FormatAlign>,
+        zero_pad: bool,
+        width: Option<u16>,
+        precision: Option<u16>,
+        radix: Option<FormatRadix>,
+        spec_span: Span,
+    ) -> Option<PackedFormatSpec> {
+        let is_scalar = matches!(
+            ty,
+            TypeRef::Int | TypeRef::Float | TypeRef::Bool | TypeRef::String
+        );
+        if !is_scalar && !div {
+            let msg = format!(
+                "scalar format specifier cannot be used with type `{}`",
+                self.display(ty)
+            );
+            self.d.error_hint(
+                "E0204",
+                spec_span,
+                msg,
+                "use `:?` for debug formatting of arbitrary values",
+            );
+            return None;
+        }
+        if radix.is_some() && !matches!(ty, TypeRef::Int) && !div {
+            let msg = format!(
+                "radix format specifier (`x`, `X`, `b`, `o`) requires `Int`, found `{}`",
+                self.display(ty)
+            );
+            self.d.error("E0204", spec_span, msg);
+            return None;
+        }
+        if precision.is_some() && !matches!(ty, TypeRef::Float) && !div {
+            let msg = format!(
+                "precision format specifier (`.N`) requires `Float`, found `{}`",
+                self.display(ty)
+            );
+            self.d.error("E0204", spec_span, msg);
+            return None;
+        }
+        if zero_pad && !matches!(ty, TypeRef::Int | TypeRef::Float) && !div {
+            let msg = format!(
+                "zero-padding (`0`) requires `Int` or `Float`, found `{}`",
+                self.display(ty)
+            );
+            self.d.error("E0204", spec_span, msg);
+            return None;
+        }
+        let align_bits = match align {
+            None => FORMAT_ALIGN_DEFAULT,
+            Some(FormatAlign::Left) => FORMAT_ALIGN_LEFT,
+            Some(FormatAlign::Right) => FORMAT_ALIGN_RIGHT,
+            Some(FormatAlign::Center) => FORMAT_ALIGN_CENTER,
+        };
+        let radix_bits = match radix {
+            None => FORMAT_RADIX_DEC,
+            Some(FormatRadix::LowerHex) => FORMAT_RADIX_LOWER_HEX,
+            Some(FormatRadix::UpperHex) => FORMAT_RADIX_UPPER_HEX,
+            Some(FormatRadix::Binary) => FORMAT_RADIX_BIN,
+            Some(FormatRadix::Octal) => FORMAT_RADIX_OCT,
+        };
+        Some(PackedFormatSpec {
+            align: align_bits,
+            zero_pad,
+            radix: radix_bits,
+            width: width.unwrap_or(0),
+            precision,
+        })
     }
 
     fn list_lit(&mut self, items: &[Expr], exp: Option<&TypeRef>, span: Span) -> Option<Ck> {
@@ -2404,7 +2972,8 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
         match self.g.lookup_name(self.module, None, name, span, self.d) {
             crate::resolve::Lookup::Found(entry) => {
-                self.record_item(span, self.module, name, entry.kind);
+                let origin = self.g.item_origin(self.module, None, name);
+                self.record_item(span, origin, name, entry.kind);
                 self.item_value(entry.kind, name, span)
             }
             crate::resolve::Lookup::Reported => None,
@@ -2435,7 +3004,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     fn item_value(&mut self, kind: ItemKind, name: &str, span: Span) -> Option<Ck> {
         match kind {
             ItemKind::Const(idx) => self.const_value(idx, span),
-            ItemKind::Fn(_) | ItemKind::Extern(_) => {
+            ItemKind::Fn(_) | ItemKind::GenericFn(_) | ItemKind::Extern(_) => {
                 self.d.error_hint(
                     "E0207",
                     span,
@@ -2530,7 +3099,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 if matches!(name.as_str(), "assert" | "assert_eq") && !self.is_item(name) {
                     return self.assert_call(name, args, span);
                 }
-                self.call_item(None, name, callee.span, args, span)
+                self.call_item(None, name, callee.span, args, exp, span)
             }
             ExprKind::Field {
                 target,
@@ -2540,7 +3109,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 let ExprKind::Ident(module) = &target.kind else {
                     return None;
                 };
-                self.call_item(Some(module), field, *field_span, args, span)
+                self.call_item(Some(module), field, *field_span, args, exp, span)
             }
             ExprKind::VariantPath {
                 module,
@@ -2645,6 +3214,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         name: &str,
         name_span: Span,
         args: &[Expr],
+        exp: Option<&TypeRef>,
         span: Span,
     ) -> Option<Ck> {
         let g = self.g;
@@ -2665,13 +3235,28 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                             .filter(|(_, e)| {
                                 matches!(
                                     e.kind,
-                                    ItemKind::Fn(_) | ItemKind::Extern(_) | ItemKind::Record(_)
+                                    ItemKind::Fn(_)
+                                        | ItemKind::GenericFn(_)
+                                        | ItemKind::Extern(_)
+                                        | ItemKind::Record(_)
                                 )
                             })
                             .map(|(n, _)| *n)
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Some(sel) = g.selective_items.get(self.module) {
+                    candidates.extend(
+                        sel.iter()
+                            .filter(|(_, s)| {
+                                matches!(
+                                    s.entry.kind,
+                                    ItemKind::Fn(_) | ItemKind::GenericFn(_) | ItemKind::Record(_)
+                                )
+                            })
+                            .map(|(n, _)| *n),
+                    );
+                }
                 candidates.extend(["assert", "assert_eq", "Some", "Ok", "Err"]);
                 self.unknown(
                     "E0103",
@@ -2686,7 +3271,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 return None;
             }
         };
-        let target_module = self.item_module(qualifier);
+        let target_module = g.item_origin(self.module, qualifier, name);
         self.record_item(name_span, target_module, name, entry.kind);
         match entry.kind {
             ItemKind::Fn(idx) => {
@@ -2706,6 +3291,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     div,
                 ))
             }
+            ItemKind::GenericFn(idx) => self.call_generic_fn(idx, name, args, exp, span),
             ItemKind::Extern(idx) => {
                 let i = usize::try_from(idx).ok()?;
                 let ext = g.externs.get(i)?;
@@ -2753,7 +3339,204 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
     }
 
-    /// `Name()` for a field-less record (other records need named fields).
+    /// Infer type arguments and request a monomorphized specialization of a generic `fn`.
+    fn call_generic_fn(
+        &mut self,
+        gen_idx: u32,
+        call_name: &str,
+        args: &[Expr],
+        exp: Option<&TypeRef>,
+        span: Span,
+    ) -> Option<Ck> {
+        let entry = self.g.generic_fns.get(usize::try_from(gen_idx).ok()?)?;
+        self.call_generic_common(
+            GenericKey::Fn(gen_idx),
+            entry.module,
+            &entry.name,
+            call_name,
+            &entry.type_params,
+            &entry.decl.params,
+            entry.decl.ret_ty.as_ref(),
+            entry.caps.clone(),
+            None,
+            args,
+            exp,
+            span,
+        )
+    }
+
+    /// Shared type-argument inference and monomorphization for generic functions and generic
+    /// `impl` methods.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn call_generic_common(
+        &mut self,
+        key: GenericKey,
+        decl_module: usize,
+        base_name: &str,
+        call_name: &str,
+        type_params: &[String],
+        params: &[Param],
+        ret_ty: Option<&TypeExpr>,
+        caps: Option<ResolvedCaps>,
+        self_recv: Option<Ck>,
+        args: &[Expr],
+        exp: Option<&TypeRef>,
+        span: Span,
+    ) -> Option<Ck> {
+        let what = format!("generic function `{call_name}`");
+        if !self.arg_count(args, params.len(), &what, span) {
+            for arg in args {
+                let _ = self.expr(arg, None);
+            }
+            return None;
+        }
+        let mut bindings: Vec<Option<TypeRef>> = alloc::vec![None; type_params.len()];
+
+        // Step 1: seed bindings from the expected return type when available.
+        if let (Some(ret_ast), Some(exp_ty)) = (ret_ty, exp) {
+            unify_type_expr(ret_ast, exp_ty, type_params, &mut bindings);
+        }
+
+        // Step 2: check arguments in two passes so ambiguous literals (`[]`, `None`, `Ok`, `Err`)
+        // can benefit from type parameters inferred by other arguments.
+        let mut checked_args: Vec<Option<Ck>> = alloc::vec![None; args.len()];
+        let mut visited: Vec<bool> = alloc::vec![false; args.len()];
+        let mut ok = true;
+        for pass in 0..2 {
+            for (i, (param, arg)) in params.iter().zip(args.iter()).enumerate() {
+                if visited.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                let needs_hint = expr_needs_type_hint(arg);
+                let instantiated =
+                    try_subst_type(self.g, decl_module, &param.ty, type_params, &bindings);
+                if pass == 0 && needs_hint && instantiated.is_none() {
+                    continue;
+                }
+                if let Some(flag) = visited.get_mut(i) {
+                    *flag = true;
+                }
+                let ck = match &instantiated {
+                    Some(want) => self.expr_against(arg, want),
+                    None => self.expr(arg, None),
+                };
+                if let Some(ck) = ck {
+                    if instantiated.is_none() {
+                        unify_type_expr(&param.ty, &ck.e.ty, type_params, &mut bindings);
+                    }
+                    if let Some(slot) = checked_args.get_mut(i) {
+                        *slot = Some(ck);
+                    }
+                } else {
+                    ok = false;
+                }
+            }
+        }
+        if !ok {
+            return None;
+        }
+
+        // Step 3: ensure every type parameter was inferred.
+        let mut type_args = Vec::with_capacity(type_params.len());
+        let mut env = BTreeMap::new();
+        let mut all_bound = true;
+        for (tp, bound) in type_params.iter().zip(bindings) {
+            if let Some(ty) = bound {
+                env.insert(tp.clone(), ty.clone());
+                type_args.push(ty);
+            } else {
+                self.d.error_hint(
+                    "E0350",
+                    span,
+                    format!("cannot infer type parameter `{tp}` for call to `{call_name}`"),
+                    format!("pass an argument or add a type annotation that fixes `{tp}`"),
+                );
+                all_bound = false;
+            }
+        }
+        if !all_bound {
+            return None;
+        }
+
+        // Step 4: resolve concrete parameter and return types under `env`.
+        let mut concrete_params = Vec::with_capacity(
+            params
+                .len()
+                .saturating_add(usize::from(self_recv.is_some())),
+        );
+        let mut hir_args = Vec::with_capacity(concrete_params.capacity());
+        let mut div = false;
+        if let Some(recv) = self_recv {
+            div |= recv.div;
+            concrete_params.push(recv.e.ty.clone());
+            hir_args.push(recv.e);
+        }
+        let mut sig_ok = true;
+        for (i, param) in params.iter().enumerate() {
+            let Some(pty) =
+                self.g
+                    .resolve_annotation_with_params(decl_module, &param.ty, &env, self.d)
+            else {
+                sig_ok = false;
+                continue;
+            };
+            let Some(ck) = checked_args.get(i).and_then(Option::as_ref) else {
+                sig_ok = false;
+                continue;
+            };
+            if !ck.div && ck.e.ty != pty {
+                let msg = format!(
+                    "expected `{}`, found `{}`",
+                    self.display(&pty),
+                    self.display(&ck.e.ty)
+                );
+                self.d.error("E0200", ck.e.span, msg);
+                sig_ok = false;
+                continue;
+            }
+            div |= ck.div;
+            concrete_params.push(pty);
+            hir_args.push(ck.e.clone());
+        }
+        let concrete_ret = ret_ty.map_or(TypeRef::Unit, |rt| {
+            self.g
+                .resolve_annotation_with_params(decl_module, rt, &env, self.d)
+                .unwrap_or_else(|| {
+                    sig_ok = false;
+                    TypeRef::Unit
+                })
+        });
+        if !sig_ok {
+            return None;
+        }
+        let sig = FnSig {
+            params: concrete_params,
+            ret: concrete_ret.clone(),
+        };
+        let mono = self.mono?;
+        let func_idx = mono.borrow_mut().request(
+            self.g,
+            key,
+            base_name,
+            type_args,
+            sig,
+            caps,
+            span,
+            &self.mono_chain,
+            self.d,
+        )?;
+        Some(Ck::new(
+            HirExprKind::CallFn {
+                func_idx,
+                args: hir_args,
+            },
+            concrete_ret,
+            span,
+            div,
+        ))
+    }
+
+    /// `Name()`, `Name(field, ...)` field-pun construction, or error with fix-it for positional args.
     fn call_item_record(
         &mut self,
         id: TypeId,
@@ -2766,24 +3549,58 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         if args.is_empty() && !fields.is_empty() && all_defaulted {
             return self.record_init_of(id, name, &[], span);
         }
-        if !fields.is_empty() || !args.is_empty() {
-            self.d.error_hint(
-                "E0206",
+        if args.is_empty() && fields.is_empty() {
+            return Some(Ck::new(
+                HirExprKind::RecordInit {
+                    type_id: id,
+                    fields: Vec::new(),
+                },
+                TypeRef::Record(id),
                 span,
-                format!("record `{name}` must be constructed with named fields"),
-                format!("write `{name}(field: value, ...)`"),
-            );
-            return None;
+                false,
+            ));
         }
-        Some(Ck::new(
-            HirExprKind::RecordInit {
-                type_id: id,
-                fields: Vec::new(),
-            },
-            TypeRef::Record(id),
+        let all_bare_fields = !args.is_empty()
+            && args.iter().all(|a| {
+                matches!(&a.kind, ExprKind::Ident(ident) if fields.iter().any(|f| f.name == *ident))
+            });
+        if all_bare_fields {
+            let punned: Vec<(String, Expr, Span)> = args
+                .iter()
+                .filter_map(|a| match &a.kind {
+                    ExprKind::Ident(ident) => Some((ident.clone(), a.clone(), a.span)),
+                    _ => None,
+                })
+                .collect();
+            return self.record_init_of(id, name, &punned, span);
+        }
+        let mut diag = Diagnostic::error(
+            "E0206",
             span,
-            false,
-        ))
+            format!("record `{name}` must be constructed with named fields"),
+        )
+        .with_hint(format!(
+            "write `{name}(field: value, ...)` or use bare field-name puns"
+        ));
+        if !args.is_empty() && args.len() <= fields.len() {
+            let mut edits = Vec::new();
+            for (arg, field) in args.iter().zip(fields.iter()) {
+                let is_pun = matches!(&arg.kind, ExprKind::Ident(ident) if ident == &field.name);
+                if !is_pun {
+                    let at = Span::new(arg.span.source, arg.span.start, arg.span.start);
+                    edits.push(TextEdit::new(at, format!("{}: ", field.name)));
+                }
+            }
+            if !edits.is_empty() {
+                diag = diag.with_fix(Fix::new(
+                    format!("add field names to `{name}(...)`"),
+                    Applicability::MaybeIncorrect,
+                    edits,
+                ));
+            }
+        }
+        self.d.report(diag);
+        None
     }
 
     fn resolve_enum(
@@ -3087,6 +3904,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             .items
             .get(self.module)
             .is_some_and(|ns| ns.contains_key(name))
+            || self
+                .g
+                .selective_items
+                .get(self.module)
+                .is_some_and(|sel| sel.contains_key(name))
     }
 
     /// Prelude `assert(cond)` and `assert_eq(a, b)`, both evaluating to `Unit`.
@@ -3459,11 +4281,19 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         hint: Option<&TypeRef>,
         what: &str,
     ) -> Option<(Vec<u32>, Ck)> {
-        let ExprKind::Lambda {
-            params: lparams,
-            body,
+        let (lparams, body, synth_body);
+        if let ExprKind::Lambda {
+            params: lp,
+            body: lb,
         } = &arg.kind
-        else {
+        {
+            lparams = lp.clone();
+            body = lb.as_ref();
+        } else if let Some((sp, sb)) = self.desugar_fn_ref_lambda(arg, params) {
+            lparams = sp;
+            synth_body = sb;
+            body = &synth_body;
+        } else {
             let shape = match params.len() {
                 0 => "|| ...",
                 2 => "|acc, x| ...",
@@ -3472,11 +4302,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             self.d.error_hint(
                 "E0311",
                 arg.span,
-                format!("{what} expects an inline lambda argument"),
-                format!("write the lambda in place: `{shape}`"),
+                format!("{what} expects an inline lambda or function name"),
+                format!("write a lambda `{shape}` or pass a function name"),
             );
             return None;
-        };
+        }
         if lparams.len() != params.len() {
             self.d.error(
                 "E0202",
@@ -3494,7 +4324,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         self.scopes.push(BTreeMap::new());
         self.lambda_floor = Some(self.scopes.len().saturating_sub(1));
         self.loop_depth = 0;
-        let (slots, ok) = self.bind_lambda_params(lparams, params);
+        let (slots, ok) = self.bind_lambda_params(&lparams, params);
         let body = match want {
             Some(want) => self.expr_against(body, want),
             None => self.expr(body, hint),
@@ -3504,6 +4334,148 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         self.loop_depth = saved_loops;
         let body = body?;
         ok.then_some((slots, body))
+    }
+
+    /// Desugar a named function reference (`double`, `mod.helper`, `Type.from_int`) passed to a
+    /// higher-order combinator into an inline synthetic lambda `|__a0, ...| f(__a0, ...)`.
+    #[allow(clippy::type_complexity)]
+    fn desugar_fn_ref_lambda(
+        &self,
+        arg: &Expr,
+        params: &[TypeRef],
+    ) -> Option<(Vec<(String, Option<TypeExpr>, Span)>, Expr)> {
+        let is_callable_ref = match &arg.kind {
+            ExprKind::Ident(name) if self.local(name).is_none() => {
+                matches!(name.as_str(), "Some" | "Ok" | "Err") || self.is_callable_item(None, name)
+            }
+            ExprKind::Field { target, field, .. } => match &target.kind {
+                ExprKind::Ident(m) if self.is_module_ref(m) => {
+                    self.is_callable_item(Some(m), field)
+                }
+                ExprKind::Ident(tname) if self.local(tname).is_none() => self
+                    .resolve_type_target_silent(None, tname)
+                    .and_then(|id| self.g.find_method(id, field))
+                    .is_some_and(|m| !m.has_self && (m.module == self.module || m.is_pub)),
+                ExprKind::Field {
+                    target: inner,
+                    field: tname,
+                    ..
+                } => match &inner.kind {
+                    ExprKind::Ident(m) if self.is_module_ref(m) => self
+                        .resolve_type_target_silent(Some(m), tname)
+                        .and_then(|id| self.g.find_method(id, field))
+                        .is_some_and(|m| !m.has_self && (m.module == self.module || m.is_pub)),
+                    _ => false,
+                },
+                _ => false,
+            },
+            ExprKind::VariantPath { .. } => true,
+            _ => false,
+        };
+        if !is_callable_ref {
+            return None;
+        }
+        let span = arg.span;
+        let mut synth_params = Vec::with_capacity(params.len());
+        let mut call_args = Vec::with_capacity(params.len());
+        for i in 0..params.len() {
+            let pname = format!("__fn_ref_{i}");
+            synth_params.push((pname.clone(), None, span));
+            call_args.push(Expr {
+                kind: ExprKind::Ident(pname),
+                span,
+            });
+        }
+        let body = match &arg.kind {
+            ExprKind::Field {
+                target,
+                field,
+                field_span,
+            } if !matches!(&target.kind, ExprKind::Ident(m) if self.is_module_ref(m)) => Expr {
+                kind: ExprKind::MethodCall {
+                    receiver: target.clone(),
+                    method: field.clone(),
+                    method_span: *field_span,
+                    args: call_args,
+                },
+                span,
+            },
+            _ => Expr {
+                kind: ExprKind::Call {
+                    callee: bx(arg.clone()),
+                    args: call_args,
+                },
+                span,
+            },
+        };
+        Some((synth_params, body))
+    }
+
+    /// Whether `(qualifier, name)` names a callable function or extern (without reporting errors).
+    fn is_callable_item(&self, qualifier: Option<&str>, name: &str) -> bool {
+        let entry = qualifier.map_or_else(
+            || {
+                self.g
+                    .items
+                    .get(self.module)
+                    .and_then(|ns| ns.get(name))
+                    .copied()
+                    .or_else(|| {
+                        self.g
+                            .selective_items
+                            .get(self.module)
+                            .and_then(|sel| sel.get(name))
+                            .map(|s| s.entry)
+                    })
+            },
+            |m| {
+                self.g
+                    .imported_module(self.module, m)
+                    .and_then(|target| self.g.items.get(target))
+                    .and_then(|ns| ns.get(name))
+                    .copied()
+                    .filter(|e| e.is_pub)
+            },
+        );
+        matches!(
+            entry.map(|e| e.kind),
+            Some(ItemKind::Fn(_) | ItemKind::GenericFn(_) | ItemKind::Extern(_))
+        )
+    }
+
+    /// Resolve a `record` or `enum` `TypeId` silently (for associated function dispatch).
+    fn resolve_type_target_silent(&self, qualifier: Option<&str>, name: &str) -> Option<TypeId> {
+        let entry = qualifier.map_or_else(
+            || {
+                self.g
+                    .items
+                    .get(self.module)
+                    .and_then(|ns| ns.get(name))
+                    .copied()
+                    .or_else(|| {
+                        self.g
+                            .selective_items
+                            .get(self.module)
+                            .and_then(|sel| sel.get(name))
+                            .map(|s| s.entry)
+                    })
+            },
+            |m| {
+                self.g
+                    .imported_module(self.module, m)
+                    .and_then(|target| self.g.items.get(target))
+                    .and_then(|ns| ns.get(name))
+                    .copied()
+            },
+        )?;
+        match entry.kind {
+            ItemKind::Record(id) | ItemKind::Enum(id) => Some(id),
+            ItemKind::TypeAlias(idx) => match self.g.alias_type(idx) {
+                Some(TypeRef::Record(id) | TypeRef::Enum(id)) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn arg_count(&mut self, args: &[Expr], want: usize, what: &str, span: Span) -> bool {
@@ -4645,12 +5617,29 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         if let ExprKind::Ident(module) = &receiver.kind
             && self.is_module_ref(module)
         {
-            return self.call_item(Some(module), method, method_span, args, span);
+            return self.call_item(Some(module), method, method_span, args, exp, span);
         }
-        if MUT_METHODS.contains(&method) {
-            return self.mut_method(receiver, method, method_span, args, span);
+        // Associated function call: `TypeName.method(...)` or `mod.TypeName.method(...)`.
+        if let Some((type_id, type_label)) = self.try_associated_type_receiver(receiver) {
+            return self.call_associated_method(
+                type_id,
+                &type_label,
+                method,
+                method_span,
+                args,
+                exp,
+                span,
+            );
+        }
+        if MUT_METHODS.contains(&method) && !self.receiver_has_user_method(receiver, method) {
+            return self.mut_method(receiver, method, method_span, args, exp, span);
         }
         let recv = self.expr(receiver, None)?;
+        if let TypeRef::Record(id) | TypeRef::Enum(id) = recv.e.ty
+            && self.g.find_method(id, method).is_some()
+        {
+            return self.call_instance_method(recv, id, method, method_span, args, exp, span);
+        }
         if is_special_method(&recv.e.ty, method) {
             return self.special_method(recv, method, args, exp, span);
         }
@@ -4678,7 +5667,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 self.d
                     .error_hint("E0203", method_span, msg, "`to_utf8` requires `List<Int>`");
             } else {
-                let names = method_names(&recv.e.ty);
+                let mut names: Vec<&str> = method_names(&recv.e.ty);
+                if let TypeRef::Record(id) | TypeRef::Enum(id) = recv.e.ty {
+                    names.extend(self.g.visible_method_names(self.module, id));
+                }
                 let diag =
                     Diagnostic::error("E0203", method_span, msg).with_label("unknown method");
                 self.d
@@ -4703,16 +5695,229 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         Some(Ck::new(kind, ret, span, div))
     }
 
+    /// Check whether `receiver` is a type name (`TypeName` or `mod.TypeName`) for an associated
+    /// function call (`TypeName.method(...)` / `mod.TypeName.method(...)`).
+    fn try_associated_type_receiver(&mut self, receiver: &Expr) -> Option<(TypeId, String)> {
+        match &receiver.kind {
+            ExprKind::Ident(tname) if self.local(tname).is_none() => {
+                let id = self.resolve_type_target_silent(None, tname)?;
+                let origin = self.g.item_origin(self.module, None, tname);
+                let kind = self
+                    .g
+                    .items
+                    .get(origin)
+                    .and_then(|ns| ns.get(tname.as_str()))
+                    .map(|e| e.kind);
+                if let Some(k) = kind {
+                    self.record_item(receiver.span, origin, tname, k);
+                }
+                Some((id, tname.clone()))
+            }
+            ExprKind::Field {
+                target,
+                field,
+                field_span,
+            } => {
+                let ExprKind::Ident(m) = &target.kind else {
+                    return None;
+                };
+                if !self.is_module_ref(m) {
+                    return None;
+                }
+                let target_mod = self.g.imported_module(self.module, m)?;
+                let entry = self.g.items.get(target_mod)?.get(field.as_str()).copied()?;
+                let id = match entry.kind {
+                    ItemKind::Record(id) | ItemKind::Enum(id) => id,
+                    ItemKind::TypeAlias(idx) => match self.g.alias_type(idx) {
+                        Some(TypeRef::Record(id) | TypeRef::Enum(id)) => id,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                if !entry.is_pub {
+                    self.d.error_hint(
+                        "E0102",
+                        *field_span,
+                        format!("type `{m}.{field}` is private"),
+                        format!("mark `{field}` as `pub` in module `{m}`"),
+                    );
+                    return None;
+                }
+                self.record_item(*field_span, target_mod, field, entry.kind);
+                Some((id, format!("{m}.{field}")))
+            }
+            _ => None,
+        }
+    }
+
+    /// Check whether `receiver` is a local or expression of a user `record`/`enum` type that
+    /// declares its own method named `method` (so user `impl` methods named `push`/`insert`
+    /// are not hijacked by `List`/`Map` COW mutation dispatch).
+    fn receiver_has_user_method(&self, receiver: &Expr, method: &str) -> bool {
+        if let ExprKind::Ident(root) = &receiver.kind
+            && let Some(local) = self.local(root)
+            && let Some(TypeRef::Record(id) | TypeRef::Enum(id)) = &local.ty
+        {
+            return self.g.find_method(*id, method).is_some();
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_associated_method(
+        &mut self,
+        type_id: TypeId,
+        type_label: &str,
+        method: &str,
+        method_span: Span,
+        args: &[Expr],
+        exp: Option<&TypeRef>,
+        span: Span,
+    ) -> Option<Ck> {
+        let Some(entry) = self.g.find_method(type_id, method).cloned() else {
+            let names = self.g.visible_method_names(self.module, type_id);
+            let diag = Diagnostic::error(
+                "E0203",
+                method_span,
+                format!("type `{type_label}` has no associated function `{method}`"),
+            )
+            .with_label("unknown associated function");
+            self.d
+                .report(with_suggestion(diag, method, names, Some(method_span)));
+            for arg in args {
+                let _ = self.expr(arg, None);
+            }
+            return None;
+        };
+        if entry.module != self.module && !entry.is_pub {
+            self.d.error_hint(
+                "E0102",
+                method_span,
+                format!("method `{type_label}.{method}` is private"),
+                format!("mark `fn {method}` as `pub` in its `impl` block"),
+            );
+            return None;
+        }
+        if entry.has_self {
+            self.d.error_hint(
+                "E0204",
+                method_span,
+                format!(
+                    "method `{type_label}.{method}` takes `self` and cannot be called on the type"
+                ),
+                format!("call it on a value instead: `value.{method}(...)`"),
+            );
+            return None;
+        }
+        self.dispatch_impl_method(&entry, None, args, exp, span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_instance_method(
+        &mut self,
+        recv: Ck,
+        type_id: TypeId,
+        method: &str,
+        method_span: Span,
+        args: &[Expr],
+        exp: Option<&TypeRef>,
+        span: Span,
+    ) -> Option<Ck> {
+        let entry = self.g.find_method(type_id, method)?.clone();
+        let type_label = self.display(&recv.e.ty);
+        if entry.module != self.module && !entry.is_pub {
+            self.d.error_hint(
+                "E0102",
+                method_span,
+                format!("method `{type_label}.{method}` is private"),
+                format!("mark `fn {method}` as `pub` in its `impl` block"),
+            );
+            return None;
+        }
+        if !entry.has_self {
+            self.d.error_hint(
+                "E0204",
+                method_span,
+                format!("`{type_label}.{method}` is an associated function without `self`"),
+                format!("call it on the type instead: `{type_label}.{method}(...)`"),
+            );
+            return None;
+        }
+        self.dispatch_impl_method(&entry, Some(recv), args, exp, span)
+    }
+
+    fn dispatch_impl_method(
+        &mut self,
+        entry: &ImplMethodEntry<'_>,
+        self_recv: Option<Ck>,
+        args: &[Expr],
+        exp: Option<&TypeRef>,
+        span: Span,
+    ) -> Option<Ck> {
+        if let Some(fn_idx) = entry.fn_idx {
+            let f = self.g.fns.get(usize::try_from(fn_idx).ok()?)?;
+            if !f.sig_ok {
+                return None;
+            }
+            let what = format!("method `{}`", entry.name);
+            let param_slice = if self_recv.is_some() {
+                f.sig.params.get(1..).unwrap_or(&[])
+            } else {
+                f.sig.params.as_slice()
+            };
+            let (mut hir_args, args_div) = self.args_against(args, param_slice, &what, span)?;
+            let mut div = args_div;
+            if let Some(recv) = self_recv {
+                div |= recv.div;
+                hir_args.insert(0, recv.e);
+            }
+            return Some(Ck::new(
+                HirExprKind::CallFn {
+                    func_idx: fn_idx,
+                    args: hir_args,
+                },
+                f.sig.ret.clone(),
+                span,
+                div,
+            ));
+        }
+        if let Some(gen_idx) = entry.generic_idx {
+            let gen_entry = self.g.generic_methods.get(usize::try_from(gen_idx).ok()?)?;
+            return self.call_generic_common(
+                GenericKey::Method(gen_idx),
+                gen_entry.module,
+                &gen_entry.qualified_name,
+                &gen_entry.name,
+                &gen_entry.type_params,
+                &gen_entry.decl.params,
+                gen_entry.decl.ret_ty.as_ref(),
+                gen_entry.caps.clone(),
+                self_recv,
+                args,
+                exp,
+                span,
+            );
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn mut_method(
         &mut self,
         receiver: &Expr,
         method: &str,
         method_span: Span,
         args: &[Expr],
+        exp: Option<&TypeRef>,
         span: Span,
     ) -> Option<Ck> {
         let Some((root, root_span, steps)) = expr_path(receiver) else {
             let recv = self.expr(receiver, None)?;
+            if let TypeRef::Record(id) | TypeRef::Enum(id) = recv.e.ty
+                && self.g.find_method(id, method).is_some()
+            {
+                return self.call_instance_method(recv, id, method, method_span, args, exp, span);
+            }
             if mut_method_sig(&recv.e.ty, method).is_some() {
                 self.d.error_hint(
                     "E0210",
@@ -4731,6 +5936,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         };
         let (place, mutable) = self.lvalue(root, root_span, &steps, receiver.span)?;
         let Some((params, ret)) = mut_method_sig(&place.ty, method) else {
+            if let TypeRef::Record(id) | TypeRef::Enum(id) = place.ty
+                && self.g.find_method(id, method).is_some()
+            {
+                let recv = self.expr(receiver, None)?;
+                return self.call_instance_method(recv, id, method, method_span, args, exp, span);
+            }
             let msg = format!(
                 "type `{}` has no method `{method}`",
                 self.display(&place.ty)
@@ -6059,4 +7270,101 @@ fn specialize(rows: &[Vec<Pat>], ctor: u16, arity: usize) -> Vec<Vec<Pat>> {
             }
         })
         .collect()
+}
+
+/// Whether `expr` needs an expected type hint to avoid `E0201` (`[]`, `[:]`, `None`, `Ok`, `Err`).
+fn expr_needs_type_hint(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::List(items) => items.is_empty(),
+        ExprKind::Map(entries) => entries.is_empty(),
+        ExprKind::Ident(name) => name == "None",
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(name) if matches!(name.as_str(), "Ok" | "Err"))
+        }
+        _ => false,
+    }
+}
+
+/// Attempt to instantiate `ty` using currently-known `bindings` for `type_params`.
+/// Returns `None` if any referenced type parameter is still unbound.
+fn try_subst_type(
+    g: &Globals<'_>,
+    decl_module: usize,
+    ty: &TypeExpr,
+    type_params: &[String],
+    bindings: &[Option<TypeRef>],
+) -> Option<TypeRef> {
+    if !all_params_bound(ty, type_params, bindings) {
+        return None;
+    }
+    let env: BTreeMap<String, TypeRef> = type_params
+        .iter()
+        .zip(bindings.iter())
+        .filter_map(|(k, v)| v.as_ref().map(|t| (k.clone(), t.clone())))
+        .collect();
+    let mut scratch = Vec::new();
+    let mut quiet = Diags::new(&mut scratch, 0);
+    g.resolve_type_with_params(decl_module, ty, &env, &mut quiet)
+}
+
+fn all_params_bound(ty: &TypeExpr, type_params: &[String], bindings: &[Option<TypeRef>]) -> bool {
+    match &ty.kind {
+        TypeExprKind::Named { module: None, name } => type_params
+            .iter()
+            .position(|tp| tp == name)
+            .is_none_or(|idx| bindings.get(idx).and_then(Option::as_ref).is_some()),
+        TypeExprKind::Named {
+            module: Some(_), ..
+        } => true,
+        TypeExprKind::List(inner) | TypeExprKind::Option(inner) => {
+            all_params_bound(inner, type_params, bindings)
+        }
+        TypeExprKind::Map(k, v) | TypeExprKind::Result(k, v) => {
+            all_params_bound(k, type_params, bindings) && all_params_bound(v, type_params, bindings)
+        }
+    }
+}
+
+/// Match syntactic `pattern` (which may mention `type_params`) against concrete `actual`,
+/// filling unbound entries in `bindings`.
+fn unify_type_expr(
+    pattern: &TypeExpr,
+    actual: &TypeRef,
+    type_params: &[String],
+    bindings: &mut [Option<TypeRef>],
+) {
+    match &pattern.kind {
+        TypeExprKind::Named { module: None, name } => {
+            if let Some(idx) = type_params.iter().position(|tp| tp == name)
+                && let Some(slot) = bindings.get_mut(idx)
+                && slot.is_none()
+            {
+                *slot = Some(actual.clone());
+            }
+        }
+        TypeExprKind::Named { .. } => {}
+        TypeExprKind::List(inner) => {
+            if let TypeRef::List(a_inner) = actual {
+                unify_type_expr(inner, a_inner, type_params, bindings);
+            }
+        }
+        TypeExprKind::Option(inner) => {
+            if let TypeRef::Option(a_inner) = actual {
+                unify_type_expr(inner, a_inner, type_params, bindings);
+            }
+        }
+        TypeExprKind::Map(k, v) => {
+            if let TypeRef::Map(a_key, a_val) = actual {
+                let key_ref = key_type(*a_key);
+                unify_type_expr(k, &key_ref, type_params, bindings);
+                unify_type_expr(v, a_val, type_params, bindings);
+            }
+        }
+        TypeExprKind::Result(ok, err) => {
+            if let TypeRef::Result(a_ok, a_err) = actual {
+                unify_type_expr(ok, a_ok, type_params, bindings);
+                unify_type_expr(err, a_err, type_params, bindings);
+            }
+        }
+    }
 }

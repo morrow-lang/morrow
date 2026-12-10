@@ -783,6 +783,9 @@ fn dispatch(
         | BuiltinId::MapMerge
         | BuiltinId::RegexIsMatch
         | BuiltinId::RegexFind => v02_builtin(id, program, heap, args),
+        BuiltinId::FormatDebug | BuiltinId::FormatSpec => {
+            crate::format_builtin::dispatch(id, program, heap, args).map(Out::fresh)
+        }
     }
 }
 

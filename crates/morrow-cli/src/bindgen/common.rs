@@ -18,6 +18,7 @@ pub fn contract(model: &Model) -> Contract {
     let item = |f: &Function| ContractFn {
         name: f.name.clone(),
         signature: f.contract.clone(),
+        uses: f.uses.clone(),
     };
     Contract {
         interface: model.interface.clone(),

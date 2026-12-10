@@ -12,7 +12,10 @@ use morrow_bytecode::Program;
 use morrow_core::json::JsonWriter;
 use morrow_core::sha256::sha256_hex;
 
-use super::{CanonicalSignature, Obj, as_str, push_canonical_item, read_canonical_item};
+use super::{
+    CanonicalSignature, Obj, as_array, as_str, push_str_list, reachable_names, read_canonical_item,
+    string_list,
+};
 use crate::json_read;
 
 /// Version of the JSON document produced by [`ContractManifest::to_json`].
@@ -24,6 +27,9 @@ pub struct ContractItem {
     /// Runtime name: qualified for externs (`zdeck.git_branches`), plain for exports.
     pub name: String,
     pub signature: CanonicalSignature,
+    /// Optional capability ceiling (`Some(vec![])` for `pure`, `Some(caps)` for `uses [...]`).
+    /// Omitted from JSON when `None`.
+    pub uses: Option<Vec<String>>,
 }
 
 /// A public constant the plugin must (or may) declare.
@@ -70,6 +76,12 @@ impl ContractManifest {
         mut externs: Vec<ContractItem>,
         mut consts: Vec<ContractConst>,
     ) -> Self {
+        for item in exports.iter_mut().chain(externs.iter_mut()) {
+            if let Some(uses) = &mut item.uses {
+                uses.sort_unstable();
+                uses.dedup();
+            }
+        }
         exports.sort_by(|a, b| a.name.cmp(&b.name));
         exports.dedup_by(|a, b| a.name == b.name);
         externs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -94,6 +106,7 @@ impl ContractManifest {
             .map(|f| ContractItem {
                 name: f.name.clone(),
                 signature: CanonicalSignature::of(&program.types, &f.sig),
+                uses: None,
             })
             .collect();
         let externs = program
@@ -103,6 +116,7 @@ impl ContractManifest {
             .map(|ext| ContractItem {
                 name: ext.qualified_name.clone(),
                 signature: CanonicalSignature::of(&program.types, &ext.sig),
+                uses: None,
             })
             .collect();
         let consts = program
@@ -134,7 +148,7 @@ impl ContractManifest {
                 if i > 0 {
                     w.push_char(',');
                 }
-                push_canonical_item(&mut w, &item.name, &item.signature);
+                push_contract_item(&mut w, item);
             }
             w.push_char(']');
         }
@@ -180,8 +194,22 @@ impl ContractManifest {
         let mut sections = [Vec::new(), Vec::new()];
         for (key, out) in ["exports", "externs"].into_iter().zip(sections.iter_mut()) {
             for (i, raw) in obj.opt_array(key)?.iter().enumerate() {
-                let (name, signature) = read_canonical_item(raw, &format!("contract.{key}[{i}]"))?;
-                out.push(ContractItem { name, signature });
+                let path = format!("contract.{key}[{i}]");
+                let (name, signature) = read_canonical_item(raw, &path)?;
+                let item_obj = Obj::new(raw, &path)?;
+                let uses = match item_obj.get("uses") {
+                    None => None,
+                    Some(raw_uses) => {
+                        let uses_path = item_obj.sub("uses");
+                        let list = string_list(as_array(raw_uses, &uses_path)?, &uses_path)?;
+                        Some(list)
+                    }
+                };
+                out.push(ContractItem {
+                    name,
+                    signature,
+                    uses,
+                });
             }
         }
         let mut consts = Vec::new();
@@ -225,10 +253,32 @@ impl ContractManifest {
         let mut errors = Vec::new();
         for expected in &self.exports {
             match program.find_export(&expected.name) {
-                Some((_, func)) => {
+                Some((func_idx, func)) => {
                     let found = CanonicalSignature::of(&program.types, &func.sig);
                     if let Err(err) = expected.signature.check("export", &expected.name, &found) {
                         errors.push(err);
+                    }
+                    if let Some(allowed) = &expected.uses {
+                        let disallowed: Vec<String> = reachable_names(program, func_idx)
+                            .into_iter()
+                            .filter(|name| !allowed.iter().any(|cap| cap == name))
+                            .collect();
+                        if !disallowed.is_empty() {
+                            let list = disallowed
+                                .iter()
+                                .map(|name| format!("`{name}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let contract_desc = if allowed.is_empty() {
+                                String::from("`pure`")
+                            } else {
+                                format!("`uses [{}]`", allowed.join(", "))
+                            };
+                            errors.push(format!(
+                                "export `{}` reaches disallowed extern(s) {list}, violating contract {contract_desc}",
+                                expected.name
+                            ));
+                        }
                     }
                 }
                 None => errors.push(format!(
@@ -283,6 +333,32 @@ impl ContractManifest {
             Err(errors)
         }
     }
+}
+
+/// Write `{"name":..,"signature":..,"types":{..}[,"uses":[..]]}` for one contract item.
+fn push_contract_item(w: &mut JsonWriter, item: &ContractItem) {
+    w.push_raw("{\"name\":");
+    w.push_str(&item.name);
+    w.push_raw(",\"signature\":");
+    w.push_str(&item.signature.signature);
+    w.push_raw(",\"types\":{");
+    for (i, (ty, def)) in item.signature.types.iter().enumerate() {
+        if i > 0 {
+            w.push_char(',');
+        }
+        w.push_str(ty);
+        w.push_char(':');
+        w.push_str(def);
+    }
+    w.push_char('}');
+    if let Some(uses) = &item.uses {
+        let mut sorted: Vec<String> = uses.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        w.push_raw(",\"uses\":");
+        push_str_list(w, &sorted);
+    }
+    w.push_char('}');
 }
 
 /// `true` for `iface.name` (one level below the interface module, not a nested module).

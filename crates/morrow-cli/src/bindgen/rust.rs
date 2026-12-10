@@ -1721,6 +1721,7 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
 ",
                 Self::signature_table(&self.model.exports)
             );
+            self.emit_export_uses_table(&mut out);
         }
 
         self.out.push_str(&out);
@@ -1754,6 +1755,7 @@ const BINDGEN_EXPORTS: &[BindgenSignature] = &[
     }}
 "
             );
+            self.emit_export_uses_check(&mut checks, convert);
         }
         if self.model.externs.is_empty() {
             let _ =
@@ -1827,6 +1829,63 @@ pub fn verify(program: &::morrow::Program) -> {RESULT}<(), {error}> {{
         );
         self.out.push_str(&out);
         self.instantiators();
+    }
+
+    fn emit_export_uses_table(&self, out: &mut String) {
+        let export_uses: Vec<(&str, &[String])> = self
+            .model
+            .exports
+            .iter()
+            .filter_map(|e| e.uses.as_deref().map(|u| (e.name.as_str(), u)))
+            .collect();
+        if export_uses.is_empty() {
+            return;
+        }
+        out.push_str(
+            "/// Capability ceilings declared on expected exports.\n\
+             const BINDGEN_EXPORT_USES: &[(&str, &[&str])] = &[\n",
+        );
+        for (name, caps) in export_uses {
+            let cap_lits: Vec<String> = caps.iter().map(|c| lit(c)).collect();
+            let _ = writeln!(out, "    ({}, &[{}]),", lit(name), cap_lits.join(", "));
+        }
+        out.push_str("];\n\n");
+    }
+
+    fn emit_export_uses_check(&self, checks: &mut String, convert: &str) {
+        if !self.model.exports.iter().any(|e| e.uses.is_some()) {
+            return;
+        }
+        let _ = write!(
+            checks,
+            "    for (name, allowed) in BINDGEN_EXPORT_USES {{
+        if let ::std::option::Option::Some(reaches) = ::morrow::export_reaches(program, name) {{
+            let disallowed: ::std::vec::Vec<&str> = reaches
+                .iter()
+                .map(::std::string::String::as_str)
+                .filter(|cap| !allowed.contains(cap))
+                .collect();
+            if !disallowed.is_empty() {{
+                let list = disallowed
+                    .iter()
+                    .map(|cap| ::std::format!(\"`{{cap}}`\"))
+                    .collect::<::std::vec::Vec<_>>()
+                    .join(\", \");
+                let desc = if allowed.is_empty() {{
+                    ::std::string::String::from(\"`pure`\")
+                }} else {{
+                    ::std::format!(\"`uses [{{}}]`\", allowed.join(\", \"))
+                }};
+                return {ERR}(VerifyError {{
+                    message: ::std::format!(
+                        \"export `{{name}}` reaches disallowed extern(s) {{list}}, violating contract {{desc}}\"
+                    ),
+                }}{convert});
+            }}
+        }}
+    }}
+"
+        );
     }
 
     const fn verify_error(&self) -> &'static str {

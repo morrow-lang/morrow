@@ -130,6 +130,9 @@ pub struct ExpectExportInfo {
     pub params: Vec<(String, TypeRef)>,
     /// Resolved return type (`Unit` when omitted).
     pub ret: TypeRef,
+    /// Optional capability ceiling (`Some(vec![])` for `pure`, `Some(caps)` for `uses [...]`,
+    /// `None` when unconstrained).
+    pub uses: Option<Vec<String>>,
     /// Text of the `///` doc comment directly above the declaration, if any.
     pub doc: Option<String>,
     /// Span of the whole declaration.
@@ -272,9 +275,15 @@ pub fn analyze(sources: &SourceSet, root_module: &str, options: &CompileOptions)
     }
 }
 
-/// Sorted extern names reachable from every function in `g.fns`.
+/// Sorted extern names reachable from every function in `g.fns` (traversing monomorphized
+/// specializations as well).
 fn may_call_table(g: &Globals<'_>, bodies: &[BodyFacts]) -> Vec<Vec<String>> {
-    let mut edges: Vec<(Vec<u32>, Vec<u32>)> = alloc::vec![(Vec::new(), Vec::new()); g.fns.len()];
+    let max_idx = bodies
+        .iter()
+        .filter_map(|b| b.fn_index)
+        .max()
+        .map_or(g.fns.len(), |m| m.saturating_add(1).max(g.fns.len()));
+    let mut edges: Vec<(Vec<u32>, Vec<u32>)> = alloc::vec![(Vec::new(), Vec::new()); max_idx];
     for body in bodies {
         if let (Some(idx), Some(func)) = (body.fn_index, &body.func)
             && let Some(slot) = edges.get_mut(idx)
@@ -395,7 +404,7 @@ const fn kind_of(kind: ItemKind) -> SymbolKind {
     match kind {
         ItemKind::Record(_) => SymbolKind::Record,
         ItemKind::Enum(_) => SymbolKind::Enum,
-        ItemKind::Fn(_) => SymbolKind::Function,
+        ItemKind::Fn(_) | ItemKind::GenericFn(_) => SymbolKind::Function,
         ItemKind::Extern(_) => SymbolKind::ExternFn,
         ItemKind::Const(_) => SymbolKind::Const,
         ItemKind::TypeAlias(_) => SymbolKind::TypeAlias,
@@ -544,9 +553,10 @@ impl Indexer<'_, '_> {
     fn type_refs(&self, module: usize, ty: &TypeExpr, out: &mut Vec<RefInfo>) {
         match &ty.kind {
             TypeExprKind::Named { module: qual, name } => {
-                let target = qual
-                    .as_ref()
-                    .map_or(Some(module), |q| self.g.imported_module(module, q));
+                let target = qual.as_ref().map_or_else(
+                    || Some(self.g.item_origin(module, None, name)),
+                    |q| self.g.imported_module(module, q),
+                );
                 let Some(target) = target else {
                     return;
                 };
@@ -602,7 +612,7 @@ impl Indexer<'_, '_> {
         self.g
             .fns
             .iter()
-            .position(|f| f.module == module && f.decl.span == span)
+            .position(|f| f.module == module && f.source.span() == span)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -822,6 +832,46 @@ impl Indexer<'_, '_> {
                         true,
                     ));
                 }
+                Item::Impl(decl) => {
+                    for method in &decl.methods {
+                        for p in &method.params {
+                            self.type_refs(module, &p.ty, &mut type_refs);
+                        }
+                        if let Some(t) = &method.ret_ty {
+                            self.type_refs(module, t, &mut type_refs);
+                        }
+                        let params_text = if method.self_param.is_some() {
+                            if method.params.is_empty() {
+                                String::from("self")
+                            } else {
+                                format!("self, {}", self.params_text(module, &method.params))
+                            }
+                        } else {
+                            self.params_text(module, &method.params)
+                        };
+                        let detail = format!(
+                            "fn {}.{}({params_text}){}",
+                            decl.target.name,
+                            method.name,
+                            self.ret_text(module, method.ret_ty.as_ref())
+                        );
+                        let mut sym = self.symbol(
+                            SymbolKind::Function,
+                            &method.name,
+                            detail,
+                            method.span,
+                            method.is_pub,
+                        );
+                        sym.def_span = method.name_span;
+                        if let Some(calls) = self
+                            .fn_index(module, method.span)
+                            .and_then(|i| self.may_call.get(i))
+                        {
+                            sym.may_call.clone_from(calls);
+                        }
+                        out.symbols.push(sym);
+                    }
+                }
             }
         }
         out.refs.extend(type_refs);
@@ -843,6 +893,7 @@ impl Indexer<'_, '_> {
                     .zip(entry.sig.params.iter().cloned())
                     .collect(),
                 ret: entry.sig.ret.clone(),
+                uses: entry.caps.as_ref().map(|c| c.canonical_names.clone()),
                 doc: doc_comment(self.text(decl.span.source), decl.span.start),
                 span: decl.span,
             });

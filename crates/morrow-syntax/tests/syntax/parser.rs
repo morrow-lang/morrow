@@ -616,10 +616,10 @@ fn syntax_errors_have_exact_spans() {
     let src = "pub import x";
     assert_eq!(parse_errs(src)[0].span, span_of(src, "import"));
 
-    let src = "fn t() {\n    let self = 1\n}";
+    let src = "fn t() {\n    let loop = 1\n}";
     let diags = parse_errs(src);
     assert_eq!(codes(&diags), vec!["E0010"]);
-    assert_eq!(diags[0].span, span_of(src, "self"));
+    assert_eq!(diags[0].span, span_of(src, "loop"));
 }
 
 #[test]

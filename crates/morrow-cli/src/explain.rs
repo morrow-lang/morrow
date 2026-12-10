@@ -46,8 +46,9 @@ the host registers, or the `--lib` names on the command line.",
     Entry {
         code: "E0010",
         title: "reserved word used as an identifier",
-        explanation: "Keywords such as `let`, `match`, and `fn`, and words reserved for future \
-versions such as `loop`, `type`, and `self`, cannot name variables, functions, or fields.",
+        explanation: "Keywords such as `let`, `match`, `fn`, `impl`, and `self`, and words \
+reserved for future versions such as `loop`, `trait`, and `async`, cannot name variables, \
+functions, or fields.",
         broken: "fn count() -> Int {\n    let loop = 3\n    loop\n}",
         fixed: "fn count() -> Int {\n    let laps = 3\n    laps\n}",
         verify: Verify::Both,
@@ -102,7 +103,8 @@ string.",
         code: "E0016",
         title: "malformed f-string",
         explanation: "An `f\"...\"` string has an empty `{}` interpolation, an unmatched `}`, \
-or a nested `{` inside an interpolation. Write `{{` and `}}` for literal braces.",
+a nested `{` inside an interpolation, or an invalid format specification (such as width or \
+precision above 256, or an unknown specifier). Write `{{` and `}}` for literal braces.",
         broken: "fn hello(name: String) -> String {\n    f\"hello {}\"\n}",
         fixed: "fn hello(name: String) -> String {\n    f\"hello {name}\"\n}",
         verify: Verify::Both,
@@ -114,6 +116,15 @@ or a nested `{` inside an interpolation. Write `{{` and `}}` for literal braces.
 carry no units or type suffixes, and every `_` must be followed by a digit.",
         broken: "fn width() -> Int {\n    10px\n}",
         fixed: "fn width() -> Int {\n    10\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0018",
+        title: "malformed ASCII byte literal",
+        explanation: "Byte literals `b'...'` represent a single ASCII byte (`0..=255`) as an \
+`Int`. Supported escapes are `\\n`, `\\r`, `\\t`, `\\\\`, `\\'`, `\\0`, and `\\xHH`.",
+        broken: "fn byte() -> Int {\n    b'ab'\n}",
+        fixed: "fn byte() -> Int {\n    b'a'\n}",
         verify: Verify::Both,
     },
     Entry {
@@ -235,6 +246,16 @@ and `morrow test --json` can identify every test.",
         verify: Verify::Both,
     },
     Entry {
+        code: "E0106",
+        title: "cannot selectively import an `extern fn`",
+        explanation: "Selective imports (`import host { Candidate, helper }`) allow types, \
+constants, and plain functions, but never `extern fn` items. Host calls must remain \
+module-qualified at every call site so capability usage stays visible.",
+        broken: "// main.mr\nimport host { fetch }\n\nfn run() -> Int {\n    fetch()\n}",
+        fixed: "// main.mr\nimport host\n\nfn run() -> Int {\n    host.fetch()\n}",
+        verify: Verify::No,
+    },
+    Entry {
         code: "E0110",
         title: "recursive type or alias",
         explanation: "A type alias expands to itself, or a record or enum contains itself. \
@@ -309,8 +330,8 @@ deterministic.",
     Entry {
         code: "E0206",
         title: "invalid record construction",
-        explanation: "Records are built with named fields, `Point(x: 1, y: 2)`, and every \
-named field must exist on the record.",
+        explanation: "Records are built with named fields (`Point(x: 1, y: 2)`) or field-pun \
+shorthand (`Point(x, y)`), and every field must exist on the record.",
         broken: "record Point { x: Int, y: Int }\n\nfn origin() -> Point {\n    Point(0, 0)\n}",
         fixed: "record Point { x: Int, y: Int }\n\nfn origin() -> Point {\n    Point(x: 0, y: 0)\n}",
         verify: Verify::Both,
@@ -391,6 +412,17 @@ has payload fields. Use `_` for fields you do not need.",
         verify: Verify::Both,
     },
     Entry {
+        code: "E0242",
+        title: "refutable pattern in `let` binding",
+        explanation: "A `let <pattern> = <value>` binding without `else` only accepts an \
+irrefutable pattern that matches every value of its type (such as a record destructuring). \
+For a refutable pattern like `Some(x)` or an enum variant, add a diverging `else { ... }` \
+block.",
+        broken: "fn unwrap_or_zero(o: Option<Int>) -> Int {\n    let Some(x) = o\n    x\n}",
+        fixed: "fn unwrap_or_zero(o: Option<Int>) -> Int {\n    let Some(x) = o else {\n        return 0\n    }\n    x\n}",
+        verify: Verify::Both,
+    },
+    Entry {
         code: "E0245",
         title: "or-pattern binds a variable",
         explanation: "Alternatives joined with `|` cannot bind variables. Match the \
@@ -411,11 +443,11 @@ declarations. They cannot be stored in variables.",
     },
     Entry {
         code: "E0311",
-        title: "expected an inline lambda",
-        explanation: "Higher-order methods take a lambda written in place, not a function \
-name or other value. Wrap the function in a lambda.",
-        broken: "fn double(x: Int) -> Int { x * 2 }\n\nfn all(xs: List<Int>) -> List<Int> {\n    xs.map(double)\n}",
-        fixed: "fn double(x: Int) -> Int { x * 2 }\n\nfn all(xs: List<Int>) -> List<Int> {\n    xs.map(|x| double(x))\n}",
+        title: "expected an inline lambda or function reference",
+        explanation: "Higher-order methods take an inline lambda (`|x| ...`) or a named \
+function reference (`double`, `mod.helper`), not an arbitrary value.",
+        broken: "fn all(xs: List<Int>) -> List<Int> {\n    xs.map(42)\n}",
+        fixed: "fn double(x: Int) -> Int { x * 2 }\n\nfn all(xs: List<Int>) -> List<Int> {\n    xs.map(double)\n}",
         verify: Verify::Both,
     },
     Entry {
@@ -443,6 +475,57 @@ lambda's value is its final expression.",
 form. Maps with `Int` keys, `Option<Unit>`, and nested `Option<Option<_>>` have none.",
         broken: "fn encode() -> String {\n    let m: Map<Int, String> = [:]\n    m.to_json()\n}",
         fixed: "fn encode() -> String {\n    let m: Map<String, String> = [:]\n    m.to_json()\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0340",
+        title: "invalid capability contract spelling",
+        explanation: "Each capability contract has one canonical spelling: write `pure fn` \
+for an empty capability ceiling (never `uses []`), and do not combine `pure` with `uses [...]`.",
+        broken: "fn answer() -> Int uses [] {\n    42\n}",
+        fixed: "pure fn answer() -> Int {\n    42\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0341",
+        title: "unknown extern in `uses [...]`",
+        explanation: "Every entry in a `uses [...]` capability ceiling must name an `extern fn` \
+in scope using the canonical name `morrow reach` prints (for example `zdeck.env` or \
+`sys.read_text`).",
+        broken: "fn run() -> Int uses [missing] {\n    1\n}",
+        fixed: "extern fn clock() -> Int\n\nfn run() -> Int uses [clock] {\n    clock()\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0342",
+        title: "capability contract violation",
+        explanation: "A function annotated with `pure` or `uses [...]` (or an exported function \
+checked against an `expect` capability ceiling) transitively reaches an `extern fn` that its \
+capability contract does not permit. Either remove the disallowed call or add the capability \
+to `uses [...]`.",
+        broken: "extern fn clock() -> Int\n\npure fn now() -> Int {\n    clock()\n}",
+        fixed: "extern fn clock() -> Int\n\nfn now() -> Int uses [clock] {\n    clock()\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0350",
+        title: "invalid generic function declaration or call",
+        explanation: "Generic functions (`fn f<T>(...)`) are monomorphized at compile time. \
+Root module `pub fn` exports must be concrete (not generic), type parameters must be unique \
+and inferable from the call arguments, and every occurrence of a type parameter must unify to \
+the same concrete type.",
+        broken: "pub fn id<T>(x: T) -> T {\n    x\n}",
+        fixed: "fn id<T>(x: T) -> T {\n    x\n}\n\npub fn id_int(x: Int) -> Int {\n    id(x)\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0351",
+        title: "polymorphic recursion or specialization limit exceeded",
+        explanation: "A generic function cannot instantiate itself recursively with an \
+ever-growing type argument (polymorphic recursion), and monomorphization is capped at a \
+bounded number of specializations and nesting depth.",
+        broken: "fn grow<T>(x: T) -> Int {\n    grow([x])\n}\n\nfn run() -> Int {\n    grow(1)\n}",
+        fixed: "fn depth(xs: List<Int>) -> Int {\n    xs.len()\n}\n\nfn run() -> Int {\n    depth([1])\n}",
         verify: Verify::Both,
     },
     Entry {

@@ -410,6 +410,8 @@ pub enum BuiltinId {
     ListUnique = 62,
     ListChunk = 63,
     MapMerge = 64,
+    FormatDebug = 65,
+    FormatSpec = 66,
 }
 
 impl BuiltinId {
@@ -480,6 +482,8 @@ impl BuiltinId {
             Self::ListUnique => 62,
             Self::ListChunk => 63,
             Self::MapMerge => 64,
+            Self::FormatDebug => 65,
+            Self::FormatSpec => 66,
         }
     }
 
@@ -550,6 +554,8 @@ impl BuiltinId {
             62 => Some(Self::ListUnique),
             63 => Some(Self::ListChunk),
             64 => Some(Self::MapMerge),
+            65 => Some(Self::FormatDebug),
+            66 => Some(Self::FormatSpec),
             _ => None,
         }
     }
@@ -595,7 +601,8 @@ impl BuiltinId {
             | Self::StringChars
             | Self::ListToUtf8
             | Self::ListSha256
-            | Self::ListUnique => 1,
+            | Self::ListUnique
+            | Self::FormatDebug => 1,
             Self::IntMin
             | Self::IntMax
             | Self::StringStartsWith
@@ -617,7 +624,8 @@ impl BuiltinId {
             | Self::StringMatchesGlob
             | Self::RegexIsMatch
             | Self::ListChunk
-            | Self::MapMerge => 2,
+            | Self::MapMerge
+            | Self::FormatSpec => 2,
             Self::StringSlice | Self::StringReplace | Self::ListSlice | Self::RegexFind => 3,
         }
     }
@@ -630,7 +638,9 @@ impl BuiltinId {
             | Self::ListSha256
             | Self::ListUnique
             | Self::ListChunk
-            | Self::MapMerge => BUILTIN_TABLE_V3,
+            | Self::MapMerge
+            | Self::FormatDebug
+            | Self::FormatSpec => BUILTIN_TABLE_V3,
             _ => BUILTIN_TABLE_V2,
         }
     }
@@ -702,6 +712,89 @@ impl BuiltinId {
             Self::ListUnique => "List.unique",
             Self::ListChunk => "List.chunk",
             Self::MapMerge => "Map.merge",
+            Self::FormatDebug => "Format.debug",
+            Self::FormatSpec => "Format.spec",
         }
+    }
+}
+
+/// Maximum padding width permitted by [`BuiltinId::FormatSpec`].
+pub const FORMAT_MAX_WIDTH: u16 = 256;
+/// Maximum float precision permitted by [`BuiltinId::FormatSpec`].
+pub const FORMAT_MAX_PRECISION: u16 = 256;
+
+/// Alignment tag values inside [`PackedFormatSpec`].
+pub const FORMAT_ALIGN_DEFAULT: u8 = 0;
+pub const FORMAT_ALIGN_LEFT: u8 = 1;
+pub const FORMAT_ALIGN_RIGHT: u8 = 2;
+pub const FORMAT_ALIGN_CENTER: u8 = 3;
+
+/// Integer radix tag values inside [`PackedFormatSpec`].
+pub const FORMAT_RADIX_DEC: u8 = 0;
+pub const FORMAT_RADIX_LOWER_HEX: u8 = 1;
+pub const FORMAT_RADIX_UPPER_HEX: u8 = 2;
+pub const FORMAT_RADIX_BIN: u8 = 3;
+pub const FORMAT_RADIX_OCT: u8 = 4;
+
+/// Compact bit-packed representation of an `f"..."` scalar format specifier passed to
+/// [`BuiltinId::FormatSpec`] as an `Int` constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackedFormatSpec {
+    pub align: u8,
+    pub zero_pad: bool,
+    pub radix: u8,
+    pub width: u16,
+    pub precision: Option<u16>,
+}
+
+impl PackedFormatSpec {
+    /// Pack into a non-negative `i64` constant.
+    pub fn pack(self) -> i64 {
+        let mut bits: u64 = u64::from(self.align) & 0x3;
+        if self.zero_pad {
+            bits |= 1 << 2;
+        }
+        bits |= (u64::from(self.radix) & 0x7) << 3;
+        bits |= (u64::from(self.width) & 0x1FF) << 8;
+        if let Some(p) = self.precision {
+            bits |= 1 << 6;
+            bits |= (u64::from(p) & 0x1FF) << 20;
+        }
+        bits.cast_signed()
+    }
+
+    /// Unpack and validate an `i64` format-spec constant; returns `None` on invalid bits.
+    pub fn unpack(raw: i64) -> Option<Self> {
+        if raw < 0 {
+            return None;
+        }
+        let bits = raw.cast_unsigned();
+        // Reserved bits must be zero.
+        let allowed_mask: u64 =
+            0x3 | (1 << 2) | (0x7 << 3) | (1 << 6) | (0x1FF << 8) | (0x1FF << 20);
+        if (bits & !allowed_mask) != 0 {
+            return None;
+        }
+        let align = u8::try_from(bits & 0x3).ok()?;
+        let zero_pad = ((bits >> 2) & 1) != 0;
+        let radix = u8::try_from((bits >> 3) & 0x7).ok()?;
+        let has_precision = ((bits >> 6) & 1) != 0;
+        let width = u16::try_from((bits >> 8) & 0x1FF).ok()?;
+        let prec_val = u16::try_from((bits >> 20) & 0x1FF).ok()?;
+        if radix > FORMAT_RADIX_OCT
+            || width > FORMAT_MAX_WIDTH
+            || prec_val > FORMAT_MAX_PRECISION
+            || (!has_precision && prec_val != 0)
+            || (zero_pad && align != FORMAT_ALIGN_DEFAULT)
+        {
+            return None;
+        }
+        Some(Self {
+            align,
+            zero_pad,
+            radix,
+            width,
+            precision: if has_precision { Some(prec_val) } else { None },
+        })
     }
 }

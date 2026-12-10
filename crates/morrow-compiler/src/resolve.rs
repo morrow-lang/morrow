@@ -33,8 +33,8 @@ use morrow_core::{
     closest, unique_closest,
 };
 use morrow_syntax::{
-    ConstLit, ExpectConstDecl, ExpectFnDecl, Expr, FnDecl, Item, Module, TypeAliasDecl, TypeExpr,
-    TypeExprKind,
+    CapSpec, ConstLit, ExpectConstDecl, ExpectFnDecl, Expr, FnDecl, Ident, ImplDecl, ImplMethod,
+    ImportDecl, Item, Module, TypeAliasDecl, TypeExpr, TypeExprKind,
 };
 
 use crate::hir::HirExpr;
@@ -155,8 +155,10 @@ pub struct ModuleEntry<'a> {
     pub name: &'a str,
     pub ast: &'a Module,
     /// Local import binding (alias or final path segment) -> index into
-    /// [`ModuleGraph::modules`].
+    /// [`ModuleGraph::modules`] (whole-module imports only).
     pub imports: BTreeMap<&'a str, usize>,
+    /// Selective item imports (`import m { A, B }`): `(target_module_idx, decl)`.
+    pub selective_imports: Vec<(usize, &'a ImportDecl)>,
 }
 
 /// Reachable modules ordered dependencies-first (the root module is last).
@@ -280,11 +282,18 @@ pub fn build_module_graph_with<'a>(
             continue;
         };
         let mut imports = BTreeMap::new();
+        let mut selective_imports = Vec::new();
         let mut bound: BTreeMap<&str, (String, Span)> = BTreeMap::new();
         for item in &ast.items {
             if let Item::Import(decl) = item {
-                let binding = decl.binding_name();
                 let module_name = decl.module_name();
+                if decl.is_selective() {
+                    if let Some(target) = find(&module_name).and_then(|t| graph_index.get(&t)) {
+                        selective_imports.push((*target, decl));
+                    }
+                    continue;
+                }
+                let binding = decl.binding_name();
                 if let Some((prev_module, prev_span)) = bound.get(binding) {
                     let diag = if *prev_module == module_name {
                         Diagnostic::error(
@@ -321,6 +330,7 @@ pub fn build_module_graph_with<'a>(
             name,
             ast,
             imports,
+            selective_imports,
         });
     }
     let root = graph_index.get(&root_input).copied()?;
@@ -341,6 +351,7 @@ pub enum ItemKind {
     Record(TypeId),
     Enum(TypeId),
     Fn(u32),
+    GenericFn(u32),
     Extern(u32),
     Const(u32),
     TypeAlias(u32),
@@ -354,6 +365,75 @@ pub struct ItemEntry {
     pub span: Span,
 }
 
+/// One selectively imported item (`import m { Foo }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectiveEntry {
+    pub origin_module: usize,
+    pub entry: ItemEntry,
+    pub import_span: Span,
+}
+
+/// Resolved capability ceiling (`pure fn` or `uses [...]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCaps {
+    /// Allowed extern indices into [`Globals::externs`] (empty for `pure`).
+    pub allowed: BTreeSet<u32>,
+    /// Sorted canonical extern names (`zdeck.env`, `sys.read_text`), empty for `pure`.
+    pub canonical_names: Vec<String>,
+    /// `true` when declared via `pure fn`.
+    pub is_pure: bool,
+    /// Span of the `pure` keyword or `uses [...]` clause.
+    pub span: Span,
+}
+
+/// AST source of a concrete function (either top-level `fn` or `impl` method).
+#[derive(Debug, Clone)]
+pub enum FnSource<'a> {
+    Fn(&'a FnDecl),
+    ImplMethod {
+        decl: &'a ImplMethod,
+        /// Receiver type when the method takes `self`.
+        self_ty: Option<TypeRef>,
+    },
+}
+
+impl<'a> FnSource<'a> {
+    pub const fn span(&self) -> Span {
+        match self {
+            Self::Fn(d) => d.span,
+            Self::ImplMethod { decl, .. } => decl.span,
+        }
+    }
+
+    pub const fn body(&self) -> &'a morrow_syntax::Block {
+        match self {
+            Self::Fn(d) => &d.body,
+            Self::ImplMethod { decl, .. } => &decl.body,
+        }
+    }
+
+    pub fn params(&self) -> &'a [morrow_syntax::Param] {
+        match self {
+            Self::Fn(d) => &d.params,
+            Self::ImplMethod { decl, .. } => &decl.params,
+        }
+    }
+
+    pub const fn self_param(&self) -> Option<Span> {
+        match self {
+            Self::Fn(_) => None,
+            Self::ImplMethod { decl, .. } => decl.self_param,
+        }
+    }
+
+    pub const fn self_ty(&self) -> Option<&TypeRef> {
+        match self {
+            Self::Fn(_) => None,
+            Self::ImplMethod { self_ty, .. } => self_ty.as_ref(),
+        }
+    }
+}
+
 /// Resolved internal function signature with a reference to its body.
 #[derive(Debug)]
 pub struct FnEntry<'a> {
@@ -363,7 +443,47 @@ pub struct FnEntry<'a> {
     pub sig: FnSig,
     /// `false` when a parameter or return type failed to resolve (already reported).
     pub sig_ok: bool,
+    pub source: FnSource<'a>,
+    pub caps: Option<ResolvedCaps>,
+}
+
+/// Generic top-level function awaiting compile-time monomorphization.
+#[derive(Debug)]
+pub struct GenericFnEntry<'a> {
+    pub module: usize,
+    pub name: String,
+    pub type_params: Vec<String>,
     pub decl: &'a FnDecl,
+    pub caps: Option<ResolvedCaps>,
+}
+
+/// Generic `impl` method awaiting compile-time monomorphization.
+#[derive(Debug)]
+pub struct GenericMethodEntry<'a> {
+    pub module: usize,
+    pub type_id: TypeId,
+    pub self_ty: Option<TypeRef>,
+    pub name: String,
+    pub qualified_name: String,
+    pub type_params: Vec<String>,
+    pub decl: &'a ImplMethod,
+    pub caps: Option<ResolvedCaps>,
+}
+
+/// Resolved `impl` method or associated function registered on a user `record` or `enum`.
+#[derive(Debug, Clone)]
+pub struct ImplMethodEntry<'a> {
+    pub module: usize,
+    pub type_id: TypeId,
+    pub is_pub: bool,
+    pub has_self: bool,
+    pub name: String,
+    pub qualified_name: String,
+    /// Index into [`Globals::fns`] for concrete methods.
+    pub fn_idx: Option<u32>,
+    /// Index into [`Globals::generic_methods`] for generic methods.
+    pub generic_idx: Option<u32>,
+    pub decl: &'a ImplMethod,
 }
 
 /// Checked scalar constant.
@@ -381,6 +501,7 @@ pub struct ExpectFnEntry<'a> {
     /// `false` when a parameter or return type failed to resolve (already reported).
     pub sig_ok: bool,
     pub decl: &'a ExpectFnDecl,
+    pub caps: Option<ResolvedCaps>,
 }
 
 /// Resolved `expect pub const` interface contract.
@@ -554,11 +675,19 @@ pub struct Globals<'a> {
     pub graph: ModuleGraph<'a>,
     /// Type aliases (indexed by [`ItemKind::TypeAlias`]).
     pub aliases: AliasTable<'a>,
-    /// Per-module namespaces (indexed like `graph.modules`).
+    /// Per-module namespaces of each module's own items (indexed like `graph.modules`).
     pub items: Vec<BTreeMap<&'a str, ItemEntry>>,
+    /// Per-module selectively imported items (`import m { A, B }`).
+    pub selective_items: Vec<BTreeMap<&'a str, SelectiveEntry>>,
     pub table: TypeTable,
     pub fns: Vec<FnEntry<'a>>,
+    pub generic_fns: Vec<GenericFnEntry<'a>>,
+    pub generic_methods: Vec<GenericMethodEntry<'a>>,
+    /// Static `impl` methods indexed by target user `TypeId`.
+    pub methods: BTreeMap<TypeId, Vec<ImplMethodEntry<'a>>>,
     pub externs: Vec<ExternSig>,
+    /// `(declaring module index, short name)` for each extern in [`Self::externs`].
+    pub extern_origins: Vec<(usize, &'a str)>,
     /// `false` for externs whose signature failed to resolve.
     pub extern_ok: Vec<bool>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
@@ -651,6 +780,43 @@ impl Globals<'_> {
         self.aliases.resolved(idx)
     }
 
+    /// Look up the origin module of an unqualified or qualified item name.
+    pub fn item_origin(&self, from: usize, qualifier: Option<&str>, name: &str) -> usize {
+        qualifier.map_or_else(
+            || {
+                if self.items.get(from).is_some_and(|ns| ns.contains_key(name)) {
+                    from
+                } else {
+                    self.selective_items
+                        .get(from)
+                        .and_then(|sel| sel.get(name))
+                        .map_or(from, |entry| entry.origin_module)
+                }
+            },
+            |module_name| self.imported_module(from, module_name).unwrap_or(from),
+        )
+    }
+
+    /// Look up a method or associated function on user type `id` by name.
+    pub fn find_method(&self, id: TypeId, name: &str) -> Option<&ImplMethodEntry<'_>> {
+        self.methods
+            .get(&id)
+            .and_then(|list| list.iter().find(|m| m.name == name))
+    }
+
+    /// Names of methods on user type `id` visible from `from`.
+    pub fn visible_method_names(&self, from: usize, id: TypeId) -> Vec<&str> {
+        self.methods
+            .get(&id)
+            .map(|list| {
+                list.iter()
+                    .filter(|m| m.module == from || m.is_pub)
+                    .map(|m| m.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn lookup_impl(
         &self,
         from: usize,
@@ -661,11 +827,15 @@ impl Globals<'_> {
         diags: &mut Diags<'_>,
     ) -> Lookup {
         match qualifier {
-            None => self
-                .items
-                .get(from)
-                .and_then(|ns| ns.get(name))
-                .map_or(Lookup::Missing, |entry| Lookup::Found(*entry)),
+            None => {
+                if let Some(entry) = self.items.get(from).and_then(|ns| ns.get(name)) {
+                    return Lookup::Found(*entry);
+                }
+                if let Some(sel) = self.selective_items.get(from).and_then(|s| s.get(name)) {
+                    return Lookup::Found(sel.entry);
+                }
+                Lookup::Missing
+            }
             Some(module_name) => {
                 let Some(target) = self.imported_module(from, module_name) else {
                     let imports = self.import_names(from);
@@ -699,6 +869,34 @@ impl Globals<'_> {
                 }
                 Lookup::Found(*entry)
             }
+        }
+    }
+
+    /// Resolve a syntactic type expression written in `module` with optional type-parameter
+    /// substitutions (used when instantiating generic function signatures and bodies).
+    pub fn resolve_type_with_params(
+        &self,
+        module: usize,
+        ty: &TypeExpr,
+        type_params: &BTreeMap<String, TypeRef>,
+        diags: &mut Diags<'_>,
+    ) -> Option<TypeRef> {
+        resolve_type_in_env(self, module, ty, Some(type_params), diags)
+    }
+
+    /// Resolve a type annotation with optional type-parameter substitutions and depth check.
+    pub fn resolve_annotation_with_params(
+        &self,
+        module: usize,
+        ty: &TypeExpr,
+        type_params: &BTreeMap<String, TypeRef>,
+        diags: &mut Diags<'_>,
+    ) -> Option<TypeRef> {
+        let resolved = self.resolve_type_with_params(module, ty, type_params, diags)?;
+        if self.check_depth(&resolved, ty.span, diags) {
+            Some(resolved)
+        } else {
+            None
         }
     }
 
@@ -758,15 +956,31 @@ impl Globals<'_> {
 
 /// Minimal item view needed to resolve type expressions (shared by registration and checking).
 trait TypeScope {
+    /// Look up an unqualified type item visible in `module` (local or selectively imported).
     fn type_item(&self, module: usize, name: &str) -> Option<ItemEntry>;
+    /// Look up a qualified type item declared directly in `module` (never selective imports).
+    fn declared_type_item(&self, module: usize, name: &str) -> Option<ItemEntry>;
     fn import_target(&self, module: usize, name: &str) -> Option<usize>;
     fn aliases(&self) -> &AliasTable<'_>;
     fn namespace(&self, module: usize) -> Option<&BTreeMap<&str, ItemEntry>>;
+    fn selective_namespace(&self, module: usize) -> Option<&BTreeMap<&str, SelectiveEntry>>;
     fn import_bindings(&self, module: usize) -> Vec<&str>;
 }
 
 impl TypeScope for Globals<'_> {
     fn type_item(&self, module: usize, name: &str) -> Option<ItemEntry> {
+        self.items
+            .get(module)
+            .and_then(|ns| ns.get(name))
+            .copied()
+            .or_else(|| {
+                self.selective_items
+                    .get(module)
+                    .and_then(|sel| sel.get(name))
+                    .map(|s| s.entry)
+            })
+    }
+    fn declared_type_item(&self, module: usize, name: &str) -> Option<ItemEntry> {
         self.items.get(module).and_then(|ns| ns.get(name)).copied()
     }
     fn import_target(&self, module: usize, name: &str) -> Option<usize> {
@@ -778,6 +992,9 @@ impl TypeScope for Globals<'_> {
     fn namespace(&self, module: usize) -> Option<&BTreeMap<&str, ItemEntry>> {
         self.items.get(module)
     }
+    fn selective_namespace(&self, module: usize) -> Option<&BTreeMap<&str, SelectiveEntry>> {
+        self.selective_items.get(module)
+    }
     fn import_bindings(&self, module: usize) -> Vec<&str> {
         self.import_names(module)
     }
@@ -786,11 +1003,24 @@ impl TypeScope for Globals<'_> {
 struct Registration<'g, 'a> {
     graph: &'g ModuleGraph<'a>,
     items: &'g [BTreeMap<&'a str, ItemEntry>],
+    selective_items: &'g [BTreeMap<&'a str, SelectiveEntry>],
     aliases: &'g AliasTable<'a>,
 }
 
 impl TypeScope for Registration<'_, '_> {
     fn type_item(&self, module: usize, name: &str) -> Option<ItemEntry> {
+        self.items
+            .get(module)
+            .and_then(|ns| ns.get(name))
+            .copied()
+            .or_else(|| {
+                self.selective_items
+                    .get(module)
+                    .and_then(|sel| sel.get(name))
+                    .map(|s| s.entry)
+            })
+    }
+    fn declared_type_item(&self, module: usize, name: &str) -> Option<ItemEntry> {
         self.items.get(module).and_then(|ns| ns.get(name)).copied()
     }
     fn import_target(&self, module: usize, name: &str) -> Option<usize> {
@@ -804,6 +1034,9 @@ impl TypeScope for Registration<'_, '_> {
     }
     fn namespace(&self, module: usize) -> Option<&BTreeMap<&str, ItemEntry>> {
         self.items.get(module)
+    }
+    fn selective_namespace(&self, module: usize) -> Option<&BTreeMap<&str, SelectiveEntry>> {
+        self.selective_items.get(module)
     }
     fn import_bindings(&self, module: usize) -> Vec<&str> {
         self.graph
@@ -829,6 +1062,18 @@ fn type_candidates(scope: &impl TypeScope, module: usize) -> Vec<&str> {
                 .map(|(n, _)| *n),
         );
     }
+    if let Some(sel) = scope.selective_namespace(module) {
+        out.extend(
+            sel.iter()
+                .filter(|(_, s)| {
+                    matches!(
+                        s.entry.kind,
+                        ItemKind::Record(_) | ItemKind::Enum(_) | ItemKind::TypeAlias(_)
+                    )
+                })
+                .map(|(n, _)| *n),
+        );
+    }
     out
 }
 
@@ -838,34 +1083,49 @@ fn resolve_type_in(
     ty: &TypeExpr,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
+    resolve_type_in_env(scope, module, ty, None, diags)
+}
+
+fn resolve_type_in_env(
+    scope: &impl TypeScope,
+    module: usize,
+    ty: &TypeExpr,
+    type_params: Option<&BTreeMap<String, TypeRef>>,
+    diags: &mut Diags<'_>,
+) -> Option<TypeRef> {
     match &ty.kind {
-        TypeExprKind::Named { module: None, name } => match name.as_str() {
-            "Unit" => Some(TypeRef::Unit),
-            "Bool" => Some(TypeRef::Bool),
-            "Int" => Some(TypeRef::Int),
-            "Float" => Some(TypeRef::Float),
-            "String" => Some(TypeRef::String),
-            "List" | "Map" | "Option" | "Result" => {
-                diags.error(
-                    "E0103",
-                    ty.span,
-                    format!("built-in type `{name}` requires type arguments"),
-                );
-                None
+        TypeExprKind::Named { module: None, name } => {
+            if let Some(bound) = type_params.and_then(|env| env.get(name)) {
+                return Some(bound.clone());
             }
-            _ => {
-                let entry = scope.type_item(module, name);
-                if entry.is_none() {
-                    let diag =
-                        Diagnostic::error("E0103", ty.span, format!("unknown type `{name}`"))
-                            .with_label("not found in this scope");
-                    let candidates = type_candidates(scope, module);
-                    diags.report(with_suggestion(diag, name, candidates, Some(ty.span)));
-                    return None;
+            match name.as_str() {
+                "Unit" => Some(TypeRef::Unit),
+                "Bool" => Some(TypeRef::Bool),
+                "Int" => Some(TypeRef::Int),
+                "Float" => Some(TypeRef::Float),
+                "String" => Some(TypeRef::String),
+                "List" | "Map" | "Option" | "Result" => {
+                    diags.error(
+                        "E0103",
+                        ty.span,
+                        format!("built-in type `{name}` requires type arguments"),
+                    );
+                    None
                 }
-                nominal(scope, entry, name, ty.span, diags)
+                _ => {
+                    let entry = scope.type_item(module, name);
+                    if entry.is_none() {
+                        let diag =
+                            Diagnostic::error("E0103", ty.span, format!("unknown type `{name}`"))
+                                .with_label("not found in this scope");
+                        let candidates = type_candidates(scope, module);
+                        diags.report(with_suggestion(diag, name, candidates, Some(ty.span)));
+                        return None;
+                    }
+                    nominal(scope, entry, name, ty.span, diags)
+                }
             }
-        },
+        }
         TypeExprKind::Named {
             module: Some(qualifier),
             name,
@@ -878,7 +1138,7 @@ fn resolve_type_in(
                 diags.report(with_suggestion(diag, qualifier, imports, None));
                 return None;
             };
-            let entry = scope.type_item(target, name);
+            let entry = scope.declared_type_item(target, name);
             if let Some(found) = entry
                 && !found.is_pub
             {
@@ -893,12 +1153,12 @@ fn resolve_type_in(
             nominal(scope, entry, name, ty.span, diags)
         }
         TypeExprKind::List(inner) => {
-            let inner = resolve_type_in(scope, module, inner, diags)?;
+            let inner = resolve_type_in_env(scope, module, inner, type_params, diags)?;
             Some(TypeRef::List(alloc::boxed::Box::new(inner)))
         }
         TypeExprKind::Map(key, value) => {
-            let key_ty = resolve_type_in(scope, module, key, diags);
-            let value_ty = resolve_type_in(scope, module, value, diags);
+            let key_ty = resolve_type_in_env(scope, module, key, type_params, diags);
+            let value_ty = resolve_type_in_env(scope, module, value, type_params, diags);
             let key_kind = match key_ty? {
                 TypeRef::Int => MapKeyType::Int,
                 TypeRef::String => MapKeyType::String,
@@ -910,12 +1170,12 @@ fn resolve_type_in(
             Some(TypeRef::Map(key_kind, alloc::boxed::Box::new(value_ty?)))
         }
         TypeExprKind::Option(inner) => {
-            let inner = resolve_type_in(scope, module, inner, diags)?;
+            let inner = resolve_type_in_env(scope, module, inner, type_params, diags)?;
             Some(TypeRef::Option(alloc::boxed::Box::new(inner)))
         }
         TypeExprKind::Result(ok, err) => {
-            let ok_ty = resolve_type_in(scope, module, ok, diags);
-            let err_ty = resolve_type_in(scope, module, err, diags);
+            let ok_ty = resolve_type_in_env(scope, module, ok, type_params, diags);
+            let err_ty = resolve_type_in_env(scope, module, err, type_params, diags);
             Some(TypeRef::Result(
                 alloc::boxed::Box::new(ok_ty?),
                 alloc::boxed::Box::new(err_ty?),
@@ -1004,6 +1264,8 @@ pub fn collect_globals<'a>(
     let mut items: Vec<BTreeMap<&'a str, ItemEntry>> = Vec::new();
     let mut pending_types: Vec<PendingType<'a>> = Vec::new();
     let mut fn_decls: Vec<(usize, &'a FnDecl)> = Vec::new();
+    let mut generic_fn_decls: Vec<(usize, &'a FnDecl)> = Vec::new();
+    let mut impl_decls: Vec<(usize, &'a ImplDecl)> = Vec::new();
     let mut extern_decls: Vec<(usize, &'a morrow_syntax::ExternFnDecl)> = Vec::new();
     let mut const_decls: Vec<(usize, &'a morrow_syntax::ConstDecl)> = Vec::new();
     let mut alias_decls: Vec<(usize, &'a TypeAliasDecl)> = Vec::new();
@@ -1018,6 +1280,10 @@ pub fn collect_globals<'a>(
         for item in &module.ast.items {
             let (name, is_pub, span, kind) = match item {
                 Item::Import(_) | Item::Test(_) => continue,
+                Item::Impl(decl) => {
+                    impl_decls.push((module_idx, decl));
+                    continue;
+                }
                 Item::ExpectFn(decl) => {
                     if register_expect(
                         &mut expect_fn_names,
@@ -1062,13 +1328,34 @@ pub fn collect_globals<'a>(
                         id.map(ItemKind::Enum),
                     )
                 }
-                Item::Fn(decl) => {
+                Item::Fn(decl) if decl.type_params.is_empty() => {
                     let idx = u32::try_from(fn_decls.len()).ok();
                     (
                         decl.name.as_str(),
                         decl.is_pub,
                         decl.span,
                         idx.map(ItemKind::Fn),
+                    )
+                }
+                Item::Fn(decl) => {
+                    if module_idx == graph.root && decl.is_pub {
+                        diags.error_hint(
+                            "E0350",
+                            decl.span,
+                            format!(
+                                "exported `pub fn {}` cannot be generic; host-callable exports must have concrete types",
+                                decl.name
+                            ),
+                            "remove `pub` or expose a concrete `pub fn` wrapper",
+                        );
+                    }
+                    validate_type_params(&decl.type_params, &decl.name, diags);
+                    let idx = u32::try_from(generic_fn_decls.len()).ok();
+                    (
+                        decl.name.as_str(),
+                        decl.is_pub,
+                        decl.span,
+                        idx.map(ItemKind::GenericFn),
                     )
                 }
                 Item::ExternFn(decl) => {
@@ -1140,15 +1427,23 @@ pub fn collect_globals<'a>(
                     item,
                     span,
                 }),
-                Item::Fn(decl) => fn_decls.push((module_idx, decl)),
+                Item::Fn(decl) if decl.type_params.is_empty() => fn_decls.push((module_idx, decl)),
+                Item::Fn(decl) => generic_fn_decls.push((module_idx, decl)),
                 Item::ExternFn(decl) => extern_decls.push((module_idx, decl)),
                 Item::Const(decl) => const_decls.push((module_idx, decl)),
                 Item::TypeAlias(decl) => alias_decls.push((module_idx, decl)),
-                Item::Import(_) | Item::Test(_) | Item::ExpectFn(_) | Item::ExpectConst(_) => {}
+                Item::Import(_)
+                | Item::Test(_)
+                | Item::ExpectFn(_)
+                | Item::ExpectConst(_)
+                | Item::Impl(_) => {}
             }
         }
         items.push(ns);
     }
+
+    // Pass 1a: resolve selective non-extern imports (`import m { A, B }`).
+    let selective_items = resolve_selective_imports(&graph, &items, diags);
 
     // Pass 1b: resolve every type alias once, reporting errors at its definition.
     let aliases = AliasTable::new(alias_decls);
@@ -1156,6 +1451,7 @@ pub fn collect_globals<'a>(
         let scope = Registration {
             graph: &graph,
             items: &items,
+            selective_items: &selective_items,
             aliases: &aliases,
         };
         for idx in 0..aliases.decls.len() {
@@ -1173,6 +1469,7 @@ pub fn collect_globals<'a>(
         let scope = Registration {
             graph: &graph,
             items: &items,
+            selective_items: &selective_items,
             aliases: &aliases,
         };
         for pending in &pending_types {
@@ -1234,9 +1531,14 @@ pub fn collect_globals<'a>(
         graph,
         aliases,
         items,
+        selective_items,
         table,
         fns: Vec::new(),
+        generic_fns: Vec::new(),
+        generic_methods: Vec::new(),
+        methods: BTreeMap::new(),
         externs: Vec::new(),
+        extern_origins: Vec::new(),
         extern_ok: Vec::new(),
         consts: Vec::new(),
         field_defaults: FieldDefaults::new(field_defaults),
@@ -1246,25 +1548,7 @@ pub fn collect_globals<'a>(
         type_depths,
     };
 
-    // Pass 4: signatures and constants.
-    for (module_idx, decl) in fn_decls {
-        let (sig, sig_ok) = resolve_sig(
-            &globals,
-            module_idx,
-            &decl.params,
-            decl.ret_ty.as_ref(),
-            diags,
-        );
-        let is_export = module_idx == globals.graph.root && decl.is_pub;
-        globals.fns.push(FnEntry {
-            module: module_idx,
-            name: qualify(&globals.graph, module_idx, &decl.name),
-            is_export,
-            sig,
-            sig_ok,
-            decl,
-        });
-    }
+    // Pass 4a: externs first so capability clauses (`uses [...]`) can resolve canonical names.
     for (module_idx, decl) in extern_decls {
         let (sig, sig_ok) = resolve_sig(
             &globals,
@@ -1277,8 +1561,53 @@ pub fn collect_globals<'a>(
             qualified_name: qualify(&globals.graph, module_idx, &decl.name),
             sig,
         });
+        globals
+            .extern_origins
+            .push((module_idx, decl.name.as_str()));
         globals.extern_ok.push(sig_ok);
     }
+
+    // Pass 4b: top-level concrete functions, generic functions, `impl` methods, and constants.
+    for (module_idx, decl) in fn_decls {
+        let (sig, sig_ok) = resolve_sig(
+            &globals,
+            module_idx,
+            &decl.params,
+            decl.ret_ty.as_ref(),
+            diags,
+        );
+        let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
+        let is_export = module_idx == globals.graph.root && decl.is_pub;
+        globals.fns.push(FnEntry {
+            module: module_idx,
+            name: qualify(&globals.graph, module_idx, &decl.name),
+            is_export,
+            sig,
+            sig_ok,
+            source: FnSource::Fn(decl),
+            caps,
+        });
+    }
+    for (module_idx, decl) in generic_fn_decls {
+        let type_params: Vec<String> = decl.type_params.iter().map(|t| t.name.clone()).collect();
+        validate_generic_sig(
+            &globals,
+            module_idx,
+            &type_params,
+            &decl.params,
+            decl.ret_ty.as_ref(),
+            diags,
+        );
+        let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
+        globals.generic_fns.push(GenericFnEntry {
+            module: module_idx,
+            name: qualify(&globals.graph, module_idx, &decl.name),
+            type_params,
+            decl,
+            caps,
+        });
+    }
+    resolve_impls(&mut globals, &impl_decls, &pending_types, diags);
     for (module_idx, decl) in const_decls {
         let entry = resolve_const(&globals, module_idx, decl, diags);
         globals.consts.push(entry);
@@ -1293,11 +1622,13 @@ pub fn collect_globals<'a>(
             decl.ret_ty.as_ref(),
             diags,
         );
+        let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
         globals.expect_fns.push(ExpectFnEntry {
             module: module_idx,
             sig,
             sig_ok,
             decl,
+            caps,
         });
     }
     for (module_idx, decl) in expect_const_decls {
@@ -1309,6 +1640,443 @@ pub fn collect_globals<'a>(
         });
     }
     globals
+}
+
+/// Resolve selective non-extern imports (`import m { A, B }`) for every module.
+#[allow(clippy::too_many_lines)]
+fn resolve_selective_imports<'a>(
+    graph: &ModuleGraph<'a>,
+    items: &[BTreeMap<&'a str, ItemEntry>],
+    diags: &mut Diags<'_>,
+) -> Vec<BTreeMap<&'a str, SelectiveEntry>> {
+    let mut out = Vec::with_capacity(graph.modules.len());
+    for (module_idx, module) in graph.modules.iter().enumerate() {
+        let mut sel: BTreeMap<&'a str, SelectiveEntry> = BTreeMap::new();
+        let local_ns = items.get(module_idx);
+        for &(target_idx, decl) in &module.selective_imports {
+            let target_name = graph.modules.get(target_idx).map_or("", |m| m.name);
+            let target_ns = items.get(target_idx);
+            for ident in &decl.items {
+                let name = ident.name.as_str();
+                let Some(entry) = target_ns.and_then(|ns| ns.get(name)).copied() else {
+                    let candidates: Vec<&str> = target_ns
+                        .map(|ns| {
+                            ns.iter()
+                                .filter(|(_, e)| e.is_pub && !matches!(e.kind, ItemKind::Extern(_)))
+                                .map(|(n, _)| *n)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let diag = Diagnostic::error(
+                        "E0103",
+                        ident.span,
+                        format!("module `{target_name}` has no item named `{name}`"),
+                    )
+                    .with_label("not found in this module");
+                    diags.report(with_suggestion(diag, name, candidates, Some(ident.span)));
+                    continue;
+                };
+                if !entry.is_pub {
+                    diags.error_hint(
+                        "E0102",
+                        ident.span,
+                        format!("`{target_name}.{name}` is private"),
+                        format!("mark `{name}` as `pub` in module `{target_name}`"),
+                    );
+                    continue;
+                }
+                if matches!(entry.kind, ItemKind::Extern(_)) {
+                    diags.report(
+                        Diagnostic::error(
+                            "E0106",
+                            ident.span,
+                            format!(
+                                "cannot selectively import `extern fn` `{target_name}.{name}`"
+                            ),
+                        )
+                        .with_label("host calls must remain module-qualified at call sites")
+                        .with_hint(format!(
+                            "use `import {target_name}` and call `{target_name}.{name}(...)` instead"
+                        )),
+                    );
+                    continue;
+                }
+                if let Some(local_def) = local_ns.and_then(|ns| ns.get(name)) {
+                    diags.report(
+                        Diagnostic::error(
+                            "E0104",
+                            ident.span,
+                            format!(
+                                "imported item `{name}` collides with local definition in module `{}`",
+                                module.name
+                            ),
+                        )
+                        .with_label(format!("`{name}` imported here"))
+                        .with_secondary_label(local_def.span, "defined locally here"),
+                    );
+                    continue;
+                }
+                if module.imports.contains_key(name) {
+                    let mut diag = Diagnostic::error(
+                        "E0104",
+                        ident.span,
+                        format!(
+                            "imported item `{name}` collides with module import `{name}` in module `{}`",
+                            module.name
+                        ),
+                    )
+                    .with_label(format!("`{name}` imported here"));
+                    if let Some(prev) = import_span(module.ast, name) {
+                        diag = diag.with_secondary_label(prev, "module imported here");
+                    }
+                    diags.report(diag);
+                    continue;
+                }
+                if let Some(prev) = sel.get(name) {
+                    diags.report(
+                        Diagnostic::error(
+                            "E0104",
+                            ident.span,
+                            format!(
+                                "`{name}` is imported more than once in module `{}`",
+                                module.name
+                            ),
+                        )
+                        .with_label(format!("`{name}` imported again here"))
+                        .with_secondary_label(prev.import_span, "first imported here"),
+                    );
+                    continue;
+                }
+                sel.insert(
+                    name,
+                    SelectiveEntry {
+                        origin_module: target_idx,
+                        entry,
+                        import_span: ident.span,
+                    },
+                );
+            }
+        }
+        out.push(sel);
+    }
+    out
+}
+
+/// Validate generic type parameter names (unique and not reserved type names).
+fn validate_type_params(type_params: &[Ident], fn_name: &str, diags: &mut Diags<'_>) {
+    let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
+    for tp in type_params {
+        if RESERVED_TYPE_NAMES.contains(&tp.name.as_str())
+            || RESERVED_VALUE_NAMES.contains(&tp.name.as_str())
+        {
+            diags.error(
+                "E0350",
+                tp.span,
+                format!(
+                    "type parameter `{}` on `{fn_name}` cannot shadow built-in name `{}`",
+                    tp.name, tp.name
+                ),
+            );
+            continue;
+        }
+        if let Some(prev) = seen.get(tp.name.as_str()) {
+            diags.report(
+                Diagnostic::error(
+                    "E0350",
+                    tp.span,
+                    format!("duplicate type parameter `{}` on `{fn_name}`", tp.name),
+                )
+                .with_secondary_label(*prev, "first declared here"),
+            );
+            continue;
+        }
+        seen.insert(tp.name.as_str(), tp.span);
+    }
+}
+
+/// Validate non-type-parameter type references in a generic signature so typos are caught even
+/// when a generic function is never called.
+fn validate_generic_sig(
+    globals: &Globals<'_>,
+    module: usize,
+    type_params: &[String],
+    params: &[morrow_syntax::Param],
+    ret: Option<&TypeExpr>,
+    diags: &mut Diags<'_>,
+) {
+    let dummy: BTreeMap<String, TypeRef> = type_params
+        .iter()
+        .map(|name| (name.clone(), TypeRef::Int))
+        .collect();
+    for param in params {
+        let _ = globals.resolve_annotation_with_params(module, &param.ty, &dummy, diags);
+    }
+    if let Some(ret_ty) = ret {
+        let _ = globals.resolve_annotation_with_params(module, ret_ty, &dummy, diags);
+    }
+}
+
+/// Resolve a `pure` or `uses [...]` capability ceiling against `globals.externs`.
+fn resolve_caps(
+    globals: &Globals<'_>,
+    spec: Option<&CapSpec>,
+    diags: &mut Diags<'_>,
+) -> Option<ResolvedCaps> {
+    let spec = spec?;
+    match spec {
+        CapSpec::Pure(span) => Some(ResolvedCaps {
+            allowed: BTreeSet::new(),
+            canonical_names: Vec::new(),
+            is_pure: true,
+            span: *span,
+        }),
+        CapSpec::Uses { caps, span } => {
+            let mut allowed = BTreeSet::new();
+            let mut canonical = BTreeSet::new();
+            for cap in caps {
+                let name = cap.canonical_name();
+                if let Some((idx, canon)) = find_extern_by_canonical(globals, &name) {
+                    allowed.insert(idx);
+                    canonical.insert(canon);
+                } else {
+                    let candidates: Vec<&str> = globals
+                        .externs
+                        .iter()
+                        .map(|e| e.qualified_name.as_str())
+                        .collect();
+                    let diag = Diagnostic::error(
+                        "E0341",
+                        cap.span,
+                        format!("unknown extern `{name}` in `uses [...]`"),
+                    )
+                    .with_label("no extern with this canonical name is in scope");
+                    diags.report(with_suggestion(diag, &name, candidates, Some(cap.span)));
+                }
+            }
+            Some(ResolvedCaps {
+                allowed,
+                canonical_names: canonical.into_iter().collect(),
+                is_pure: false,
+                span: *span,
+            })
+        }
+    }
+}
+
+/// Match a capability name (`zdeck.env`, `sys.read_text`, or root-local `foo`) against
+/// `globals.externs`. Also accepts `<root_mod>.<short>` when an interface module is checked
+/// directly as the root module.
+fn find_extern_by_canonical(globals: &Globals<'_>, name: &str) -> Option<(u32, String)> {
+    for (i, ext) in globals.externs.iter().enumerate() {
+        let idx = u32::try_from(i).ok()?;
+        if ext.qualified_name == name {
+            return Some((idx, ext.qualified_name.clone()));
+        }
+        if let Some(&(decl_mod, short)) = globals.extern_origins.get(i)
+            && decl_mod == globals.graph.root
+            && let Some(mod_entry) = globals.graph.modules.get(decl_mod)
+        {
+            let full = format!("{}.{short}", mod_entry.name);
+            if full == name {
+                return Some((idx, full));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve all same-module `impl TypeName { ... }` blocks, rejecting foreign/non-nominal
+/// targets and member collisions.
+#[allow(clippy::too_many_lines)]
+fn resolve_impls<'a>(
+    globals: &mut Globals<'a>,
+    impl_decls: &[(usize, &'a ImplDecl)],
+    pending_types: &[PendingType<'a>],
+    diags: &mut Diags<'_>,
+) {
+    for &(module_idx, decl) in impl_decls {
+        let target_name = decl.target.name.as_str();
+        let entry = globals
+            .items
+            .get(module_idx)
+            .and_then(|ns| ns.get(target_name))
+            .copied();
+        let Some(entry) = entry else {
+            let is_imported = globals
+                .selective_items
+                .get(module_idx)
+                .is_some_and(|sel| sel.contains_key(target_name));
+            if is_imported {
+                diags.error_hint(
+                    "E0102",
+                    decl.target.span,
+                    format!("cannot define `impl` for imported type `{target_name}`"),
+                    "`impl` blocks are only allowed in the same module that declares the type",
+                );
+            } else {
+                diags.error(
+                    "E0103",
+                    decl.target.span,
+                    format!("unknown type `{target_name}` in `impl` block"),
+                );
+            }
+            continue;
+        };
+        let (type_id, target_ty) = match entry.kind {
+            ItemKind::Record(id) => (id, TypeRef::Record(id)),
+            ItemKind::Enum(id) => (id, TypeRef::Enum(id)),
+            _ => {
+                diags.error(
+                    "E0103",
+                    decl.target.span,
+                    format!("`{target_name}` is not a `record` or `enum`; `impl` only supports user records and enums"),
+                );
+                continue;
+            }
+        };
+        let type_qual = qualify(&globals.graph, module_idx, target_name);
+        // Collect existing record field / enum variant spans for collision checks.
+        let member_spans: BTreeMap<&str, (&str, Span)> = type_index(type_id)
+            .and_then(|i| pending_types.get(i))
+            .map(|p| match p.item {
+                Item::Record(r) => r
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), ("field", f.span)))
+                    .collect(),
+                Item::Enum(e) => e
+                    .variants
+                    .iter()
+                    .map(|v| (v.name.as_str(), ("variant", v.span)))
+                    .collect(),
+                _ => BTreeMap::new(),
+            })
+            .unwrap_or_default();
+
+        for method in &decl.methods {
+            if let Some(&(member_kind, member_span)) = member_spans.get(method.name.as_str()) {
+                diags.report(
+                    Diagnostic::error(
+                        "E0104",
+                        method.name_span,
+                        format!(
+                            "method `{}` on `{target_name}` collides with {member_kind} `{}`",
+                            method.name, method.name
+                        ),
+                    )
+                    .with_label(format!("method `{}` defined here", method.name))
+                    .with_secondary_label(member_span, format!("{member_kind} defined here")),
+                );
+                continue;
+            }
+            if let Some(prev) = globals
+                .methods
+                .get(&type_id)
+                .and_then(|list| list.iter().find(|m| m.name == method.name))
+            {
+                diags.report(
+                    Diagnostic::error(
+                        "E0104",
+                        method.name_span,
+                        format!(
+                            "method `{}` is defined more than once on `{target_name}`",
+                            method.name
+                        ),
+                    )
+                    .with_label("redefined here")
+                    .with_secondary_label(prev.decl.name_span, "previous definition here"),
+                );
+                continue;
+            }
+            let qualified_name = format!("{type_qual}.{}", method.name);
+            let self_ty = method.self_param.map(|_| target_ty.clone());
+            let caps = resolve_caps(globals, method.caps.as_ref(), diags);
+            if method.type_params.is_empty() {
+                let (mut sig, sig_ok) = resolve_sig(
+                    globals,
+                    module_idx,
+                    &method.params,
+                    method.ret_ty.as_ref(),
+                    diags,
+                );
+                if let Some(ref sty) = self_ty {
+                    sig.params.insert(0, sty.clone());
+                }
+                let Some(fn_idx) = u32::try_from(globals.fns.len()).ok() else {
+                    diags.error("E0104", method.span, "too many functions");
+                    continue;
+                };
+                globals.fns.push(FnEntry {
+                    module: module_idx,
+                    name: qualified_name.clone(),
+                    is_export: false,
+                    sig,
+                    sig_ok,
+                    source: FnSource::ImplMethod {
+                        decl: method,
+                        self_ty,
+                    },
+                    caps,
+                });
+                globals
+                    .methods
+                    .entry(type_id)
+                    .or_default()
+                    .push(ImplMethodEntry {
+                        module: module_idx,
+                        type_id,
+                        is_pub: method.is_pub,
+                        has_self: method.self_param.is_some(),
+                        name: method.name.clone(),
+                        qualified_name,
+                        fn_idx: Some(fn_idx),
+                        generic_idx: None,
+                        decl: method,
+                    });
+            } else {
+                validate_type_params(&method.type_params, &qualified_name, diags);
+                let type_params: Vec<String> =
+                    method.type_params.iter().map(|t| t.name.clone()).collect();
+                validate_generic_sig(
+                    globals,
+                    module_idx,
+                    &type_params,
+                    &method.params,
+                    method.ret_ty.as_ref(),
+                    diags,
+                );
+                let Some(gen_idx) = u32::try_from(globals.generic_methods.len()).ok() else {
+                    diags.error("E0104", method.span, "too many generic methods");
+                    continue;
+                };
+                globals.generic_methods.push(GenericMethodEntry {
+                    module: module_idx,
+                    type_id,
+                    self_ty,
+                    name: method.name.clone(),
+                    qualified_name: qualified_name.clone(),
+                    type_params,
+                    decl: method,
+                    caps,
+                });
+                globals
+                    .methods
+                    .entry(type_id)
+                    .or_default()
+                    .push(ImplMethodEntry {
+                        module: module_idx,
+                        type_id,
+                        is_pub: method.is_pub,
+                        has_self: method.self_param.is_some(),
+                        name: method.name.clone(),
+                        qualified_name,
+                        fn_idx: None,
+                        generic_idx: Some(gen_idx),
+                        decl: method,
+                    });
+            }
+        }
+    }
 }
 
 /// Register an `expect pub fn` or `expect pub const` name, reporting duplicates (`E0104`).

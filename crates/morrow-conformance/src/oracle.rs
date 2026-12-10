@@ -289,6 +289,9 @@ pub fn eval_module(
             Item::Fn(f) => {
                 defs.fns.insert(f.name.as_str(), f);
             }
+            Item::Impl(_) => {
+                return OracleResult::Unsupported(String::from("impl blocks are not supported"));
+            }
             Item::ExternFn(_) | Item::Test(_) | Item::ExpectFn(_) | Item::ExpectConst(_) => {}
         }
     }
@@ -453,6 +456,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            StmtKind::LetPattern { .. } => unsupported("let-pattern"),
             StmtKind::LetElse { .. } => unsupported("let-else"),
             StmtKind::WhileLet(_) => unsupported("while-let"),
             StmtKind::Assign { target, op, value } => {
@@ -582,6 +586,7 @@ impl Interp<'_> {
                             Val::Str(s) => out.push_str(&s),
                             other => return unsupported(format!("cannot interpolate {other:?}")),
                         },
+                        StringPart::Formatted { .. } => return unsupported("format-spec"),
                     }
                 }
                 Ok(Val::Str(out))
@@ -1166,7 +1171,7 @@ fn expr_mentions(expr: &Expr, root: &str) -> bool {
         ExprKind::Ident(name) => name == root,
         ExprKind::FString(parts) => parts.iter().any(|p| match p {
             StringPart::Literal(_) => false,
-            StringPart::Expr(e) => expr_mentions(e, root),
+            StringPart::Expr(e) | StringPart::Formatted { expr: e, .. } => expr_mentions(e, root),
         }),
         ExprKind::List(items) => any(items),
         ExprKind::RecordUpdate(_)
@@ -1223,9 +1228,11 @@ fn stmt_mentions(stmt: &Stmt, root: &str) -> bool {
         }
         StmtKind::For { iter, body, .. } => expr_mentions(iter, root) || block_mentions(body, root),
         StmtKind::While { cond, body } => expr_mentions(cond, root) || block_mentions(body, root),
-        StmtKind::Break | StmtKind::Continue | StmtKind::LetElse { .. } | StmtKind::WhileLet(_) => {
-            true
-        }
+        StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::LetPattern { .. }
+        | StmtKind::LetElse { .. }
+        | StmtKind::WhileLet(_) => true,
         StmtKind::Return(value) => value.as_ref().is_some_and(|e| expr_mentions(e, root)),
     }
 }

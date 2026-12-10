@@ -53,7 +53,7 @@ fn keywords_and_identifiers() {
 #[test]
 fn reserved_words_are_rejected_with_e0010() {
     for word in [
-        "async", "await", "trait", "impl", "comptime", "defer", "loop", "struct", "self", "Self",
+        "async", "await", "trait", "comptime", "defer", "loop", "struct", "Self",
     ] {
         let src = format!("let {word} = 1");
         let (tokens, diags) = lex_all(&src);

@@ -272,6 +272,9 @@ pub fn stmt_sexpr(s: &Stmt) -> String {
             sexpr(value),
             block_sexpr(else_block)
         ),
+        StmtKind::LetPattern { pattern, value } => {
+            format!("let {} = {}", pattern_sexpr(pattern), sexpr(value))
+        }
         StmtKind::WhileLet(w) => format!(
             "while let {} = {} {}",
             pattern_sexpr(&w.pattern),
@@ -294,6 +297,9 @@ pub fn sexpr(e: &Expr) -> String {
                 .map(|p| match p {
                     StringPart::Literal(s) => format!("{s:?}"),
                     StringPart::Expr(e) => sexpr(e),
+                    StringPart::Formatted { expr, spec } => {
+                        format!("({} :{})", sexpr(expr), spec.canonical_text())
+                    }
                 })
                 .collect();
             format!("(f {})", parts.join(" "))
@@ -465,6 +471,7 @@ fn ret_sexpr(ty: Option<&TypeExpr>) -> String {
 ///
 /// A block's tail and a trailing expression statement print the same way, because
 /// the formatter drops semicolons and so may turn one into the other.
+#[allow(clippy::too_many_lines)]
 pub fn module_sexpr(module: &Module) -> String {
     let items: Vec<String> = module
         .items
@@ -553,6 +560,31 @@ pub fn module_sexpr(module: &Module) -> String {
                     mocks.join("; "),
                     block_sexpr(&d.body)
                 )
+            }
+            Item::Impl(d) => {
+                let methods: Vec<String> = d
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let self_s = if m.self_param.is_some() {
+                            if m.params.is_empty() {
+                                "self".to_string()
+                            } else {
+                                format!("self, {}", params_sexpr(&m.params))
+                            }
+                        } else {
+                            params_sexpr(&m.params)
+                        };
+                        format!(
+                            "{}fn {}({self_s}){} {}",
+                            if m.is_pub { "pub " } else { "" },
+                            m.name,
+                            ret_sexpr(m.ret_ty.as_ref()),
+                            block_sexpr(&m.body)
+                        )
+                    })
+                    .collect();
+                format!("impl {} {{{}}}", d.target.name, methods.join("; "))
             }
         })
         .collect();

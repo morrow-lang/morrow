@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod builtins;
 pub mod fast;
+mod format_builtin;
 pub mod heap;
 pub mod host;
 #[cfg(feature = "inspect")]

@@ -436,7 +436,6 @@ fn let_else_statements() {
 #[test]
 fn let_else_errors() {
     for (src, code) in [
-        ("fn t() { let Some(x) = o }", "E0030"),
         ("fn t() { let Some(x) = o else return }", "E0030"),
         ("fn t() { let mut x = o else { return } }", "E0030"),
         ("fn t() { let x: Int = o else { return } }", "E0030"),
@@ -444,9 +443,14 @@ fn let_else_errors() {
     ] {
         assert_eq!(codes(&parse_errs(src)), vec![code], "{src}");
     }
-    let src = "fn t() {\n    let Some(x) = o\n}";
-    let diags = parse_errs(src);
-    assert_eq!(diags[0].span, span_of(src, "\n}").start_slice(1));
+    // Since v0.9, `let <Pattern> = <Expr>` without `else` parses as `StmtKind::LetPattern`
+    // (refutability is checked in the typechecker).
+    let src = "fn t() {\n    let Point(x, y) = p\n}";
+    let module = parse_ok(src);
+    assert!(matches!(
+        &fn_body(&module).stmts[0].kind,
+        StmtKind::LetPattern { .. }
+    ));
 }
 
 // ----- match enhancements ----------------------------------------------------

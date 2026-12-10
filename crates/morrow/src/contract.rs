@@ -156,6 +156,9 @@ pub struct ContractFn {
     /// Runtime name: qualified for externs (`zdeck.git_branches`), plain for exports.
     pub name: String,
     pub signature: Signature,
+    /// Optional capability ceiling (`Some(vec![])` for `pure`, `Some(caps)` for `uses [...]`).
+    /// Omitted from JSON when `None`.
+    pub uses: Option<Vec<String>>,
 }
 
 /// One public constant a plugin must (or may) declare.
@@ -277,13 +280,16 @@ impl Contract {
     /// and every declared constant must have the expected type.
     pub fn verify(&self, program: &Program) -> Result<(), ContractError> {
         for expected in &self.exports {
-            let Some((_, func)) = program.find_export(&expected.name) else {
+            let Some((func_idx, func)) = program.find_export(&expected.name) else {
                 return Err(violation(format!(
                     "plugin does not export `{}`, which the contract requires",
                     expected.name
                 )));
             };
             check_signature("export", expected, &program.types, &func.sig)?;
+            if let Some(allowed) = &expected.uses {
+                check_capabilities(&expected.name, allowed, program, func_idx)?;
+            }
         }
         let prefix = format!("{}.", self.interface);
         for ext in &program.externs {
@@ -359,6 +365,43 @@ fn check_signature(
     Ok(())
 }
 
+fn check_capabilities(
+    export_name: &str,
+    allowed: &[String],
+    program: &Program,
+    func_idx: u32,
+) -> Result<(), ContractError> {
+    let mut reachable: Vec<&str> = program
+        .reachable_externs(func_idx)
+        .into_iter()
+        .filter_map(|idx| usize::try_from(idx).ok())
+        .filter_map(|idx| program.externs.get(idx))
+        .map(|ext| ext.qualified_name.as_str())
+        .collect();
+    reachable.sort_unstable();
+    reachable.dedup();
+    let disallowed: Vec<&str> = reachable
+        .into_iter()
+        .filter(|name| !allowed.iter().any(|cap| cap == name))
+        .collect();
+    if disallowed.is_empty() {
+        return Ok(());
+    }
+    let list = disallowed
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let contract_desc = if allowed.is_empty() {
+        String::from("`pure`")
+    } else {
+        format!("`uses [{}]`", allowed.join(", "))
+    };
+    Err(violation(format!(
+        "export `{export_name}` reaches disallowed extern(s) {list}, violating contract {contract_desc}"
+    )))
+}
+
 fn push_fns(w: &mut JsonWriter, fns: &[ContractFn]) {
     w.push_char('[');
     for (i, f) in fns.iter().enumerate() {
@@ -378,7 +421,21 @@ fn push_fns(w: &mut JsonWriter, fns: &[ContractFn]) {
             w.push_char(':');
             w.push_str(def);
         }
-        w.push_raw("}}");
+        w.push_char('}');
+        if let Some(uses) = &f.uses {
+            let mut sorted: Vec<&str> = uses.iter().map(String::as_str).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            w.push_raw(",\"uses\":[");
+            for (j, cap) in sorted.iter().enumerate() {
+                if j > 0 {
+                    w.push_char(',');
+                }
+                w.push_str(cap);
+            }
+            w.push_char(']');
+        }
+        w.push_char('}');
     }
     w.push_char(']');
 }
@@ -418,12 +475,29 @@ fn fns(root: &Json, key: &str) -> Option<Vec<ContractFn>> {
                     .collect::<Option<BTreeMap<_, _>>>()?,
                 _ => return None,
             };
+            let uses = match field(item, "uses") {
+                None => None,
+                Some(Json::Array(caps)) => {
+                    let mut out = caps
+                        .iter()
+                        .map(|v| match v {
+                            Json::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    out.sort_unstable();
+                    out.dedup();
+                    Some(out)
+                }
+                Some(_) => return None,
+            };
             Some(ContractFn {
                 name: text_field(item, "name")?,
                 signature: Signature {
                     signature: text_field(item, "signature")?,
                     types,
                 },
+                uses,
             })
         })
         .collect()
@@ -453,6 +527,7 @@ mod tests {
         let item = |name: &str, idx: usize| ContractFn {
             name: name.to_owned(),
             signature: signature(&host.types, &host.externs[idx].sig),
+            uses: None,
         };
         let (_, main) = host.find_export("main").unwrap();
         Contract {
@@ -461,6 +536,7 @@ mod tests {
             exports: vec![ContractFn {
                 name: String::from("main"),
                 signature: signature(&host.types, &main.sig),
+                uses: None,
             }],
             consts: vec![ContractConst {
                 name: String::from("NAME"),

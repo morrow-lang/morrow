@@ -159,7 +159,7 @@ impl Diagnostic {
     }
 
     pub fn with_secondary_label(mut self, span: Span, message: impl Into<String>) -> Self {
-        if self.labels.len() < 4 {
+        if self.labels.len() < 12 {
             self.labels.push(DiagLabel::new(span, message));
         }
         self
