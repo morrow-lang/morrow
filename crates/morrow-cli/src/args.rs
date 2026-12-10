@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use morrow::{ConfigFormat, Limits};
+use morrow::{ConfigFormat, Limits, Percent};
 
 /// Subcommands understood by the CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,10 @@ impl Sub {
             Self::Test => {
                 "morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
                  [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>] \
-                 [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>"
+                 [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>\n       \
+                 morrow test --replay <trace.json|dir> [--json] [--lib <name>=<path>]... \
+                 [--fuel <N>] [--memory <N>] [--depth <N>] [--allow-output-change] \
+                 [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] [file.mr|file.mrb]"
             }
             Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Reach => {
@@ -103,7 +106,10 @@ impl Sub {
             }
             Self::Replay => {
                 "morrow replay [--json | --debug [--source <file.mr>]] [--tests] \
-                 [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>"
+                 [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>\n       \
+                 morrow replay --diff [--json] [--lib <name>=<path>]... [--allow-output-change] \
+                 [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] \
+                 <old.json|file.mr|file.mrb> <new.json|transcript.json>"
             }
             Self::Resume => {
                 "morrow resume [--json] [--allow-*]... [--lib <name>=<path>]... [--fn <export>] \
@@ -370,6 +376,26 @@ counterexample with the same failure. The same seed always generates the same
 cases, so failures reproduce; replay a saved transcript with
 `morrow replay --tests <file.mr> <transcript.json>`. Exit code 1 if any test
 fails.
+
+Regression replay:
+  morrow test --replay <trace.json|dir> [options] [file.mr|file.mrb]
+
+  --replay <path>       Replay one recorded transcript (`morrow run --record`) or
+                        every *.json transcript in a directory against the script
+  --allow-output-change A changed value or trap does not fail the run
+  --max-fuel-regression-pct <P>
+                        Fail when fuel_used grows by more than P percent (e.g. 5, 2.5)
+  --max-memory-regression-pct <P>
+                        Fail when mem_peak grows by more than P percent
+  --fuel, --memory, --depth
+                        Override the recorded limits
+
+Without a script, the single entry of the nearest morrow.toml is used. Unlike
+`morrow replay`, the program may differ from the recorded one: host calls are
+matched in order by extern name and arguments, recorded replies must fit the
+current return types, and each trace reports its output and exact fuel and
+memory deltas. Exit code 1 on a host-call mismatch, an output change (unless
+allowed), or a cost regression beyond a given budget.
 ";
 
 const SCHEMA_HELP: &str = "\
@@ -445,6 +471,23 @@ Options:
 The program must match the transcript's SHA-256. Every host call must match the
 recording in order, and the value or trap, fuel_used, and mem_peak must be
 identical. Exit code 1 on any divergence.
+
+Diff:
+  morrow replay --diff [options] <old.json> <new.json>
+  morrow replay --diff [options] <file.mr|file.mrb> <transcript.json>
+
+  --diff                Compare two transcripts, or the current program run against
+                        a recorded transcript (old = the transcript, new = the program)
+  --allow-output-change A changed value or trap does not fail the diff
+  --max-fuel-regression-pct <P>
+                        Fail when fuel_used grows by more than P percent
+  --max-memory-regression-pct <P>
+                        Fail when mem_peak grows by more than P percent
+
+The diff shows the outcome change, the first divergent host call, the trap
+location when known, and exact fuel_used and mem_peak deltas. Exit code 1 when
+the host calls, export, or arguments differ, when the outcome changed (unless
+allowed), or when a cost budget is exceeded.
 ";
 
 const FIX_HELP: &str = "\
@@ -839,6 +882,46 @@ pub struct TestArgs {
     pub fuzz_out: Option<PathBuf>,
 }
 
+/// Regression gates shared by `morrow test --replay` and `morrow replay --diff`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GateArgs {
+    pub allow_output_change: bool,
+    pub max_fuel_regression: Option<Percent>,
+    pub max_memory_regression: Option<Percent>,
+}
+
+impl GateArgs {
+    const fn is_set(&self) -> bool {
+        self.allow_output_change
+            || self.max_fuel_regression.is_some()
+            || self.max_memory_regression.is_some()
+    }
+}
+
+/// `morrow test --replay`: replay recorded transcripts against the current program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestReplayArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    /// The script; `None` uses the single entry of the nearest `morrow.toml`.
+    pub input: Option<PathBuf>,
+    /// One transcript, or a directory of `*.json` transcripts.
+    pub traces: PathBuf,
+    /// Overrides of the recorded limits.
+    pub limits: LimitArgs,
+    pub gate: GateArgs,
+}
+
+/// `morrow replay --diff`: compare two transcripts, or a program run against a transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayDiffArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    pub old: PathBuf,
+    pub new: PathBuf,
+    pub gate: GateArgs,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaArgs {
     pub json: bool,
@@ -1105,9 +1188,11 @@ pub enum Command {
     Run(RunArgs),
     Disasm(DisasmArgs),
     Test(TestArgs),
+    TestReplay(TestReplayArgs),
     Schema(SchemaArgs),
     Reach(ReachArgs),
     Replay(ReplayArgs),
+    ReplayDiff(ReplayDiffArgs),
     Resume(ResumeArgs),
     Fix(FixArgs),
     Explain(ExplainArgs),
@@ -1127,9 +1212,11 @@ impl Command {
             Self::Compile(a) => a.json,
             Self::Run(a) => a.json,
             Self::Test(a) => a.json,
+            Self::TestReplay(a) => a.json,
             Self::Schema(a) => a.json,
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
+            Self::ReplayDiff(a) => a.json,
             Self::Resume(a) => a.run.json,
             Self::Fix(a) => a.json,
             Self::Config(ConfigArgs::Diff(a)) => a.json,
@@ -2478,6 +2565,8 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut seed = None;
     let mut shrink_limit = None;
     let mut fuzz_out = None;
+    let mut replay = None;
+    let mut gate = GateArgs::default();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -2485,6 +2574,10 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     json = true;
                 }
+                "--replay" => replay = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--allow-output-change"
+                | "--max-fuel-regression-pct"
+                | "--max-memory-regression-pct" => parse_gate_flag(t, &name, inline, &mut gate)?,
                 "--fuzz" => {
                     t.switch(&name, inline.as_ref())?;
                     fuzz = true;
@@ -2505,6 +2598,29 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
             },
             Arg::Positional(value) => t.set_input(&mut input, value)?,
         }
+    }
+    if let Some(traces) = replay {
+        if fuzz || cases.is_some() || seed.is_some() || shrink_limit.is_some() || fuzz_out.is_some()
+        {
+            return Err(UsageError::new(
+                t.sub,
+                "`--replay` cannot be combined with property-test options",
+            ));
+        }
+        return Ok(Command::TestReplay(TestReplayArgs {
+            json,
+            libs,
+            input,
+            traces,
+            limits,
+            gate,
+        }));
+    }
+    if gate.is_set() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--allow-output-change` and `--max-*-regression-pct` apply only with `--replay`",
+        ));
     }
     let input = t.require_input(input)?;
     Ok(Command::Test(TestArgs {
@@ -2688,6 +2804,8 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut json = false;
     let mut tests = false;
     let mut debug = false;
+    let mut diff = false;
+    let mut gate = GateArgs::default();
     let mut source = None;
     let mut libs = Vec::new();
     let mut positionals = Vec::new();
@@ -2698,6 +2816,13 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     json = true;
                 }
+                "--diff" => {
+                    t.switch(&name, inline.as_ref())?;
+                    diff = true;
+                }
+                "--allow-output-change"
+                | "--max-fuel-regression-pct"
+                | "--max-memory-regression-pct" => parse_gate_flag(t, &name, inline, &mut gate)?,
                 "--tests" => {
                     t.switch(&name, inline.as_ref())?;
                     tests = true;
@@ -2713,6 +2838,21 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
             },
             Arg::Positional(value) => positionals.push(value),
         }
+    }
+    if diff {
+        if tests || debug || source.is_some() {
+            return Err(UsageError::new(
+                t.sub,
+                "`--diff` cannot be combined with `--tests`, `--debug`, or `--source`",
+            ));
+        }
+        return replay_diff_command(t, json, libs, positionals, gate);
+    }
+    if gate.is_set() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--allow-output-change` and `--max-*-regression-pct` apply only with `--diff`",
+        ));
     }
     if json && debug {
         return Err(UsageError::new(
@@ -2789,6 +2929,65 @@ fn parse_lib(sub: Option<Sub>, spec: &str) -> Result<Lib, UsageError> {
         name: name.to_owned(),
         path: PathBuf::from(path),
     })
+}
+
+/// The `morrow replay --diff <old> <new>` command from its parsed flags and positionals.
+fn replay_diff_command(
+    t: &Tokens,
+    json: bool,
+    libs: Vec<Lib>,
+    positionals: Vec<String>,
+    gate: GateArgs,
+) -> Result<Command, UsageError> {
+    let mut items = positionals.into_iter();
+    let (Some(old), Some(new)) = (items.next(), items.next()) else {
+        return Err(UsageError::new(
+            t.sub,
+            "`--diff` needs two files: <old.json|file.mr> <new.json>",
+        ));
+    };
+    if let Some(extra) = items.next() {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unexpected argument `{extra}`"),
+        ));
+    }
+    Ok(Command::ReplayDiff(ReplayDiffArgs {
+        json,
+        libs,
+        old: PathBuf::from(old),
+        new: PathBuf::from(new),
+        gate,
+    }))
+}
+
+/// Parse one regression gate flag of `morrow test --replay` or `morrow replay --diff`.
+fn parse_gate_flag(
+    t: &mut Tokens,
+    name: &str,
+    inline: Option<String>,
+    gate: &mut GateArgs,
+) -> Result<(), UsageError> {
+    if name == "--allow-output-change" {
+        t.switch(name, inline.as_ref())?;
+        gate.allow_output_change = true;
+        return Ok(());
+    }
+    let value = t.value(name, inline)?;
+    let pct = Percent::parse(&value).ok_or_else(|| {
+        UsageError::new(
+            t.sub,
+            format!(
+                "`{name}` expects a non-negative percentage with at most two decimals, got `{value}`"
+            ),
+        )
+    })?;
+    if name == "--max-fuel-regression-pct" {
+        gate.max_fuel_regression = Some(pct);
+    } else {
+        gate.max_memory_regression = Some(pct);
+    }
+    Ok(())
 }
 
 fn parse_number<T: std::str::FromStr>(
@@ -3070,6 +3269,70 @@ mod tests {
         assert!(parse(argv(&["replay", "--source", "a.mr", "a.mrb", "t.json"])).is_err());
         assert_eq!(parse(argv(&["dap"])).unwrap(), Command::Dap);
         assert!(parse(argv(&["dap", "x"])).is_err());
+    }
+
+    #[test]
+    fn parses_regression_replay_and_diff() {
+        let cmd = parse(argv(&[
+            "test",
+            "--replay",
+            "traces",
+            "--json",
+            "--allow-output-change",
+            "--max-fuel-regression-pct",
+            "2.5",
+            "--max-memory-regression-pct=10",
+            "--fuel",
+            "500",
+        ]))
+        .unwrap();
+        let Command::TestReplay(replay) = cmd else {
+            panic!("expected test --replay, got {cmd:?}");
+        };
+        assert!(replay.json && replay.gate.allow_output_change);
+        assert_eq!(replay.input, None);
+        assert_eq!(replay.traces, PathBuf::from("traces"));
+        assert_eq!(replay.limits.fuel, Some(500));
+        assert_eq!(
+            replay.gate.max_fuel_regression,
+            Some(Percent::from_hundredths(250))
+        );
+        assert_eq!(
+            replay.gate.max_memory_regression,
+            Some(Percent::from_hundredths(1000))
+        );
+        let Command::TestReplay(replay) =
+            parse(argv(&["test", "--replay", "t.json", "a.mr"])).unwrap()
+        else {
+            panic!("expected test --replay");
+        };
+        assert_eq!(replay.input, Some(PathBuf::from("a.mr")));
+        assert!(parse(argv(&["test", "--replay", "t", "--seed", "1", "a.mr"])).is_err());
+        assert!(parse(argv(&["test", "--max-fuel-regression-pct", "1", "a.mr"])).is_err());
+
+        let Command::ReplayDiff(diff) =
+            parse(argv(&["replay", "--diff", "--json", "a.json", "b.json"])).unwrap()
+        else {
+            panic!("expected replay --diff");
+        };
+        assert!(diff.json);
+        assert_eq!(
+            (diff.old, diff.new),
+            (PathBuf::from("a.json"), PathBuf::from("b.json"))
+        );
+        assert!(parse(argv(&["replay", "--diff", "a.json"])).is_err());
+        assert!(parse(argv(&["replay", "--diff", "a", "b", "c"])).is_err());
+        assert!(parse(argv(&["replay", "--diff", "--tests", "a", "b"])).is_err());
+        assert!(
+            parse(argv(&[
+                "replay",
+                "--max-fuel-regression-pct",
+                "1",
+                "a",
+                "b"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

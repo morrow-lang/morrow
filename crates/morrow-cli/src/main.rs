@@ -11,6 +11,7 @@ mod debug_cmd;
 mod explain;
 mod fix;
 mod repl;
+mod replay_diff_cmd;
 mod report;
 mod skills;
 mod sys;
@@ -52,9 +53,11 @@ fn main() -> ExitCode {
         Command::Run(a) => commands::run(a),
         Command::Disasm(a) => commands::disasm(a),
         Command::Test(a) => commands::test(a),
+        Command::TestReplay(a) => replay_diff_cmd::test_replay(a),
         Command::Schema(a) => commands::schema(a),
         Command::Reach(a) => commands::reach(a),
         Command::Replay(a) => commands::replay(a),
+        Command::ReplayDiff(a) => replay_diff_cmd::replay_diff(a),
         Command::Resume(a) => commands::resume(a),
         Command::Fix(a) => fix::fix(a),
         Command::Explain(a) => explain::explain(a),

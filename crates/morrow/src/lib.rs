@@ -5,7 +5,9 @@
 //! resume it in another process ([`Instance::snapshot`], [`Instance::restore`]), a static
 //! capability manifest ([`program_schema_json`]), static capability diffs ([`reach_diff`]),
 //! a shared load-time contract verifier ([`verify_contract`]), flight-recorder transcripts with
-//! exact offline replay ([`record_run`], [`replay_transcript`]), a sandboxed test runner
+//! exact offline replay ([`record_run`], [`replay_transcript`]), regression replay of production
+//! transcripts against modified programs with structured diffs ([`replay_regression`],
+//! [`diff_transcripts`]), a sandboxed test runner
 //! ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
 //! and a fingerprinted bytecode cache envelope ([`cache`]).
@@ -18,6 +20,7 @@ pub mod debug;
 pub mod fuzz;
 mod json_read;
 pub mod linker;
+pub mod replay_diff;
 pub mod schema;
 pub mod testing;
 pub mod transcript;
@@ -74,6 +77,11 @@ pub use morrow_vm::{
 #[cfg(feature = "debug")]
 pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
+pub use replay_diff::{
+    CallDiff, CallDiffKind, CallDivergence, CallSite, CostDelta, HostCallComparison, Percent,
+    RegressionError, RegressionOptions, RegressionReport, RegressionStatus, RunSummary,
+    TranscriptDiff, TrapLocation, diff_transcripts, replay_regression,
+};
 pub use schema::{
     CONTRACT_VERSION, CanonicalSignature, ContractConst, ContractItem, ContractManifest,
     REACH_DIFF_NOTE, REACH_VERSION, ReachDiff, ReachEdge, ReachExport, ReachSnapshot,

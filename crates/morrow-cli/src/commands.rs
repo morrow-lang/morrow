@@ -59,8 +59,8 @@ fn manifest_limits(input: &Path) -> Result<(Limits, LimitKeys), Failure> {
 }
 
 /// A program ready to run, with what is needed to report on it.
-struct Loaded {
-    program: Arc<Program>,
+pub struct Loaded {
+    pub program: Arc<Program>,
     /// The compiled sources, for trap excerpts (`None` for bytecode input).
     sources: Option<SourceSet>,
     /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
@@ -102,7 +102,7 @@ fn is_bytecode(path: &Path, bytes: &[u8]) -> bool {
 }
 
 /// Compile a `.mr` source (production build) or decode a `.mrb` image.
-fn load_program(input: &Path, libs: &[Lib], json: bool) -> Result<Loaded, Failure> {
+pub fn load_program(input: &Path, libs: &[Lib], json: bool) -> Result<Loaded, Failure> {
     load_program_with(input, libs, json, false)
 }
 
