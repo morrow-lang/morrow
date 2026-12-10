@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://morrow-lang.org">Website</a> ·
-  <a href="https://youtu.be/9JIc2WyvFcQ">1-Minute Film</a> ·
+  <a href="https://morrow-lang.org/#film">40-Second Film</a> ·
   <a href="https://morrow-lang.org/sandbox.html">Sandbox Challenge</a> ·
   <a href="https://morrow-lang.org/scenarios.html">Scenarios</a> ·
   <a href="https://morrow-lang.org/playground.html">Playground</a> ·
@@ -75,11 +75,11 @@ error: could not check `triage` due to 1 error
 ```
 
 <p align="center">
-  <a href="https://youtu.be/9JIc2WyvFcQ">
-    <img src="docs/assets/morrow-v0.7-launch-poster.jpg" alt="Watch the Morrow 1-minute launch film on YouTube" width="760">
+  <a href="https://morrow-lang.org/#film">
+    <img src="docs/assets/morrow-v0.9-launch-poster.jpg" alt="Watch the Morrow v0.9 launch film at morrow-lang.org" width="760">
   </a>
   <br>
-  <sub>Watch the 1-minute launch film on <a href="https://youtu.be/9JIc2WyvFcQ">YouTube</a> or at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>.</sub>
+  <sub>Watch the 40-second Morrow v0.9 launch film ("The Call That Never Ran") at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>.</sub>
 </p>
 
 ## Install
