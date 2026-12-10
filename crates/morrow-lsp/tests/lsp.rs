@@ -374,9 +374,9 @@ fn clean_script_has_hover_capabilities_and_live_test_lenses() {
     let lenses = arr(out.result(lenses));
     let titles: Vec<&str> = lenses.iter().map(|l| s(l, &["command", "title"])).collect();
     assert!(
-        titles
-            .iter()
-            .any(|t| t.starts_with("✓ passed · ") && t.ends_with(" fuel")),
+        titles.iter().any(|t| t.starts_with("✓ passed · ")
+            && t.contains(" fuel · ")
+            && t.ends_with(" peak")),
         "{titles:?}"
     );
     assert!(titles.contains(&"may call: env"), "{titles:?}");
@@ -762,4 +762,185 @@ fn closing_a_document_clears_its_diagnostics() {
     assert!(!published[0].is_empty());
     assert!(published[1].is_empty());
     assert_eq!(out.result(hover), &JsonValue::Null);
+}
+
+const CAPS: &str = "\
+extern fn env(name: String) -> Option<String>
+extern fn log(msg: String) -> Unit
+
+record Point {
+    x: Int,
+    y: Int,
+}
+
+impl Point {
+    pub fn origin() -> Point {
+        Point(x: 0, y: 0)
+    }
+
+    pub fn norm(self) -> Int {
+        self.x * self.x + self.y * self.y
+    }
+}
+
+/// Doubles a number.
+pub pure fn double(n: Int) -> Int {
+    n * 2
+}
+
+pub fn home() -> String uses [env, log] {
+    env(\"HOME\").unwrap_or(\"/\")
+}
+
+fn id<T>(x: T) -> T {
+    x
+}
+
+pub fn first() -> Int {
+    id(1) + Point.origin().norm()
+}
+
+test \"double\" {
+    assert_eq(double(2), 4)
+}
+";
+
+#[test]
+fn capability_contracts_generics_and_methods_surface_in_hover_and_lenses() {
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, CAPS);
+    let h_double = session.at("textDocument/hover", URI, 19, 13, "");
+    let h_home = session.at("textDocument/hover", URI, 23, 8, "");
+    let h_id = session.at("textDocument/hover", URI, 32, 5, "");
+    let h_norm = session.at("textDocument/hover", URI, 13, 12, "");
+    let h_origin = session.at("textDocument/hover", URI, 9, 12, "");
+    let lenses = session.request(
+        "textDocument/codeLens",
+        &format!(r#"{{"textDocument":{{"uri":"{URI}"}}}}"#),
+    );
+    let out = session.finish();
+
+    let published = out.diagnostics(URI);
+    assert!(published[0].is_empty(), "{:?}", published[0]);
+
+    let value = s(out.result(h_double), &["contents", "value"]);
+    assert!(value.contains("pure fn double(n: Int) -> Int"), "{value}");
+    assert!(value.contains("Doubles a number."), "{value}");
+    assert!(value.contains("*Declared:* `pure`"), "{value}");
+    assert!(value.contains("*Reaches:* no host calls"), "{value}");
+    assert!(value.contains("✓ within the declared ceiling"), "{value}");
+
+    let value = s(out.result(h_home), &["contents", "value"]);
+    assert!(
+        value.contains("fn home() -> String uses [env, log]"),
+        "{value}"
+    );
+    assert!(value.contains("*Declared:* `uses [env, log]`"), "{value}");
+    assert!(value.contains("*Reaches:* `env`"), "{value}");
+    assert!(value.contains("declared but unused: `log`"), "{value}");
+
+    let value = s(out.result(h_id), &["contents", "value"]);
+    assert!(value.contains("fn id<T>(x: T) -> T"), "{value}");
+    assert!(value.contains("*Generic over* `T`"), "{value}");
+    assert!(value.contains("*Purity:* pure"), "{value}");
+
+    let value = s(out.result(h_norm), &["contents", "value"]);
+    assert!(value.contains("fn Point.norm(self) -> Int"), "{value}");
+    assert!(value.contains("*Method of* `Point`"), "{value}");
+
+    let value = s(out.result(h_origin), &["contents", "value"]);
+    assert!(value.contains("fn Point.origin() -> Point"), "{value}");
+    assert!(
+        value.contains("*Associated function of* `Point` (call as `Point.origin(...)`)"),
+        "{value}"
+    );
+
+    let lenses = arr(out.result(lenses));
+    let titles: Vec<&str> = lenses.iter().map(|l| s(l, &["command", "title"])).collect();
+    assert!(
+        titles.contains(&"uses: env, log · reaches: env"),
+        "{titles:?}"
+    );
+    assert!(titles.contains(&"pure"), "{titles:?}");
+    assert!(
+        !titles.iter().any(|t| t.starts_with("may call")),
+        "{titles:?}"
+    );
+    let test_title = titles
+        .iter()
+        .find(|t| t.starts_with("✓ passed"))
+        .unwrap_or_else(|| panic!("no test lens in {titles:?}"));
+    assert!(test_title.contains(" fuel · "), "{test_title}");
+    assert!(
+        test_title.ends_with(" B peak") || test_title.ends_with("KiB peak"),
+        "{test_title}"
+    );
+    // Lenses on the methods, the exports, and the test, in source order.
+    assert_eq!(start(lenses[0].get("range").unwrap()).0, 9);
+}
+
+#[test]
+fn completion_offers_impl_methods_selective_imports_and_contextual_keywords() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("morrow-lsp-v09");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let geom = "pub record Point {\n    x: Int,\n    y: Int,\n}\n\nimpl Point {\n    pub fn origin() -> Point {\n        Point(x: 0, y: 0)\n    }\n\n    pub fn norm(self) -> Int {\n        self.x * self.x + self.y * self.y\n    }\n}\n\n/// Scales a length.\npub pure fn scale(n: Int) -> Int {\n    n * 3\n}\n";
+    let main = "import geom { Point, scale }\n\npub fn main() -> Int {\n    let p = Point.origin()\n    let n = p.norm()\n    scale(n)\n}\n";
+    std::fs::write(dir.join("geom.mr"), geom).unwrap();
+    std::fs::write(dir.join("app.mr"), main).unwrap();
+    std::fs::write(dir.join("morrow.toml"), "[libs]\ngeom = \"geom.mr\"\n").unwrap();
+    let uri = format!("file://{}", dir.join("app.mr").display());
+    let typed = main.replace(
+        "    let n = p.norm()\n",
+        "    let n = p.norm()\n    Point.\n    p.\n    \n",
+    );
+
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(&uri, main);
+    let h_scale = session.at("textDocument/hover", &uri, 0, 23, "");
+    let def_point = session.at("textDocument/definition", &uri, 0, 15, "");
+    session.change(&uri, 2, &typed);
+    let c_type = session.at("textDocument/completion", &uri, 5, 10, "");
+    let c_value = session.at("textDocument/completion", &uri, 6, 6, "");
+    let c_general = session.at("textDocument/completion", &uri, 7, 4, "");
+    let out = session.finish();
+
+    let value = s(out.result(h_scale), &["contents", "value"]);
+    assert!(value.contains("pure fn scale(n: Int) -> Int"), "{value}");
+    assert!(value.contains("Scales a length."), "{value}");
+    let target = out.result(def_point);
+    assert!(s(target, &["uri"]).ends_with("geom.mr"), "{target}");
+    assert_eq!(start(target.get("range").unwrap()), (0, 11));
+
+    let items = |id| arr(out.result(id).get("items").unwrap()).to_vec();
+    let on_type = items(c_type);
+    let on_type = labels(&on_type);
+    assert!(on_type.contains(&"origin"), "{on_type:?}");
+    assert!(on_type.contains(&"norm"), "{on_type:?}");
+
+    let on_value = items(c_value);
+    let on_value = labels(&on_value);
+    assert!(
+        on_value.contains(&"x") && on_value.contains(&"norm"),
+        "{on_value:?}"
+    );
+    assert!(!on_value.contains(&"origin"), "{on_value:?}");
+
+    let general = items(c_general);
+    let general_labels = labels(&general);
+    for name in ["Point", "scale", "pure", "uses", "impl", "p", "n"] {
+        assert!(
+            general_labels.contains(&name),
+            "{name} missing from {general_labels:?}"
+        );
+    }
+    assert!(!general_labels.contains(&"origin"), "{general_labels:?}");
+    assert!(!general_labels.contains(&"norm"), "{general_labels:?}");
+    let scale = general
+        .iter()
+        .find(|i| s(i, &["label"]) == "scale")
+        .unwrap();
+    assert_eq!(s(scale, &["detail"]), "pure fn scale(n: Int) -> Int");
 }

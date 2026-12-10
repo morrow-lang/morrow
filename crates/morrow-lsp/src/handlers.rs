@@ -2,7 +2,9 @@
 //! and formatting.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
+use morrow::profile::format_bytes;
 use morrow::{TestCaseResult, TestReport};
 use morrow_compiler::{ModuleAnalysis, RefInfo, SymbolInfo, SymbolKind, TestSymbolInfo};
 use morrow_core::{Applicability, Diagnostic, Severity, Span};
@@ -15,8 +17,12 @@ use crate::server::{RpcError, Server, Snapshot, codes};
 pub const KEYWORDS: &[&str] = &[
     "import", "as", "pub", "const", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
     "match", "for", "in", "while", "break", "continue", "return", "true", "false", "test", "mock",
-    "type",
+    "type", "impl", "self",
 ];
+
+/// Contextual keywords: reserved only in their position (`pure fn`, `uses [...]`), so they
+/// stay valid identifiers but are still offered as completions.
+pub const CONTEXTUAL_KEYWORDS: &[&str] = &["pure", "uses"];
 
 /// Whether `name` is a valid, non-keyword Morrow identifier.
 pub fn is_identifier(name: &str) -> bool {
@@ -342,14 +348,62 @@ pub fn publish_diagnostics(snap: &Snapshot) -> Vec<JsonValue> {
 
 // ----- hover ---------------------------------------------------------------------------------
 
+fn code_list(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|c| format!("`{c}`")).collect();
+    quoted.join(", ")
+}
+
 /// Static capability line for a function or extern.
 pub fn capability_line(symbol: &SymbolInfo) -> String {
     if symbol.may_call.is_empty() {
         String::from("*Purity:* pure (no host calls)")
     } else {
-        let calls: Vec<String> = symbol.may_call.iter().map(|c| format!("`{c}`")).collect();
-        format!("*May call:* {}", calls.join(", "))
+        format!("*May call:* {}", code_list(&symbol.may_call))
     }
+}
+
+/// Declared capability ceiling compared with the externs the function can actually reach.
+pub fn capability_section(symbol: &SymbolInfo) -> String {
+    let Some(ceiling) = &symbol.caps else {
+        return capability_line(symbol);
+    };
+    let declared = if ceiling.is_empty() {
+        String::from("*Declared:* `pure` (no host calls allowed)")
+    } else {
+        format!("*Declared:* `uses [{}]`", ceiling.join(", "))
+    };
+    if symbol.kind == SymbolKind::ExpectFn {
+        return format!("{declared}\n\nThe guest export must stay within this ceiling.");
+    }
+    let outside: Vec<String> = symbol
+        .may_call
+        .iter()
+        .filter(|c| !ceiling.contains(c))
+        .cloned()
+        .collect();
+    let reach = if symbol.may_call.is_empty() {
+        String::from("*Reaches:* no host calls")
+    } else {
+        format!("*Reaches:* {}", code_list(&symbol.may_call))
+    };
+    let verdict = if outside.is_empty() {
+        let unused: Vec<String> = ceiling
+            .iter()
+            .filter(|c| !symbol.may_call.contains(c))
+            .cloned()
+            .collect();
+        if unused.is_empty() {
+            String::from("✓ within the declared ceiling")
+        } else {
+            format!(
+                "✓ within the declared ceiling (declared but unused: {})",
+                code_list(&unused)
+            )
+        }
+    } else {
+        format!("✗ exceeds the declared ceiling: {}", code_list(&outside))
+    };
+    format!("{declared}  \n{reach}  \n{verdict}")
 }
 
 fn symbol_markdown(symbol: &SymbolInfo) -> String {
@@ -358,9 +412,36 @@ fn symbol_markdown(symbol: &SymbolInfo) -> String {
         md.push_str("\n\n");
         md.push_str(doc);
     }
-    if matches!(symbol.kind, SymbolKind::Function | SymbolKind::ExternFn) {
+    if let Some(target) = &symbol.impl_of {
         md.push_str("\n\n");
-        md.push_str(&capability_line(symbol));
+        if symbol.takes_self {
+            let _ = write!(
+                md,
+                "*Method of* `{target}` (call as `value.{}(...)`)",
+                symbol.name
+            );
+        } else {
+            let _ = write!(
+                md,
+                "*Associated function of* `{target}` (call as `{target}.{}(...)`)",
+                symbol.name
+            );
+        }
+    }
+    if !symbol.type_params.is_empty() {
+        md.push_str("\n\n");
+        let _ = write!(
+            md,
+            "*Generic over* {}: specialized per concrete type at compile time",
+            code_list(&symbol.type_params)
+        );
+    }
+    if matches!(
+        symbol.kind,
+        SymbolKind::Function | SymbolKind::ExternFn | SymbolKind::ExpectFn
+    ) {
+        md.push_str("\n\n");
+        md.push_str(&capability_section(symbol));
     }
     md
 }
@@ -700,6 +781,27 @@ fn lens(range: JsonValue, title: String, command: &str, arguments: Vec<JsonValue
     JsonValue::object([("range", range), ("command", JsonValue::object(cmd))])
 }
 
+/// Static capability contract shown above a `pub fn`: the declared ceiling (`pure`,
+/// `uses: ...`) or, when undeclared, the inferred reach (`pure`, `may call: ...`).
+pub fn capability_lens_title(symbol: &SymbolInfo) -> String {
+    match &symbol.caps {
+        Some(ceiling) if ceiling.is_empty() => String::from("pure"),
+        Some(ceiling) => {
+            let mut title = format!("uses: {}", ceiling.join(", "));
+            if symbol.may_call != *ceiling {
+                if symbol.may_call.is_empty() {
+                    title.push_str(" · reaches: none");
+                } else {
+                    let _ = write!(title, " · reaches: {}", symbol.may_call.join(", "));
+                }
+            }
+            title
+        }
+        None if symbol.may_call.is_empty() => String::from("pure"),
+        None => format!("may call: {}", symbol.may_call.join(", ")),
+    }
+}
+
 pub fn code_lenses(server: &Server, params: &JsonValue) -> Result<JsonValue, RpcError> {
     let Some(snap) = snapshot(server, params)? else {
         return Ok(JsonValue::Array(Vec::new()));
@@ -711,11 +813,19 @@ pub fn code_lenses(server: &Server, params: &JsonValue) -> Result<JsonValue, Rpc
     for (test, result) in test_results(module, snap.tests.as_ref()) {
         let title = match result {
             Some(r) if r.passed => r.fuzz.as_ref().map_or_else(
-                || format!("✓ passed · {} fuel", r.stats.fuel_used),
+                || {
+                    format!(
+                        "✓ passed · {} fuel · {} peak",
+                        r.stats.fuel_used,
+                        format_bytes(r.stats.mem_peak)
+                    )
+                },
                 |fuzz| {
                     format!(
-                        "✓ passed · {} cases · ≤{} fuel",
-                        fuzz.cases_run, r.stats.fuel_used
+                        "✓ passed · {} cases · ≤{} fuel · ≤{} peak",
+                        fuzz.cases_run,
+                        r.stats.fuel_used,
+                        format_bytes(r.stats.mem_peak)
                     )
                 },
             ),
@@ -744,11 +854,7 @@ pub fn code_lenses(server: &Server, params: &JsonValue) -> Result<JsonValue, Rpc
         .iter()
         .filter(|s| s.kind == SymbolKind::Function && s.public)
     {
-        let title = if symbol.may_call.is_empty() {
-            String::from("pure")
-        } else {
-            format!("may call: {}", symbol.may_call.join(", "))
-        };
+        let title = capability_lens_title(symbol);
         lenses.push((
             symbol.full_span.start,
             lens(snap.range(symbol.def_span), title, "", Vec::new()),

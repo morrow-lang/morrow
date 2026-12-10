@@ -360,7 +360,7 @@ Rust hosts can enable everything with `stdlib` + `regex`, or pick granular Cargo
 
 ## Editor and LSP support
 
-The `morrow` binary includes a zero-dependency Language Server (`morrow lsp`) with live sandboxed test runs, hover capability lists (`pure` or `may call:`), quick-fix code actions, go-to-definition, rename, completions, and formatting.
+The `morrow` binary includes a zero-dependency Language Server (`morrow lsp`) with live sandboxed test runs, hover capability lists (`pure` or `may call:`), quick-fix code actions, go-to-definition, rename, completions, and formatting. Code lenses show each test's observed fuel and peak memory, and each `pub fn`'s capability contract (`pure`, `uses: ...`, or `may call: ...`). Hover compares a declared `pure` or `uses [...]` ceiling with the host functions the function can actually reach.
 
 Editor setups live in [`editors/`](editors/README.md):
 - **VS Code:** [`editors/vscode/`](editors/vscode/README.md) (`.vsix` on each GitHub Release)

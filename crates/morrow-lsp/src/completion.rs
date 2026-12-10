@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use morrow_compiler::{ModuleAnalysis, SymbolInfo, SymbolKind};
 use morrow_core::Span;
 
-use crate::handlers::{KEYWORDS, snapshot, usize_of};
+use crate::handlers::{CONTEXTUAL_KEYWORDS, KEYWORDS, snapshot, usize_of};
 use crate::json::JsonValue;
 use crate::server::{RpcError, Server, Snapshot};
 
@@ -335,6 +335,7 @@ fn dot_completion(snap: &Snapshot, module: &ModuleAnalysis, receiver: &str, item
     {
         for symbol in target.symbols.iter().filter(|s| {
             s.public
+                && s.impl_of.is_none()
                 && matches!(
                     s.kind,
                     SymbolKind::Function
@@ -347,6 +348,12 @@ fn dot_completion(snap: &Snapshot, module: &ModuleAnalysis, receiver: &str, item
         }) {
             items.symbol(symbol);
         }
+        return;
+    }
+    if !ident.is_empty()
+        && !before_ident.ends_with('.')
+        && type_receiver(snap, module, ident, items)
+    {
         return;
     }
     let end = receiver.len();
@@ -372,6 +379,51 @@ fn dot_completion(snap: &Snapshot, module: &ModuleAnalysis, receiver: &str, item
     }
 }
 
+/// `impl` methods of the user type `name` (only those taking `self` when `self_only`).
+fn impl_members(
+    snap: &Snapshot,
+    module: &ModuleAnalysis,
+    name: &str,
+    self_only: bool,
+    items: &mut Items,
+) {
+    let owner = find_type(snap, Some(module), SymbolKind::Record, name)
+        .or_else(|| find_type(snap, Some(module), SymbolKind::Enum, name));
+    let Some((owner, _)) = owner else {
+        return;
+    };
+    for method in owner.symbols.iter().filter(|s| {
+        s.kind == SymbolKind::Function
+            && s.impl_of.as_deref() == Some(name)
+            && (!self_only || s.takes_self)
+            && (s.public || owner.source_id == module.source_id)
+    }) {
+        items.push(&method.name, KIND_METHOD, Some(&method.detail));
+    }
+}
+
+/// Associated functions and methods after `TypeName.`. Returns whether `ident` names a
+/// user record or enum (and is not shadowed by a local binding).
+fn type_receiver(snap: &Snapshot, module: &ModuleAnalysis, ident: &str, items: &mut Items) -> bool {
+    let shadowed = module
+        .symbols
+        .iter()
+        .any(|s| matches!(s.kind, SymbolKind::Local | SymbolKind::Param) && s.name == ident);
+    let is_type = module
+        .symbols
+        .iter()
+        .any(|s| matches!(s.kind, SymbolKind::Record | SymbolKind::Enum) && s.name == ident)
+        || module
+            .imports
+            .iter()
+            .any(|i| i.items.iter().any(|n| n == ident));
+    if shadowed || !is_type {
+        return false;
+    }
+    impl_members(snap, module, ident, false, items);
+    true
+}
+
 /// Fields and built-in methods of a value of type `ty`.
 fn type_members(snap: &Snapshot, module: &ModuleAnalysis, ty: &str, items: &mut Items) {
     let base = ty.split('<').next().unwrap_or("").trim();
@@ -389,12 +441,31 @@ fn type_members(snap: &Snapshot, module: &ModuleAnalysis, ty: &str, items: &mut 
             if let Some((m, decl)) = find_type(snap, Some(module), SymbolKind::Record, name) {
                 members(m, decl, SymbolKind::Field, items);
             }
+            impl_members(snap, module, name, true, items);
             &[]
         }
     };
     let detail = format!("{base} method");
     for method in methods {
         items.push(method, KIND_METHOD, Some(&detail));
+    }
+}
+
+/// Names bound by selective imports (`import m { A, b }`), with their definitions' details.
+fn selective_items(snap: &Snapshot, module: &ModuleAnalysis, items: &mut Items) {
+    for import in &module.imports {
+        let target = snap.module_by_name(&import.module_name);
+        for name in &import.items {
+            let symbol = target.and_then(|m| {
+                m.symbols
+                    .iter()
+                    .find(|s| s.public && s.impl_of.is_none() && s.name == *name)
+            });
+            match symbol {
+                Some(symbol) => items.symbol(symbol),
+                None => items.push(name, KIND_VARIABLE, Some(&import.module_name)),
+            }
+        }
     }
 }
 
@@ -424,19 +495,21 @@ fn general(snap: &Snapshot, off: usize, items: &mut Items) {
             items.symbol(local);
         }
         for symbol in module.symbols.iter().filter(|s| {
-            matches!(
-                s.kind,
-                SymbolKind::Function
-                    | SymbolKind::ExternFn
-                    | SymbolKind::Record
-                    | SymbolKind::Enum
-                    | SymbolKind::Const
-                    | SymbolKind::TypeAlias
-                    | SymbolKind::Import
-            )
+            s.impl_of.is_none()
+                && matches!(
+                    s.kind,
+                    SymbolKind::Function
+                        | SymbolKind::ExternFn
+                        | SymbolKind::Record
+                        | SymbolKind::Enum
+                        | SymbolKind::Const
+                        | SymbolKind::TypeAlias
+                        | SymbolKind::Import
+                )
         }) {
             items.symbol(symbol);
         }
+        selective_items(snap, module, items);
     }
     for value in PRELUDE_VALUES {
         items.push(value, KIND_ENUM_MEMBER, Some("prelude"));
@@ -447,7 +520,7 @@ fn general(snap: &Snapshot, off: usize, items: &mut Items) {
     for ty in BUILTIN_TYPES {
         items.push(ty, KIND_CLASS, Some("built-in type"));
     }
-    for keyword in KEYWORDS {
+    for keyword in KEYWORDS.iter().chain(CONTEXTUAL_KEYWORDS) {
         items.push(keyword, KIND_KEYWORD, None);
     }
 }
