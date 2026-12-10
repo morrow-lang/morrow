@@ -75,11 +75,11 @@ error: could not check `triage` due to 1 error
 ```
 
 <p align="center">
-  <a href="https://morrow-lang.org/#film">
-    <img src="docs/assets/morrow-v0.9-launch-poster.jpg" alt="Watch the Morrow v0.9 launch film at morrow-lang.org" width="760">
+  <a href="https://youtu.be/S-WNTMtfy60">
+    <img src="docs/assets/morrow-v0.9-launch-poster.jpg" alt="Watch the Morrow v0.9 launch film on YouTube" width="760">
   </a>
   <br>
-  <sub>Watch the 87-second narrated Morrow v0.9 launch film ("The Call That Never Ran") at <a href="https://morrow-lang.org/#film">morrow-lang.org</a> or <a href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-v0.9-launch.mp4">download the MP4</a>.</sub>
+  <sub>Watch the 87-second narrated Morrow v0.9 launch film ("The Call That Never Ran") on <a href="https://youtu.be/S-WNTMtfy60">YouTube</a>, at <a href="https://morrow-lang.org/#film">morrow-lang.org</a>, or <a href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-v0.9-launch.mp4">download the MP4</a>.</sub>
 </p>
 
 ## Install
