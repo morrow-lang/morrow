@@ -5,7 +5,7 @@
 // the editor, its preset, and a toolbar message. The checkpoint lab also starts two
 // workers of its own.
 
-import { $, $$, h, put } from "./labs/dom.js";
+import { $, $$, h, put, withCode } from "./labs/dom.js";
 import { createEditor } from "./labs/editor.js";
 import { copyText, fmtBytes, fmtInt, fmtMs } from "./labs/format.js";
 import { LAB_ALIASES, LAB_ORDER, PRESETS, sourcesFor } from "./labs/presets.js";
@@ -18,6 +18,8 @@ import { createConfigLab } from "./labs/config.js";
 import { createDiagnosticsLab } from "./labs/diagnostics.js";
 import { createTestsLab } from "./labs/tests.js";
 import { createTimeTravelLab } from "./labs/time-travel.js";
+import { createProfilerLab } from "./labs/profiler.js";
+import { createTourLab } from "./labs/tour.js";
 
 // `gzip -9` size of assets/morrow_wasm-0.9.0.wasm.
 const GZIP_BYTES = 605958;
@@ -55,6 +57,8 @@ function contextFor(key) {
 
 const labs = {
   diagnostics: createDiagnosticsLab(contextFor("diagnostics")),
+  v09: createTourLab(contextFor("v09")),
+  profiler: createProfilerLab(contextFor("profiler")),
   config: createConfigLab(contextFor("config")),
   "time-travel": createTimeTravelLab(contextFor("time-travel")),
   checkpoint: createCheckpointLab(contextFor("checkpoint")),
@@ -101,7 +105,7 @@ function selectLab(key, keepHash) {
   $$("[data-lab-extra]").forEach((panel) => { panel.hidden = panel.dataset.labExtra !== key; });
   $("#pg-file").textContent = PRESETS[key].file;
   toolbarMsg.textContent = "";
-  $("#pg-blurb").textContent = PRESETS[key].blurb;
+  put($("#pg-blurb"), withCode(PRESETS[key].blurb));
   editor.clearMarks();
   editor.set(state.sources[key]);
   editor.onChange = labs[key].onChange || null;

@@ -7,7 +7,7 @@
     morrow: {
       label: "morrow",
       line: "//",
-      kw: "import as pub const record enum fn extern expect let mut if else match for in while break continue return true false type test mock",
+      kw: "import as pub const record enum impl fn pure uses self extern expect let mut if else match for in while break continue return true false type test mock",
       ty: "Int Float Bool String Unit List Map Option Result Some None Ok Err",
     },
     rust: {

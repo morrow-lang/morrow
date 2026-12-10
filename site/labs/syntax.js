@@ -5,8 +5,9 @@ import { h, tok } from "./dom.js";
 const KEYWORDS = new Set([
   "import", "pub", "const", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
   "match", "for", "in", "while", "break", "continue", "return", "true", "false", "test", "mock",
+  "impl", "pure", "uses", "self", "expect", "type", "as",
 ]);
-const TOKEN_RE = /(\/\/.*$)|(f?"(?:[^"\\]|\\.)*"?)|(\b0[xX][0-9A-Fa-f_]+\b|\b0[bB][01_]+\b|\b0[oO][0-7_]+\b|\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_"/]+|\/)/g;
+const TOKEN_RE = /(\/\/.*$)|(f?"(?:[^"\\]|\\.)*"?|\bb'(?:\\x[0-9A-Fa-f]{2}|\\.|[^'\\])')|(\b0[xX][0-9A-Fa-f_]+\b|\b0[bB][01_]+\b|\b0[oO][0-7_]+\b|\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([^\sA-Za-z0-9_"/]+|\/)/g;
 
 // One source line as a list of text and colored <span> nodes.
 export function highlightLine(line) {

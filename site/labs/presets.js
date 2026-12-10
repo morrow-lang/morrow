@@ -50,6 +50,192 @@ const HOST_SHOP = `/// Host interface for a small shop backend.
 pub extern fn price_cents(sku: String) -> Int
 `;
 
+const HOST_TOUR = `/// Host interface for a small shop backend.
+pub extern fn price_cents(sku: String) -> Int
+pub extern fn audit(line: String)
+pub extern fn refund(sku: String) -> Bool
+`;
+
+const PROFILE_SHARED = `/// Count tags across support tickets and report the top three.
+record Count {
+    tag: String,
+    n: Int,
+}
+
+fn tags_of(ticket: String) -> List<String> {
+    ticket.split(",").map(|t| t.trim().to_ascii_lower())
+}
+
+fn top(counts: List<Count>, k: Int) -> List<String> {
+    counts.sort_by_key(|c| -c.n).slice(0, k).map(|c| f"{c.tag}={c.n}")
+}
+
+pub fn main(copies: Int) -> List<String> {
+    let base = ["Billing, Bug", "billing, bug, LOGIN", "billing,invoice", "bug, login", "billing, refund"]
+    let mut tickets: List<String> = []
+    for _ in 0..copies {
+        tickets = tickets.concat(base)
+    }
+    top(count_tags(tickets), 3)
+}
+`;
+
+// The profiler lab's starting point: correct, but it rescans the tag list per tag.
+export const PROFILE_NAIVE = `${PROFILE_SHARED}
+/// Naive: rescans every tag once per distinct tag.
+fn count_tags(tickets: List<String>) -> List<Count> {
+    let all = tickets.flat_map(tags_of)
+    all.unique().map(|tag| Count(tag, n: all.filter(|t| t == tag).len()))
+}
+`;
+
+// Same answer in one pass over a sorted map. "Compare optimized version" diffs against it.
+export const PROFILE_OPTIMIZED = `${PROFILE_SHARED}
+/// One pass: a sorted map from tag to count.
+fn count_tags(tickets: List<String>) -> List<Count> {
+    let mut counts: Map<String, Int> = [:]
+    for ticket in tickets {
+        for tag in tags_of(ticket) {
+            counts.insert(tag, counts.get(tag).unwrap_or(0) + 1)
+        }
+    }
+    counts.keys().map(|tag| Count(tag, n: counts.get(tag).unwrap_or(0)))
+}
+`;
+
+// The v0.9 language tour. Each entry is a complete program with its export, arguments,
+// fixed host replies, and one edit that breaks it on purpose.
+export const TOUR = [
+  {
+    id: "contracts",
+    label: "pure fn + uses [...]",
+    file: "checkout.mr",
+    blurb: "Capability contracts: `pure fn` can never reach a host function, and `uses [...]` lists the only ones a function may reach. The compiler checks both through every call before anything runs.",
+    export: "checkout",
+    args: ["kb-75", true],
+    replies: { "host.price_cents": 12900, "host.audit": null },
+    breakLabel: "Call host.refund inside the pure fn",
+    breakFrom: "    if loyal { cents - cents / 10 } else { cents }",
+    breakTo: `    let _ = host.refund("kb-75")
+    if loyal { cents - cents / 10 } else { cents }`,
+    source: `import host
+
+/// \`pure\`: the compiler proves no host function is reachable.
+pure fn discount(cents: Int, loyal: Bool) -> Int {
+    if loyal { cents - cents / 10 } else { cents }
+}
+
+/// May call these two host functions and nothing else.
+pub fn checkout(sku: String, loyal: Bool) -> String uses [
+    host.price_cents,
+    host.audit,
+] {
+    let total = discount(host.price_cents(sku), loyal)
+    host.audit(f"{sku} charged {total}")
+    f"{sku}: {total} cents"
+}
+`,
+  },
+  {
+    id: "impl",
+    label: "impl + field puns + generics",
+    file: "points.mr",
+    blurb: "Static `impl` blocks add methods (`p.steps()`) and associated functions (`Point.origin()`) with no vtables. `Point(x, y)` is a field pun for `Point(x: x, y: y)`. Generic functions compile once per type they are used with.",
+    export: "main",
+    args: [],
+    replies: {},
+    breakLabel: "Pass a String where Point.moved wants an Int",
+    breakFrom: "Point.origin().moved(-2, 7)",
+    breakTo: `Point.origin().moved("west", 7)`,
+    source: `record Point {
+    x: Int,
+    y: Int,
+}
+
+impl Point {
+    pure fn origin() -> Point {
+        Point(x: 0, y: 0)
+    }
+
+    pure fn moved(self, dx: Int, dy: Int) -> Point {
+        let x = self.x + dx
+        let y = self.y + dy
+        Point(x, y)
+    }
+
+    pure fn steps(self) -> Int {
+        abs(self.x) + abs(self.y)
+    }
+}
+
+pure fn abs(n: Int) -> Int {
+    if n < 0 { -n } else { n }
+}
+
+/// Generic: compiled once for each type it is used with.
+pure fn last_or<T>(items: List<T>, fallback: T) -> T {
+    items.last().unwrap_or(fallback)
+}
+
+pub pure fn main() -> String {
+    let path = [Point.origin().moved(3, 4), Point.origin().moved(-2, 7)]
+    let far = last_or(path, Point.origin())
+    let heading = last_or(["north", "east"], "none")
+    f"{far:?} is {far.steps()} steps away, heading {heading}"
+}
+`,
+  },
+  {
+    id: "bytes",
+    label: "b'x' bytes + {:?} formats",
+    file: "bytes.mr",
+    blurb: "Byte literals like `b'0'` are plain `Int` values you can match on, ranges included. F-strings take width, alignment, precision, and hex specs, and `{x:?}` prints any value in a stable debug form.",
+    export: "main",
+    args: ["id=42;qty=7"],
+    replies: {},
+    breakLabel: "Use a format spec wider than 256",
+    breakFrom: "f\"{name:<6}|",
+    breakTo: "f\"{name:<999}|",
+    source: `/// Byte literals: b'0' is the Int 48, usable in match ranges.
+pure fn kind(b: Int) -> String {
+    match b {
+        b'0'..=b'9' => "digit",
+        b'a'..=b'z' | b'A'..=b'Z' => "letter",
+        b'=' | b';' => "separator",
+        _ => "other",
+    }
+}
+
+pure fn digit_sum(bytes: List<Int>) -> Int {
+    bytes
+        .filter(|b| b >= b'0' && b <= b'9')
+        .fold(0, |sum, b| sum + b - b'0')
+}
+
+pub pure fn main(input: String) -> List<String> {
+    let bytes = input.bytes()
+    let first = bytes.first().unwrap_or(0)
+    let ratio = digit_sum(bytes).to_float() / bytes.len().to_float()
+    let name = "sum"
+    [
+        f"first byte 0x{first:02X} is a {kind(first)}",
+        f"{name:<6}|{digit_sum(bytes):>6}|",
+        f"ratio {ratio:.3}, hex {digit_sum(bytes):04x}",
+        f"{bytes.slice(0, 4):?}",
+        f"{input:?}",
+    ]
+}
+`,
+  },
+];
+
+// Apply a tour entry's breaking edit, or undo it. Null when the anchor text is gone.
+export function toggleTourBreak(entry, source) {
+  if (source.includes(entry.breakTo)) return source.replace(entry.breakTo, entry.breakFrom);
+  if (source.includes(entry.breakFrom)) return source.replace(entry.breakFrom, entry.breakTo);
+  return null;
+}
+
 export const PRESETS = {
   diagnostics: {
     title: "Compiler Diagnostics",
@@ -166,7 +352,7 @@ pub fn main(skus: List<String>, qty: Int) -> String {
   checkpoint: {
     title: "Checkpoint Handoff",
     file: "batch.mr",
-    blurb: "Pause a run in Worker A, freeze it into MRCK v1 bytes, and terminate that worker for real. A brand-new Worker B thaws the bytes and finishes with the same value, fuel, and peak memory as an uninterrupted run.",
+    blurb: "Pause a run in Worker A, freeze it into MRCK v1 bytes, seal them in an MRSE v1 HMAC-SHA256 envelope, and terminate that worker for real. A brand-new Worker B checks the seal, thaws the bytes, and finishes with the same value, fuel, and peak memory as an uninterrupted run.",
     root: "main",
     libs: { host: HOST_SHOP },
     export: "main",
@@ -175,6 +361,9 @@ pub fn main(skus: List<String>, qty: Int) -> String {
     fuel: 5000,
     memory: 65536,
     depth: 64,
+    keyId: "ops-2026-12",
+    workflowId: "order-981",
+    key: "demo key: a real host keeps this secret",
     source: `import host
 
 /// Total an order. Each price lookup pauses the VM on a host call.
@@ -224,6 +413,25 @@ pub fn score(branch: String) -> Int {
     100 - branch.byte_len()
 }
 `,
+  },
+  v09: {
+    title: "Language v0.9",
+    file: TOUR[0].file,
+    blurb: TOUR[0].blurb,
+    root: "main",
+    libs: { host: HOST_TOUR },
+    source: TOUR[0].source,
+  },
+  profiler: {
+    title: "Profiler",
+    file: "tags.mr",
+    blurb: "A deterministic profiler, not a sampler: every instruction's fuel and every allocated byte is charged to its function, line, and call stack. Run it twice and the profile is byte for byte the same. Then diff it against a faster version, the way `morrow profile --diff` gates CI.",
+    root: "main",
+    libs: {},
+    export: "main",
+    args: "[20]",
+    optimized: PROFILE_OPTIMIZED,
+    source: PROFILE_NAIVE,
   },
   tests: {
     title: "Tests + Mocks",
@@ -287,10 +495,10 @@ test "host is never asked for other commands" {
   },
 };
 
-export const LAB_ORDER = ["diagnostics", "config", "time-travel", "checkpoint", "capabilities", "tests"];
+export const LAB_ORDER = ["diagnostics", "v09", "profiler", "config", "time-travel", "checkpoint", "capabilities", "tests"];
 
 // Old lab links keep working.
-export const LAB_ALIASES = { "break-it": "diagnostics", stepper: "time-travel" };
+export const LAB_ALIASES = { "break-it": "diagnostics", stepper: "time-travel", profile: "profiler", tour: "v09" };
 
 export { CAP_NET_LINE, CAP_PURE_LINE };
 

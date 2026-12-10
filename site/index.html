@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.8.0 changelog">v0.8.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -58,7 +58,7 @@
           </div>
           <h1>A tiny sandboxed language<br><span class="hero-accent">you can check before you run.</span></h1>
           <p class="hero-lead">
-            Embed Morrow in 17 host languages for user plugins, customer rules, and typed configs. Every script runs inside an instruction and memory budget, touches only what you allow, and replays identically offline.
+            Embed Morrow in 17 host languages for AI agent tools, user plugins, customer rules, and typed configs. Every script declares the host tools it may call, runs inside an instruction and memory budget, and replays identically offline. Edit the agent script on the right: the compiler checks it in your browser as you type.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="/playground.html">Try Live Playground &rarr;</a>
@@ -83,45 +83,55 @@
           </div>
         </div>
 
-        <div class="code-window" aria-label="Interactive Morrow code examples">
+        <div class="code-window hero-live" id="hero-live" aria-label="Live Morrow sandbox">
           <div class="window-bar">
-            <div class="tabs" role="tablist">
-              <button class="tab-btn active" data-hero-tab="completer" type="button">Plugin + Test</button>
-              <button class="tab-btn" data-hero-tab="config" type="button">JSON + SHA-256</button>
-              <button class="tab-btn" data-hero-tab="errors" type="button">Errors + Fix</button>
-              <button class="tab-btn" data-hero-tab="audit" type="button">Reach + Replay</button>
-            </div>
-            <button class="copy-btn" id="copy-hero" type="button">Copy</button>
+            <span class="pg-file"><span class="pg-file-dot"></span><span>triage.mr</span><span class="hero-live-tag">live, editable</span></span>
+            <span class="pg-badge" id="hero-status" aria-live="polite">Loading WASM</span>
           </div>
-          <pre class="code-body" id="hero-code"></pre>
-          <div class="terminal-out">
-            <span class="terminal-label" id="hero-out-label"></span>
-            <pre id="hero-out"></pre>
+          <div class="pg-editor hero-editor">
+            <pre class="pg-gutter" id="hero-gutter" aria-hidden="true"></pre>
+            <div class="pg-stack">
+              <pre class="pg-hl" id="hero-hl" aria-hidden="true"></pre>
+              <textarea class="pg-input" id="hero-input" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Editable Morrow agent script, checked as you type"></textarea>
+            </div>
+          </div>
+          <details class="pg-libs hero-libs">
+            <summary>Host interface: tools.mr (read only)</summary>
+            <pre class="code-body" id="hero-libs-code"></pre>
+          </details>
+          <div class="hero-live-actions">
+            <button class="btn btn-danger btn-sm" id="hero-delete" type="button" aria-pressed="false">Add tools.delete_database()</button>
+            <button class="btn btn-primary btn-sm" id="hero-run" type="button" disabled>Run in VM</button>
+            <button class="btn btn-secondary btn-sm" id="hero-reset" type="button">Reset</button>
+          </div>
+          <div class="terminal-out hero-live-out" aria-live="polite">
+            <span class="terminal-label" id="hero-out-label">morrow check triage.mr</span>
+            <pre id="hero-out">Loading the real compiler and VM (zero-import WASM)...</pre>
           </div>
         </div>
       </div>
       <div class="container">
         <div class="hero-metrics band">
           <div class="metric-box">
-            <div class="metric-val"><span>255</span> KiB</div>
-            <div class="metric-label">Added to your binary for the VM (6.2&times; smaller than Rhai, 13% smaller than liblua)</div>
+            <div class="metric-val"><span>280</span> KiB</div>
+            <div class="metric-label">Added to your binary for the VM (5.7&times; smaller than Rhai, 5% smaller than liblua)</div>
           </div>
           <div class="metric-box">
             <div class="metric-val"><span>0.02</span> &mu;s</div>
-            <div class="metric-label">Fresh sandbox startup (347&times; faster than Lua 5.5, 3,513&times; faster than Rhai)</div>
+            <div class="metric-label">Fresh sandbox startup (358&times; faster than Lua 5.5, 3,617&times; faster than Rhai)</div>
           </div>
           <div class="metric-box">
             <div class="metric-val"><span>20.6</span> yrs</div>
             <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
           </div>
         </div>
-        <nav class="new-strip" aria-label="New in v0.8.0">
-          <span class="new-strip-label">New in v0.8.0</span>
-          <a class="new-chip" href="/playground.html#checkpoint"><strong>Checkpoints</strong><span>freeze a run, finish it elsewhere</span></a>
-          <a class="new-chip" href="/playground.html#time-travel"><strong>Time-Travel Debugger + DAP</strong><span>step any recorded run backwards</span></a>
-          <a class="new-chip" href="/changelog.html#v0.8.0"><strong>Shrinking Fuzzing</strong><span>property tests, minimal counterexamples</span></a>
-          <a class="new-chip" href="/playground.html#capabilities"><strong>Static Permission Diffs</strong><span>fail CI when access widens</span></a>
-          <a class="new-chip" href="/docs.html#bindgen"><strong>7-Language Bindgen</strong><span>typed hosts for Rust, Go, TS, Python, Swift, C#, Zig</span></a>
+        <nav class="new-strip" aria-label="New in v0.9.0">
+          <span class="new-strip-label">New in v0.9.0</span>
+          <a class="new-chip" href="/docs.html#capability-contracts"><strong>Capability Contracts</strong><span><code>pure fn</code> and <code>uses [...]</code>, checked at compile time</span></a>
+          <a class="new-chip" href="/playground.html#profiler"><strong>Deterministic Profiler</strong><span>exact fuel flame graphs, <code>--diff</code> in CI</span></a>
+          <a class="new-chip" href="/playground.html#checkpoint"><strong>Sealed Checkpoints</strong><span>MRSE v1 HMAC envelopes, tamper-proof handoff</span></a>
+          <a class="new-chip" href="/scenarios.html#agents"><strong>MCP Interfaces + Replay</strong><span><code>interface from-mcp</code>, regression replay</span></a>
+          <a class="new-chip" href="/playground.html#v09"><strong>Language Ergonomics</strong><span><code>impl</code>, generics, field puns, <code>b'x'</code>, <code>{:?}</code></span></a>
           <a class="new-chip new-chip-cta" href="/sandbox.html"><strong>Try to Break the Sandbox &rarr;</strong><span>six real attacks, live in your browser</span></a>
         </nav>
       </div>
@@ -191,7 +201,7 @@ $ morrow replay app.mr trace.json</div>
         </div>
         <div class="wins-grid">
           <a class="wins-card" href="/scenarios.html#plugins">
-            <span class="wins-stat">17.77 &mu;s cold call &middot; beats Lua 5.5</span>
+            <span class="wins-stat">18.67 &mu;s cold call &middot; beats Lua 5.5</span>
             <h3>CLI &amp; Editor Plugins</h3>
             <p>Stop plugins mid-keystroke with 200-instruction slices, lower p95 latency than Lua 5.5, and built-in host-mock tests.</p>
             <span class="card-link">Run plugin demo &rarr;</span>
@@ -203,7 +213,7 @@ $ morrow replay app.mr trace.json</div>
             <span class="card-link">Run webhook demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#config">
-            <span class="wins-stat">1.86 &mu;s JSON + SHA-256</span>
+            <span class="wins-stat">1.87 &mu;s JSON + SHA-256</span>
             <h3>Typed Config &amp; Infra</h3>
             <p>Replace brittle YAML templates with typed records, duration and byte-size parsers, CIDR checks, and one hash across 4 formats.</p>
             <span class="card-link">Run YAML config demo &rarr;</span>
@@ -215,9 +225,9 @@ $ morrow replay app.mr trace.json</div>
             <span class="card-link">Run game sim demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#agents">
-            <span class="wins-stat">--plan audit &middot; linear regex</span>
+            <span class="wins-stat">uses [...] contracts &middot; from-mcp</span>
             <h3>AI Agent Sandboxing</h3>
-            <p>List every host tool agent-written code can reach before running it, and hand back structured fixes when a check fails.</p>
+            <p>Generate typed tools from an MCP server, pin each agent script to the tools it may call, and replay production runs against new code.</p>
             <span class="card-link">Run permission demo &rarr;</span>
           </a>
           <a class="wins-card" href="/scenarios.html#polyglot">
@@ -233,7 +243,7 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="install">
       <div class="container">
         <div class="section-header">
-          <h2>Install Morrow v0.8.0</h2>
+          <h2>Install Morrow v0.9.0</h2>
           <p>Install through Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive. Each package includes the <code>morrow</code> CLI (compiler, stdlib, and LSP), C/C++ headers, FFI libraries, and <code>std/*.mr</code>.</p>
         </div>
 
@@ -254,29 +264,29 @@ $ morrow replay app.mr trace.json</div>
         </div>
 
         <div class="release-links">
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz">
             <strong>Linux x86_64</strong>
-            <span>morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-unknown-linux-gnu.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-unknown-linux-gnu.tar.gz">
             <strong>Linux ARM64</strong>
-            <span>morrow-0.8.0-aarch64-unknown-linux-gnu.tar.gz</span>
+            <span>morrow-0.9.0-aarch64-unknown-linux-gnu.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-apple-darwin.tar.gz">
             <strong>macOS Apple Silicon</strong>
-            <span>morrow-0.8.0-aarch64-apple-darwin.tar.gz</span>
+            <span>morrow-0.9.0-aarch64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-apple-darwin.tar.gz">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-apple-darwin.tar.gz">
             <strong>macOS Intel</strong>
-            <span>morrow-0.8.0-x86_64-apple-darwin.tar.gz</span>
+            <span>morrow-0.9.0-x86_64-apple-darwin.tar.gz</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-pc-windows-msvc.zip">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-pc-windows-msvc.zip">
             <strong>Windows x64</strong>
-            <span>morrow-0.8.0-x86_64-pc-windows-msvc.zip</span>
+            <span>morrow-0.9.0-x86_64-pc-windows-msvc.zip</span>
           </a>
-          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0">
+          <a class="release-card" href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0">
             <strong>VS Code Extension</strong>
-            <span>.vsix on the v0.8.0 release page</span>
+            <span>.vsix on the v0.9.0 release page</span>
           </a>
         </div>
       </div>
@@ -286,7 +296,7 @@ $ morrow replay app.mr trace.json</div>
       <div class="container">
         <div class="section-header">
           <h2>Why Morrow over Lua and Rhai?</h2>
-          <p>Six failure modes that show up once scripts run inside a real product. Pick one to compare the same task in Lua 5.5, Rhai 1.27, and Morrow 0.7, with an honest note on when the others are the better fit.</p>
+          <p>Six failure modes that show up once scripts run inside a real product. Pick one to compare the same task in Lua 5.5, Rhai 1.27, and Morrow 0.9, with an honest note on when the others are the better fit.</p>
         </div>
         <div class="vs-pills" id="vs-pills" role="tablist" aria-label="Comparison scenarios"></div>
         <div class="vs-grid" id="vs-grid"></div>
@@ -302,7 +312,7 @@ $ morrow replay app.mr trace.json</div>
               <thead>
                 <tr>
                   <th>Capability</th>
-                  <th class="col-morrow">Morrow 0.7</th>
+                  <th class="col-morrow">Morrow 0.9</th>
                   <th>Lua / Luau</th>
                   <th>Starlark</th>
                   <th>Rhai</th>
@@ -344,7 +354,7 @@ $ morrow replay app.mr trace.json</div>
                 </tr>
                 <tr>
                   <td>Static host capability audit</td>
-                  <td class="col-morrow"><span class="yes">Yes (reach)</span></td>
+                  <td class="col-morrow"><span class="yes">Yes (reach + uses)</span></td>
                   <td><span class="no">No</span></td>
                   <td><span class="no">No</span></td>
                   <td><span class="no">No</span></td>
@@ -368,7 +378,7 @@ $ morrow replay app.mr trace.json</div>
                 </tr>
                 <tr>
                   <td>Incremental stripped VM footprint</td>
-                  <td class="col-morrow">255 KiB</td>
+                  <td class="col-morrow">280 KiB</td>
                   <td>294 KiB (liblua 5.5)</td>
                   <td>~1-3 MiB</td>
                   <td>1,585 KiB (measured)</td>
@@ -390,17 +400,21 @@ $ morrow replay app.mr trace.json</div>
         <div class="bench-shell">
           <div class="bench-summary">
             <div class="bench-callout">
-              <strong>1.20&times; faster cold call</strong>
-              <span>Fresh sandbox + load + link + call in 17.77 &mu;s, beating Lua 5.5 (21.38 &mu;s), LuaJIT (37.68 &mu;s), and Rhai (186.08 &mu;s, 10.5&times;)</span>
+              <strong>1.30&times; faster cold call</strong>
+              <span>Fresh sandbox + load + link + call in 18.67 &mu;s, beating Lua 5.5 (24.22 &mu;s), LuaJIT (37.84 &mu;s), and Rhai (186.13 &mu;s, 10.0&times;)</span>
             </div>
             <div class="bench-callout">
-              <strong>26.8&times; faster JSON + SHA-256</strong>
-              <span>1.86 &mu;s p50 vs Lua 5.5 (49.91 &mu;s), 3.0&times; faster than LuaJIT (5.51 &mu;s), and 2.6&times; faster than Rhai (4.84 &mu;s)</span>
+              <strong>27.5&times; faster JSON + SHA-256</strong>
+              <span>1.87 &mu;s p50 vs Lua 5.5 (51.46 &mu;s), 3.1&times; faster than LuaJIT (5.80 &mu;s), and 2.6&times; faster than Rhai (4.90 &mu;s)</span>
             </div>
             <div class="bench-callout">
               <strong>Lower p95 than Lua 5.5</strong>
-              <span>Zero GC pauses on 50-branch ranking: 12.15 &mu;s p95 vs Lua 5.5's 12.69 &mu;s p95, and 255 KiB VM delta (6.2&times; smaller than Rhai)</span>
+              <span>Zero GC pauses on 50-branch ranking: 12.56 &mu;s p95 vs Lua 5.5's 12.88 &mu;s p95. Lua still wins the median (8.74 &mu;s vs 12.36 &mu;s).</span>
             </div>
+          </div>
+          <div class="prod-callout bench-v09">
+            <span class="prod-tag">v0.9 VM</span>
+            <span><strong>fib(22) 36% faster</strong> (1,269.51 &rarr; 812.84 &mu;s) and <strong>sieve 29% faster</strong> (104.13 &rarr; 74.44 &mu;s) than v0.8, from fused guarded loops, scalar leaf calls, and slimmer frames. Lua 5.5 still wins both medians.</span>
           </div>
           <div class="prod-callout">
             <span class="prod-tag">In production</span>
@@ -413,7 +427,7 @@ $ morrow replay app.mr trace.json</div>
               <button class="tab-btn" data-bench-tab="cold" type="button">Cold Plugin Call</button>
               <button class="tab-btn" data-bench-tab="json" type="button">JSON + SHA-256</button>
               <button class="tab-btn" data-bench-tab="footprint" type="button">Binary Footprint</button>
-              <button class="tab-btn" data-bench-tab="completer" type="button">50-Branch Plugin</button>
+              <button class="tab-btn" data-bench-tab="completer" type="button">50-Branch Plugin (Lua wins p50)</button>
               <button class="tab-btn" data-bench-tab="compute" type="button">Sieve (Morrow loses)</button>
               <button class="tab-btn" data-bench-tab="fib" type="button">fib(22) (Morrow loses)</button>
             </div>
@@ -494,7 +508,7 @@ $ morrow replay app.mr trace.json</div>
             <h3>Continuous nightly CI &amp; other test layers</h3>
             <ul>
               <li><strong>Automated nightly soak:</strong> GitHub Actions (<a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/.github/workflows/sim-soak.yml" target="_blank" rel="noopener">sim-soak.yml</a>) runs 25,000 fresh rotating seeds (~1 simulated year) every night and opens a GitHub issue automatically if any failure occurs.</li>
-              <li><strong>Layered verification:</strong> Simulation tests the compiler and VM core. All 17 host bindings, 122 shared conformance tests, and the Tree-sitter grammar run their own native test suites.</li>
+              <li><strong>Layered verification:</strong> Simulation tests the compiler and VM core. All 17 host bindings, 136 shared conformance tests, and the Tree-sitter grammar run their own native test suites.</li>
               <li><strong>Reproduce it yourself:</strong> Run <code>mise run soak-20y</code> or inspect the raw <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json" target="_blank" rel="noopener">soak_report.json</a>.</li>
             </ul>
           </div>
@@ -661,7 +675,7 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.8.0 &middot; MIT License &middot; 122 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
+      <div>Morrow v0.9.0 &middot; MIT License &middot; 136 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
@@ -680,5 +694,6 @@ $ morrow replay app.mr trace.json</div>
 
   <script src="/highlight.js"></script>
   <script src="/app.js"></script>
+  <script type="module" src="/hero.js"></script>
 </body>
 </html>

@@ -1,169 +1,23 @@
 (() => {
   "use strict";
 
-  // Hero code panel. Every displayed line stays within 62 columns, the width the panel
-  // holds at desktop sizes, so nothing is cut off mid-token.
-  const HERO_SNIPPETS = {
-    completer: {
-      code: `<span class="tok-kw">import</span> zdeck
-
-<span class="tok-kw">pub fn</span> <span class="tok-fn">complete</span>(ctx: zdeck.<span class="tok-ty">Context</span>) -&gt; <span class="tok-ty">List</span>&lt;zdeck.<span class="tok-ty">Candidate</span>&gt; {
-    <span class="tok-kw">let</span> <span class="tok-ty">Some</span>(<span class="tok-str">"git"</span>) = ctx.words.<span class="tok-fn">first</span>() <span class="tok-kw">else</span> { <span class="tok-kw">return</span> [] }
-    <span class="tok-kw">let</span> default_branch = zdeck.<span class="tok-fn">env</span>(<span class="tok-str">"GIT_DEFAULT_BRANCH"</span>)
-        .<span class="tok-fn">unwrap_or</span>(<span class="tok-str">"main"</span>)
-    zdeck.<span class="tok-fn">git_branches</span>(ctx.cwd)
-        .<span class="tok-fn">filter</span>(|b| b.<span class="tok-fn">matches_glob</span>(ctx.current + <span class="tok-str">"**"</span>))
-        .<span class="tok-fn">map</span>(|b| <span class="tok-fn">branch_row</span>(b, default_branch))
-        .<span class="tok-fn">sort_by_key</span>(|c| -c.weight).<span class="tok-fn">slice</span>(<span class="tok-num">0</span>, <span class="tok-num">12</span>)
-}
-
-<span class="tok-kw">test</span> <span class="tok-str">"default branch ranks first"</span> {
-    <span class="tok-kw">mock</span> zdeck.git_branches = |_| [<span class="tok-str">"feat/login"</span>, <span class="tok-str">"trunk"</span>]
-    <span class="tok-kw">mock</span> zdeck.env = |_| <span class="tok-ty">Some</span>(<span class="tok-str">"trunk"</span>)
-    <span class="tok-kw">let</span> rows = <span class="tok-fn">complete</span>(<span class="tok-fn">at</span>([<span class="tok-str">"git"</span>, <span class="tok-str">"switch"</span>], <span class="tok-str">""</span>))
-    <span class="tok-fn">assert_eq</span>(rows.<span class="tok-fn">map</span>(|r| r.value), [<span class="tok-str">"trunk"</span>, <span class="tok-str">"feat/login"</span>])
-}`,
-      raw: `import zdeck
-
-pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
-    let Some("git") = ctx.words.first() else { return [] }
-    let default_branch = zdeck.env("GIT_DEFAULT_BRANCH")
-        .unwrap_or("main")
-    zdeck.git_branches(ctx.cwd)
-        .filter(|b| b.matches_glob(ctx.current + "**"))
-        .map(|b| branch_row(b, default_branch))
-        .sort_by_key(|c| -c.weight).slice(0, 12)
-}
-
-test "default branch ranks first" {
-    mock zdeck.git_branches = |_| ["feat/login", "trunk"]
-    mock zdeck.env = |_| Some("trunk")
-    let rows = complete(at(["git", "switch"], ""))
-    assert_eq(rows.map(|r| r.value), ["trunk", "feat/login"])
-}`,
-      outputLabel: "$ morrow test --lib zdeck=zdeck.mr zdeck_completer.mr",
-      output: `<span class="tok-ok">test</span> subcommands complete from a prefix ... <span class="tok-ok">ok</span>
-<span class="tok-ok">test</span> branches rank the default branch first ... <span class="tok-ok">ok</span>
-<span class="tok-ok">test</span> push completes remotes first ... <span class="tok-ok">ok</span>
-test result: <span class="tok-ok">ok</span>. 6 passed; 0 failed  <span class="tok-dim">(37 us total)</span>`
-    },
-    config: {
-      code: `<span class="tok-kw">import</span> std.semver
-
-<span class="tok-kw">pub record</span> <span class="tok-ty">Config</span> {
-    name: <span class="tok-ty">String</span>,
-    version: <span class="tok-ty">String</span>,
-    features: <span class="tok-ty">List</span>&lt;<span class="tok-ty">String</span>&gt;,
-    jobs: <span class="tok-ty">Int</span> = <span class="tok-num">4</span>,
-    musl: <span class="tok-ty">Bool</span> = <span class="tok-kw">false</span>,
-}
-
-<span class="tok-kw">pub fn</span> <span class="tok-fn">fingerprint</span>(raw: <span class="tok-ty">String</span>) -&gt; <span class="tok-ty">Result</span>&lt;<span class="tok-ty">String</span>, <span class="tok-ty">String</span>&gt; {
-    <span class="tok-kw">let</span> parsed: <span class="tok-ty">Result</span>&lt;<span class="tok-ty">Config</span>, <span class="tok-ty">String</span>&gt; = raw.<span class="tok-fn">parse_json</span>()
-    <span class="tok-kw">let</span> cfg = parsed.<span class="tok-fn">context</span>(<span class="tok-str">"invalid config"</span>)?
-    <span class="tok-kw">let</span> ver = semver.<span class="tok-fn">parse</span>(cfg.version)?
-    <span class="tok-kw">if</span> !semver.<span class="tok-fn">satisfies</span>(ver, <span class="tok-str">"^14.0"</span>)? {
-        <span class="tok-kw">return</span> <span class="tok-ty">Err</span>(<span class="tok-str">"unsupported major version"</span>)
-    }
-    <span class="tok-kw">let</span> plan = <span class="tok-ty">Config</span>(..cfg, jobs: cfg.jobs * <span class="tok-num">2</span>)
-    <span class="tok-ty">Ok</span>(plan.<span class="tok-fn">digest</span>())
-}`,
-      raw: `import std.semver
-
-pub record Config {
-    name: String,
-    version: String,
-    features: List<String>,
-    jobs: Int = 4,
-    musl: Bool = false,
-}
-
-pub fn fingerprint(raw: String) -> Result<String, String> {
-    let parsed: Result<Config, String> = raw.parse_json()
-    let cfg = parsed.context("invalid config")?
-    let ver = semver.parse(cfg.version)?
-    if !semver.satisfies(ver, "^14.0")? {
-        return Err("unsupported major version")
-    }
-    let plan = Config(..cfg, jobs: cfg.jobs * 2)
-    Ok(plan.digest())
-}`,
-      outputLabel: "Built-in typed parse_json() + canonical SHA-256 digest()",
-      output: `<span class="tok-ok">Ok</span>(<span class="tok-str">"ef36afaa2837a904fe9d709ecb95b680</span>
-    <span class="tok-str">81c32bdd9d45a7d5bd11ccfc6bf82abe"</span>)
-<span class="tok-dim">1.86 us p50: 26.8x faster than Lua 5.5,</span>
-<span class="tok-dim">3.0x faster than LuaJIT, 2.6x faster than Rhai</span>`
-    },
-    errors: {
-      code: `<span class="tok-kw">pub fn</span> <span class="tok-fn">count_positive</span>(xs: <span class="tok-ty">List</span>&lt;<span class="tok-ty">Int</span>&gt;) -&gt; <span class="tok-ty">Int</span> {
-    <span class="tok-kw">let</span> total = <span class="tok-num">0</span>
-    <span class="tok-kw">for</span> x <span class="tok-kw">in</span> xs {
-        <span class="tok-kw">if</span> x &gt; <span class="tok-num">0</span> {
-            total += <span class="tok-num">1</span>
-        }
-    }
-    total
-}`,
-      raw: `pub fn count_positive(xs: List<Int>) -> Int {
-    let total = 0
-    for x in xs {
-        if x > 0 {
-            total += 1
-        }
-    }
-    total
-}`,
-      outputLabel: "$ morrow check count.mr  &&  morrow fix count.mr",
-      output: `<span class="tok-err">error[E0210]</span>: cannot assign to immutable binding \`total\`
-  --&gt; count.mr:5:13
-   |
- 5 |             total += 1
-   |             ^^^^^ cannot mutate immutable binding
- 2 |     let total = 0
-   |         ----- binding declared immutable here
-   = <span class="tok-ok">fix</span> (machine_applicable): make \`total\` mutable
-     (\`let mut total\`)`
-    },
-    audit: {
-      code: `<span class="tok-cm"># 1. List every host capability before running anything</span>
-$ morrow reach --lib zdeck=examples/zdeck.mr \\
-    examples/zdeck_completer.mr
-
-<span class="tok-cm"># 2. Export machine-readable schema + bytecode SHA-256</span>
-$ morrow schema --json --lib zdeck=examples/zdeck.mr \\
-    examples/zdeck_completer.mr
-
-<span class="tok-cm"># 3. Record a production run, then replay it offline</span>
-$ morrow run --record trace.json examples/hello.mr
-$ morrow replay examples/hello.mr trace.json`,
-      raw: `morrow reach --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
-morrow schema --json --lib zdeck=examples/zdeck.mr examples/zdeck_completer.mr
-morrow run --record trace.json examples/hello.mr
-morrow replay examples/hello.mr trace.json`,
-      outputLabel: "Static capability audit + bit-for-bit flight-recorder replay",
-      output: `complete: <span class="tok-ty">zdeck.env</span>, <span class="tok-ty">zdeck.git_branches</span>, <span class="tok-ty">zdeck.git_remotes</span>
-<span class="tok-ok">replay ok</span>: \`main\` reproduced exact value with 0 host calls,
-           <span class="tok-kw">fuel_used=504 mem_peak=1194</span>`
-    }
-  };
-
   // Copied verbatim from benchmarks/results.json (p50, p95 in microseconds; footprint in bytes).
   // The site verification script checks every number against that file.
   const BENCH_RESULTS = {
-    measured: "2026-12-08T10:30:11+00:00",
+    measured: "2026-12-10T10:07:32+00:00",
     machine: "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics",
     workloads: {
-      cold_vm_new: { morrow: [0.02, 0.02], lua55: [6.943, 7.114], luajit: [26.37, 29.486], rhai: [70.263, 76.154] },
-      cold_plugin_call: { morrow: [17.774, 18.696], lua55: [21.38, 25.157], luajit: [37.682, 40.797], rhai: [186.083, 195.741], rust: [0.311, 0.321] },
-      warm_completer_50: { morrow: [11.982, 12.153], morrow_stepped: [12.514, 13.175], lua55: [8.546, 12.685], luajit: [4.769, 11.281], rhai: [87.045, 91.303], rust: [0.311, 0.321] },
-      warm_json_digest: { morrow: [1.864, 1.913], lua55: [49.914, 54.493], luajit: [5.511, 12.073], rhai: [4.84, 41.859], rust: [0.842, 0.892] },
-      warm_sieve_2000: { morrow: [104.128, 108.055], lua55: [38.333, 41.248], luajit: [6.041, 8.977], rhai: [1479.054, 1498.521], rust: [1.793, 1.794] },
-      warm_fib_22: { morrow: [1269.506, 1287.882], lua55: [787.673, 796.079], luajit: [102.594, 106.532], rhai: [21373.285, 22968.449], rust: [35.808, 36.529] },
+      cold_vm_new: { morrow: [0.02, 0.02], lua55: [7.154, 7.354], luajit: [26.892, 29.857], rhai: [72.338, 77.036] },
+      cold_plugin_call: { morrow: [18.666, 19.196], lua55: [24.216, 25.438], luajit: [37.842, 40.957], rhai: [186.133, 195.842], rust: [0.47, 0.471] },
+      warm_completer_50: { morrow: [12.363, 12.564], morrow_stepped: [12.604, 13.165], lua55: [8.737, 12.885], luajit: [4.939, 10.51], rhai: [89.059, 92.917], rust: [0.311, 0.33] },
+      warm_json_digest: { morrow: [1.873, 1.924], lua55: [51.458, 56.437], luajit: [5.801, 12.584], rhai: [4.899, 4.99], rust: [0.872, 0.912] },
+      warm_sieve_2000: { morrow: [74.441, 77.287], lua55: [38.113, 39.625], luajit: [6.162, 8.686], rhai: [1498.324, 1527.51], rust: [1.813, 1.823] },
+      warm_fib_22: { morrow: [812.843, 822.18], lua55: [788.016, 796.752], luajit: [92.676, 96.172], rhai: [20921.774, 22387.075], rust: [29.947, 30.108] },
     },
     footprint: {
       rust_baseline_binary: 286192,
-      morrow_vm_only_delta: 261608,
-      morrow_full_delta: 990016,
+      morrow_vm_only_delta: 287144,
+      morrow_full_delta: 1296912,
       rhai_full_delta: 1622576,
       liblua_5_5_so: 301000,
       libluajit_5_1_so: 620792,
@@ -171,7 +25,7 @@ morrow replay examples/hello.mr trace.json`,
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 0.7", cls: "bar-morrow" },
+    morrow: { name: "Morrow 0.9", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -183,32 +37,32 @@ morrow replay examples/hello.mr trace.json`,
     startup: {
       workload: "cold_vm_new",
       subs: { morrow: "Vm::new()", lua55: "luaL_newstate + safe libs", luajit: "luaL_newstate + safe + jit", rhai: "Engine::new()" },
-      note: "Time to create a fresh sandbox (lower is better). Morrow allocates nothing until the first call, so starting a new sandbox takes 0.02 us (347x faster than Lua 5.5 and 3,513x faster than Rhai).",
+      note: "Time to create a fresh sandbox (lower is better). Morrow allocates nothing until the first call, so starting a new sandbox takes 0.02 us (358x faster than Lua 5.5 and 3,617x faster than Rhai).",
     },
     cold: {
       workload: "cold_plugin_call",
       subs: { rust: "reference baseline", morrow: "load + link + Vm::new + call", lua55: "new state + load chunk + call", luajit: "new state + load chunk + call", rhai: "new Engine + call shared AST" },
-      note: "One plugin call inside a brand-new sandbox, including load, link, and run. Morrow finishes in 17.77 us, beating Lua 5.5 (21.38 us), LuaJIT (37.68 us), and Rhai (186.08 us).",
+      note: "One plugin call inside a brand-new sandbox, including load, link, and run. Morrow finishes in 18.67 us, beating Lua 5.5 (24.22 us), LuaJIT (37.84 us), and Rhai (186.13 us).",
     },
     json: {
       workload: "warm_json_digest",
       subs: { rust: "reference baseline", morrow: "parse_json + digest()", rhai: "built-in JSON + Rust SHA-256", luajit: "pure Lua JSON + bit SHA-256", lua55: "pure Lua JSON + SHA-256" },
-      note: "Parse a JSON config, update fields, format it canonically, and compute a SHA-256 hash. Every engine produced the same 64-hex hash. Morrow runs 26.8x faster than Lua 5.5, 3.0x faster than LuaJIT, and 2.6x faster than Rhai.",
+      note: "Parse a JSON config, update fields, format it canonically, and compute a SHA-256 hash. Every engine produced the same 64-hex hash. Morrow runs 27.5x faster than Lua 5.5, 3.1x faster than LuaJIT, and 2.6x faster than Rhai.",
     },
     completer: {
       workload: "warm_completer_50",
       subs: { rust: "reference baseline", luajit: "warm JIT trace", lua55: "warm interpreter", morrow: "warm blocking call", morrow_stepped: "slice=200 + deferred host", rhai: "warm AST interpreter" },
-      note: "Filter 50 git branches, rank the default branch first, sort, and keep the top 12. Morrow finishes in 11.98 us median (7.3x faster than Rhai). Because Morrow has no garbage-collector pauses, its 12.15 us p95 beats Lua 5.5 (12.69 us). Pausing every 200 instructions adds 0.53 us.",
+      note: "Filter 50 git branches, rank the default branch first, sort, and keep the top 12. Honest result: Lua 5.5 wins the median (8.74 us vs 12.36 us) and LuaJIT is faster still. Morrow has no garbage-collector pauses, so its 12.56 us p95 beats Lua 5.5 (12.88 us p95), and it is 7.2x faster than Rhai. Pausing every 200 instructions adds 0.24 us.",
     },
     compute: {
       workload: "warm_sieve_2000",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 17.2x faster and Lua 5.5 is 2.7x faster because Morrow meters instructions and memory on every step. Morrow is 14.2x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
+      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 12.1x faster and Lua 5.5 is 2.0x faster because Morrow meters instructions and memory on every step. The v0.9 VM cut this from 104.13 us to 74.44 us (29% faster than v0.8), and Morrow is 20.1x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
     },
     fib: {
       workload: "warm_fib_22",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Recursive fib(22), a function-call stress test. Lua 5.5 is 1.6x faster than Morrow, and Morrow is 16.8x faster than Rhai.",
+      note: "Recursive fib(22), a function-call stress test. The v0.9 VM cut this from 1,269.51 us to 812.84 us (36% faster than v0.8). Lua 5.5 still wins by 3% (788.02 us), LuaJIT is 8.8x faster, and Morrow is 25.7x faster than Rhai.",
     },
     footprint: {
       unit: "KiB",
@@ -216,10 +70,10 @@ morrow replay examples/hello.mr trace.json`,
         { key: "morrow_vm_only_delta", name: "Morrow VM only", sub: "added to a Rust binary", cls: "bar-morrow" },
         { key: "liblua_5_5_so", name: "liblua.so.5.5", sub: "stripped shared library", cls: "bar-lua" },
         { key: "libluajit_5_1_so", name: "libluajit-5.1.so", sub: "stripped shared library", cls: "bar-luajit" },
-        { key: "morrow_full_delta", name: "Morrow full", sub: "VM + compiler + 16 std modules", cls: "bar-stepped" },
+        { key: "morrow_full_delta", name: "Morrow full", sub: "VM + compiler + stdlib", cls: "bar-stepped" },
         { key: "rhai_full_delta", name: "Rhai 1.27.0", sub: "default features, binary delta", cls: "bar-rhai" },
       ],
-      note: "Stripped binary size (lower is better), built with the size profile and fat LTO. The Morrow VM-only build adds 255 KiB and includes bytecode validation, stepped execution, typed JSON, SHA-256, and glob matching. That is 13% smaller than liblua.so.5.5 (294 KiB) and 6.2x smaller than Rhai (1,585 KiB).",
+      note: "Stripped binary size (lower is better), built with the size profile and fat LTO. The Morrow VM-only build adds 280 KiB and includes bytecode validation, stepped execution, checkpoints, typed JSON, SHA-256, and glob matching. That is 5% smaller than liblua.so.5.5 (294 KiB) and 5.7x smaller than Rhai (1,585 KiB).",
     },
   };
 
@@ -418,8 +272,8 @@ loop {
     }
 }`,
         output: `warm completer, 50 branches:
-blocking call     11.98 us p50 (12.15 us p95, lower than Lua 5.5's 12.69 us)
-200-fuel slices   12.51 us p50 (+4.4% for full preemption)`,
+blocking call     12.36 us p50 (12.56 us p95, lower than Lua 5.5's 12.88 us)
+200-fuel slices   12.60 us p50 (+2.0% for full preemption)`,
       },
       tradeoff: "If your scripts are short and trusted, a blocking call is fine in any engine. Slices matter when a keystroke must cancel work mid-frame.",
     },
@@ -965,14 +819,14 @@ nix run github:morrow-lang/morrow -- run -e '1 + 2'
 
 # Or install into your profile
 nix profile install github:morrow-lang/morrow`,
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.8.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.8.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.8.0/morrow-0.8.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-0.9.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-0.9.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-0.8.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v0.8.0 https://github.com/morrow-lang/morrow.git
+.\\morrow-0.9.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
+    cargo: `git clone --branch v0.9.0 https://github.com/morrow-lang/morrow.git
 cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };
@@ -1002,30 +856,6 @@ cd morrow && cargo build --release -p morrow-cli
       }
     });
   }
-
-  // Hero snippet tabs
-  let activeHero = "completer";
-  const heroCode = document.getElementById("hero-code");
-  const heroOutLabel = document.getElementById("hero-out-label");
-  const heroOut = document.getElementById("hero-out");
-  function renderHero(key) {
-    activeHero = key;
-    const item = HERO_SNIPPETS[key];
-    if (!item) return;
-    heroCode.innerHTML = item.code;
-    heroOutLabel.textContent = item.outputLabel;
-    // Labels that show a literal shell command keep their case.
-    heroOutLabel.classList.toggle("cmd", item.outputLabel.startsWith("$"));
-    heroOut.innerHTML = item.output;
-    document.querySelectorAll("[data-hero-tab]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.heroTab === key);
-    });
-  }
-  document.querySelectorAll("[data-hero-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => renderHero(btn.dataset.heroTab));
-  });
-  wireCopy(document.getElementById("copy-hero"), () => HERO_SNIPPETS[activeHero].raw);
-  renderHero("completer");
 
   // Hero install bar: brew / nix switch and copy
   let activeQuick = "brew";
@@ -1186,7 +1016,7 @@ cd morrow && cargo build --release -p morrow-cli
   function renderScenario(id) {
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
-    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.7", s.morrow);
+    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.9", s.morrow);
     vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsTry.textContent = s.playground.startsWith("/sandbox.html")
