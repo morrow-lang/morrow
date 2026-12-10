@@ -15,24 +15,24 @@ The script builds everything, runs each engine pinned to one CPU core, verifies 
 ## Results
 
 <!-- results:start -->
-| Workload (p50 / p95 µs) | Morrow 0.6.0 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust | Morrow ÷ Lua 5.5 (p50) | Morrow ÷ Rhai (p50) |
+| Workload (p50 / p95 µs) | Morrow 0.9.0 | Morrow stepped | Lua 5.5.1 | LuaJIT 2.1 | Rhai 1.27.0 | Native Rust | Morrow ÷ Lua 5.5 (p50) | Morrow ÷ Rhai (p50) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cold_vm_new` | 0.02 / 0.02 | – | 6.94 / 7.11 | 26.37 / 29.49 | 70.26 / 76.15 | n/a | 0.0029× | 0.00028× |
-| `cold_plugin_call` | 17.77 / 18.70 | – | 21.38 / 25.16 | 37.68 / 40.80 | 186.08 / 195.74 | 0.31 / 0.32 | 0.83× | 0.096× |
-| `warm_completer_50` | 11.98 / 12.15 | 12.51 / 13.18 | 8.55 / 12.69 | 4.77 / 11.28 | 87.05 / 91.30 | 0.31 / 0.32 | 1.40× | 0.14× |
-| `warm_json_digest` | 1.86 / 1.91 | – | 49.91 / 54.49 | 5.51 / 12.07 | 4.84 / 41.86 | 0.84 / 0.89 | 0.037× | 0.39× |
-| `warm_sieve_2000` | 104.13 / 108.06 | – | 38.33 / 41.25 | 6.04 / 8.98 | 1479.05 / 1498.52 | 1.79 / 1.79 | 2.72× | 0.07× |
-| `warm_fib_22` | 1269.51 / 1287.88 | – | 787.67 / 796.08 | 102.59 / 106.53 | 21373.28 / 22968.45 | 35.81 / 36.53 | 1.61× | 0.059× |
+| `cold_vm_new` | 0.02 / 0.02 | – | 7.15 / 7.35 | 26.89 / 29.86 | 72.34 / 77.04 | n/a | 0.0028× | 0.00028× |
+| `cold_plugin_call` | 18.67 / 19.20 | – | 24.22 / 25.44 | 37.84 / 40.96 | 186.13 / 195.84 | 0.47 / 0.47 | 0.77× | 0.10× |
+| `warm_completer_50` | 12.36 / 12.56 | 12.60 / 13.16 | 8.74 / 12.88 | 4.94 / 10.51 | 89.06 / 92.92 | 0.31 / 0.33 | 1.42× | 0.14× |
+| `warm_json_digest` | 1.87 / 1.92 | – | 51.46 / 56.44 | 5.80 / 12.58 | 4.90 / 4.99 | 0.87 / 0.91 | 0.036× | 0.38× |
+| `warm_sieve_2000` | 74.44 / 77.29 | – | 38.11 / 39.62 | 6.16 / 8.69 | 1498.32 / 1527.51 | 1.81 / 1.82 | 1.95× | 0.05× |
+| `warm_fib_22` | 812.84 / 822.18 | – | 788.02 / 796.75 | 92.68 / 96.17 | 20921.77 / 22387.08 | 29.95 / 30.11 | 1.03× | 0.039× |
 
 | Footprint | Bytes |
 | --- | ---: |
-| Morrow VM only (`default-features = false`), binary delta | 255 KiB (261,608 B) |
-| Morrow full (compiler + std), binary delta | 967 KiB (990,016 B) |
+| Morrow VM only (`default-features = false`), binary delta | 280 KiB (287,144 B) |
+| Morrow full (compiler + std), binary delta | 1267 KiB (1,296,912 B) |
 | Rhai (default features), binary delta | 1585 KiB (1,622,576 B) |
 | `liblua.so.5.5` (stripped shared library) | 294 KiB (301,000 B) |
 | `libluajit-5.1.so` (stripped shared library) | 606 KiB (620,792 B) |
 
-Measured 2026-12-08T10:30:11+00:00 on AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics, Omarchy, kernel 7.3.6-11-omarchy, governor `performance`, pinned with `taskset -c 2`; rustc 1.100.1 (20ddd0171 2026-11-25); cc (GCC) 16.2.1 20260810.
+Measured 2026-12-10T10:07:32+00:00 on AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics, Omarchy, kernel 7.3.6-17-omarchy, governor `performance`, pinned with `taskset -c 2`; rustc 1.100.1 (20ddd0171 2026-11-25); cc (GCC) 16.2.1 20260810.
 <!-- results:end -->
 
 Each cell is the median (p50) and 95th percentile (p95) of individually timed iterations, in microseconds. Lower is better. "n/a" means the operation has no equivalent for that engine.
