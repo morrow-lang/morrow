@@ -617,6 +617,21 @@ test("v0.9 tour: each program runs, and its breaking edit shows the diagnostic",
   await page.close();
 });
 
+test("scenarios: the AI agent pipeline generates, checks, tests, records, and replays in the browser", async () => {
+  const page = await open("/scenarios.html#agents");
+  await page.waitFor("document.querySelector('#sc-code-agents').textContent.includes('uses [')", 10000, "the agent script");
+  await page.click('[data-run-scenario="agents"]');
+  await page.waitFor("/uses contract held/.test(document.querySelector('#sc-stats-agents').textContent)", 15000, "the agent pipeline");
+  const body = await page.text("#sc-body-agents");
+  assert.match(body, /morrow interface from-mcp tools\.json/);
+  assert.match(body, /error\[E0342\]: function `triage` can reach disallowed host extern `tools\.delete_database`/);
+  assert.match(body, /triage: tools\.post_reply, tools\.read_ticket/);
+  assert.match(body, /pass: same tool calls, same output/);
+  assert.match(body, /mismatch: host call #1 to `tools\.post_reply` changed arguments/);
+  await assertClean(page, "agent scenario");
+  await page.close();
+});
+
 test("capabilities: adding host.net_fetch widens the live reach diff", async () => {
   const page = await open("/playground.html#capabilities");
   await page.waitFor(labSettled.capabilities);

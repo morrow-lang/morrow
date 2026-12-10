@@ -9,23 +9,23 @@
       title: "Fast plugins you can cancel mid-keystroke",
       lead: "Shells, editors, and CLIs run user plugins while people type. A plugin needs to start in microseconds, stay predictable, and stop immediately when the next key arrives.",
       metrics: [
-        { val: "17.77 us", label: "cold plugin call (beats Lua 5.5)" },
-        { val: "12.15 us", label: "p95 latency (no GC pauses)" },
-        { val: "255 KiB", label: "added to your binary (VM only)" },
+        { val: "18.67 us", label: "cold plugin call (beats Lua 5.5)" },
+        { val: "12.56 us", label: "p95 latency (no GC pauses)" },
+        { val: "280 KiB", label: "added to your binary (VM only)" },
       ],
       alternatives: {
         title: "Where Lua, Rhai, and Wasmtime hurt",
         points: [
-          "Lua needs custom C hooks and a custom allocator to cap work. Its garbage collector also spikes tail latency above Morrow (12.69 us vs 12.15 us p95).",
-          "Rhai takes 186 us for a cold call (10.5x slower) and adds 1,585 KiB to your binary. It can abort a script, but cannot pause and resume it.",
+          "Lua needs custom C hooks and a custom allocator to cap work. Its garbage collector also pushes tail latency above Morrow (12.88 us vs 12.56 us p95), even though Lua wins the median.",
+          "Rhai takes 186 us for a cold call (10x slower) and adds 1,585 KiB to your binary. It can abort a script, but cannot pause and resume it.",
           "Wasmtime adds megabytes to your binary and asks every plugin author to install a full guest compiler.",
         ],
       },
       morrowWins: {
         title: "How Morrow solves this",
         points: [
-          "A new sandbox starts in 0.02 us. Loading, linking, and calling a plugin finishes in 17.77 us, beating Lua 5.5 (21.38 us) and LuaJIT (37.68 us).",
-          "Run scripts in small instruction slices (200 fuel at a time) so a new keystroke cancels work cleanly. Slicing adds only 0.53 us.",
+          "A new sandbox starts in 0.02 us. Loading, linking, and calling a plugin finishes in 18.67 us, beating Lua 5.5 (24.22 us) and LuaJIT (37.84 us).",
+          "Run scripts in small instruction slices (200 fuel at a time) so a new keystroke cancels work cleanly. Slicing adds only 0.24 us.",
           "Authors write unit tests right inside the plugin file and mock host functions without building your app.",
         ],
       },
@@ -143,7 +143,7 @@ pub fn classify_batch() -> List<Decision> {
       title: "Configs that catch typos, check units, and hash cleanly",
       lead: "Deployment configs outgrow static YAML quickly. Instead of string templates that break during rollout, write typed config logic that exports YAML, TOML, KDL, or JSON with one stable hash.",
       metrics: [
-        { val: "1.86 us", label: "JSON parse + SHA-256 hash" },
+        { val: "1.87 us", label: "JSON parse + SHA-256 hash" },
         { val: "4 formats", label: "JSON, YAML, TOML, KDL output" },
         { val: "Pure", label: "proven zero file or network access" },
       ],
@@ -249,56 +249,35 @@ pub fn simulate_zone() -> List<TileReport> {
       id: "agents",
       category: "AI Agents & Tool Sandboxing",
       tagClass: "tag-cyan",
-      title: "See what agent code can touch before you run it",
-      lead: "Handing an AI agent raw bash or Python gives it full access to your files, secrets, and network. Morrow lets you inspect every tool a script can reach before running a single instruction.",
+      title: "Agent scripts that cannot call tools they did not declare",
+      lead: "Handing an AI agent raw bash or Python gives it your files, secrets, and network. With Morrow, the agent writes a script against typed tools generated from your MCP server, and the compiler rejects any tool call outside the script's uses [...] contract.",
       metrics: [
-        { val: "--plan", label: "lists host calls before running" },
-        { val: "morrow fix", label: "machine-readable auto-fixes" },
-        { val: "Linear", label: "regex engine that cannot hang" },
+        { val: "uses [...]", label: "tool contract checked at compile time" },
+        { val: "from-mcp", label: "typed externs from tools/list" },
+        { val: "--replay", label: "recorded runs become regression tests" },
       ],
       alternatives: {
         title: "Where shell, Python exec, and containers hurt",
         points: [
-          "Shell and Python start with full OS access. Guessing what generated code might touch by scanning text is easy to bypass.",
-          "Even inside a container, you only discover which tools a script tries to call after it starts running.",
-          "Backtracking regex engines let generated filters freeze worker threads on tricky inputs (ReDoS).",
+          "Shell and Python start with full OS access. Scanning generated code for dangerous calls is easy to bypass.",
+          "Even inside a container, you only learn which tools a script calls after it starts running.",
+          "When a model rewrites a script, nothing tells you that its tool calls changed until production does.",
         ],
       },
       morrowWins: {
         title: "How Morrow solves this",
         points: [
-          "morrow reach and morrow run --plan trace the call graph statically and list every host function an export can reach before execution.",
-          "morrow check --json returns structured edits so an agent can fix type or mutability mistakes in one pass.",
-          "std.regex runs in guaranteed linear time and charges fuel up front, so regex filters cannot hang.",
+          "morrow interface from-mcp turns an MCP tools/list result into typed records, enums, and extern functions, so a wrong field name is a compile error.",
+          "uses [tools.read_ticket, tools.post_reply] is part of the function signature. One extra call to tools.delete_database fails with E0342 and the full call chain.",
+          "morrow test --replay reruns a recorded transcript against the new script and names the first tool call whose arguments changed.",
         ],
       },
-      playgroundLink: "/sandbox.html#capability-escape",
-      playgroundLabel: "Try to Break It",
-      runLabel: "Audit capabilities + run regex filter in WASM",
-      mode: "audit_and_call",
-      exportName: "screen_prompt",
-      args: [],
-      libs: {
-        tools: `pub extern fn read_ticket(id: String) -> String
-pub extern fn delete_database(name: String) -> Bool
-`,
-      },
-      source: `import tools
-import std.regex
-
-/// Only touches tools.read_ticket; statically proven never to call delete_database.
-pub fn summarize_ticket(id: String) -> String {
-    let body = tools.read_ticket(id)
-    f"ticket {id}: {body.char_len()} chars"
-}
-
-/// Pure function: zero host capabilities required, linear-time regex check.
-pub fn screen_prompt() -> Map<String, Bool> {
-    let safe_match = regex.is_match("^ticket-[0-9]+$", "ticket-4092").unwrap_or(false)
-    let redos_check = regex.is_match("(a+)+$", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!").unwrap_or(false)
-    ["valid_ticket_id": safe_match, "redos_trapped_linear": !redos_check]
-}
-`,
+      playgroundLink: "/playground.html#v09",
+      playgroundLabel: "Try the v0.9 tour",
+      runLabel: "Generate, check, test, record, and replay in WASM",
+      mode: "agent_pipeline",
+      libs: { tools: "// Generated in your browser by interface_from_mcp when you press Run." },
+      source: null,
     },
     {
       id: "polyglot",
@@ -439,8 +418,24 @@ pub fn quote_order() -> Result<Quote, String> {
     return initPromise;
   }
 
+  // The agent scenario lives in an ES module so Node checks can run the same steps.
+  let agentModule = null;
+  function loadAgentModule() {
+    if (!agentModule) agentModule = import("/labs/agent-scenario.js");
+    return agentModule;
+  }
+
   async function runScenarioInWasm(sc) {
     await ensureWasm();
+    if (sc.mode === "agent_pipeline") {
+      const agent = await loadAgentModule();
+      const out = await agent.runAgentScenario(rpc);
+      const f = out.facts;
+      return {
+        stats: `uses contract held (${f.blockedCode}) | ${f.testsPassed} test passed | replay ${f.sameStatus}, edited script ${f.revisedStatus} | fuel=${f.fuel}`,
+        body: out.text,
+      };
+    }
     const sources = { ...(sc.libs || {}), main: sc.source };
 
     if (sc.mode === "config_eval") {
@@ -568,7 +563,7 @@ pub fn quote_order() -> Result<Quote, String> {
               <a class="copy-btn" href="${escHtml(sc.playgroundLink)}">${escHtml(sc.playgroundLabel || "Open Playground")}</a>
             </div>
           </div>
-          <pre class="code-body">${highlightMorrow(sc.source.trim())}</pre>
+          <pre class="code-body" id="sc-code-${sc.id}">${sc.source ? highlightMorrow(sc.source.trim()) : "Loading the script..."}</pre>
           <div class="terminal-out" id="sc-out-${sc.id}">
             <span class="terminal-label" id="sc-stats-${sc.id}">Ready to execute locally in zero-import WASM</span>
             <pre style="margin:0;font:inherit;white-space:pre-wrap" id="sc-body-${sc.id}">Click "${escHtml(sc.runLabel)}" to compile and run this exact snippet in your browser.</pre>
@@ -623,6 +618,11 @@ pub fn quote_order() -> Result<Quote, String> {
         runAllBtn.textContent = "Run All 6 Live in WASM";
       });
     }
+
+    loadAgentModule().then((agent) => {
+      const pre = document.getElementById("sc-code-agents");
+      if (pre) pre.innerHTML = highlightMorrow(agent.AGENT_SOURCE.trim());
+    }).catch(() => {});
 
     // Warm up the WASM worker in the background on page load.
     ensureWasm().catch(() => {});

@@ -16,6 +16,7 @@ import {
 } from "../labs/sandbox-run.js";
 import { decodeShare, encodeShare, isShareHash, shareInt, shareText } from "../labs/share.js";
 import { answerHostCall, recordRun, typedArgs } from "../labs/stepped-run.js";
+import { AGENT_SOURCE, runAgentScenario, sneakySource } from "../labs/agent-scenario.js";
 import { readEnvelope, sealedFlipTargets } from "../labs/mrse.js";
 import { flameRows, flameTree } from "../labs/profiler.js";
 import { runTour } from "../labs/tour.js";
@@ -591,6 +592,23 @@ test("sealed checkpoints: open only with the right key and workflow, and reject 
     step = await b.call("step", { session: opened.session, slice_fuel: 25 });
   }
   assert.equal(step.state, "done", JSON.stringify(step));
+});
+
+test("agent scenario: from-mcp interface, uses contract, tests, and regression replay", async () => {
+  const { call } = await loadRuntime();
+  const { facts, text } = await runAgentScenario(call);
+  assert.deepEqual(facts.externs, ["tools.delete_database", "tools.post_reply", "tools.read_ticket"]);
+  assert.equal(facts.blockedCode, "E0342");
+  assert.match(facts.blockedMessage, /tools\.delete_database/);
+  assert.deepEqual(facts.reach, [{ name: "triage", mayCall: ["tools.post_reply", "tools.read_ticket"] }]);
+  assert.equal(facts.testsPassed, 1);
+  assert.equal(facts.testsFailed, 0);
+  assert.equal(facts.value, 'Ok("T-1042: posted R-88")');
+  assert.equal(facts.hostCalls, 2);
+  assert.equal(facts.sameStatus, "pass");
+  assert.equal(facts.revisedStatus, "mismatch");
+  assert.match(text, /host call #1 to `tools\.post_reply` changed arguments/);
+  assert.notEqual(sneakySource(AGENT_SOURCE), AGENT_SOURCE);
 });
 
 test("interface_from_mcp: the shipped MCP example becomes the interface agent_triage.mr compiles against", async () => {
