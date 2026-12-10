@@ -890,7 +890,7 @@ fn completion_offers_impl_methods_selective_imports_and_contextual_keywords() {
     std::fs::write(dir.join("geom.mr"), geom).unwrap();
     std::fs::write(dir.join("app.mr"), main).unwrap();
     std::fs::write(dir.join("morrow.toml"), "[libs]\ngeom = \"geom.mr\"\n").unwrap();
-    let uri = format!("file://{}", dir.join("app.mr").display());
+    let uri = morrow_lsp::pos::path_to_uri(&dir.join("app.mr"));
     let typed = main.replace(
         "    let n = p.norm()\n",
         "    let n = p.norm()\n    Point.\n    p.\n    \n",
