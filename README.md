@@ -90,11 +90,17 @@ morrow run --record run.json examples/hello.mr
 morrow replay examples/hello.mr run.json
 morrow replay --debug examples/hello.mr run.json   # step, back, break, reverse-continue
 
-# 6. Pause a long run into a checkpoint and finish it in another process
+# 6. Profile exact fuel and memory per function and line, write a flame graph, and gate CI on cost
+morrow profile examples/hello.mr --lines --html flame.html
+morrow profile --replay run.json examples/hello.mr          # profile a recorded production run offline
+morrow profile examples/hello.mr --json > base.json
+morrow profile --diff base.json head.json --max-fuel-regression-pct 5
+
+# 7. Pause a long run into a checkpoint and finish it in another process
 morrow run --pause-after 200 --save-checkpoint run.mrck examples/hello.mr
 morrow resume run.mrck examples/hello.mr
 
-# 7. Explain an error code, apply safe fixes, generate typed bindings (7 langs), or install AI skills
+# 8. Explain an error code, apply safe fixes, generate typed bindings (7 langs), or install AI skills
 morrow explain E0210
 morrow fix --dry-run my_plugin.mr
 morrow bindgen --lang rust --interface examples/zdeck.mr --mode stepped --out src/zdeck_bindings.rs

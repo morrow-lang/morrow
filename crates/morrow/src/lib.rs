@@ -7,7 +7,8 @@
 //! a shared load-time contract verifier ([`verify_contract`]), flight-recorder transcripts with
 //! exact offline replay ([`record_run`], [`replay_transcript`]), regression replay of production
 //! transcripts against modified programs with structured diffs ([`replay_regression`],
-//! [`diff_transcripts`]), a sandboxed test runner
+//! [`diff_transcripts`]), a deterministic observed-run profiler with flame graphs and CI
+//! diffs ([`profile_run`], [`profile_transcript`], [`diff_profiles`]), a sandboxed test runner
 //! ([`run_tests`]), self-contained [`CompileError`] diagnostics, pure config
 //! evaluation with JSON/YAML/TOML/KDL output, semantic diffs, and JSON Schema ([`config`]),
 //! a fingerprinted bytecode cache envelope ([`cache`]), and an offline generator of host
@@ -22,6 +23,7 @@ pub mod fuzz;
 pub mod interface_gen;
 mod json_read;
 pub mod linker;
+pub mod profile;
 pub mod replay_diff;
 pub mod schema;
 pub mod sealed;
@@ -84,6 +86,13 @@ pub use morrow_vm::{
 #[cfg(feature = "debug")]
 pub use morrow_vm::{DebugValue, FrameView, VmInspection, VmPosition, VmStatus};
 pub use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, PendingCall, Step, Vm};
+pub use profile::{
+    FunctionChange, FunctionDelta, FunctionProfile, LineProfile, PROFILE_FORMAT, PROFILE_VERSION,
+    ProfileDiff, ProfileError, ProfileMode, ProfileOptions, ProfileOutcome, ProfileReport,
+    ProfileThresholds, StackProfile, diff_profiles, render_flamegraph_html,
+};
+#[cfg(feature = "debug")]
+pub use profile::{profile_run, profile_transcript};
 pub use replay_diff::{
     CallDiff, CallDiffKind, CallDivergence, CallSite, CostDelta, HostCallComparison, Percent,
     RegressionError, RegressionOptions, RegressionReport, RegressionStatus, RunSummary,
