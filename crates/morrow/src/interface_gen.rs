@@ -517,6 +517,9 @@ struct Doc<'a> {
     base: String,
 }
 
+/// Maximum schema expansion depth (guards against deep acyclic `$ref` chains).
+const MAX_SCHEMA_DEPTH: usize = 64;
+
 #[derive(Default)]
 struct Generator<'a> {
     docs: Vec<Doc<'a>>,
@@ -525,6 +528,8 @@ struct Generator<'a> {
     refs: BTreeMap<(usize, String), Ty>,
     /// `$ref` targets being expanded, to detect cycles.
     stack: Vec<(usize, String)>,
+    /// Current recursion depth inside `schema_ty`.
+    depth: usize,
     warnings: Vec<InterfaceWarning>,
 }
 
@@ -709,6 +714,22 @@ impl<'a> Generator<'a> {
 
     /// The Morrow type of `schema`; named types are registered on the way.
     fn schema_ty(&mut self, doc: usize, ptr: &str, schema: &'a Json, hint: &str) -> Res<Ty> {
+        if self.depth >= MAX_SCHEMA_DEPTH {
+            return Err(self.err(
+                doc,
+                ptr,
+                format!(
+                    "schema nesting or `$ref` chain exceeds the limit of {MAX_SCHEMA_DEPTH} levels"
+                ),
+            ));
+        }
+        self.depth = self.depth.saturating_add(1);
+        let result = self.schema_ty_inner(doc, ptr, schema, hint);
+        self.depth = self.depth.saturating_sub(1);
+        result
+    }
+
+    fn schema_ty_inner(&mut self, doc: usize, ptr: &str, schema: &'a Json, hint: &str) -> Res<Ty> {
         let obj = self.schema_object(doc, ptr, schema)?;
         self.check_keywords(doc, ptr, obj)?;
         let nullable_flag = matches!(get(obj, "nullable"), Some(Json::Bool(true)));
@@ -718,10 +739,12 @@ impl<'a> Generator<'a> {
             return self.ref_ty(doc, ptr, reference, hint).map(wrap);
         }
         if let Some(all) = get(obj, "allOf") {
+            self.composition_siblings(doc, ptr, obj, "allOf")?;
             return self.all_of(doc, ptr, all, hint).map(wrap);
         }
         for key in ["anyOf", "oneOf"] {
             if let Some(alternatives) = get(obj, key) {
+                self.composition_siblings(doc, ptr, obj, key)?;
                 return self.union_ty(doc, ptr, key, alternatives, hint).map(wrap);
             }
         }
@@ -740,6 +763,29 @@ impl<'a> Generator<'a> {
         } else {
             ty
         })
+    }
+
+    /// Composition keywords (`allOf`/`anyOf`/`oneOf`) may sit next to annotations only.
+    fn composition_siblings(
+        &self,
+        doc: usize,
+        ptr: &str,
+        obj: &[(String, Json)],
+        combinator: &str,
+    ) -> Res<()> {
+        for (key, _) in obj {
+            if STRUCTURAL.contains(&key.as_str()) && key != combinator && key != "nullable" {
+                return Err(self.err(
+                    doc,
+                    ptr,
+                    format!(
+                        "`{combinator}` next to `{key}` is not supported; combine constraints \
+                         into one schema"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// `$ref` may sit next to annotations only.
@@ -1444,6 +1490,28 @@ impl<'a> Generator<'a> {
             || matches!(get(obj, "additionalProperties"), Some(Json::Object(_)));
         if properties.is_empty() && !composite {
             self.check_keywords(doc, "", obj)?;
+            match get(obj, "additionalProperties") {
+                Some(Json::Bool(true)) => {
+                    return Err(self.err(
+                        doc,
+                        "",
+                        "an open object (`additionalProperties: true` with no `properties`) can \
+                         hold any JSON value; declare its `properties` or give \
+                         `additionalProperties` a schema",
+                    ));
+                }
+                Some(Json::Bool(false)) | None => {}
+                Some(other) => {
+                    return Err(self.err(
+                        doc,
+                        "/additionalProperties",
+                        format!(
+                            "`additionalProperties` must be a boolean or schema object, found {}",
+                            other.kind()
+                        ),
+                    ));
+                }
+            }
             return match get(obj, "type") {
                 None => Ok((Vec::new(), Vec::new())),
                 Some(Json::String(t)) if t == "object" => Ok((Vec::new(), Vec::new())),

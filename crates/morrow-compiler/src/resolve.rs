@@ -1954,6 +1954,21 @@ fn resolve_impls<'a>(
             .unwrap_or_default();
 
         for method in &decl.methods {
+            if method.self_param.is_some() && matches!(method.name.as_str(), "to_json" | "digest") {
+                diags.report(
+                    Diagnostic::error(
+                        "E0104",
+                        method.name_span,
+                        format!(
+                            "method `{}` on `{target_name}` cannot shadow built-in method `{}`",
+                            method.name, method.name
+                        ),
+                    )
+                    .with_label("conflicts with universal built-in method")
+                    .with_hint("choose a different method name; `to_json` and `digest` are built in on every value"),
+                );
+                continue;
+            }
             if let Some(&(member_kind, member_span)) = member_spans.get(method.name.as_str()) {
                 diags.report(
                     Diagnostic::error(

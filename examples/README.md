@@ -1,6 +1,6 @@
 # Morrow examples
 
-These scripts show Morrow v0.2 on its own and inside two example hosts. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
+These scripts show Morrow v0.9 on its own, as a capability-gated standalone CLI tool, and inside host applications. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
 
 Build the CLI first with `cargo build -p morrow-cli`; the binary is `target/debug/morrow`.
 
@@ -22,6 +22,9 @@ A host application describes what it offers in an ordinary Morrow module: `pub r
 | --- | --- | --- | --- |
 | zdeck, a shell completion engine | `zdeck.mr` | `zdeck_completer.mr` (completes `git` commands) | `complete(ctx)` |
 | lithra, a package builder | `lithra.mr` | `lithra_package.mr` (builds ripgrep) | `package(target)` |
+| support triage agent (MCP) | `mcp_tools.mr` | `agent_triage.mr` (capability-bounded triage) | `triage(task)` |
+| durable approval workflow | `durable_approval.mr` | `durable_approval.mr` (pause, seal `MRSE`, resume) | `process_deploy(req)` |
+| standalone CLI script (`sys`) | built-in `sys` | `sys_tool.mr` (`#!/usr/bin/env -S morrow run --allow-read`) | `main(args)` |
 
 The zdeck completer filters branches with path-aware globs (`matches_glob`, where `*` stops at `/` and `**` crosses it), ranks them with `sort_by_key`, and builds rows with record updates such as `zdeck.Candidate(..base, weight: 1000)`. The lithra recipe reads JSON overrides with `parse_json()`, refuses unsupported targets with `if let` and record patterns, and logs a content hash of its build plan with `digest()`.
 

@@ -57,12 +57,12 @@
     compute: {
       workload: "warm_sieve_2000",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 12.1x faster and Lua 5.5 is 2.0x faster because Morrow meters instructions and memory on every step. The v0.9 VM cut this from 104.13 us to 74.44 us (29% faster than v0.8), and Morrow is 20.1x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
+      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 12.1x faster and Lua 5.5 is 2.0x faster because Morrow meters instructions and memory on every step. The v0.9 VM cut this from 104.13 us to 74.44 us (29% faster than v0.6.0), and Morrow is 20.1x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
     },
     fib: {
       workload: "warm_fib_22",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Recursive fib(22), a function-call stress test. The v0.9 VM cut this from 1,269.51 us to 812.84 us (36% faster than v0.8). Lua 5.5 still wins by 3% (788.02 us), LuaJIT is 8.8x faster, and Morrow is 25.7x faster than Rhai.",
+      note: "Recursive fib(22), a function-call stress test. The v0.9 VM cut this from 1,269.51 us to 812.84 us (36% faster than v0.6.0). Lua 5.5 still wins by 3.2% (788.02 us), LuaJIT is 8.8x faster, and Morrow is 25.7x faster than Rhai.",
     },
     footprint: {
       unit: "KiB",

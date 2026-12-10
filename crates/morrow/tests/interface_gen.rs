@@ -509,3 +509,64 @@ fn report_json_lists_types_functions_and_warnings() {
     assert!(!json.contains("\"source\""));
     assert!(generated.report_json(true).contains("\"source\":\"///"));
 }
+
+#[test]
+fn deep_acyclic_ref_chain_is_rejected_without_stack_overflow() {
+    use std::fmt::Write as _;
+
+    let mut defs = String::new();
+    for i in 0..200 {
+        if i > 0 {
+            defs.push(',');
+        }
+        let next = i + 1;
+        let _ = write!(defs, "\"N{i}\":{{\"$ref\":\"#/$defs/N{next}\"}}");
+    }
+    defs.push_str(
+        ",\"N200\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+    );
+    let schema = format!("{{\"$ref\":\"#/$defs/N0\",\"$defs\":{{{defs}}}}}");
+    let err = schema_err(&schema);
+    assert!(
+        err.message.contains("exceeds the limit of"),
+        "expected depth limit error, got: {err}"
+    );
+}
+
+#[test]
+fn composition_with_sibling_constraints_is_rejected() {
+    let err = schema_err(
+        r#"{
+            "type": "object",
+            "properties": {"a": {"type": "integer"}},
+            "required": ["a"],
+            "allOf": [{"type": "object", "properties": {"b": {"type": "string"}}, "required": ["b"]}]
+        }"#,
+    );
+    assert!(
+        err.message.contains("`allOf` next to"),
+        "expected sibling constraint error, got: {err}"
+    );
+
+    let err = schema_err(
+        r#"{
+            "type": "string",
+            "anyOf": [{"type": "string"}, {"type": "null"}]
+        }"#,
+    );
+    assert!(
+        err.message.contains("`anyOf` next to `type`"),
+        "expected sibling constraint error, got: {err}"
+    );
+}
+
+#[test]
+fn open_mcp_input_schema_is_rejected() {
+    let err = mcp_err(
+        r#"[{"name": "any", "inputSchema": {"type": "object", "additionalProperties": true}}]"#,
+    );
+    assert!(
+        err.message.contains("open object"),
+        "expected open object rejection, got: {err}"
+    );
+}

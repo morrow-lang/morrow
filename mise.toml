@@ -93,7 +93,7 @@ description = "Run extended 2,000-seed deterministic simulation soak"
 run = "MORROW_DST_SEEDS=2000 cargo test --release -p morrow-conformance --test dst_tests -- --nocapture"
 
 [tasks."soak-20y"]
-description = "Run 520,000-seed (~20.6 simulated years at 1,000 runs/day) multi-threaded DST campaign"
+description = "Run 520,000-seed (~27.7 simulated years at 1,000 runs/day) multi-threaded DST campaign"
 run = "cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 520000 --out conformance/soak_report.json"
 
 [tasks.build]

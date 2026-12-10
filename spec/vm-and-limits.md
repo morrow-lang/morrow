@@ -161,7 +161,7 @@ Restore treats the bytes as hostile and validates everything before touching the
 
 ## 8. Sealed Execution Checkpoints (`MRSE` v1)
 
-`MRSE` v1 is a versioned, HMAC-SHA256 authenticated binary envelope around an unchanged `MRCK` v1 checkpoint (`morrow::sealed`, C ABI `morrow_vm_snapshot_sealed` / `morrow_vm_restore_sealed` / `morrow_sealed_inspect`, and CLI `--seal-key` / `--seal-key-env` / `--seal-key-id` / `--seal-workflow`).
+`MRSE` v1 is a versioned, HMAC-SHA256 authenticated binary envelope around an unchanged `MRCK` v1 checkpoint (`morrow::sealed`, C ABI `morrow_checkpoint_seal` / `morrow_checkpoint_inspect_sealed` / `morrow_checkpoint_open`, and CLI `--seal-key` / `--seal-key-env` / `--seal-key-id` / `--seal-workflow`).
 
 ### Layout
 
@@ -184,6 +184,6 @@ All integers are fixed-width little-endian. Minimum length is 56 bytes (empty me
 ### Verification & Responsibilities
 
 - **Header inspection:** Hosts may inspect `key_id`, `workflow_id`, and `created_at_ms` before verification so they can look up the matching key during rotation. Inspection parses bounds and UTF-8 only; it does not authenticate the envelope.
-- **Authenticate before restore:** `open_sealed` / `restore_sealed` verifies exact length (no truncation or trailing bytes), rejects empty keys and non-zero flags, checks the HMAC-SHA256 tag in constant time over the entire envelope prefix, and checks any expected `workflow_id` before passing `payload` to `MRCK` restore. A failed check leaves the VM untouched.
+- **Authenticate before restore:** `open_sealed_checkpoint` / `restore_sealed` verifies exact length (no truncation or trailing bytes), rejects empty keys and non-zero flags, checks the HMAC-SHA256 tag in constant time over the entire envelope prefix, and checks any expected `workflow_id` before passing `payload` to `MRCK` restore. A failed check leaves the VM untouched.
 - **Sans-I/O timestamp:** `created_at_ms` is always supplied by the host; Morrow never reads a wall clock inside its core library or VM.
 - **Host responsibilities:** Hosts remain responsible for key generation, secret storage, key rotation, replay protection (for example single-use nonces or monotonic sequence tracking), and external side-effect deduplication.

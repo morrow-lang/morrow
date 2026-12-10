@@ -4,7 +4,7 @@ Language support for [Morrow](https://github.com/morrow-lang/morrow) `.mr` files
 
 ## Features
 
-- Syntax highlighting for Morrow v0.2: imports with aliases, records with defaults, enums, type aliases, `match` with guards and or-patterns, lambdas, pipelines `|>`, f-strings with `{...}` interpolation, raw strings `r#"..."#`, and `test` / `mock` blocks.
+- Syntax highlighting for Morrow v0.9: capability contracts (`pure fn`, `uses [...]`), static `impl` blocks, generic functions, selective imports and aliases, records with defaults and field puns, enums, type aliases, `match` with guards, range patterns, and or-patterns, ASCII byte literals (`b'x'`), lambdas, pipelines `|>`, f-strings with format specs and `{:?}`, raw strings `r#"..."#`, and `test` / `mock` blocks.
 - Bracket matching, auto-closing pairs, comment toggling, and `///` doc-comment continuation on Enter.
 - Everything the language server provides: diagnostics, hover, go to definition, inlay hints, and test results.
 - **Morrow: Run Tests in Current File** runs `morrow test <file>` in a terminal.
@@ -28,8 +28,8 @@ You need Node.js 20 or newer.
 ```sh
 cd editors/vscode
 npm ci
-npm run package          # compiles TypeScript and writes morrow-0.2.0.vsix
-code --install-extension morrow-0.2.0.vsix
+npm run package          # compiles TypeScript and writes morrow-0.9.0.vsix
+code --install-extension morrow-0.9.0.vsix
 ```
 
 For development, open `editors/vscode` in VS Code, run `npm ci`, and press F5. This opens an Extension Development Host window with the extension loaded. `npm run watch` recompiles on every change.

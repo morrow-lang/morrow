@@ -57,7 +57,7 @@
         </div>
         <h1>What changed <span class="hero-accent">in every release.</span></h1>
         <p class="hero-lead">
-          Every major step from the first 32-bit bytecode VM to 17 host languages, 26 pure standard library modules, and 20.6 simulated years of soak testing. Full tag archives and checksums live on <a class="card-link" href="https://github.com/morrow-lang/morrow/releases" target="_blank" rel="noopener">GitHub Releases</a>.
+          Every major step from the first 32-bit bytecode VM to 17 host languages, 26 pure standard library modules, and 27.7 simulated years of soak testing. Full tag archives and checksums live on <a class="card-link" href="https://github.com/morrow-lang/morrow/releases" target="_blank" rel="noopener">GitHub Releases</a>.
         </p>
         <nav class="cl-jump" aria-label="Jump to release">
           <span class="cl-jump-label">Jump to</span>
@@ -100,7 +100,7 @@
                     <li>Added <strong>generic functions</strong> (<code>fn take_top&lt;T&gt;(xs: List&lt;T&gt;, n: Int)</code>). The compiler makes one concrete copy per type, named like <code>take_top&lt;Int&gt;</code> in stack traces. Exports stay concrete (<code>E0350</code>), and polymorphic recursion is rejected (<code>E0351</code>).</li>
                     <li>Added field puns (<code>Point(x, y)</code>), irrefutable <code>let Point(x, y) = p</code> destructuring, ASCII byte literals (<code>b'a'</code>, <code>b'\n'</code>, <code>b'0'..=b'9'</code> in patterns), selective imports (<code>import std.text { pad_right }</code>), and named function references in combinators (<code>xs.map(double)</code>).</li>
                     <li>Added f-string format specs (<code>{n:04x}</code>, <code>{ratio:.2}</code>, <code>{name:&lt;8}</code>) and deterministic debug output with <code>{value:?}</code> for any value, such as <code>Point(x: 1, y: 2)</code>.</li>
-                    <li>Added 17 shared conformance cases for the new syntax and diagnostics (136 of 136 pass), and the standard library now uses byte literals instead of raw ASCII numbers.</li>
+                    <li>Added 15 shared conformance cases (121 to 136, all passing), and the standard library now uses byte literals instead of raw ASCII numbers.</li>
                   </ul>
                 </div>
                 <div class="cl-group">
@@ -467,7 +467,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.9.0 &middot; MIT License &middot; 20.6 simulated years verified</div>
+      <div>Morrow v0.9.0 &middot; MIT License &middot; 27.7 simulated years verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

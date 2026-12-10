@@ -13,20 +13,20 @@ Build the FFI library with `cargo build --release -p morrow-ffi` (or grab prebui
 ## Lifecycle and ownership
 
 1. `morrow_abi_version()` confirms `1`.
-2. `morrow_sources_new` -> `morrow_sources_add` -> `morrow_compile` (or `morrow_program_decode` for precompiled `.mrb`).
-3. `morrow_program_schema_json` / `morrow_program_export_reaches_json` audits exports before running.
+2. `morrow_sources_new` -> `morrow_sources_add` -> `morrow_compile` (or `morrow_program_load` for precompiled `.mrb`).
+3. `morrow_program_schema_json` / `morrow_program_reaches_json` audits exports before running.
 4. `morrow_linker_new` -> `morrow_linker_defer` (preferred) or `morrow_linker_bind` -> `morrow_linker_instantiate`.
-5. `morrow_vm_new` -> `morrow_vm_start` -> loop `morrow_vm_step(vm, slice_fuel)`:
+5. `morrow_vm_new` -> `morrow_vm_start` -> loop `morrow_vm_resume(vm, slice_fuel, ...)`:
    - `MORROW_STEP_DONE`: read result and stats (`fuel_used`, `mem_peak`).
    - `MORROW_STEP_YIELDED`: check timeout/cancellation (`morrow_vm_cancel`).
    - `MORROW_STEP_HOST_CALL`: inspect extern name + args, answer with `morrow_vm_provide` or `morrow_vm_provide_error`.
    - Trap: read structured trap code, message, and rendered stack trace.
-6. Free every handle and owned `morrow_value` in reverse order (`*_destroy`).
+6. Free every handle and owned `morrow_value` in reverse order (`*_free`).
 
 ## Typed bindgen, sealed checkpoints, and contract verification
 
 - **Typed multi-language bindgen:** run `morrow bindgen --lang go|python|swift|csharp|zig --interface host.mr --out <file>` (use `--check` in CI) to generate typed structs, enums, host interfaces, and load-time signature plus `pure`/`uses` capability verification via `morrow_program_verify_contract_json`.
-- **Execution checkpoints (`MRCK` v1) and sealed envelopes (`MRSE` v1):** call `morrow_vm_snapshot(vm, &out_buf)` and `morrow_vm_restore(vm, instance, bytes, len, max_limits)` when `morrow_vm_step` returns `MORROW_STEP_YIELDED` or `MORROW_STEP_HOST_CALL` (`MORROW_ERR_CHECKPOINT = 12` on integrity or ceiling violation). For untrusted storage, authenticate checkpoints with HMAC-SHA256 `MRSE` v1 using `morrow_vm_snapshot_sealed`, `morrow_sealed_inspect` (to read `key_id` for rotation), and `morrow_vm_restore_sealed`.
+- **Execution checkpoints (`MRCK` v1) and sealed envelopes (`MRSE` v1):** call `morrow_vm_snapshot(vm, &out_buf)` and `morrow_vm_restore(vm, instance, bytes, len, max_limits, &step_kind)` when `morrow_vm_resume` returns `MORROW_STEP_YIELDED` or `MORROW_STEP_HOST_CALL` (`MORROW_ERR_CHECKPOINT = 12` on integrity or ceiling violation). For untrusted storage, wrap and verify `MRCK` bytes in HMAC-SHA256 `MRSE` v1 envelopes using `morrow_checkpoint_seal`, `morrow_checkpoint_inspect_sealed` (to read `key_id` for rotation), and `morrow_checkpoint_open`.
 - **Static capability diffs:** call `morrow_program_reach_diff_json(old_prog, new_prog, &out_json)` to compare reachable externs between two plugin versions.
 
 ## C ABI v1 flight recorder

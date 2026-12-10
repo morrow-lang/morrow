@@ -298,7 +298,7 @@ Benchmarks ran on an AMD Ryzen 7 PRO 7840U under Linux (`taskset -c 2`, `perform
 | `warm_sieve_2000` | 74.441 | n/a | 38.113 | 6.162 | 1498.324 | 1.813 |
 | `warm_fib_22` | 812.843 | n/a | 788.016 | 92.676 | 20921.774 | 29.947 |
 
-- **v0.9.0 VM speedups.** Guarded loop superinstructions, scalar leaf-call folding, and slimmer frames cut `warm_fib_22` by **36%** and `warm_sieve_2000` by **29%** versus v0.6.0. `warm_fib_22` is now within 3% of Lua 5.5.1.
+- **v0.9.0 VM speedups.** Guarded loop superinstructions, scalar leaf-call folding, and slimmer frames cut `warm_fib_22` by **36%** and `warm_sieve_2000` by **29%** versus v0.6.0. `warm_fib_22` is now within 3.2% of Lua 5.5.1.
 - **Smaller than `liblua`:** The stripped VM-only delta is **280 KiB**, smaller than `liblua.so.5.5` (294 KiB).
 - **Cold plugin calls and JSON digest:** Morrow beats Lua 5.5 (1.30x faster), LuaJIT (2.03x faster), and Rhai (10.0x faster) on `cold_plugin_call`. On `warm_json_digest`, Morrow beats Lua 5.5 (27.5x faster), LuaJIT (3.10x faster), and Rhai (2.62x faster).
 - **Predictable tail latency:** On `warm_completer_50`, Morrow's p95 (`12.564 µs`) beats Lua 5.5's p95 (`12.885 µs`) because reference counting has no garbage-collector pauses.
@@ -311,22 +311,22 @@ Embedding a young language requires proof that untrusted code will not crash you
 
 Instead of checking only fixed examples, the simulator uses a seeded generator. It builds hundreds of thousands of random programs, corrupts bytecode, injects exact resource limits, and pauses after every instruction. Because every step runs from one seed, any failure reproduces locally with `MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1`.
 
-### Three simulation workloads (20.6 simulated years, 0 failures)
+### Three simulation workloads (27.7 simulated years, 0 failures)
 
-Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
+Measured on Morrow v0.9.0 across **520,000 contiguous seeds** (`0..520,000`, 789.8 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
 
 1. **Differential oracle and boundary fault injection.** Generates a valid program and checks formatter round-trips and bytecode encoding. It compares both the raw VM and the pre-decoded fast path against an independent AST interpreter, including trap messages and call chains. Each program then re-runs at `fuel - 1` and `memory - 1` to prove limits fire at the exact instruction or byte. (**519,993** oracle matches, **1,153,004** fault injections, **0 failures.**)
-2. **Hostile bytecode fuzzing.** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **410,192** rejected, **118,445** executed safely, **0 failures.**)
-3. **Single-instruction slicing, checkpoints, and mid-run cancellation.** Replays every program at `slice_fuel = 1` and at random slice sizes while answering deferred host calls. Planned and unplanned VMs run in lockstep across `MRCK` checkpoint restores. Runs then cancel mid-flight or while paused on a host reply, and the VM is reused to confirm zero leaked bytes. (**681,313,647** single-step slices, **1,733,641** host calls, **900,760** cancellations, **0 failures.**)
+2. **Hostile bytecode fuzzing.** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **409,001** rejected at decode, **110,999** decoded with **119,509** exports run safely, **0 failures.**)
+3. **Single-instruction slicing, checkpoints, and mid-run cancellation.** Replays every program at `slice_fuel = 1` and at random slice sizes while answering deferred host calls. Planned and unplanned VMs run in lockstep across `MRCK` checkpoint restores. Runs then cancel mid-flight or while paused on a host reply, and the VM is reused to confirm zero leaked bytes. (**2,207,529,649** single-step slices, **8,502,774** host calls, **1,523,978** cancellations, **0 failures.**)
 
 | Summary metric | Measured result | Failures |
 | --- | ---: | ---: |
-| Distinct sandboxed VM runs | **7,511,449** (**20.57 years** at 1,000 runs/day) | **0** |
+| Distinct sandboxed VM runs | **10,112,513** (**27.69 years** at 1,000 runs/day) | **0** |
 | Reference AST oracle + fast-path checks | **519,993** exact matches | **0** |
 | Instruction & memory fault injections | **1,153,004** boundary faults | **0** |
-| Corrupted `.mrb` bytecode images fuzzed | **520,000** images (**118,445** executed safely) | **0** |
-| Single-instruction (`slice_fuel = 1`) slices | **681,313,647** slices | **0** |
-| Deferred host calls & mid-run cancellations | **1,733,641** host calls, **900,760** cancellations | **0** |
+| Corrupted `.mrb` bytecode images fuzzed | **520,000** images (**110,999** decoded, **119,509** exports run) | **0** |
+| Single-instruction (`slice_fuel = 1`) slices | **2,207,529,649** slices | **0** |
+| Deferred host calls & mid-run cancellations | **8,502,774** host calls, **1,523,978** cancellations | **0** |
 
 ### What you can conclude and how nightly CI guards it
 
@@ -335,7 +335,7 @@ Measured across **520,000 contiguous seeds** (`0..520,000`, 248.6 s on 16 thread
 - **Continuous nightly soak with auto-filed issues:** Every night, [`.github/workflows/sim-soak.yml`](.github/workflows/sim-soak.yml) runs **25,000 fresh rotating seeds** (~1 simulated year per night). If a failure ever appears, CI automatically opens a GitHub issue labeled `dst-soak` with the commit SHA, seed, reproduction command, and generated source.
 - **Separate integration checks:** Simulation covers the compiler and VM core. All 17 host ecosystems, 136 shared conformance cases (each verified five ways), and the Tree-sitter grammar run their own test suites.
 
-Reproduce the full 20.6-year run locally with `mise run soak-20y`, or run a 4-second 2,000-seed check with `mise run soak`.
+Reproduce the full 27.7-year run locally with `mise run soak-20y`, or run a fast 2,000-seed check with `mise run soak`.
 
 ## How Morrow compares
 
@@ -453,7 +453,7 @@ Morrow stays small and predictable by leaving a few things out on purpose:
 - [`decisions/`](decisions/): 36 engineering decision records tracked with [vrdx](https://github.com/niklas-heer/vrdx).
 - [`crates/`](crates/): 13 zero-dependency Rust crates (core, bytecode, syntax, compiler, VM, std, project, facade, LSP, FFI, CLI, conformance, and WASM).
 - [`c/`](c/include/morrow.h), [`cpp/`](cpp/README.md), [`zig/`](zig/README.md), [`go/`](go/README.md), [`python/`](python/README.md), [`swift/`](swift/README.md), [`csharp/`](csharp/README.md), [`java/`](java/README.md), [`js/`](js/README.md), [`odin/`](odin/README.md), [`crystal/`](crystal/README.md), [`ruby/`](ruby/README.md), [`julia/`](julia/README.md), [`d/`](d/README.md), [`nim/`](nim/README.md), [`ada/`](ada/README.md): host language bindings.
-- [`conformance/`](conformance/): 136 shared conformance cases, DST harness, and the 20.6-year soak report.
+- [`conformance/`](conformance/): 136 shared conformance cases, DST harness, and the 27.7-year soak report.
 - [`site/`](site/): static website, browser playground, real-world scenarios, and docs at [morrow-lang.org](https://morrow-lang.org).
 - [`nix/`](nix/package.nix) & [`flake.nix`](flake.nix): Nix package definition and CI check.
 
@@ -468,7 +468,7 @@ mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bind
 mise run test-editors    # Tree-sitter corpus + parse check across all .mr files
 mise run test-site       # Node WASM lab tests + Headless Chrome CSP/responsive/XSS checks
 mise run soak          # fast 2,000-seed deterministic simulation soak (~4 s)
-mise run soak-20y      # full 520,000-seed (20.6 simulated years) multi-threaded soak (~4 min)
+mise run soak-20y      # full 520,000-seed (27.7 simulated years) multi-threaded soak (~13 min)
 ```
 
 ## License

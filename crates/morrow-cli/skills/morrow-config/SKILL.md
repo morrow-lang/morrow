@@ -34,7 +34,9 @@ morrow config schema deploy.mr --of input                           # JSON Schem
 
 ```morrow
 import std.duration
+
 import std.net
+
 import std.size
 
 pub record Service {

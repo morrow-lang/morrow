@@ -121,15 +121,15 @@
             <div class="metric-label">Fresh sandbox startup (358&times; faster than Lua 5.5, 3,617&times; faster than Rhai)</div>
           </div>
           <div class="metric-box">
-            <div class="metric-val"><span>20.6</span> yrs</div>
-            <div class="metric-label">Simulated daily usage (7.51M VM runs, 681M slices, 0 failures)</div>
+            <div class="metric-val"><span>27.7</span> yrs</div>
+            <div class="metric-label">Simulated daily usage on v0.9.0 (10.1M VM runs, 2.21B slices, 0 failures)</div>
           </div>
         </div>
         <nav class="new-strip" aria-label="New in v0.9.0">
           <span class="new-strip-label">New in v0.9.0</span>
           <a class="new-chip" href="/docs.html#capability-contracts"><strong>Capability Contracts</strong><span><code>pure fn</code> and <code>uses [...]</code>, checked at compile time</span></a>
           <a class="new-chip" href="/playground.html#profiler"><strong>Deterministic Profiler</strong><span>exact fuel flame graphs, <code>--diff</code> in CI</span></a>
-          <a class="new-chip" href="/playground.html#checkpoint"><strong>Sealed Checkpoints</strong><span>MRSE v1 HMAC envelopes, tamper-proof handoff</span></a>
+          <a class="new-chip" href="/playground.html#checkpoint"><strong>Sealed Checkpoints</strong><span>MRSE v1 HMAC envelopes, tamper-evident handoff</span></a>
           <a class="new-chip" href="/scenarios.html#agents"><strong>MCP Interfaces + Replay</strong><span><code>interface from-mcp</code>, regression replay</span></a>
           <a class="new-chip" href="/playground.html#v09"><strong>Language Ergonomics</strong><span><code>impl</code>, generics, field puns, <code>b'x'</code>, <code>{:?}</code></span></a>
           <a class="new-chip new-chip-cta" href="/sandbox.html"><strong>Try to Break the Sandbox &rarr;</strong><span>six real attacks, live in your browser</span></a>
@@ -414,7 +414,7 @@ $ morrow replay app.mr trace.json</div>
           </div>
           <div class="prod-callout bench-v09">
             <span class="prod-tag">v0.9 VM</span>
-            <span><strong>fib(22) 36% faster</strong> (1,269.51 &rarr; 812.84 &mu;s) and <strong>sieve 29% faster</strong> (104.13 &rarr; 74.44 &mu;s) than v0.8, from fused guarded loops, scalar leaf calls, and slimmer frames. Lua 5.5 still wins both medians.</span>
+            <span><strong>fib(22) 36% faster</strong> (1,269.51 &rarr; 812.84 &mu;s) and <strong>sieve 29% faster</strong> (104.13 &rarr; 74.44 &mu;s) than v0.6.0, from fused guarded loops, scalar leaf calls, and slimmer frames. Lua 5.5 still wins both medians.</span>
           </div>
           <div class="prod-callout">
             <span class="prod-tag">In production</span>
@@ -450,18 +450,18 @@ $ morrow replay app.mr trace.json</div>
     <section class="section" id="testing">
       <div class="container">
         <div class="section-header">
-          <h2>How Morrow is tested: 20.6 simulated years, zero failures</h2>
+          <h2>How Morrow is tested: 27.7 simulated years, zero failures</h2>
           <p>Embedding a young language takes trust. Beyond hand-written unit tests, Morrow runs a seeded simulator that generates hundreds of thousands of random programs, corrupts bytecode, injects boundary faults, and pauses after every instruction.</p>
         </div>
 
         <div class="hero-metrics four">
           <div class="metric-box">
-            <div class="metric-val"><span>20.6</span> yrs</div>
-            <div class="metric-label">7,511,449 sandboxed VM runs (1,000 runs every day for 20.57 years)</div>
+            <div class="metric-val"><span>27.7</span> yrs</div>
+            <div class="metric-label">10,112,513 sandboxed VM runs on v0.9.0 (1,000 runs every day for 27.69 years)</div>
           </div>
           <div class="metric-box">
-            <div class="metric-val"><span>681M</span></div>
-            <div class="metric-label">Single-instruction slices checked for exact value, trap, and fuel match</div>
+            <div class="metric-val"><span>2.21B</span></div>
+            <div class="metric-label">Single-instruction slices checked for exact value, trap, checkpoint, and fuel match</div>
           </div>
           <div class="metric-box">
             <div class="metric-val"><span>1.67M</span></div>
@@ -484,13 +484,13 @@ $ morrow replay app.mr trace.json</div>
             <span class="card-tag tag-cyan">Workload 2 / Bytecode Fuzzing</span>
             <h3>Hostile and corrupted binaries</h3>
             <p>Valid <code>.mrb</code> binaries are mutated with bit flips, truncations, header edits, and random instruction words. The validator rejects malformed images up front, and any image that passes validation must finish safely without panicking, hanging, or leaking memory.</p>
-            <div class="mini-cmd">520,000 mutated images &middot; 118,445 executed safely &middot; 0 failures</div>
+            <div class="mini-cmd">520,000 mutated images &middot; 110,999 decoded (119,509 exports run) &middot; 0 failures</div>
           </article>
           <article class="card">
             <span class="card-tag tag-green">Workload 3 / Slicing &amp; Cancel</span>
             <h3>Pause, cancel, and reuse cleanly</h3>
-            <p>Every program replays at <code>slice_fuel = 1</code> and random slice sizes while answering deferred host calls. The simulator cancels runs mid-flight and while waiting on a host reply, then reuses the same VM to prove zero leaked bytes and identical follow-up results.</p>
-            <div class="mini-cmd">681.3M single-step slices &middot; 900,760 mid-run cancels &middot; 0 failures</div>
+            <p>Every program replays at <code>slice_fuel = 1</code> and random slice sizes while answering deferred host calls and lockstep <code>MRCK</code> checkpoint restores. The simulator cancels runs mid-flight and while waiting on a host reply, then reuses the same VM to prove zero leaked bytes and identical follow-up results.</p>
+            <div class="mini-cmd">2.21B single-step slices &middot; 1.52M mid-run cancels &middot; 0 failures</div>
           </article>
         </div>
 
@@ -675,7 +675,7 @@ $ morrow replay app.mr trace.json</div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.9.0 &middot; MIT License &middot; 136 conformance cases &middot; 20.6 simulated years verified (0 failures)</div>
+      <div>Morrow v0.9.0 &middot; MIT License &middot; 136 conformance cases &middot; 27.7 simulated years verified (0 failures)</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

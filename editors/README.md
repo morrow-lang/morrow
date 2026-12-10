@@ -29,7 +29,7 @@ Build and install the extension from `editors/vscode` (needs Node.js 20 or newer
 cd editors/vscode
 npm ci
 npm run package
-code --install-extension morrow-0.2.0.vsix
+code --install-extension morrow-0.9.0.vsix
 ```
 
 Settings (all optional):

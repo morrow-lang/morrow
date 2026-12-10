@@ -785,3 +785,26 @@ pub fn main() -> Int {
     let diags = errors(&[("main", uninferred)]);
     assert!(diags.iter().any(|d| d.code == "E0350"), "{diags:#?}");
 }
+
+#[test]
+fn impl_cannot_shadow_to_json_or_digest_builtins() {
+    let src = "\
+record Boxed {
+    a: Int,
+}
+impl Boxed {
+    fn digest(self) -> Int { 42 }
+    fn to_json(self) -> String { \"nope\" }
+}
+pub fn main() -> Int {
+    let _ = Boxed(a: 1).digest()
+    0
+}
+";
+    let diags = errors(&[("main", src)]);
+    let shadow_count = diags
+        .iter()
+        .filter(|d| d.code == "E0104" && d.message.contains("cannot shadow built-in method"))
+        .count();
+    assert_eq!(shadow_count, 2, "expected 2 E0104 errors: {diags:#?}");
+}

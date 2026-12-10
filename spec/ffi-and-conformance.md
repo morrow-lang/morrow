@@ -1,4 +1,4 @@
-# Morrow v0.2 Host API, C99 ABI & Conformance
+# Morrow v0.9 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
@@ -36,6 +36,7 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
   - `morrow_linker_defer(linker, name)` marks an `extern fn` as deferred so stepped execution suspends cleanly instead of invoking a C callback.
   - Stepped runs: `morrow_vm_start`, `morrow_vm_resume(..., slice_fuel, &step_kind, ...)`, `morrow_vm_pending_call`, `morrow_vm_provide`, `morrow_vm_provide_error`, and `morrow_vm_cancel` let C++, Go, Zig, Python, and Swift hosts run plugins cooperatively with zero re-entrant C trampolines.
   - Checkpoints: `morrow_vm_snapshot(vm, &buffer)` freezes a suspended run into `MRCK` bytes (see `spec/vm-and-limits.md` §7), and `morrow_vm_restore(vm, instance, bytes, len, max_limits, &step_kind)` thaws one into an idle VM, reporting `MORROW_STEP_YIELDED` or `MORROW_STEP_HOST_CALL` (then `morrow_vm_pending_call` works as usual). Invalid checkpoints return `MORROW_ERR_CHECKPOINT` (12). Host state and flight recordings do not travel.
+  - Sealed checkpoints (`MRSE` v1): `morrow_checkpoint_seal`, `morrow_checkpoint_inspect_sealed`, and `morrow_checkpoint_open` wrap, inspect (`key_id` / `workflow_id`), and authenticate `MRCK` bytes with HMAC-SHA256 before restore (see `spec/vm-and-limits.md` §8).
   - Static inspection: `morrow_program_schema_json` and `morrow_program_export_reaches_json` expose exports, externs, types, and static capability reachability before execution.
   - Capability diffs: `morrow_program_reach_diff_json(old, new, &out_json)` compares two programs' `(export, extern)` edges by qualified name and their reachable extern signatures in canonical structural form. It returns `MORROW_OK` whether or not they differ; the JSON's `widened` and `changed` flags carry the verdict.
   - Contract verification: `morrow_program_verify_contract_json(program, contract_json, contract_len, &out_errors_json)` checks a program against a canonical contract (from `morrow bindgen --lang contract`) and returns `MORROW_OK` with `{"ok":true,"errors":[]}` or `{"ok":false,"errors":[...]}`. It is the one structural verifier every host binding shares.

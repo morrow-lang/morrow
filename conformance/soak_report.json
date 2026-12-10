@@ -1,13 +1,14 @@
 {
-  "version": "0.6.0",
+  "version": "0.9.0",
   "seed_start": 0,
   "seeds_per_workload": 520000,
   "threads": 16,
-  "elapsed_seconds": 248.57,
+  "elapsed_seconds": 789.77,
   "total_failures": 0,
-  "total_distinct_vm_runs": 7511449,
+  "first_failure": null,
+  "total_distinct_vm_runs": 10112513,
   "usage_model_runs_per_day": 1000,
-  "simulated_years": 20.57,
+  "simulated_years": 27.69,
   "workload1": {
     "seeds": 520000,
     "oracle_agreed": 519993,
@@ -20,19 +21,19 @@
   },
   "workload2": {
     "mutated_images": 520000,
-    "decode_rejected": 410192,
-    "decoded": 109808,
-    "exports_run": 118445,
+    "decode_rejected": 409001,
+    "decoded": 110999,
+    "exports_run": 119509,
     "failures": 0
   },
   "workload3": {
     "seeds": 520000,
-    "programs": 1040000,
-    "single_step_slices": 681313647,
-    "random_slices": 67656860,
-    "host_calls_provided": 1733641,
-    "cancelled_mid_run": 900760,
-    "cancelled_pending": 44815,
+    "programs": 1560000,
+    "single_step_slices": 2207529649,
+    "random_slices": 218257214,
+    "host_calls_provided": 8502774,
+    "cancelled_mid_run": 1420122,
+    "cancelled_pending": 103856,
     "failures": 0
   }
 }
