@@ -12,9 +12,9 @@ pub mod resolve;
 
 use alloc::vec::Vec;
 use morrow_bytecode::Program;
-use morrow_bytecode::encode;
-pub use morrow_bytecode::{DebugSidecar, LocalSymbol};
-use morrow_core::sha256::sha256_hex;
+pub use morrow_bytecode::{
+    BranchKind, BranchSite, ConstructionSite, DebugSidecar, FieldDefaultInfo, LocalSymbol,
+};
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceSet, sort_diagnostics};
 
 #[cfg(feature = "analysis")]
@@ -90,8 +90,10 @@ pub fn compile_sources_with_options(
     Ok(program)
 }
 
-/// Compile like [`compile_sources_with_options`] and also return a [`DebugSidecar`] naming
-/// every function's local slots with their lexical scopes.
+/// Compile like [`compile_sources_with_options`] and also return a [`DebugSidecar`].
+///
+/// The sidecar names every function's local slots with their lexical scopes and lists
+/// record construction sites, declared field defaults, and conditional branch sites.
 ///
 /// The `Program` is byte-for-byte the one [`compile_sources_with_options`] produces, so its
 /// `MRBC` encoding and digest are unchanged; the sidecar lives beside it.
@@ -107,10 +109,5 @@ pub fn compile_with_debug_sidecar(
         return Err(diags);
     }
     let hir = hir.ok_or(diags)?;
-    let program = emit::emit(&hir, sources);
-    let sidecar = DebugSidecar {
-        program_sha256: sha256_hex(&encode(&program)),
-        funcs: emit::local_tables(&hir),
-    };
-    Ok((program, sidecar))
+    Ok(emit::emit_with_sidecar(&hir, sources))
 }

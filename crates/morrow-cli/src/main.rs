@@ -10,6 +10,7 @@ mod dap;
 mod debug_cmd;
 mod explain;
 mod fix;
+mod impact_cmd;
 mod interface_cmd;
 mod profile_cmd;
 mod repl;
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         Command::Reach(a) => commands::reach(a),
         Command::Replay(a) => commands::replay(a),
         Command::ReplayDiff(a) => replay_diff_cmd::replay_diff(a),
+        Command::Impact(a) => impact_cmd::impact(a),
         Command::Profile(a) => profile_cmd::profile(a),
         Command::ProfileDiff(a) => profile_cmd::profile_diff(a),
         Command::Resume(a) => commands::resume(a),

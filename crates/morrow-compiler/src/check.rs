@@ -62,9 +62,10 @@ use morrow_syntax::{
 use crate::CompileOptions;
 use crate::caps::verify_capabilities;
 use crate::hir::{
-    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
-    HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram,
-    HirPubConst, HirResultHofKind, HirStmt, HirStmtKind, HirTest,
+    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFieldDefault, HirFn, HirLValue,
+    HirLValueStep, HirListHofKind, HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern,
+    HirPatternKind, HirProgram, HirPubConst, HirResultHofKind, HirStmt, HirStmtKind, HirTest,
+    const_host_value,
 };
 use crate::resolve::{
     DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup,
@@ -355,6 +356,11 @@ fn check_modules(
     let graph = build_module_graph_with(modules, root_module, candidates, false, &mut d)?;
     let globals = collect_globals(graph, limits, &mut d);
     let _ = lower_field_defaults(&globals, &mut d, false);
+    let field_defaults = if collect_locals {
+        field_default_table(&globals)
+    } else {
+        Vec::new()
+    };
     let mono = RefCell::new(MonoState::new(globals.fns.len()));
     let mut all_funcs: Vec<Option<HirFn>> = Vec::with_capacity(globals.fns.len());
     for entry in &globals.fns {
@@ -415,7 +421,42 @@ fn check_modules(
         funcs,
         tests,
         pub_consts: root_pub_consts(&globals),
+        field_defaults,
     })
+}
+
+/// Every declared record field default with its declaration span and constant value
+/// (for debug sidecars), sorted by `(type_id, field_idx)`.
+fn field_default_table(g: &Globals<'_>) -> Vec<HirFieldDefault> {
+    let mut out = Vec::new();
+    for (ty, fields) in g.field_defaults.decls.iter().enumerate() {
+        let Some(type_id) = u16::try_from(ty)
+            .ok()
+            .and_then(|i| morrow_core::USER_TYPE_START.checked_add(i))
+            .map(TypeId)
+        else {
+            continue;
+        };
+        for (field, decl) in fields.iter().enumerate() {
+            let Some((_, expr)) = decl else {
+                continue;
+            };
+            let Ok(field_idx) = u32::try_from(field) else {
+                continue;
+            };
+            let value = match g.field_defaults.state(ty, field) {
+                Some(DefaultState::Done(Some(hir))) => const_host_value(&hir, &g.table),
+                _ => None,
+            };
+            out.push(HirFieldDefault {
+                type_id,
+                field_idx,
+                span: expr.span,
+                value,
+            });
+        }
+    }
+    out
 }
 
 /// Drain all queued monomorphization specializations deterministically.
@@ -941,23 +982,30 @@ fn check_mock(
     if !g.extern_ok.get(i).copied().unwrap_or(false) {
         return None;
     }
-    if mock.params.len() != ext.sig.params.len() {
+    // A mock may take one extra trailing `Int`: the 0-based ordinal of this call among the
+    // test's calls to the extern.
+    let arity = ext.sig.params.len();
+    let with_ordinal = mock.params.len() == arity.saturating_add(1);
+    if mock.params.len() != arity && !with_ordinal {
         d.error(
             "E0202",
             mock.span,
             format!(
-                "mock of `{label}` takes {} parameter(s) but the extern has {}",
+                "mock of `{label}` takes {} parameter(s) but the extern has {arity}",
                 mock.params.len(),
-                ext.sig.params.len()
             ),
         );
         return None;
+    }
+    let mut params = ext.sig.params.clone();
+    if with_ordinal {
+        params.push(TypeRef::Int);
     }
     let ret = ext.sig.ret.clone();
     let mut fcx = Fcx::new(g, d, root, ret.clone());
     fcx.mono = mono;
     fcx.scopes.push(BTreeMap::new());
-    let (_, ok) = fcx.bind_lambda_params(&mock.params, &ext.sig.params);
+    let (_, ok) = fcx.bind_lambda_params(&mock.params, &params);
     let body = fcx.expr_against(&mock.body, &ret);
     fcx.pop_scope();
     let local_count = fcx.next_slot;
@@ -971,7 +1019,10 @@ fn check_mock(
         HirFn {
             name: format!("mock {} in test {test_name}", ext.qualified_name),
             is_export: false,
-            sig: ext.sig.clone(),
+            sig: FnSig {
+                params,
+                ret: ext.sig.ret.clone(),
+            },
             local_count,
             body: HirBlock {
                 stmts: Vec::new(),
@@ -3554,6 +3605,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 HirExprKind::RecordInit {
                     type_id: id,
                     fields: Vec::new(),
+                    defaulted: Vec::new(),
                 },
                 TypeRef::Record(id),
                 span,
@@ -3813,10 +3865,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
         // Omitted fields take their declared default, checked once in the declaring module.
         let mut first_alloc_default: Option<usize> = None;
+        let mut defaulted: Vec<u32> = Vec::new();
         for idx in 0..values.len() {
             if values.get(idx).is_some_and(Option::is_some) {
                 continue;
             }
+            defaulted.push(u32::try_from(idx).ok()?);
             let Some(mut default) = self.field_default(id, idx) else {
                 // The default failed to check; it was reported at the declaration.
                 return None;
@@ -3853,6 +3907,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 HirExprKind::RecordInit {
                     type_id: id,
                     fields: values,
+                    defaulted,
                 },
                 ty,
                 span,
@@ -3883,6 +3938,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             kind: HirExprKind::RecordInit {
                 type_id: id,
                 fields: values,
+                defaulted,
             },
             ty: ty.clone(),
             span,

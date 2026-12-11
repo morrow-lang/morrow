@@ -17,6 +17,7 @@ pub enum Sub {
     Schema,
     Reach,
     Replay,
+    Impact,
     Profile,
     Resume,
     Fix,
@@ -42,6 +43,7 @@ impl Sub {
             "schema" => Some(Self::Schema),
             "reach" => Some(Self::Reach),
             "replay" => Some(Self::Replay),
+            "impact" => Some(Self::Impact),
             "profile" => Some(Self::Profile),
             "resume" => Some(Self::Resume),
             "fix" => Some(Self::Fix),
@@ -68,6 +70,7 @@ impl Sub {
             Self::Schema => "schema",
             Self::Reach => "reach",
             Self::Replay => "replay",
+            Self::Impact => "impact",
             Self::Profile => "profile",
             Self::Resume => "resume",
             Self::Fix => "fix",
@@ -118,6 +121,12 @@ impl Sub {
                  morrow replay --diff [--json] [--lib <name>=<path>]... [--allow-output-change] \
                  [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] \
                  <old.json|file.mr|file.mrb> <new.json|transcript.json>"
+            }
+            Self::Impact => {
+                "morrow impact --against <trace.json|dir> [--baseline <old.mr|old.mrb|reach.json>] \
+                 [--inspect <group> | --save-test <group> [--out <path.mr>]] \
+                 [--fail-on behavior|permissions|any|none] [--json] [--lib <name>=<path>]... \
+                 [--fuel <N>] [--memory <N>] [--depth <N>] [file.mr|file.mrb]"
             }
             Self::Profile => {
                 "morrow profile [--json] [--html <out.html>] [--lines] [--top <N>] \
@@ -171,6 +180,7 @@ impl Sub {
             Self::Schema => SCHEMA_HELP,
             Self::Reach => REACH_HELP,
             Self::Replay => REPLAY_HELP,
+            Self::Impact => IMPACT_HELP,
             Self::Profile => PROFILE_HELP,
             Self::Resume => RESUME_HELP,
             Self::Fix => FIX_HELP,
@@ -202,6 +212,8 @@ Commands:
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
             (`--debug` steps through it forwards and backwards)
+  impact    Replay recorded runs against a changed script offline and group
+            what behavior changed, with causes and permission changes
   profile   Profile a run's exact fuel and memory per function, stack, and line;
             write a flame graph; diff two profiles in CI
   resume    Continue a run from a checkpoint saved by `morrow run --pause-after`
@@ -483,6 +495,48 @@ snapshot (exports, extern signatures, program hash) that can be committed and
 passed back as OLD, so CI does not have to rebuild the old revision. Diffs are a
 static upper bound on reachable externs. Exit codes for --diff: 0 when clean or
 the gate passed, 1 when --fail-on triggered, 2 for usage or load errors.
+";
+
+const IMPACT_HELP: &str = "\
+Replay recorded production runs against a changed script, offline, and group
+what behavior changed.
+
+Usage:
+  morrow impact --against <trace.json|dir> [options] [file.mr|file.mrb]
+  morrow impact --against <dir> --inspect <group> [options] [file.mr|file.mrb]
+  morrow impact --against <dir> --save-test <group> [--out <path.mr>] [options] [file.mr]
+
+Options:
+  --against <path>      One transcript, or a directory of *.json transcripts
+                        (from `morrow run --record`)
+  --baseline <path>     The program the runs were recorded with (.mr or .mrb), or a
+                        `morrow reach --json` snapshot. Enables the permission diff and
+                        matches record fields by name across schema changes
+  --inspect <group>     Print the representative run of one group (g1, g2, ...)
+  --save-test <group>   Generate a regression test from the group's representative run
+  --out <path.mr>       Append the generated test to this file (default: print it)
+  --fail-on <what>      Exit 1 when `behavior` changed, `permissions` widened, `any`
+                        of both (the default), or never (`none`)
+  --json                Print the morrow-impact v1 report as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable; also
+                        used to compile a .mr baseline)
+  --fuel <N>, --memory <N>, --depth <N>
+                        Run every trace under these limits instead of the recorded
+                        ones (unset limits take the defaults)
+  -h, --help            Print help
+
+Each run is replayed against the script with the recorded host replies; nothing
+calls a live host. A call to the same extern has its arguments compared field by
+field and is answered with the recorded reply, so later changes show up too
+(marked uncertain). A call to a different extern, or an extra call, cannot be
+answered: that run stops there and counts as incomplete. Changes are grouped by
+kind, call site, and path. With debug info, a changed field that came from an
+omitted record field default is traced to its constructor and declaration.
+
+Without --baseline, permissions are reported as unknown, never guessed from the
+recorded calls. Without a script argument, the single entry of the nearest
+morrow.toml is used. Exit codes: 0 when clean or the gate passed, 1 when
+--fail-on triggered or the group was not found, 2 for usage errors.
 ";
 
 const PROFILE_HELP: &str = "\
@@ -1053,6 +1107,42 @@ pub struct TestReplayArgs {
     pub gate: GateArgs,
 }
 
+/// When `morrow impact` exits 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImpactFailOn {
+    /// Any execution changed, stopped early, or could not be replayed.
+    Behavior,
+    /// The static capability diff widened (needs `--baseline`).
+    Permissions,
+    /// Either of the above.
+    #[default]
+    Any,
+    /// Report only.
+    None,
+}
+
+/// What `morrow impact` prints besides the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImpactAction {
+    Report,
+    Inspect(String),
+    SaveTest { group: String, out: Option<PathBuf> },
+}
+
+/// `morrow impact`: offline behavioral impact of a change on recorded runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactArgs {
+    pub json: bool,
+    pub libs: Vec<Lib>,
+    /// The candidate script; `None` uses the single entry of the nearest `morrow.toml`.
+    pub input: Option<PathBuf>,
+    pub against: PathBuf,
+    pub baseline: Option<PathBuf>,
+    pub action: ImpactAction,
+    pub fail_on: ImpactFailOn,
+    pub limits: LimitArgs,
+}
+
 /// `morrow profile`: profile one run (direct or replayed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileArgs {
@@ -1394,6 +1484,7 @@ pub enum Command {
     Reach(ReachArgs),
     Replay(ReplayArgs),
     ReplayDiff(ReplayDiffArgs),
+    Impact(ImpactArgs),
     Profile(ProfileArgs),
     ProfileDiff(ProfileDiffArgs),
     Resume(ResumeArgs),
@@ -1421,6 +1512,7 @@ impl Command {
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
             Self::ReplayDiff(a) => a.json,
+            Self::Impact(a) => a.json,
             Self::Profile(a) => a.json,
             Self::ProfileDiff(a) => a.json,
             Self::Resume(a) => a.run.json,
@@ -1630,6 +1722,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Schema => parse_schema(&mut tokens),
         Sub::Reach => parse_reach(&mut tokens),
         Sub::Replay => parse_replay(&mut tokens),
+        Sub::Impact => parse_impact(&mut tokens),
         Sub::Profile => parse_profile(&mut tokens),
         Sub::Resume => parse_resume(&mut tokens),
         Sub::Fix => parse_fix(&mut tokens),
@@ -3174,6 +3267,101 @@ fn parse_reach(t: &mut Tokens) -> Result<Command, UsageError> {
         input,
         export,
         diff,
+    }))
+}
+
+fn parse_impact_fail_on(sub: Option<Sub>, value: &str) -> Result<ImpactFailOn, UsageError> {
+    match value {
+        "behavior" => Ok(ImpactFailOn::Behavior),
+        "permissions" => Ok(ImpactFailOn::Permissions),
+        "any" => Ok(ImpactFailOn::Any),
+        "none" => Ok(ImpactFailOn::None),
+        other => Err(UsageError::new(
+            sub,
+            format!("`--fail-on` must be behavior, permissions, any, or none, not `{other}`"),
+        )),
+    }
+}
+
+fn parse_impact(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut libs = Vec::new();
+    let mut input = None;
+    let mut against = None;
+    let mut baseline = None;
+    let mut inspect = None;
+    let mut save_test = None;
+    let mut out = None;
+    let mut fail_on = None;
+    let mut limits = LimitArgs::default();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--against" => against = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--baseline" => baseline = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--inspect" => inspect = Some(t.value(&name, inline)?),
+                "--save-test" => save_test = Some(t.value(&name, inline)?),
+                "--out" => out = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--fail-on" => {
+                    let value = t.value(&name, inline)?;
+                    fail_on = Some(parse_impact_fail_on(t.sub, &value)?);
+                }
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Impact))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => t.set_input(&mut input, value)?,
+        }
+    }
+    let against = against
+        .ok_or_else(|| UsageError::new(t.sub, "`--against <trace.json|dir>` is required"))?;
+    if out.is_some() && save_test.is_none() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--out` applies only with `--save-test`",
+        ));
+    }
+    let action = match (inspect, save_test) {
+        (Some(_), Some(_)) => {
+            return Err(UsageError::new(
+                t.sub,
+                "`--inspect` and `--save-test` cannot be combined",
+            ));
+        }
+        (Some(group), None) => ImpactAction::Inspect(group),
+        (None, Some(group)) => ImpactAction::SaveTest { group, out },
+        (None, None) => ImpactAction::Report,
+    };
+    if fail_on.is_some() && action != ImpactAction::Report {
+        return Err(UsageError::new(
+            t.sub,
+            "`--fail-on` does not apply with `--inspect` or `--save-test`",
+        ));
+    }
+    let fail_on = fail_on.unwrap_or_default();
+    if fail_on == ImpactFailOn::Permissions && baseline.is_none() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--fail-on permissions` needs `--baseline`; without it permissions are unknown",
+        ));
+    }
+    Ok(Command::Impact(ImpactArgs {
+        json,
+        libs,
+        input,
+        against,
+        baseline,
+        action,
+        fail_on,
+        limits,
     }))
 }
 

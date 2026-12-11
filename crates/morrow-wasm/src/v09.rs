@@ -1,19 +1,24 @@
-//! v0.9 browser operations: deterministic profiles and their diffs, offline MCP interface
-//! generation, and regression replay of recorded transcripts.
+//! v0.9 and v0.10 browser operations: deterministic profiles and their diffs, offline MCP
+//! interface generation, regression replay of recorded transcripts, behavioral impact
+//! analysis over many recorded runs, and regression tests generated from a recorded run.
 //!
 //! Sealed checkpoint operations need live sessions, so they live with the session store in
 //! `rpc.rs` and only borrow the helpers here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use morrow::{
-    InterfaceError, McpOptions, NoopHost, Percent, ProfileOptions, ProfileReport,
-    ProfileThresholds, Program, RegressionOptions, ReturnStyle, SealMeta, Transcript,
-    diff_profiles, interface_from_mcp, profile_run, profile_transcript, replay_regression,
+    DebugSidecar, ImpactBaseline, ImpactOptions, InterfaceError, McpOptions, NamedTranscript,
+    NoopHost, Percent, ProfileOptions, ProfileReport, ProfileThresholds, Program, ReachSnapshot,
+    RegressionOptions, ReturnStyle, SealMeta, SourceSet, TestGenOptions, Transcript,
+    analyze_impact, diff_profiles, interface_from_mcp, profile_run, profile_transcript,
+    replay_regression, test_from_transcript,
 };
 use morrow_core::json::JsonWriter;
 
-use crate::json::{Json, Response};
+use crate::compiler;
+use crate::json::{self, Json, Response};
 use crate::rpc::Request;
 
 /// Default instruction budget for one browser profile. A profile records every
@@ -220,4 +225,196 @@ pub fn regression(program: &Arc<Program>, request: &Request<'_>) -> Result<Strin
         None => response.raw("divergence_text", "null"),
     }
     Ok(response.finish())
+}
+
+// -------------------------------------------------------------------------------------------
+// Impact analysis and generated tests
+// -------------------------------------------------------------------------------------------
+
+/// The modules of one side: `libs_key` (an object of module name to source) plus
+/// `source_key` as the root module (`root`, default `"main"`).
+fn side_modules(
+    request: &Request<'_>,
+    source_key: &str,
+    libs_key: &str,
+) -> Result<(String, BTreeMap<String, Json>), String> {
+    let root = optional_text(request, "root")?.unwrap_or("main").to_owned();
+    let mut modules = BTreeMap::new();
+    if let Some(libs) = request.0.get(libs_key) {
+        let libs = libs
+            .as_object()
+            .ok_or_else(|| format!("`{libs_key}` must be an object"))?;
+        modules.extend(libs.iter().map(|(name, text)| (name.clone(), text.clone())));
+    }
+    modules.insert(
+        root.clone(),
+        Json::String(request.text(source_key)?.to_owned()),
+    );
+    Ok((root, modules))
+}
+
+/// Compiled program with its sources and debug sidecar. The inner `Err` is a finished
+/// compile-error response.
+type Compiled = Result<(Arc<Program>, SourceSet, DebugSidecar), String>;
+
+fn compile_side_debug(
+    request: &Request<'_>,
+    source_key: &str,
+    libs_key: &str,
+) -> Result<Compiled, String> {
+    let (root, modules) = side_modules(request, source_key, libs_key)?;
+    let sources = compiler::Sources {
+        root: &root,
+        modules: &modules,
+    };
+    Ok(sources.compile_debug())
+}
+
+/// Recorded runs from `traces_json`: an array of `{"name", "transcript"}` objects or of bare
+/// transcripts (strings or objects). Unnamed runs are called `trace-1`, `trace-2`, ....
+fn named_traces(request: &Request<'_>) -> Result<Vec<NamedTranscript>, String> {
+    let text = json_text(request, "traces_json")?;
+    let parsed = json::parse(&text)?;
+    let Json::Array(items) = parsed else {
+        return Err(String::from("`traces_json` must be a JSON array"));
+    };
+    let as_text = |value: &Json| match value {
+        Json::String(text) => text.clone(),
+        other => {
+            let mut w = JsonWriter::new();
+            other.write(&mut w);
+            w.into_string()
+        }
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let (name, transcript) = item.get("transcript").map_or((None, item), |transcript| {
+                (item.get("name").and_then(Json::as_str), transcript)
+            });
+            let name = name.map_or_else(|| format!("trace-{}", i.saturating_add(1)), str::to_owned);
+            let transcript = Transcript::from_json(&as_text(transcript))
+                .map_err(|err| format!("invalid transcript `{name}`: {err}"))?;
+            Ok(NamedTranscript { name, transcript })
+        })
+        .collect()
+}
+
+/// The `morrow-impact` v1 report of `source` (with optional `libs`) replayed against
+/// `traces_json`. A static baseline comes from `baseline_source` (with `baseline_libs`,
+/// default `libs`) or `baseline_reach_json`; without one, permissions are unknown.
+/// Optional `fuel`, `memory`, and `depth` replace the recorded limits.
+pub fn impact(request: &Request<'_>) -> Result<String, String> {
+    let traces = named_traces(request)?;
+    let (program, sources, sidecar) = match compile_side_debug(request, "source", "libs")? {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let baseline_program = if request.0.get("baseline_source").is_some() {
+        let libs_key = if request.0.get("baseline_libs").is_some() {
+            "baseline_libs"
+        } else {
+            "libs"
+        };
+        match compile_side_debug(request, "baseline_source", libs_key)? {
+            Ok((program, _, _)) => Some(program),
+            Err(response) => return Ok(response),
+        }
+    } else {
+        None
+    };
+    let baseline_reach = if request.0.get("baseline_reach_json").is_some() {
+        Some(
+            ReachSnapshot::from_json(&json_text(request, "baseline_reach_json")?)
+                .map_err(|err| format!("invalid `baseline_reach_json`: {err}"))?,
+        )
+    } else {
+        None
+    };
+    let baseline = match (&baseline_program, &baseline_reach) {
+        (Some(program), _) => ImpactBaseline::Program(program),
+        (None, Some(snapshot)) => ImpactBaseline::Reach(snapshot),
+        (None, None) => ImpactBaseline::None,
+    };
+    let limits = if ["fuel", "memory", "depth"]
+        .iter()
+        .any(|key| request.0.get(key).is_some())
+    {
+        Some(request.limits()?)
+    } else {
+        None
+    };
+    let options = ImpactOptions {
+        limits,
+        sources: Some(Arc::new(sources)),
+        ..ImpactOptions::default()
+    };
+    let report = analyze_impact(&program, Some(&sidecar), baseline, &traces, &options);
+    let mut response = Response::new(true);
+    response.raw("report", &report.to_json());
+    response.raw(
+        "behavior_changed",
+        if report.behavior_changed() {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    response.raw(
+        "permissions_widened",
+        if report.permissions.widens() {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    Ok(response.finish())
+}
+
+/// A `test` block that replays `transcript_json` against `source` (with optional `libs`)
+/// through mocks, named `test_name` (default: derived from the export).
+pub fn generate_test(request: &Request<'_>) -> Result<String, String> {
+    let transcript = Transcript::from_json(&json_text(request, "transcript_json")?)
+        .map_err(|err| format!("invalid `transcript_json`: {err}"))?;
+    let (program, _, _) = match compile_side_debug(request, "source", "libs")? {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let options = TestGenOptions {
+        test_name: optional_text(request, "test_name")?
+            .unwrap_or_default()
+            .to_owned(),
+        ..TestGenOptions::default()
+    };
+    match test_from_transcript(&program, &transcript, &options) {
+        Ok(generated) => {
+            let mut response = Response::new(true);
+            response.text("test_name", &generated.test_name);
+            response.text("source", &generated.source);
+            response.raw(
+                "uses_call_ordinals",
+                if generated.uses_call_ordinals {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            let w = response.field("warnings");
+            w.push_char('[');
+            for (i, warning) in generated.warnings.iter().enumerate() {
+                if i > 0 {
+                    w.push_char(',');
+                }
+                w.push_str(warning);
+            }
+            w.push_char(']');
+            Ok(response.finish())
+        }
+        Err(err) => {
+            let mut response = Response::new(false);
+            response.text("error", &err.to_string());
+            Ok(response.finish())
+        }
+    }
 }

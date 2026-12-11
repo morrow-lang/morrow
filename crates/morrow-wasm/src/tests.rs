@@ -1013,3 +1013,155 @@ fn replay_regression_flags_changed_output_and_divergence() -> Result<(), String>
     assert!(text(&diverged, "divergence_text").is_some(), "{diverged:?}");
     Ok(())
 }
+
+fn priced_transcript() -> Result<String, String> {
+    let program = morrow::compile_single("main", PRICED).map_err(|err| err.to_string())?;
+    let (outcome, transcript) = morrow::record_run(
+        &program,
+        &mut PriceHost,
+        "main",
+        &[],
+        morrow::Limits::default(),
+    )
+    .map_err(|err| err.to_string())?;
+    assert!(outcome.is_ok());
+    Ok(transcript.to_json())
+}
+
+#[test]
+fn impact_groups_changes_and_reports_permissions_only_with_a_baseline() -> Result<(), String> {
+    let transcript = priced_transcript()?;
+    let traces = format!(r#"[{{"name":"kb.json","transcript":{transcript}}}]"#);
+    let run = |source: &str, baseline: Option<&str>| {
+        let mut fields = vec![
+            ("op", String::from(r#""impact""#)),
+            ("source", quoted(source)),
+            ("traces_json", traces.clone()),
+        ];
+        if let Some(baseline) = baseline {
+            fields.push(("baseline_source", quoted(baseline)));
+        }
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        reply(&request(&fields))
+    };
+    let first_group = |response: &json::Json| {
+        response
+            .get("report")
+            .and_then(|r| r.get("groups"))
+            .and_then(json::Json::as_array)
+            .and_then(|groups| groups.first())
+            .cloned()
+    };
+
+    let changed = run(&PRICED.replace("* 2", "* 3"), Some(PRICED))?;
+    assert!(is_ok(&changed), "{changed:?}");
+    let report = changed.get("report").ok_or("missing report")?;
+    assert_eq!(text(report, "format"), Some("morrow-impact"));
+    assert_eq!(num(report, &["summary", "changed"]), Some(1));
+    assert_eq!(
+        report.get("permissions").and_then(|p| text(p, "status")),
+        Some("known")
+    );
+    assert_eq!(
+        changed.get("behavior_changed"),
+        Some(&json::Json::Bool(true))
+    );
+    assert_eq!(
+        changed.get("permissions_widened"),
+        Some(&json::Json::Bool(false))
+    );
+    let group = first_group(&changed).ok_or("missing group")?;
+    assert_eq!(text(&group, "id"), Some("g1"));
+    assert_eq!(text(&group, "kind"), Some("outcome_changed"));
+    assert_eq!(text(&group, "before_display"), Some("42"));
+    assert_eq!(text(&group, "after_display"), Some("63"));
+
+    // Changed arguments, no baseline: permissions stay unknown. Bare transcripts work too.
+    let bare = format!("[{}]", quoted(&transcript));
+    let response = reply(&request(&[
+        ("op", r#""impact""#),
+        ("source", &quoted(&PRICED.replace(r#""kb""#, r#""mouse""#))),
+        ("traces_json", &quoted(&bare)),
+    ]))?;
+    assert!(is_ok(&response), "{response:?}");
+    let report = response.get("report").ok_or("missing report")?;
+    assert_eq!(
+        report.get("permissions").and_then(|p| text(p, "status")),
+        Some("unknown")
+    );
+    let group = first_group(&response).ok_or("missing group")?;
+    assert_eq!(text(&group, "kind"), Some("host_argument_changed"));
+    assert_eq!(text(&group, "extern"), Some("price"));
+    assert_eq!(text(&group, "before_display"), Some("\"kb\""));
+    let names = report
+        .get("executions")
+        .and_then(json::Json::as_array)
+        .and_then(|e| e.first())
+        .and_then(|e| text(e, "name"))
+        .map(str::to_owned);
+    assert_eq!(names.as_deref(), Some("trace-1"));
+
+    // The unchanged program is clean; a compile error is a normal error response.
+    let same = run(PRICED, Some(PRICED))?;
+    assert_eq!(num(&same, &["report", "summary", "unchanged"]), Some(1));
+    let broken = run("pub fn main() -> Int { nope }", None)?;
+    assert!(!is_ok(&broken), "{broken:?}");
+    Ok(())
+}
+
+#[test]
+fn generate_test_returns_a_passing_regression_test() -> Result<(), String> {
+    let transcript = priced_transcript()?;
+    let response = reply(&request(&[
+        ("op", r#""generate_test""#),
+        ("source", &quoted(PRICED)),
+        ("transcript_json", &quoted(&transcript)),
+        ("test_name", r#""priced keyboard""#),
+    ]))?;
+    assert!(is_ok(&response), "{response:?}");
+    assert_eq!(text(&response, "test_name"), Some("priced keyboard"));
+    assert_eq!(
+        response.get("uses_call_ordinals"),
+        Some(&json::Json::Bool(false))
+    );
+    assert_eq!(
+        response
+            .get("warnings")
+            .and_then(json::Json::as_array)
+            .map(<[json::Json]>::len),
+        Some(0)
+    );
+    let source = text(&response, "source").ok_or("missing source")?;
+    assert!(source.contains("mock price = |a0|"), "{source}");
+    assert!(source.contains("assert_eq(main(), 42)"), "{source}");
+
+    // Appended to the module, the test compiles and passes; it fails once the price doubles.
+    let check = |module: &str| -> Result<bool, String> {
+        let mut sources = morrow::SourceSet::new();
+        sources
+            .add("main", format!("{module}\n{source}"))
+            .map_err(|err| err.to_string())?;
+        let options = morrow::CompileOptions {
+            include_tests: true,
+            ..morrow::CompileOptions::default()
+        };
+        let program = morrow::compile_with_options(&sources, "main", &options)
+            .map_err(|err| err.to_string())?;
+        Ok(morrow::run_tests(&program, morrow::Limits::default()).all_passed())
+    };
+    assert!(check(PRICED)?);
+    assert!(!check(&PRICED.replace("* 2", "* 4"))?);
+
+    // A trapped run cannot become a faithful test.
+    let failing = reply(&request(&[
+        ("op", r#""generate_test""#),
+        ("source", &quoted(PRICED)),
+        (
+            "transcript_json",
+            &quoted(&transcript.replace("\"export\":\"main\"", "\"export\":\"nope\"")),
+        ),
+    ]))?;
+    assert!(!is_ok(&failing), "{failing:?}");
+    assert!(text(&failing, "error").is_some(), "{failing:?}");
+    Ok(())
+}

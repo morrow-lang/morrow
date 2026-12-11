@@ -2,7 +2,10 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use morrow_bytecode::BuiltinId;
-use morrow_core::{ExternSig, FnSig, Span, TypeId, TypeRef, TypeTable};
+use morrow_core::{
+    ExternSig, FnSig, HostValue, MapKey, OPTION_TYPE_ID, RESULT_TYPE_ID, Span, TypeDef, TypeId,
+    TypeRef, TypeTable,
+};
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
 /// Resolved test case with its generated test function and mock functions.
@@ -22,6 +25,20 @@ pub struct HirProgram {
     pub tests: Vec<HirTest>,
     /// Every checked `pub const` of the root module, sorted by name.
     pub pub_consts: Vec<HirPubConst>,
+    /// Declared record field defaults, sorted by `(type_id, field_idx)`. Empty unless the
+    /// checker was asked for debug metadata (see [`crate::compile_with_debug_sidecar`]).
+    pub field_defaults: Vec<HirFieldDefault>,
+}
+
+/// A declared record field default and where it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirFieldDefault {
+    pub type_id: TypeId,
+    pub field_idx: u32,
+    /// Span of the default expression in the record declaration.
+    pub span: Span,
+    /// The default's value when it is a constant form (see [`const_host_value`]).
+    pub value: Option<HostValue>,
 }
 
 /// A root-module `pub const`, kept as static program metadata.
@@ -299,6 +316,9 @@ pub enum HirExprKind {
         type_id: TypeId,
         /// Fields already reordered into declaration order; evaluate in `eval_order` if needed or directly.
         fields: Vec<HirExpr>,
+        /// Declaration-order indices of the fields omitted at this constructor and filled
+        /// from their declared default (ascending).
+        defaulted: Vec<u32>,
     },
     RecordUpdate {
         type_id: TypeId,
@@ -621,4 +641,105 @@ pub fn direct_calls(func: &HirFn) -> (Vec<u32>, Vec<u32>) {
         fn_edges.into_iter().map(|e| e.target).collect(),
         ext_edges.into_iter().map(|e| e.target).collect(),
     )
+}
+
+/// Value of a constant HIR expression, computed without running the VM.
+///
+/// Literals (optionally negated), list and map literals, enum/`Option`/`Result` variants,
+/// and record constructors whose parts are all constant evaluate to the [`HostValue`] the
+/// VM would hand a host; anything else (including duplicate map keys) yields `None`.
+pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> {
+    match &expr.kind {
+        HirExprKind::Unit => Some(HostValue::Unit),
+        HirExprKind::Bool(b) => Some(HostValue::Bool(*b)),
+        HirExprKind::Int(n) => Some(HostValue::Int(*n)),
+        HirExprKind::Float(f) => Some(HostValue::Float(*f)),
+        HirExprKind::String(s) => Some(HostValue::String(s.clone())),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => match const_host_value(inner, types)? {
+            HostValue::Int(n) => n.checked_neg().map(HostValue::Int),
+            HostValue::Float(f) => Some(HostValue::Float(-f)),
+            _ => None,
+        },
+        HirExprKind::List(items) => items
+            .iter()
+            .map(|item| const_host_value(item, types))
+            .collect::<Option<Vec<_>>>()
+            .map(HostValue::List),
+        HirExprKind::Map(entries) => {
+            let mut out: Vec<(MapKey, HostValue)> = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let key = match const_host_value(key, types)? {
+                    HostValue::Int(n) => MapKey::Int(n),
+                    HostValue::String(s) => MapKey::String(s),
+                    _ => return None,
+                };
+                out.push((key, const_host_value(value, types)?));
+            }
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            let unique = out.windows(2).all(|w| match w {
+                [a, b] => a.0 != b.0,
+                _ => true,
+            });
+            unique.then_some(HostValue::Map(out))
+        }
+        HirExprKind::VariantInit {
+            type_id,
+            variant_idx,
+            args,
+        } => {
+            let (type_name, variant_name) = variant_names(*type_id, *variant_idx, types)?;
+            let fields = args
+                .iter()
+                .map(|arg| const_host_value(arg, types))
+                .collect::<Option<Vec<_>>>()?;
+            Some(HostValue::Variant {
+                type_name,
+                variant_name,
+                fields,
+            })
+        }
+        HirExprKind::RecordInit {
+            type_id, fields, ..
+        } => {
+            let Some(TypeDef::Record { name, .. }) = types.get(*type_id) else {
+                return None;
+            };
+            let fields = fields
+                .iter()
+                .map(|field| const_host_value(field, types))
+                .collect::<Option<Vec<_>>>()?;
+            Some(HostValue::Record {
+                type_name: name.clone(),
+                fields,
+            })
+        }
+        HirExprKind::Block(block) if block.stmts.is_empty() => {
+            const_host_value(block.tail.as_deref()?, types)
+        }
+        _ => None,
+    }
+}
+
+/// `(type name, variant name)` as the VM reports them to hosts.
+fn variant_names(type_id: TypeId, variant_idx: u8, types: &TypeTable) -> Option<(String, String)> {
+    let builtin = |ty: &str, names: [&str; 2]| {
+        names
+            .get(usize::from(variant_idx))
+            .map(|v| (String::from(ty), String::from(*v)))
+    };
+    if type_id == OPTION_TYPE_ID {
+        return builtin("Option", ["None", "Some"]);
+    }
+    if type_id == RESULT_TYPE_ID {
+        return builtin("Result", ["Ok", "Err"]);
+    }
+    match types.get(type_id)? {
+        TypeDef::Enum { name, variants } => variants
+            .get(usize::from(variant_idx))
+            .map(|v| (name.clone(), v.name.clone())),
+        TypeDef::Record { .. } => None,
+    }
 }

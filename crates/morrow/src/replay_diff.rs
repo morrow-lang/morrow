@@ -673,7 +673,7 @@ impl Host for RegressionHost<'_> {
 }
 
 /// Whether `value` has the runtime shape of `ty` (mirrors the VM's host value import).
-fn conforms(value: &HostValue, ty: &TypeRef, types: &TypeTable, depth: u32) -> bool {
+pub(crate) fn conforms(value: &HostValue, ty: &TypeRef, types: &TypeTable, depth: u32) -> bool {
     if depth > MAX_CONFORM_DEPTH {
         return false;
     }

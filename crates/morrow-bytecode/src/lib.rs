@@ -23,5 +23,7 @@ pub use program::{
     ConstValue, DebugEntry, DebugLocation, DecodeError, FuncDesc, Program, ProgramBuilder,
     PublicConst, PublicConstValue, TestDesc,
 };
-pub use sidecar::{DebugSidecar, LocalSymbol};
+pub use sidecar::{
+    BranchKind, BranchSite, ConstructionSite, DebugSidecar, FieldDefaultInfo, LocalSymbol,
+};
 pub use validate::{stack_heights, validate};

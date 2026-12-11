@@ -35,11 +35,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use morrow_bytecode::{
-    BuiltinId, ConstValue, DebugEntry, FuncDesc, LocalSymbol, Op, Program, PublicConst,
-    PublicConstValue, TestDesc, encode_inst, pack_variant,
+    BranchKind, BranchSite, BuiltinId, ConstValue, ConstructionSite, DebugEntry, DebugSidecar,
+    FieldDefaultInfo, FuncDesc, LocalSymbol, Op, Program, PublicConst, PublicConstValue, TestDesc,
+    encode, encode_inst, pack_variant,
 };
+use morrow_core::sha256::sha256_hex;
 use morrow_core::{
-    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeRef, canonicalize_float,
+    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeId, TypeRef, canonicalize_float,
     compute_line_col,
 };
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
@@ -120,6 +122,75 @@ pub fn local_tables(hir: &HirProgram) -> Vec<Vec<LocalSymbol>> {
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.
 pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
+    emit_impl(hir, sources, None)
+}
+
+/// Emit exactly the `Program` [`emit`] produces, plus a [`DebugSidecar`] describing it.
+///
+/// The sidecar names locals and lists record construction sites (with omitted defaulted
+/// fields), declared field defaults, and conditional branch sites, all indexed by emitted
+/// function index and function-relative `pc`. Provenance is collected beside the code and never changes an emitted instruction, so
+/// `encode(&program)` is byte-for-byte the plain emission.
+pub fn emit_with_sidecar(hir: &HirProgram, sources: &SourceSet) -> (Program, DebugSidecar) {
+    let mut prov = Provenance::default();
+    let program = emit_impl(hir, sources, Some(&mut prov));
+    let defaults = hir
+        .field_defaults
+        .iter()
+        .map(|d| FieldDefaultInfo {
+            type_id: d.type_id,
+            field_idx: d.field_idx,
+            source_idx: source_idx(d.span),
+            span: (d.span.start, d.span.end),
+            default_value: d.value.clone(),
+        })
+        .collect();
+    let sidecar = DebugSidecar {
+        program_sha256: sha256_hex(&encode(&program)),
+        funcs: local_tables(hir),
+        constructions: prov.constructions,
+        defaults,
+        branches: prov.branches,
+    };
+    (program, sidecar)
+}
+
+/// Index of `span`'s file in `Program::debug_sources` (`u16::MAX` if it does not fit).
+fn source_idx(span: Span) -> u16 {
+    u16::try_from(span.source.0).unwrap_or(u16::MAX)
+}
+
+/// Construction and branch sites collected while emitting (see [`emit_with_sidecar`]).
+#[derive(Debug, Default)]
+struct Provenance {
+    constructions: Vec<ConstructionSite>,
+    branches: Vec<BranchSite>,
+}
+
+impl Provenance {
+    /// Add the sites of one emitted function, now that its final index is known.
+    fn add(&mut self, func_idx: u32, constructions: Vec<FnConstruction>, branches: Vec<FnBranch>) {
+        self.constructions
+            .extend(constructions.into_iter().map(|c| ConstructionSite {
+                func_idx,
+                pc: c.pc,
+                type_id: c.type_id,
+                defaulted_fields: c.defaulted,
+                source_idx: source_idx(c.span),
+                span: (c.span.start, c.span.end),
+            }));
+        self.branches
+            .extend(branches.into_iter().map(|b| BranchSite {
+                func_idx,
+                pc: b.pc,
+                kind: b.kind,
+                source_idx: source_idx(b.span),
+                span: (b.span.start, b.span.end),
+            }));
+    }
+}
+
+fn emit_impl(hir: &HirProgram, sources: &SourceSet, mut prov: Option<&mut Provenance>) -> Program {
     let mut pool = Pool::default();
     let mut code: Vec<u32> = Vec::new();
     let mut funcs: Vec<FuncDesc> = Vec::with_capacity(hir.funcs.len());
@@ -138,8 +209,12 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
             continue;
         };
         let mut emitter = FnEmitter::new(&mut pool, func.local_count, &remap);
+        emitter.provenance = prov.is_some();
         emitter.emit_fn(func);
         let out = emitter.finish();
+        if let Some(prov) = prov.as_deref_mut() {
+            prov.add(func_idx, out.constructions, out.branches);
+        }
         let code_start = u32::try_from(code.len()).unwrap_or(u32::MAX);
         let code_len = u32::try_from(out.code.len()).unwrap_or(u32::MAX);
         code.extend(
@@ -422,6 +497,23 @@ struct FnOutput {
     local_count: u32,
     max_stack: u32,
     debug: Vec<(u32, Span)>,
+    constructions: Vec<FnConstruction>,
+    branches: Vec<FnBranch>,
+}
+
+/// A `MakeRecord` at function-relative `pc` (provenance only).
+struct FnConstruction {
+    pc: u32,
+    type_id: TypeId,
+    defaulted: Vec<u32>,
+    span: Span,
+}
+
+/// A conditional jump at function-relative `pc` (provenance only).
+struct FnBranch {
+    pc: u32,
+    kind: BranchKind,
+    span: Span,
 }
 
 struct FnEmitter<'p> {
@@ -439,6 +531,13 @@ struct FnEmitter<'p> {
     loops: Vec<LoopCtx>,
     span: Span,
     debug: Vec<(u32, Span)>,
+    /// Whether to collect construction and branch provenance (never affects the code).
+    provenance: bool,
+    /// Kind and source span tagged onto conditional jumps emitted while set; untagged
+    /// conditional jumps are compiler-internal ([`BranchKind::Synthetic`]).
+    branch_tag: Option<(BranchKind, Span)>,
+    constructions: Vec<FnConstruction>,
+    branches: Vec<FnBranch>,
 }
 
 impl<'p> FnEmitter<'p> {
@@ -457,6 +556,10 @@ impl<'p> FnEmitter<'p> {
             loops: Vec::new(),
             span: Span::default(),
             debug: Vec::new(),
+            provenance: false,
+            branch_tag: None,
+            constructions: Vec::new(),
+            branches: Vec::new(),
         }
     }
 
@@ -516,6 +619,8 @@ impl<'p> FnEmitter<'p> {
             local_count: self.max_locals,
             max_stack: self.max_stack,
             debug: self.debug,
+            constructions: self.constructions,
+            branches: self.branches,
         }
     }
 
@@ -581,6 +686,13 @@ impl<'p> FnEmitter<'p> {
         if !self.reachable {
             return;
         }
+        if self.provenance && matches!(op, Op::JumpIfFalse | Op::JumpIfTrue) {
+            let (kind, span) = self
+                .branch_tag
+                .unwrap_or((BranchKind::Synthetic, self.span));
+            let pc = self.pc();
+            self.branches.push(FnBranch { pc, kind, span });
+        }
         let (pops, pushes) = effect(op);
         self.raw(op, 0, pops, pushes);
         self.fixups.push((self.code.len().saturating_sub(1), label));
@@ -588,6 +700,13 @@ impl<'p> FnEmitter<'p> {
         if let Some(entry) = self.labels.get_mut(label) {
             entry.height.get_or_insert(height);
         }
+    }
+
+    /// A conditional jump that implements source construct `kind` at `span`.
+    fn branch(&mut self, op: Op, label: usize, kind: BranchKind, span: Span) {
+        let saved = self.branch_tag.replace((kind, span));
+        self.jump(op, label);
+        self.branch_tag = saved;
     }
 
     fn pop_to(&mut self, base: u32) {
@@ -670,14 +789,14 @@ impl<'p> FnEmitter<'p> {
                 let after = self.new_label();
                 if let Some(else_expr) = else_expr {
                     let else_label = self.new_label();
-                    self.jump(Op::JumpIfFalse, else_label);
+                    self.branch(Op::JumpIfFalse, else_label, BranchKind::If, cond.span);
                     self.emit_block_discard(then_block);
                     self.at(expr.span);
                     self.jump(Op::Jump, after);
                     self.bind(else_label);
                     self.emit_expr_discard(else_expr);
                 } else {
-                    self.jump(Op::JumpIfFalse, after);
+                    self.branch(Op::JumpIfFalse, after, BranchKind::If, cond.span);
                     self.emit_block_discard(then_block);
                 }
                 self.bind(after);
@@ -788,7 +907,7 @@ impl<'p> FnEmitter<'p> {
                 self.bind(head);
                 self.emit_expr(cond);
                 self.at(stmt.span);
-                self.jump(Op::JumpIfFalse, end);
+                self.branch(Op::JumpIfFalse, end, BranchKind::While, cond.span);
                 self.emit_loop_body(body, end, head, base);
                 self.at(stmt.span);
                 self.jump(Op::Jump, head);
@@ -1299,11 +1418,24 @@ impl<'p> FnEmitter<'p> {
                 let n = len_u32(entries.len());
                 self.raw(Op::MakeMap, n, n.saturating_mul(2), 1);
             }
-            HirExprKind::RecordInit { type_id, fields } => {
+            HirExprKind::RecordInit {
+                type_id,
+                fields,
+                defaulted,
+            } => {
                 for field in fields {
                     self.emit_expr(field);
                 }
                 self.at(span);
+                if self.provenance && self.reachable {
+                    let pc = self.pc();
+                    self.constructions.push(FnConstruction {
+                        pc,
+                        type_id: *type_id,
+                        defaulted: defaulted.clone(),
+                        span,
+                    });
+                }
                 self.raw(
                     Op::MakeRecord,
                     u32::from(type_id.0),
@@ -1433,7 +1565,7 @@ impl<'p> FnEmitter<'p> {
                 self.at(span);
                 let else_label = self.new_label();
                 let end = self.new_label();
-                self.jump(Op::JumpIfFalse, else_label);
+                self.branch(Op::JumpIfFalse, else_label, BranchKind::If, cond.span);
                 self.emit_block(then_block);
                 self.at(span);
                 self.jump(Op::Jump, end);
@@ -1455,12 +1587,12 @@ impl<'p> FnEmitter<'p> {
             self.at(span);
             let end = self.new_label();
             self.op(Op::Dup);
-            let jump = if op == BinOp::And {
-                Op::JumpIfFalse
+            let (jump, kind) = if op == BinOp::And {
+                (Op::JumpIfFalse, BranchKind::ShortCircuitAnd)
             } else {
-                Op::JumpIfTrue
+                (Op::JumpIfTrue, BranchKind::ShortCircuitOr)
             };
-            self.jump(jump, end);
+            self.branch(jump, end, kind, span);
             self.op(Op::Pop);
             self.emit_expr(right);
             self.bind(end);
@@ -1544,7 +1676,9 @@ impl<'p> FnEmitter<'p> {
             let fail = self.new_label();
             let fail_pop = self.new_label();
             let arm_mark = self.mark();
+            let saved = self.branch_tag.replace((BranchKind::MatchArm, arm.span));
             self.emit_pattern(&arm.pattern, Src::Shared(scrut_slot), fail, fail_pop);
+            self.branch_tag = saved;
             let mut guard_reset: Option<(usize, Vec<u32>)> = None;
             if let Some(guard) = &arm.guard {
                 self.emit_expr(guard);
@@ -1552,10 +1686,10 @@ impl<'p> FnEmitter<'p> {
                 let mut bound = Vec::new();
                 pattern_bindings(&arm.pattern, &mut bound);
                 if bound.is_empty() {
-                    self.jump(Op::JumpIfFalse, fail);
+                    self.branch(Op::JumpIfFalse, fail, BranchKind::MatchArm, arm.span);
                 } else {
                     let reset = self.new_label();
-                    self.jump(Op::JumpIfFalse, reset);
+                    self.branch(Op::JumpIfFalse, reset, BranchKind::MatchArm, arm.span);
                     guard_reset = Some((reset, bound));
                 }
             }

@@ -151,6 +151,8 @@ impl Store {
                 Ok(program) => v09::regression(&program, request),
                 Err(response) => Ok(response),
             },
+            "impact" => v09::impact(request),
+            "generate_test" => v09::generate_test(request),
             "checkpoint_seal" => self.checkpoint_seal(request),
             "checkpoint_inspect_sealed" => checkpoint_inspect_sealed(request),
             "checkpoint_open" => self.checkpoint_open(request),

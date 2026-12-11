@@ -7,6 +7,8 @@
 //! A property test (`test "name"(x: Int) { ... }`) runs once per generated case, each on a
 //! fresh `Vm`; see [`crate::fuzz`] for generation and shrinking.
 
+use std::collections::BTreeMap;
+
 use morrow_bytecode::{Program, TestDesc};
 use morrow_core::json::JsonWriter;
 use morrow_core::{HostError, HostValue, Limits, RunStats, Trap, TypeRef};
@@ -172,6 +174,46 @@ enum RunError {
     Trap(Trap),
 }
 
+/// The mocks bound for one test execution and how often each mocked extern was called.
+///
+/// A mock declared with one parameter more than its extern takes the 0-based ordinal of
+/// the call among this execution's calls to that extern (nested mock calls included).
+struct MockState<'m> {
+    mocks: &'m [(u32, u32)],
+    calls: BTreeMap<u32, i64>,
+}
+
+impl<'m> MockState<'m> {
+    const fn new(mocks: &'m [(u32, u32)]) -> Self {
+        Self {
+            mocks,
+            calls: BTreeMap::new(),
+        }
+    }
+
+    /// Ordinal of the next call to `extern_idx`, counting it.
+    fn next_ordinal(&mut self, extern_idx: u32) -> i64 {
+        let count = self.calls.entry(extern_idx).or_insert(0);
+        let ordinal = *count;
+        *count = count.saturating_add(1);
+        ordinal
+    }
+}
+
+/// Whether mock function `mock_idx` takes a trailing call ordinal after `extern_idx`'s
+/// parameters.
+fn takes_ordinal(program: &Program, extern_idx: u32, mock_idx: u32) -> bool {
+    let ext_params = usize::try_from(extern_idx)
+        .ok()
+        .and_then(|i| program.externs.get(i))
+        .map(|ext| ext.sig.params.len());
+    let mock_params = usize::try_from(mock_idx)
+        .ok()
+        .and_then(|i| program.funcs.get(i))
+        .map(|func| func.sig.params.len());
+    matches!((ext_params, mock_params), (Some(e), Some(m)) if e.checked_add(1) == Some(m))
+}
+
 /// Answer a deferred host call from the test's mocks: the reply and the fuel to charge.
 ///
 /// `Err` is a trap inside the mock, which fails the test as-is.
@@ -179,11 +221,12 @@ fn answer(
     program: &Program,
     pending: &PendingCall,
     limits: Limits,
-    mocks: &[(u32, u32)],
+    state: &mut MockState<'_>,
     depth: u32,
 ) -> Result<(Result<HostValue, HostError>, u64), Trap> {
     let name = extern_name(program, pending.extern_idx);
-    let mock = mocks
+    let mock = state
+        .mocks
         .iter()
         .find(|(ext, _)| *ext == pending.extern_idx)
         .map(|(_, mock)| *mock);
@@ -195,12 +238,17 @@ fn answer(
             0,
         )),
         Some(mock_idx) => {
+            let ordinal = state.next_ordinal(pending.extern_idx);
+            let mut args = pending.args.clone();
+            if takes_ordinal(program, pending.extern_idx, mock_idx) {
+                args.push(HostValue::Int(ordinal));
+            }
             match drive(
                 program,
                 mock_idx,
-                &pending.args,
+                &args,
                 limits,
-                mocks,
+                state,
                 depth.saturating_add(1),
             ) {
                 Ok(outcome) => Ok((Ok(outcome.value), outcome.stats.fuel_used)),
@@ -219,13 +267,32 @@ fn answer(
     }
 }
 
-/// Run `func_idx` to completion, answering host calls from `mocks`.
-fn drive(
+/// Run `func_idx` to completion as one fresh test execution, answering host calls from
+/// `mocks` (call ordinals start at 0).
+fn run_with_mocks(
     program: &Program,
     func_idx: u32,
     args: &[HostValue],
     limits: Limits,
     mocks: &[(u32, u32)],
+) -> Result<Outcome, RunError> {
+    drive(
+        program,
+        func_idx,
+        args,
+        limits,
+        &mut MockState::new(mocks),
+        0,
+    )
+}
+
+/// Run `func_idx` to completion, answering host calls from the mocks in `state`.
+fn drive(
+    program: &Program,
+    func_idx: u32,
+    args: &[HostValue],
+    limits: Limits,
+    state: &mut MockState<'_>,
     depth: u32,
 ) -> Result<Outcome, RunError> {
     let mut vm = Vm::new();
@@ -238,7 +305,7 @@ fn drive(
         {
             Step::Done(outcome) => return Ok(outcome),
             Step::Yielded => {}
-            Step::HostCall(pending) => match answer(program, &pending, limits, mocks, depth) {
+            Step::HostCall(pending) => match answer(program, &pending, limits, state, depth) {
                 Ok((reply, fuel)) => vm.provide(program, reply, fuel).map_err(RunError::Trap)?,
                 Err(trap) => {
                     vm.cancel();
@@ -264,6 +331,7 @@ pub fn record_test_case(
         .ok()
         .and_then(|idx| view.funcs.get(idx))?;
     let mut recorder = Recorder::new(view, &func.name, args, limits).ok()?;
+    let mut state = MockState::new(&test.mocks);
     let mut vm = Vm::new();
     if recorder.start(&mut vm).is_ok() {
         loop {
@@ -271,7 +339,7 @@ pub fn record_test_case(
                 Ok(Step::Done(_)) | Err(_) => break,
                 Ok(Step::Yielded) => {}
                 Ok(Step::HostCall(pending)) => {
-                    let (reply, fuel) = match answer(view, &pending, limits, &test.mocks, 0) {
+                    let (reply, fuel) = match answer(view, &pending, limits, &mut state, 0) {
                         Ok(answered) => answered,
                         Err(trap) => (Err(HostError::new(trap.message)), trap.stats.fuel_used),
                     };
@@ -350,7 +418,7 @@ pub fn run_tests_with(program: &Program, limits: Limits, options: &FuzzOptions) 
 }
 
 fn plain_case(view: &Program, test: &TestDesc, limits: Limits) -> TestCaseResult {
-    match drive(view, test.func_idx, &[], limits, &test.mocks, 0) {
+    match run_with_mocks(view, test.func_idx, &[], limits, &test.mocks) {
         Ok(outcome) => TestCaseResult {
             name: test.name.clone(),
             passed: true,
@@ -381,7 +449,7 @@ fn property_case(
             params,
             &test.name,
             options,
-            |args| match drive(view, test.func_idx, args, limits, &test.mocks, 0) {
+            |args| match run_with_mocks(view, test.func_idx, args, limits, &test.mocks) {
                 Ok(outcome) => CaseOutcome::Passed(outcome.stats),
                 Err(RunError::Start(_)) => CaseOutcome::Discarded,
                 Err(RunError::Trap(trap)) => CaseOutcome::Failed(trap),

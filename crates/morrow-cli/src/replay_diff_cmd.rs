@@ -17,12 +17,12 @@ use crate::report::{self, Failure, Stream};
 
 /// ANSI styling, enabled only for a terminal without `NO_COLOR`.
 #[derive(Clone, Copy)]
-struct Paint {
+pub struct Paint {
     color: bool,
 }
 
 impl Paint {
-    fn stdout() -> Self {
+    pub fn stdout() -> Self {
         Self {
             color: report::render_options(Stream::Stdout).color,
         }
@@ -36,19 +36,19 @@ impl Paint {
         }
     }
 
-    fn red(self, text: &str) -> String {
+    pub fn red(self, text: &str) -> String {
         self.wrap("31", text)
     }
 
-    fn green(self, text: &str) -> String {
+    pub fn green(self, text: &str) -> String {
         self.wrap("32", text)
     }
 
-    fn yellow(self, text: &str) -> String {
+    pub fn yellow(self, text: &str) -> String {
         self.wrap("33", text)
     }
 
-    fn bold(self, text: &str) -> String {
+    pub fn bold(self, text: &str) -> String {
         self.wrap("1", text)
     }
 }
@@ -62,7 +62,7 @@ const fn options(gate: GateArgs) -> RegressionOptions {
     }
 }
 
-fn load_transcript(path: &Path) -> Result<Transcript, String> {
+pub fn load_transcript(path: &Path) -> Result<Transcript, String> {
     let text = read_text(path).map_err(|failure| match failure {
         Failure::Error(message) => message,
         Failure::Reported | Failure::Exit(_) => format!("cannot read `{}`", path.display()),
@@ -71,14 +71,14 @@ fn load_transcript(path: &Path) -> Result<Transcript, String> {
         .map_err(|err| format!("invalid transcript `{}`: {err}", path.display()))
 }
 
-fn describe_outcome(outcome: &RecordedOutcome) -> String {
+pub fn describe_outcome(outcome: &RecordedOutcome) -> String {
     match outcome {
         RecordedOutcome::Value(value) => value.format_canonical(),
         RecordedOutcome::Trap { kind, message } => format!("trap {kind}: {message}"),
     }
 }
 
-fn describe_call(call: &RecordedCall) -> String {
+pub fn describe_call(call: &RecordedCall) -> String {
     let args: Vec<String> = call.args.iter().map(HostValue::format_canonical).collect();
     let reply = match &call.reply {
         Ok(value) => value.format_canonical(),
@@ -120,7 +120,7 @@ fn cost_line(out: &mut String, paint: Paint, label: &str, cost: &CostDelta, over
 
 /// The script to replay against: the argument, or the single entry of the nearest
 /// `morrow.toml`.
-fn resolve_script(input: Option<&Path>) -> Result<PathBuf, Failure> {
+pub fn resolve_script(input: Option<&Path>) -> Result<PathBuf, Failure> {
     if let Some(path) = input {
         return Ok(path.to_path_buf());
     }
@@ -142,7 +142,7 @@ fn resolve_script(input: Option<&Path>) -> Result<PathBuf, Failure> {
 }
 
 /// One transcript file, or every `*.json` file directly inside a directory, sorted.
-fn collect_traces(path: &Path) -> Result<Vec<PathBuf>, Failure> {
+pub fn collect_traces(path: &Path) -> Result<Vec<PathBuf>, Failure> {
     if !path.is_dir() {
         return Ok(vec![path.to_path_buf()]);
     }

@@ -635,6 +635,16 @@ impl Vm {
         self.active = false;
     }
 
+    /// `(func_idx, pc)` of the instruction currently executing (for example the `CallHost`
+    /// that produced a pending [`Step::HostCall`]), or `None` when idle.
+    pub fn call_site(&self) -> Option<(u32, u32)> {
+        if !self.active {
+            return None;
+        }
+        let frame = self.run.frames.last()?;
+        Some((frame.func_idx, frame.last_pc))
+    }
+
     /// Execute an exported function by index with explicit arguments and resource limits.
     ///
     /// Whether the call returns or traps, every value it created is released before this

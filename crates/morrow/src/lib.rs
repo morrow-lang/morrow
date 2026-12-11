@@ -20,6 +20,7 @@ pub mod contract;
 #[cfg(feature = "debug")]
 pub mod debug;
 pub mod fuzz;
+pub mod impact;
 pub mod interface_gen;
 mod json_read;
 pub mod linker;
@@ -27,9 +28,11 @@ pub mod profile;
 pub mod replay_diff;
 pub mod schema;
 pub mod sealed;
+pub mod testgen;
 pub mod testing;
 pub mod transcript;
 pub mod typed;
+pub mod value_diff;
 
 #[cfg(feature = "compiler")]
 use std::fmt;
@@ -54,14 +57,21 @@ pub use debug::{
     StopState, TimelinePoint,
 };
 pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
+pub use impact::{
+    CauseKind, ExecutionImpact, ExecutionStatus, IMPACT_FORMAT, IMPACT_SCHEMA_VERSION,
+    ImpactBaseline, ImpactChangeKind, ImpactGroup, ImpactOptions, ImpactReport, ImpactSummary,
+    NamedTranscript, PermissionStatus, SourceSite, analyze_impact, argument_value_at,
+    describe_group,
+};
 pub use interface_gen::{
     GeneratedFn, GeneratedInterface, INTERFACE_REPORT_VERSION, InterfaceError, InterfaceWarning,
     McpOptions, ReturnStyle, SchemaOptions, interface_from_json_schema, interface_from_mcp,
 };
 pub use linker::{CallError, Instance, LinkError, Linker};
 pub use morrow_bytecode::{
-    DebugSidecar, DecodeError, LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc,
-    decode, disassemble, encode, stack_heights, validate,
+    BranchKind, BranchSite, ConstructionSite, DebugSidecar, DecodeError, FieldDefaultInfo,
+    LocalSymbol, Program, PublicConst, PublicConstValue, TestDesc, decode, disassemble, encode,
+    stack_heights, validate,
 };
 #[cfg(feature = "compiler")]
 pub use morrow_compiler::CompileOptions;
@@ -111,6 +121,10 @@ pub use sealed::{
 };
 #[cfg(feature = "snapshot")]
 pub use sealed::{SealedCheckpointError, restore_sealed, snapshot_sealed};
+pub use testgen::{
+    GeneratedTest, TestGenError, TestGenOptions, append_test_to_module, mr_literal,
+    mr_value_literal, test_from_transcript,
+};
 pub use testing::{
     TestCaseResult, TestReport, record_test_case, run_tests, run_tests_with, runnable_view,
 };
@@ -119,6 +133,10 @@ pub use transcript::{
     record_run_on, replay_transcript,
 };
 pub use typed::{FromValue, IntoValue, ValueConversionError};
+pub use value_diff::{
+    ChangeKind, DiffLimits, PathSegment, ValueChange, ValueDiff, diff_args, diff_values,
+    format_path, upgrade_record_with_defaults,
+};
 
 /// Self-contained compilation error retaining both diagnostics and the augmented `SourceSet`
 /// (including any bundled `std.*` modules), so hosts can render or serialize errors directly.
