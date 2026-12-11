@@ -25,6 +25,12 @@
 //!   guard after binding; on failure it resets the arm's bindings to `Unit` and falls through.
 //! - `for i in a..=b` tests `a <= b` once, then exits after the iteration where `i == b`,
 //!   so it never increments past `b` (no overflow at `i64::MAX`).
+//! - Contracts: a function's prologue checks (refinements of an export's refined parameters,
+//!   then `requires` clauses) run first, each as `cond; JumpIfTrue ok; Trap AssertionFailed`
+//!   at the clause's span. With `ensures` clauses, every normal return (the body's value, an
+//!   explicit `return`, and a `?` early return) stores its value once into the result slot
+//!   and jumps to one shared epilogue that runs the clauses and then `Take`s and returns the
+//!   value. Functions without contracts lower exactly as before.
 //! - Dead functions are pruned: only functions reachable through calls from exports and
 //!   from included tests (and their mocks) are emitted, in their original relative order,
 //!   with `Call` operands and test descriptors remapped. Importing a large module therefore
@@ -47,9 +53,9 @@ use morrow_core::{
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
 use crate::hir::{
-    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep, HirListHofKind,
-    HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind, HirProgram,
-    HirResultHofKind, HirStmt, HirStmtKind, direct_calls,
+    HirBlock, HirClause, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep,
+    HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
+    HirProgram, HirResultHofKind, HirStmt, HirStmtKind, direct_calls,
 };
 
 /// New index of every function reachable from exports and tests (`None` when pruned).
@@ -538,6 +544,8 @@ struct FnEmitter<'p> {
     branch_tag: Option<(BranchKind, Span)>,
     constructions: Vec<FnConstruction>,
     branches: Vec<FnBranch>,
+    /// `ensures` epilogue label and result slot of the function being emitted, if any.
+    epilogue: Option<(usize, u32)>,
 }
 
 impl<'p> FnEmitter<'p> {
@@ -560,6 +568,7 @@ impl<'p> FnEmitter<'p> {
             branch_tag: None,
             constructions: Vec::new(),
             branches: Vec::new(),
+            epilogue: None,
         }
     }
 
@@ -754,10 +763,55 @@ impl<'p> FnEmitter<'p> {
     // ----- functions, blocks, statements --------------------------------------------------
 
     fn emit_fn(&mut self, func: &HirFn) {
+        let contracts = func.contracts.as_deref();
+        if let Some(contracts) = contracts {
+            for clause in &contracts.prologue {
+                self.emit_check(clause);
+            }
+        }
+        let ensures = contracts.filter(|c| !c.ensures.is_empty());
+        if let Some(contracts) = ensures {
+            let label = self.new_label();
+            self.epilogue = Some((label, contracts.result_slot));
+        }
         self.at(func.body.span);
         self.emit_block(&func.body);
         self.at(func.body.span);
-        self.op(Op::Ret);
+        match (ensures, self.epilogue.take()) {
+            (Some(contracts), Some((label, slot))) => {
+                self.op1(Op::Store, slot);
+                self.bind(label);
+                for clause in &contracts.ensures {
+                    self.emit_check(clause);
+                }
+                self.at(func.body.span);
+                self.op1(Op::Take, slot);
+                self.op(Op::Ret);
+            }
+            _ => self.op(Op::Ret),
+        }
+    }
+
+    /// `cond; JumpIfTrue ok; Trap AssertionFailed; ok:` at the clause's span.
+    fn emit_check(&mut self, clause: &HirClause) {
+        self.at(clause.span);
+        self.emit_expr(&clause.cond);
+        self.at(clause.span);
+        let ok = self.new_label();
+        self.jump(Op::JumpIfTrue, ok);
+        self.op1(Op::Trap, TrapKind::AssertionFailed.code());
+        self.bind(ok);
+    }
+
+    /// Return the value on top of an otherwise empty stack: directly, or through the
+    /// `ensures` epilogue.
+    fn emit_return(&mut self) {
+        if let Some((label, slot)) = self.epilogue {
+            self.op1(Op::Store, slot);
+            self.jump(Op::Jump, label);
+        } else {
+            self.op(Op::Ret);
+        }
     }
 
     fn emit_block_discard(&mut self, block: &HirBlock) {
@@ -933,7 +987,7 @@ impl<'p> FnEmitter<'p> {
                     None => self.op(Op::Unit),
                 }
                 self.at(stmt.span);
-                self.op(Op::Ret);
+                self.emit_return();
             }
             HirStmtKind::Expr(expr) => {
                 self.emit_expr_discard(expr);
@@ -1647,7 +1701,7 @@ impl<'p> FnEmitter<'p> {
             self.pop_to(0);
             self.op1(Op::Take, saved);
         }
-        self.op(Op::Ret);
+        self.emit_return();
         self.release(mark);
         self.bind(ok);
         let mark = self.mark();

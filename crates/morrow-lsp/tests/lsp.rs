@@ -944,3 +944,340 @@ fn completion_offers_impl_methods_selective_imports_and_contextual_keywords() {
         .unwrap();
     assert_eq!(s(scale, &["detail"]), "pure fn scale(n: Int) -> Int");
 }
+
+// ----- v0.12: refined types, host policies, and contracts -------------------------------------
+
+/// `(line, character)` of the first occurrence of `needle` in `text` (ASCII text only).
+fn pos_of(text: &str, needle: &str) -> (i64, i64) {
+    let off = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} not in text"));
+    let before = text.get(..off).unwrap();
+    let line = before.matches('\n').count();
+    let col = off - before.rfind('\n').map_or(0, |i| i + 1);
+    (i64::try_from(line).unwrap(), i64::try_from(col).unwrap())
+}
+
+/// The single published diagnostic with `code` in the latest publication for `uri`.
+fn only_diagnostic<'a>(out: &'a Output, uri: &str, code: &str) -> &'a JsonValue {
+    let published = out.diagnostics(uri);
+    let diags = published.last().unwrap();
+    let matching: Vec<&JsonValue> = diags.iter().filter(|d| s(d, &["code"]) == code).collect();
+    assert_eq!(matching.len(), 1, "expected one {code} in {diags:?}");
+    matching[0]
+}
+
+const HOST_POLICY: &str = "\
+pub record PostReplyInput {
+    ticket_id: String,
+    body: String,
+    visibility: PostReplyInputVisibility = PostReplyInputVisibility::Public,
+}
+
+pub enum PostReplyInputVisibility {
+    Public,
+    Internal,
+}
+
+pub type InternalNote = PostReplyInput
+    where self.visibility == PostReplyInputVisibility::Internal
+    else \"an internal note could become public\"
+
+pub extern fn post_note(input: InternalNote) -> Bool
+
+pub fn escalate(ticket: String) -> Bool {
+    post_note(PostReplyInput(ticket_id: ticket, body: \"Escalated to tier 2\"))
+}
+";
+
+#[test]
+fn host_policy_violation_publishes_e0412_with_machine_applicable_fix() {
+    let call = "PostReplyInput(ticket_id: ticket";
+    let (line, character) = pos_of(HOST_POLICY, call);
+    let fixed = HOST_POLICY.replace(
+        "body: \"Escalated to tier 2\")",
+        "body: \"Escalated to tier 2\", visibility: PostReplyInputVisibility::Internal)",
+    );
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, HOST_POLICY);
+    let actions = session.request(
+        "textDocument/codeAction",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{URI}"}},"range":{{"start":{{"line":{line},"character":{character}}},"end":{{"line":{line},"character":{character}}}}},"context":{{"diagnostics":[]}}}}"#
+        ),
+    );
+    session.change(URI, 2, &fixed);
+    let out = session.finish();
+
+    let published = out.diagnostics(URI);
+    let first = published.first().unwrap();
+    let e0412 = first
+        .iter()
+        .find(|d| s(d, &["code"]) == "E0412")
+        .unwrap_or_else(|| panic!("no E0412 in {first:?}"));
+    assert_eq!(n(e0412, &["severity"]), 1);
+    assert_eq!(s(e0412, &["source"]), "morrow");
+    let message = s(e0412, &["message"]);
+    assert!(
+        message.starts_with("an internal note could become public"),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "help: add the required field visibility: PostReplyInputVisibility::Internal,"
+        ),
+        "{message}"
+    );
+    assert_eq!(start(e0412.get("range").unwrap()), (line, character));
+    let related = arr(e0412.get("relatedInformation").unwrap());
+    let policy = related
+        .iter()
+        .find(|r| s(r, &["message"]) == "host policy `InternalNote` declared here")
+        .unwrap_or_else(|| panic!("no policy label in {related:?}"));
+    assert_eq!(
+        start(policy.path(&["location", "range"]).unwrap()),
+        pos_of(HOST_POLICY, "where self.visibility")
+    );
+
+    let actions = arr(out.result(actions));
+    let fix = actions
+        .iter()
+        .find(|a| s(a, &["title"]).contains("visibility"))
+        .unwrap_or_else(|| panic!("no E0412 fix in {actions:?}"));
+    assert_eq!(s(fix, &["kind"]), "quickfix");
+    assert_eq!(fix.get("isPreferred"), Some(&JsonValue::Bool(true)));
+    assert_eq!(
+        s(&arr(fix.get("diagnostics").unwrap())[0], &["code"]),
+        "E0412"
+    );
+    let edits = arr(fix.path(&["edit", "changes", URI]).unwrap());
+    assert_eq!(edits.len(), 1);
+    assert_eq!(
+        s(&edits[0], &["newText"]),
+        ", visibility: PostReplyInputVisibility::Internal"
+    );
+    let range = edits[0].get("range").unwrap();
+    let insert_at = pos_of(HOST_POLICY, "))\n}\n");
+    assert_eq!(start(range), insert_at);
+    assert_eq!(
+        (n(range, &["end", "line"]), n(range, &["end", "character"])),
+        insert_at
+    );
+
+    // Applying the fix clears the diagnostic.
+    let last = published.last().unwrap();
+    assert!(last.is_empty(), "{last:?}");
+}
+
+#[test]
+fn refinement_and_contract_violations_publish_exact_diagnostics() {
+    let percent = "\
+type Percent = Int where self >= 0 && self <= 100
+
+fn scale(p: Percent) -> Int {
+    p * 2
+}
+
+pub fn main() -> Int {
+    scale(150)
+}
+";
+    let port = "\
+type Port = Int where self >= 1 && self <= 65535
+
+fn listen(p: Port) -> Int {
+    p
+}
+
+pub fn run(x: Int) -> Int {
+    listen(x)
+}
+";
+    let requires = "\
+fn checked_div(a: Int, b: Int) -> Int
+    requires b != 0 else \"b must not be zero\"
+{
+    a / b
+}
+
+pub fn bad() -> Int {
+    checked_div(1, 0)
+}
+";
+    let ensures = "\
+fn clamp(x: Int) -> Int
+    ensures result >= 0
+{
+    if x < 0 {
+        return -1
+    }
+    x
+}
+";
+    let docs = [
+        ("untitled:percent", percent),
+        ("untitled:port", port),
+        ("untitled:requires", requires),
+        ("untitled:ensures", ensures),
+    ];
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    for (uri, text) in docs {
+        session.open(uri, text);
+    }
+    let out = session.finish();
+
+    let related_message =
+        |d: &JsonValue| s(&arr(d.get("relatedInformation").unwrap())[0], &["message"]).to_owned();
+    let related_start = |d: &JsonValue| {
+        start(
+            arr(d.get("relatedInformation").unwrap())[0]
+                .path(&["location", "range"])
+                .unwrap(),
+        )
+    };
+
+    // E0410: a definite violation names the value and the refinement.
+    let d = only_diagnostic(&out, "untitled:percent", "E0410");
+    assert_eq!(n(d, &["severity"]), 1);
+    let message = s(d, &["message"]);
+    assert!(
+        message.starts_with("value does not satisfy refined type `Percent`"),
+        "{message}"
+    );
+    assert_eq!(start(d.get("range").unwrap()), pos_of(percent, "150"));
+    assert_eq!(related_message(d), "refined type `Percent` declared here");
+    assert_eq!(related_start(d), pos_of(percent, "where self"));
+
+    // E0410: an unproven value points at the `Type.of` smart constructor.
+    let d = only_diagnostic(&out, "untitled:port", "E0410");
+    let message = s(d, &["message"]);
+    assert!(
+        message.starts_with("cannot prove value satisfies refined type `Port`"),
+        "{message}"
+    );
+    assert!(
+        message.contains("help: check the value at runtime with `Port.of(value)`"),
+        "{message}"
+    );
+    assert_eq!(start(d.get("range").unwrap()), pos_of(port, "x)\n}"));
+
+    // E0420: a call that always breaks the callee's precondition uses its `else` message.
+    let d = only_diagnostic(&out, "untitled:requires", "E0420");
+    let message = s(d, &["message"]);
+    assert!(message.starts_with("b must not be zero"), "{message}");
+    assert!(
+        message.contains("help: change the arguments so the precondition holds"),
+        "{message}"
+    );
+    assert_eq!(
+        start(d.get("range").unwrap()),
+        pos_of(requires, "checked_div(1, 0)")
+    );
+    assert_eq!(related_message(d), "precondition declared here");
+    assert_eq!(related_start(d), pos_of(requires, "requires b"));
+
+    // E0421: a return value that always breaks the postcondition.
+    let d = only_diagnostic(&out, "untitled:ensures", "E0421");
+    let message = s(d, &["message"]);
+    assert!(
+        message.starts_with("this return value violates the postcondition of `clamp`"),
+        "{message}"
+    );
+    assert_eq!(start(d.get("range").unwrap()), pos_of(ensures, "-1"));
+    assert_eq!(related_message(d), "postcondition declared here");
+    assert_eq!(related_start(d), pos_of(ensures, "ensures result"));
+}
+
+#[test]
+fn completion_offers_contract_keywords_assume_in_tests_and_refined_of() {
+    let text = "\
+type Percent = Int where self >= 0 && self <= 100
+
+type Plain = Int
+
+pub fn main(x: Int) -> Int {
+    let p = Percent.
+    let q = Plain.
+    0
+}
+
+test \"percent\"(x: Int) {
+    
+}
+";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(URI, text);
+    // Just past the `.` of `Percent.` and `Plain.`.
+    let after_dot = |needle: &str| {
+        let (line, col) = pos_of(text, needle);
+        let col = col + i64::try_from(needle.len()).unwrap() - 1;
+        (u32::try_from(line).unwrap(), u32::try_from(col).unwrap())
+    };
+    let (line, col) = after_dot("Percent.\n");
+    let c_refined = session.at("textDocument/completion", URI, line, col, "");
+    let (line, col) = after_dot("Plain.\n");
+    let c_plain = session.at("textDocument/completion", URI, line, col, "");
+    let c_fn = session.at("textDocument/completion", URI, 7, 4, "");
+    let c_test = session.at("textDocument/completion", URI, 11, 4, "");
+    let out = session.finish();
+
+    let items = |id| arr(out.result(id).get("items").unwrap()).to_vec();
+    let refined = items(c_refined);
+    let of = refined
+        .iter()
+        .find(|i| s(i, &["label"]) == "of")
+        .unwrap_or_else(|| panic!("no `of` in {refined:?}"));
+    assert_eq!(s(of, &["detail"]), "fn of(value: Int) -> Option<Percent>");
+    assert!(!labels(&items(c_plain)).contains(&"of"));
+
+    let in_fn = items(c_fn);
+    let in_fn = labels(&in_fn);
+    for keyword in ["where", "requires", "ensures"] {
+        assert!(in_fn.contains(&keyword), "{keyword} missing from {in_fn:?}");
+    }
+    assert!(!in_fn.contains(&"assume"), "{in_fn:?}");
+
+    let in_test = items(c_test);
+    let assume = in_test
+        .iter()
+        .find(|i| s(i, &["label"]) == "assume")
+        .unwrap_or_else(|| panic!("no `assume` in {in_test:?}"));
+    assert!(s(assume, &["detail"]).starts_with("fn assume(cond: Bool)"));
+}
+
+#[test]
+fn completion_offers_of_on_imported_refined_aliases() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("morrow-lsp-v012");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let net = "pub type Port = Int where self >= 1 && self <= 65535\n\npub type Raw = Int\n";
+    let main = "import net\nimport net { Port }\n\npub fn main() -> Int {\n    0\n}\n";
+    std::fs::write(dir.join("net.mr"), net).unwrap();
+    std::fs::write(dir.join("app.mr"), main).unwrap();
+    std::fs::write(dir.join("morrow.toml"), "[libs]\nnet = \"net.mr\"\n").unwrap();
+    let uri = morrow_lsp::pos::path_to_uri(&dir.join("app.mr"));
+    let typed = main.replace("    0\n", "    net.Port.\n    Port.\n    net.Raw.\n    0\n");
+
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(&uri, main);
+    session.change(&uri, 2, &typed);
+    let c_qualified = session.at("textDocument/completion", &uri, 4, 13, "");
+    let c_selective = session.at("textDocument/completion", &uri, 5, 9, "");
+    let c_plain = session.at("textDocument/completion", &uri, 6, 12, "");
+    let out = session.finish();
+
+    let items = |id| arr(out.result(id).get("items").unwrap()).to_vec();
+    for id in [c_qualified, c_selective] {
+        let found = items(id);
+        let of = found
+            .iter()
+            .find(|i| s(i, &["label"]) == "of")
+            .unwrap_or_else(|| panic!("no `of` in {found:?}"));
+        assert_eq!(s(of, &["detail"]), "fn of(value: Int) -> Option<Port>");
+    }
+    assert!(!labels(&items(c_plain)).contains(&"of"));
+}

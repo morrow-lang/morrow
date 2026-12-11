@@ -34,7 +34,17 @@
 //! | `E0312` | Lambda body mutates a local of an enclosing scope. |
 //! | `E0313` | `break`, `continue`, `return`, or `?` escapes a lambda body. |
 //! | `E0320` | Type cannot be encoded as or decoded from JSON. |
+//! | `E0410` | Value does not (or cannot be proven to) satisfy a refined type. |
+//! | `E0412` | Value violates a host policy (a refined `extern fn` parameter or an `else` refinement). |
+//! | `E0420` | Call definitely violates the callee's `requires` clause. |
+//! | `E0421` | Return value definitely violates the function's `ensures` clause. |
+//! | `E0430` | `assume(...)` outside a `test` block. |
 //! | `W0001` | Unreachable `match` arm. |
+//!
+//! Refinements and contracts: refined type aliases (`type P = Int where pred`) are erased to
+//! their base type; their predicates, `requires` / `ensures` clauses, and `assume(...)` are
+//! lowered here into ordinary HIR checks (see [`HirContracts`]), and [`crate::prove`] adds
+//! the static diagnostics. Programs that use none of them lower exactly as before.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -54,22 +64,23 @@ use morrow_core::{
     VariantDef,
 };
 use morrow_syntax::{
-    AssignOp, BinOp, Block, ConstLit, Expr, ExprKind, FormatAlign, FormatRadix, FormatSpec, Item,
-    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordUpdateExpr, Stmt, StmtKind,
-    StringPart, TypeExpr, TypeExprKind, UnaryOp, WhileLetStmt,
+    AssignOp, BinOp, Block, ConstLit, ContractClause, ContractKind, Expr, ExprKind, FormatAlign,
+    FormatRadix, FormatSpec, Item, MatchArm, MockDecl, Module, Param, Pattern, PatternKind,
+    RecordUpdateExpr, Stmt, StmtKind, StringPart, TypeExpr, TypeExprKind, UnaryOp, WhileLetStmt,
 };
 
 use crate::CompileOptions;
 use crate::caps::verify_capabilities;
 use crate::hir::{
-    HirBlock, HirConstValue, HirExpr, HirExprKind, HirFieldDefault, HirFn, HirLValue,
-    HirLValueStep, HirListHofKind, HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern,
-    HirPatternKind, HirProgram, HirPubConst, HirResultHofKind, HirStmt, HirStmtKind, HirTest,
-    const_host_value,
+    HirBlock, HirClause, HirConstValue, HirContracts, HirExpr, HirExprKind, HirFieldDefault, HirFn,
+    HirLValue, HirLValueStep, HirListHofKind, HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind,
+    HirPattern, HirPatternKind, HirProgram, HirPubConst, HirResultHofKind, HirStmt, HirStmtKind,
+    HirTest, const_host_value,
 };
+use crate::prove::expr_text;
 use crate::resolve::{
     DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup,
-    ResolvedCaps, build_module_graph_with, collect_globals, type_index, with_suggestion,
+    ResolvedCaps, SigRefine, build_module_graph_with, collect_globals, type_index, with_suggestion,
 };
 
 /// Maximum total generic specializations emitted per compilation.
@@ -362,6 +373,7 @@ fn check_modules(
         Vec::new()
     };
     let mono = RefCell::new(MonoState::new(globals.fns.len()));
+    let table = check_contract_table(&globals, &mut d, Some(&mono));
     let mut all_funcs: Vec<Option<HirFn>> = Vec::with_capacity(globals.fns.len());
     for entry in &globals.fns {
         if !entry.sig_ok {
@@ -370,6 +382,7 @@ fn check_modules(
         }
         let mut fcx = Fcx::new(&globals, &mut d, entry.module, entry.sig.ret.clone());
         fcx.mono = Some(&mono);
+        fcx.table = Some(&table);
         if collect_locals {
             fcx.locals = Some(LocalTracker::default());
         }
@@ -377,9 +390,15 @@ fn check_modules(
     }
     let mut pending_tests = Vec::new();
     if options.include_tests {
-        check_tests(&globals, &mut d, Some(&mono), &mut pending_tests);
+        check_tests(
+            &globals,
+            &mut d,
+            Some(&mono),
+            Some(&table),
+            &mut pending_tests,
+        );
     }
-    drain_mono(&globals, &mut d, &mono, collect_locals, None);
+    drain_mono(&globals, &mut d, &mono, Some(&table), collect_locals, None);
     let mono_state = mono.into_inner();
     all_funcs.extend(mono_state.results);
     let all_caps: Vec<Option<&ResolvedCaps>> = globals
@@ -389,6 +408,11 @@ fn check_modules(
         .chain(mono_state.caps.iter().map(Option::as_ref))
         .collect();
     verify_capabilities(&globals, &all_funcs, &all_caps, &mut d);
+    verify_pure_contracts(&globals, &all_funcs, &table, &mut d);
+    if !d.has_errors() {
+        let tests: Vec<&HirFn> = pending_tests.iter().map(|t| &t.test_fn).collect();
+        crate::prove::prove_program(&globals, &table, &all_funcs, &tests, &mut d);
+    }
     if d.has_errors() {
         return None;
     }
@@ -464,6 +488,7 @@ fn drain_mono(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
     mono: &RefCell<MonoState>,
+    table: Option<&ContractTable>,
     collect_locals: bool,
     mut record_out: Option<&mut Vec<BodyFacts>>,
 ) {
@@ -472,43 +497,54 @@ fn drain_mono(
         let Some((slot, job)) = next else {
             break;
         };
-        let (module, type_param_names, self_param, self_ty, params, ret_ty_span, body, span) =
-            match job.key {
-                GenericKey::Fn(idx) => {
-                    let Some(entry) = usize::try_from(idx).ok().and_then(|i| g.generic_fns.get(i))
-                    else {
-                        continue;
-                    };
-                    (
-                        entry.module,
-                        &entry.type_params,
-                        None,
-                        None,
-                        entry.decl.params.as_slice(),
-                        entry.decl.ret_ty.as_ref().map(|t| t.span),
-                        &entry.decl.body,
-                        entry.decl.span,
-                    )
-                }
-                GenericKey::Method(idx) => {
-                    let Some(entry) = usize::try_from(idx)
-                        .ok()
-                        .and_then(|i| g.generic_methods.get(i))
-                    else {
-                        continue;
-                    };
-                    (
-                        entry.module,
-                        &entry.type_params,
-                        entry.decl.self_param,
-                        entry.self_ty.as_ref(),
-                        entry.decl.params.as_slice(),
-                        entry.decl.ret_ty.as_ref().map(|t| t.span),
-                        &entry.decl.body,
-                        entry.decl.span,
-                    )
-                }
-            };
+        let (
+            module,
+            type_param_names,
+            self_param,
+            self_ty,
+            params,
+            ret_ty_span,
+            body,
+            span,
+            clauses,
+        ) = match job.key {
+            GenericKey::Fn(idx) => {
+                let Some(entry) = usize::try_from(idx).ok().and_then(|i| g.generic_fns.get(i))
+                else {
+                    continue;
+                };
+                (
+                    entry.module,
+                    &entry.type_params,
+                    None,
+                    None,
+                    entry.decl.params.as_slice(),
+                    entry.decl.ret_ty.as_ref().map(|t| t.span),
+                    &entry.decl.body,
+                    entry.decl.span,
+                    entry.decl.contracts.as_slice(),
+                )
+            }
+            GenericKey::Method(idx) => {
+                let Some(entry) = usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| g.generic_methods.get(i))
+                else {
+                    continue;
+                };
+                (
+                    entry.module,
+                    &entry.type_params,
+                    entry.decl.self_param,
+                    entry.self_ty.as_ref(),
+                    entry.decl.params.as_slice(),
+                    entry.decl.ret_ty.as_ref().map(|t| t.span),
+                    &entry.decl.body,
+                    entry.decl.span,
+                    entry.decl.contracts.as_slice(),
+                )
+            }
+        };
         let env: BTreeMap<String, TypeRef> = type_param_names
             .iter()
             .cloned()
@@ -516,6 +552,7 @@ fn drain_mono(
             .collect();
         let mut fcx = Fcx::new(g, d, module, job.sig.ret.clone());
         fcx.mono = Some(mono);
+        fcx.table = table;
         fcx.mono_chain = job.chain;
         fcx.type_params = Some(env);
         if collect_locals {
@@ -534,6 +571,11 @@ fn drain_mono(
             ret_ty_span,
             body,
             span,
+            &ContractSrc {
+                clauses,
+                refine: None,
+                export_name: None,
+            },
         );
         let rec = fcx.rec.take().unwrap_or_default();
         if let Some(out) = record_out.as_deref_mut() {
@@ -573,6 +615,7 @@ pub(crate) fn analyze_bodies(
     include_tests: bool,
 ) -> Vec<BodyFacts> {
     let mono = RefCell::new(MonoState::new(g.fns.len()));
+    let table = check_contract_table(g, d, Some(&mono));
     let mut out = Vec::new();
     let mut all_funcs: Vec<Option<HirFn>> = Vec::with_capacity(g.fns.len());
     for (idx, entry) in g.fns.iter().enumerate() {
@@ -582,6 +625,7 @@ pub(crate) fn analyze_bodies(
         }
         let mut fcx = Fcx::new(g, d, entry.module, entry.sig.ret.clone());
         fcx.mono = Some(&mono);
+        fcx.table = Some(&table);
         fcx.rec = Some(Recorder::default());
         let func = fcx.check_fn(entry);
         let rec = fcx.rec.take().unwrap_or_default();
@@ -603,6 +647,8 @@ pub(crate) fn analyze_bodies(
                 let params = test_param_types(g, d, root, &test.params);
                 let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
                 fcx.mono = Some(&mono);
+                fcx.table = Some(&table);
+                fcx.in_test = true;
                 fcx.rec = Some(Recorder::default());
                 fcx.scopes.push(BTreeMap::new());
                 if let Some(params) = &params {
@@ -620,7 +666,7 @@ pub(crate) fn analyze_bodies(
             }
         }
     }
-    drain_mono(g, d, &mono, false, Some(&mut out));
+    drain_mono(g, d, &mono, Some(&table), false, Some(&mut out));
     let mono_state = mono.into_inner();
     all_funcs.extend(mono_state.results);
     let all_caps: Vec<Option<&ResolvedCaps>> = g
@@ -630,6 +676,10 @@ pub(crate) fn analyze_bodies(
         .chain(mono_state.caps.iter().map(Option::as_ref))
         .collect();
     verify_capabilities(g, &all_funcs, &all_caps, d);
+    verify_pure_contracts(g, &all_funcs, &table, d);
+    if !d.has_errors() {
+        crate::prove::prove_program(g, &table, &all_funcs, &[], d);
+    }
     out
 }
 
@@ -853,6 +903,7 @@ fn check_tests(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
     mono: Option<&RefCell<MonoState>>,
+    table: Option<&ContractTable>,
     out: &mut Vec<PendingTest>,
 ) {
     let root = g.graph.root;
@@ -878,25 +929,34 @@ fn check_tests(
         };
         let mut fcx = Fcx::new(g, d, root, TypeRef::Unit);
         fcx.mono = mono;
+        fcx.table = table;
+        fcx.in_test = true;
         fcx.scopes.push(BTreeMap::new());
         fcx.bind_params(&test.params, &params);
         let body = fcx.block_against(&test.body, &TypeRef::Unit);
         fcx.scopes.pop();
         let local_count = fcx.next_slot;
+        let saw_assume = fcx.saw_assume;
+        let contracts = fcx.take_body_facts(HirContracts::default());
         let Some((body, _)) = body else {
             continue;
+        };
+        // A test that calls `assume(...)` returns `Bool`: `false` when an assumption did not
+        // hold (the run is discarded), `true` when the body completed.
+        let (body, ret) = if saw_assume {
+            (assume_test_body(body), TypeRef::Bool)
+        } else {
+            (body, TypeRef::Unit)
         };
         let test_fn = HirFn {
             name: format!("test {}", test.name),
             is_export: false,
-            sig: FnSig {
-                params,
-                ret: TypeRef::Unit,
-            },
+            sig: FnSig { params, ret },
             local_count,
             body,
             span: test.span,
             locals: Vec::new(),
+            contracts,
         };
         let mut mocks: Vec<(u32, HirFn)> = Vec::with_capacity(test.mocks.len());
         for mock in &test.mocks {
@@ -1032,6 +1092,7 @@ fn check_mock(
             },
             span: mock.span,
             locals: Vec::new(),
+            contracts: None,
         },
     ))
 }
@@ -1156,6 +1217,7 @@ const fn is_trivial(expr: &HirExpr) -> bool {
 }
 
 /// Per-function checking context.
+#[allow(clippy::struct_excessive_bools)] // independent per-body checking modes
 struct Fcx<'g, 'a, 'x, 'd> {
     g: &'g Globals<'a>,
     d: &'x mut Diags<'d>,
@@ -1182,6 +1244,18 @@ struct Fcx<'g, 'a, 'x, 'd> {
     mono_chain: Vec<(GenericKey, Vec<TypeRef>)>,
     /// Concrete type-parameter bindings when checking a generic specialization body.
     type_params: Option<BTreeMap<String, TypeRef>>,
+    /// Standalone-checked refinement predicates and extern contracts.
+    table: Option<&'x ContractTable>,
+    /// Checking a refinement predicate or contract clause (`return` and `?` are rejected).
+    pred_ctx: bool,
+    /// Checking a `test` body, where `assume(...)` is allowed.
+    in_test: bool,
+    /// Whether the test body called `assume(...)`.
+    saw_assume: bool,
+    /// `let` bindings with a refined annotation: `(slot, alias index, annotation span)`.
+    let_refines: Vec<(u32, u32, Span)>,
+    /// `Type.of(x)` sites: `(call span, alias index)`.
+    of_sites: Vec<(Span, u32)>,
 }
 
 /// Debug-local collection state of one function body.
@@ -1211,6 +1285,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             mono: None,
             mono_chain: Vec::new(),
             type_params: None,
+            table: None,
+            pred_ctx: false,
+            in_test: false,
+            saw_assume: false,
+            let_refines: Vec::new(),
+            of_sites: Vec::new(),
         }
     }
 
@@ -1581,6 +1661,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             FnSource::Fn(decl) => decl.ret_ty.as_ref().map(|t| t.span),
             FnSource::ImplMethod { decl, .. } => decl.ret_ty.as_ref().map(|t| t.span),
         };
+        let export_name = match &entry.source {
+            FnSource::Fn(decl) if entry.is_export => Some(decl.name.as_str()),
+            _ => None,
+        };
         self.check_fn_body(
             &entry.name,
             entry.is_export,
@@ -1591,6 +1675,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             ret_ty_span,
             entry.source.body(),
             entry.source.span(),
+            &ContractSrc {
+                clauses: entry.source.contracts(),
+                refine: Some(&entry.refine),
+                export_name,
+            },
         )
     }
 
@@ -1606,8 +1695,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         ret_ty_span: Option<Span>,
         body_ast: &Block,
         span: Span,
+        src: &ContractSrc<'_>,
     ) -> Option<HirFn> {
         self.scopes.push(BTreeMap::new());
+        let first_slot = self.next_slot;
         if let (Some(self_span), Some(sty)) = (self_param, self_ty) {
             self.bind("self", Some(sty.clone()), false, BindSite::Param(self_span));
             let rest_tys = sig.params.get(1..).unwrap_or(&[]);
@@ -1615,6 +1706,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         } else {
             self.bind_params(params, &sig.params);
         }
+        let contracts = self.fn_contracts(src, is_export, sig, first_slot);
         self.ret_span = ret_ty_span;
         let ret = sig.ret.clone();
         let start = self.d.len();
@@ -1629,6 +1721,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
         self.note_end(span.end);
         self.pop_scope();
+        let contracts = self.take_body_facts(contracts?);
         let (body, _) = body?;
         let locals = self.locals.take().map(|t| t.done).unwrap_or_default();
         Some(HirFn {
@@ -1639,6 +1732,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             body,
             span,
             locals,
+            contracts,
         })
     }
 
@@ -1774,6 +1868,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 } else {
                     Some(self.bind(name, Some(bound_ty), *mutable, site))
                 };
+                if let (Some(te), Some(slot)) = (ty, slot)
+                    && let Some(refine) = self.g.refine_of(self.module, te)
+                {
+                    self.let_refines.push((slot, refine, te.span));
+                }
                 mk(
                     HirStmtKind::Let {
                         slot,
@@ -1880,6 +1979,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 mk(kind, true)
             }
             StmtKind::Return(value) => {
+                if self.pred_ctx {
+                    self.d.error(
+                        "E0313",
+                        span,
+                        "`return` cannot leave a refinement predicate or contract clause",
+                    );
+                    return None;
+                }
                 if self.lambda_floor.is_some() {
                     self.d
                         .error("E0313", span, "`return` cannot leave a lambda body");
@@ -3150,6 +3257,9 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 if matches!(name.as_str(), "assert" | "assert_eq") && !self.is_item(name) {
                     return self.assert_call(name, args, span);
                 }
+                if name == "assume" && !self.is_item(name) {
+                    return self.assume_call(args, span);
+                }
                 self.call_item(None, name, callee.span, args, exp, span)
             }
             ExprKind::Field {
@@ -3351,6 +3461,13 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 }
                 let what = format!("extern function `{name}`");
                 let (args, div) = self.args_against(args, &ext.sig.params, &what, span)?;
+                let checked = g.extern_refines.get(i).is_some_and(|r| !r.is_empty())
+                    || g.extern_decls
+                        .get(i)
+                        .is_some_and(|decl| !decl.contracts.is_empty());
+                if checked {
+                    return self.lower_checked_extern(idx, args, &ext.sig, span, div);
+                }
                 Some(Ck::new(
                     HirExprKind::CallExtern {
                         extern_idx: idx,
@@ -5675,6 +5792,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         {
             return self.call_item(Some(module), method, method_span, args, exp, span);
         }
+        // Smart constructor of a refined type: `Percent.of(x)` / `mod.Percent.of(x)`.
+        if method == "of"
+            && let Some(refine) = self.refined_receiver(receiver)
+        {
+            return self.refined_of(refine, args, span);
+        }
         // Associated function call: `TypeName.method(...)` or `mod.TypeName.method(...)`.
         if let Some((type_id, type_label)) = self.try_associated_type_receiver(receiver) {
             return self.call_associated_method(
@@ -6042,6 +6165,15 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     }
 
     fn try_expr(&mut self, inner: &Expr, exp: Option<&TypeRef>, span: Span) -> Option<Ck> {
+        if self.pred_ctx {
+            self.d.error(
+                "E0313",
+                span,
+                "`?` cannot leave a refinement predicate or contract clause",
+            );
+            let _ = self.expr(inner, None);
+            return None;
+        }
         if self.lambda_floor.is_some() {
             self.d
                 .error("E0313", span, "`?` cannot leave a lambda body");
@@ -7422,5 +7554,753 @@ fn unify_type_expr(
                 unify_type_expr(err, a_err, type_params, bindings);
             }
         }
+    }
+}
+
+// ----- refinements, contracts, and `assume` -----------------------------------------------
+
+/// Refinement predicates and extern / `expect` contracts, each checked once on its own.
+#[derive(Debug, Default)]
+pub(crate) struct ContractTable {
+    /// Refinement predicate of each refined alias (`self` in slot 0); `None` when it failed
+    /// to check (already reported).
+    pub preds: BTreeMap<u32, Option<HirExpr>>,
+    /// Contracts of each extern that has clauses.
+    pub externs: BTreeMap<u32, ExternContracts>,
+    /// Whether the clauses of each `expect pub fn` (by index) checked.
+    pub expects_ok: BTreeMap<usize, bool>,
+}
+
+/// Checked `requires` / `ensures` clauses of one extern (parameters in slots `0..n`), used
+/// for purity verification and by the prover. Call sites re-check the clauses inline.
+#[derive(Debug, Default)]
+pub(crate) struct ExternContracts {
+    pub requires: Vec<HirClause>,
+    pub ensures: Vec<HirClause>,
+    pub ok: bool,
+}
+
+/// Where a function's contracts come from.
+pub(crate) struct ContractSrc<'s> {
+    pub clauses: &'s [ContractClause],
+    pub refine: Option<&'s SigRefine>,
+    /// Source name of a root `pub fn`, which inherits a matching `expect pub fn`'s clauses.
+    pub export_name: Option<&'s str>,
+}
+
+/// Checked `requires` and `ensures` clauses of one signature.
+#[derive(Debug, Default)]
+struct ClauseParts {
+    requires: Vec<HirClause>,
+    ensures: Vec<HirClause>,
+    result_slot: Option<u32>,
+    ok: bool,
+}
+
+fn clause_message(clause: &ContractClause) -> Option<String> {
+    clause.message.as_ref().map(|m| m.text.clone())
+}
+
+fn assert_stmt(clause: HirClause) -> HirStmt {
+    HirStmt {
+        kind: HirStmtKind::Assert { cond: clause.cond },
+        span: clause.span,
+    }
+}
+
+/// Check every refinement predicate and every extern / `expect pub fn` contract clause once,
+/// reporting their errors at the declaration.
+fn check_contract_table(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    mono: Option<&RefCell<MonoState>>,
+) -> ContractTable {
+    let mut table = ContractTable::default();
+    for (idx, entry) in &g.refines {
+        let Some(base) = g.alias_type(*idx) else {
+            table.preds.insert(*idx, None);
+            continue;
+        };
+        let mut fcx = Fcx::new(g, d, entry.module, TypeRef::Bool);
+        fcx.mono = mono;
+        fcx.pred_ctx = true;
+        fcx.scopes.push(BTreeMap::new());
+        fcx.bind(
+            "self",
+            Some(base),
+            false,
+            BindSite::Param(entry.refinement.span),
+        );
+        let hir = fcx
+            .expr_against(&entry.refinement.pred, &TypeRef::Bool)
+            .map(|c| c.e);
+        table.preds.insert(*idx, hir);
+    }
+    for (i, decl) in g.extern_decls.iter().enumerate() {
+        if decl.contracts.is_empty() || !g.extern_ok.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let (Ok(idx), Some(ext)) = (u32::try_from(i), g.externs.get(i)) else {
+            continue;
+        };
+        let module = g.extern_origins.get(i).map_or(g.graph.root, |(m, _)| *m);
+        let mut fcx = Fcx::new(g, d, module, ext.sig.ret.clone());
+        fcx.mono = mono;
+        fcx.scopes.push(BTreeMap::new());
+        fcx.bind_params(&decl.params, &ext.sig.params);
+        let parts = fcx.contract_clauses(&decl.contracts, &ext.sig.ret);
+        table.externs.insert(
+            idx,
+            ExternContracts {
+                requires: parts.requires,
+                ensures: parts.ensures,
+                ok: parts.ok,
+            },
+        );
+    }
+    for (i, exp) in g.expect_fns.iter().enumerate() {
+        if exp.decl.contracts.is_empty() || !exp.sig_ok {
+            continue;
+        }
+        let mut fcx = Fcx::new(g, d, exp.module, exp.sig.ret.clone());
+        fcx.mono = mono;
+        fcx.scopes.push(BTreeMap::new());
+        fcx.bind_params(&exp.decl.params, &exp.sig.params);
+        let parts = fcx.contract_clauses(&exp.decl.contracts, &exp.sig.ret);
+        table.expects_ok.insert(i, parts.ok);
+    }
+    table
+}
+
+/// Verify that refinement predicates and contract clauses cannot reach a host extern.
+fn verify_pure_contracts(
+    g: &Globals<'_>,
+    all_funcs: &[Option<HirFn>],
+    table: &ContractTable,
+    d: &mut Diags<'_>,
+) {
+    let mut items: Vec<(String, Span, Vec<&HirExpr>)> = Vec::new();
+    for (idx, pred) in &table.preds {
+        let (Some(pred), Some(entry)) = (pred, g.refines.get(idx)) else {
+            continue;
+        };
+        items.push((
+            format!("refinement predicate of `{}`", entry.name),
+            entry.refinement.span,
+            alloc::vec![pred],
+        ));
+    }
+    for (idx, ext) in &table.externs {
+        let name = usize::try_from(*idx)
+            .ok()
+            .and_then(|i| g.externs.get(i))
+            .map_or("<extern>", |e| e.qualified_name.as_str());
+        for clause in ext.requires.iter().chain(&ext.ensures) {
+            items.push((
+                format!("contract clause of `{name}`"),
+                clause.span,
+                alloc::vec![&clause.cond],
+            ));
+        }
+    }
+    for func in all_funcs.iter().flatten() {
+        let Some(contracts) = &func.contracts else {
+            continue;
+        };
+        for clause in contracts.requires.iter().chain(&contracts.ensures) {
+            items.push((
+                format!("contract clause of `{}`", func.name),
+                clause.span,
+                alloc::vec![&clause.cond],
+            ));
+        }
+    }
+    if items.is_empty() {
+        return;
+    }
+    crate::caps::verify_pure_exprs(g, all_funcs, &items, d);
+}
+
+/// Body of a test that calls `assume(...)`: its statements and final expression, then `true`.
+fn assume_test_body(mut body: HirBlock) -> HirBlock {
+    let span = body.span;
+    if let Some(tail) = body.tail.take() {
+        let tail_span = tail.span;
+        body.stmts.push(HirStmt {
+            kind: HirStmtKind::Expr(*tail),
+            span: tail_span,
+        });
+    }
+    body.tail = Some(bx(HirExpr {
+        kind: HirExprKind::Bool(true),
+        ty: TypeRef::Bool,
+        span,
+    }));
+    body.ty = TypeRef::Bool;
+    body
+}
+
+impl Fcx<'_, '_, '_, '_> {
+    /// Check `requires` clauses against the current scope and `ensures` clauses with
+    /// `result` bound to a fresh slot of type `ret`.
+    fn contract_clauses(&mut self, clauses: &[ContractClause], ret: &TypeRef) -> ClauseParts {
+        let saved = core::mem::replace(&mut self.pred_ctx, true);
+        let mut parts = ClauseParts {
+            ok: true,
+            ..ClauseParts::default()
+        };
+        for clause in clauses.iter().filter(|c| c.kind == ContractKind::Requires) {
+            match self.expr_against(&clause.pred, &TypeRef::Bool) {
+                Some(ck) => parts.requires.push(HirClause {
+                    cond: ck.e,
+                    span: clause.span,
+                    message: clause_message(clause),
+                    text: expr_text(&clause.pred),
+                }),
+                None => parts.ok = false,
+            }
+        }
+        let mut ensures = clauses
+            .iter()
+            .filter(|c| c.kind == ContractKind::Ensures)
+            .peekable();
+        if let Some(first) = ensures.peek() {
+            self.scopes.push(BTreeMap::new());
+            let slot = self.bind(
+                "result",
+                Some(ret.clone()),
+                false,
+                BindSite::Other(first.span),
+            );
+            parts.result_slot = Some(slot);
+            for clause in ensures {
+                match self.expr_against(&clause.pred, &TypeRef::Bool) {
+                    Some(ck) => parts.ensures.push(HirClause {
+                        cond: ck.e,
+                        span: clause.span,
+                        message: clause_message(clause),
+                        text: expr_text(&clause.pred),
+                    }),
+                    None => parts.ok = false,
+                }
+            }
+            self.pop_scope();
+        }
+        self.pred_ctx = saved;
+        parts
+    }
+
+    /// Contracts of the function whose parameters were just bound starting at `first_slot`.
+    ///
+    /// `None` when a clause failed to check (already reported).
+    fn fn_contracts(
+        &mut self,
+        src: &ContractSrc<'_>,
+        is_export: bool,
+        sig: &FnSig,
+        first_slot: u32,
+    ) -> Option<HirContracts> {
+        let mut out = HirContracts::default();
+        if let Some(refine) = src.refine {
+            out.param_refines.clone_from(&refine.params);
+            out.ret_refine = refine.ret;
+        }
+        let param_slot = |i: usize| u32::try_from(i).ok().map(|i| first_slot.saturating_add(i));
+        if is_export {
+            for (i, refine) in out.param_refines.clone().into_iter().enumerate() {
+                let (Some(refine), Some(ty), Some(slot)) =
+                    (refine, sig.params.get(i), param_slot(i))
+                else {
+                    continue;
+                };
+                let checks = self.refine_checks(refine, slot, ty);
+                out.prologue.extend(checks);
+            }
+        }
+        let parts = self.contract_clauses(src.clauses, &sig.ret);
+        let mut ok = parts.ok;
+        out.requires = parts.requires;
+        out.ensures = parts.ensures;
+        let mut result_slot = parts.result_slot;
+        if let Some(name) = src.export_name {
+            let g = self.g;
+            let table = self.table;
+            for (i, exp) in g.expect_fns.iter().enumerate() {
+                let inherits = exp.module != g.graph.root
+                    && exp.decl.name == name
+                    && exp.decl.params.len() == sig.params.len()
+                    && table.is_some_and(|t| t.expects_ok.get(&i).copied().unwrap_or(false));
+                if !inherits {
+                    continue;
+                }
+                let mut binds: Vec<(String, u32, TypeRef)> = Vec::new();
+                for (k, (param, ty)) in exp.decl.params.iter().zip(&sig.params).enumerate() {
+                    if let Some(slot) = param_slot(k) {
+                        binds.push((param.name.clone(), slot, ty.clone()));
+                    }
+                }
+                for clause in &exp.decl.contracts {
+                    let mut binds = binds.clone();
+                    if clause.kind == ContractKind::Ensures {
+                        let slot = *result_slot.get_or_insert_with(|| self.fresh_slot());
+                        binds.push((String::from("result"), slot, sig.ret.clone()));
+                    }
+                    let Some(cond) = self.inline_check(exp.module, &binds, &clause.pred) else {
+                        ok = false;
+                        continue;
+                    };
+                    let hir = HirClause {
+                        cond,
+                        span: clause.span,
+                        message: clause_message(clause),
+                        text: expr_text(&clause.pred),
+                    };
+                    match clause.kind {
+                        ContractKind::Requires => out.requires.push(hir),
+                        ContractKind::Ensures => out.ensures.push(hir),
+                    }
+                }
+            }
+        }
+        out.result_slot = result_slot.unwrap_or(0);
+        out.prologue.extend(out.requires.iter().cloned());
+        ok.then_some(out)
+    }
+
+    /// Final contracts of a checked body: `base` plus the `let` refinements and `Type.of`
+    /// sites recorded while checking it; `None` when there is nothing to keep.
+    fn take_body_facts(&mut self, mut base: HirContracts) -> Option<Box<HirContracts>> {
+        base.let_refines = core::mem::take(&mut self.let_refines);
+        base.of_sites = core::mem::take(&mut self.of_sites);
+        (!base.is_empty()).then(|| bx(base))
+    }
+
+    /// Runtime checks that the value in `slot` (of erased type `ty`) satisfies refinement
+    /// `refine`, outermost declared alias last.
+    fn refine_checks(&mut self, refine: u32, slot: u32, ty: &TypeRef) -> Vec<HirClause> {
+        let g = self.g;
+        let mut out = Vec::new();
+        for alias in g.refine_chain(refine).into_iter().rev() {
+            let Some(entry) = g.refines.get(&alias) else {
+                continue;
+            };
+            if let Some(cond) = self.inline_pred(alias, slot, ty) {
+                out.push(HirClause {
+                    cond,
+                    span: entry.refinement.span,
+                    message: entry.refinement.message.as_ref().map(|m| m.text.clone()),
+                    text: expr_text(&entry.refinement.pred),
+                });
+            }
+        }
+        out
+    }
+
+    /// The predicate of refined alias `alias` with `self` bound to `slot`, checked in place.
+    fn inline_pred(&mut self, alias: u32, slot: u32, ty: &TypeRef) -> Option<HirExpr> {
+        let entry = self.g.refines.get(&alias)?;
+        let checked = self
+            .table
+            .and_then(|t| t.preds.get(&alias))
+            .is_some_and(Option::is_some);
+        if !checked {
+            return None;
+        }
+        let binds = [(String::from("self"), slot, ty.clone())];
+        self.inline_check(entry.module, &binds, &entry.refinement.pred)
+    }
+
+    /// Re-check `pred` (already checked and reported once) in module `module` with only
+    /// `binds` in scope, allocating its locals in the current function.
+    fn inline_check(
+        &mut self,
+        module: usize,
+        binds: &[(String, u32, TypeRef)],
+        pred: &Expr,
+    ) -> Option<HirExpr> {
+        let saved_scopes = core::mem::take(&mut self.scopes);
+        let saved_module = core::mem::replace(&mut self.module, module);
+        let saved_floor = self.lambda_floor.take();
+        let saved_loops = core::mem::replace(&mut self.loop_depth, 0);
+        let saved_params = self.type_params.take();
+        let saved_rec = self.rec.take();
+        let saved_locals = self.locals.take();
+        let saved_high = self.high_water;
+        let saved_ctx = core::mem::replace(&mut self.pred_ctx, true);
+        let saved_test = core::mem::replace(&mut self.in_test, false);
+        let muted = self.d.set_muted(true);
+        let mut scope = BTreeMap::new();
+        for (name, slot, ty) in binds {
+            scope.insert(
+                name.clone(),
+                Local {
+                    slot: *slot,
+                    ty: Some(ty.clone()),
+                    mutable: false,
+                    site: BindSite::Other(pred.span),
+                },
+            );
+        }
+        self.scopes.push(scope);
+        let checked = self.expr_against(pred, &TypeRef::Bool).map(|c| c.e);
+        self.d.set_muted(muted);
+        self.scopes = saved_scopes;
+        self.module = saved_module;
+        self.lambda_floor = saved_floor;
+        self.loop_depth = saved_loops;
+        self.type_params = saved_params;
+        self.rec = saved_rec;
+        self.locals = saved_locals;
+        self.high_water = saved_high;
+        self.pred_ctx = saved_ctx;
+        self.in_test = saved_test;
+        if checked.is_none() {
+            self.d.error(
+                "E0410",
+                pred.span,
+                "this predicate could not be lowered at a use site (internal error)",
+            );
+        }
+        checked
+    }
+
+    /// Lower a call to an extern with refined parameters, a refined result, or contract
+    /// clauses: arguments go to temporaries, every check runs before the host call (and the
+    /// result checks right after it), and the result is the block's value.
+    fn lower_checked_extern(
+        &mut self,
+        idx: u32,
+        args: Vec<HirExpr>,
+        sig: &FnSig,
+        span: Span,
+        div: bool,
+    ) -> Option<Ck> {
+        let g = self.g;
+        let i = usize::try_from(idx).ok()?;
+        let refine = g.extern_refines.get(i).cloned().unwrap_or_default();
+        let decl = g.extern_decls.get(i).copied();
+        let module = g.extern_origins.get(i).map_or(self.module, |(m, _)| *m);
+        let clauses_ok = self
+            .table
+            .and_then(|t| t.externs.get(&idx))
+            .is_some_and(|c| c.ok);
+        let mut stmts = Vec::with_capacity(args.len().saturating_mul(2).saturating_add(2));
+        let mut locals = Vec::with_capacity(args.len());
+        let mut binds: Vec<(String, u32, TypeRef)> = Vec::new();
+        for (k, arg) in args.into_iter().enumerate() {
+            let slot = self.fresh_slot();
+            let (arg_span, arg_ty) = (arg.span, arg.ty.clone());
+            stmts.push(HirStmt {
+                kind: HirStmtKind::Let {
+                    slot: Some(slot),
+                    value: arg,
+                },
+                span: arg_span,
+            });
+            locals.push(HirExpr {
+                kind: HirExprKind::Local(slot),
+                ty: arg_ty.clone(),
+                span: arg_span,
+            });
+            if let Some(param) = decl.and_then(|d| d.params.get(k)) {
+                binds.push((param.name.clone(), slot, arg_ty.clone()));
+            }
+            if let Some(Some(r)) = refine.params.get(k) {
+                let checks = self.refine_checks(*r, slot, &arg_ty);
+                stmts.extend(checks.into_iter().map(assert_stmt));
+            }
+        }
+        let clauses: &[ContractClause] = match (decl, clauses_ok) {
+            (Some(decl), true) => &decl.contracts,
+            _ => &[],
+        };
+        for clause in clauses.iter().filter(|c| c.kind == ContractKind::Requires) {
+            if let Some(cond) = self.inline_check(module, &binds, &clause.pred) {
+                stmts.push(assert_stmt(HirClause {
+                    cond,
+                    span: clause.span,
+                    message: None,
+                    text: String::new(),
+                }));
+            }
+        }
+        let result = self.fresh_slot();
+        stmts.push(HirStmt {
+            kind: HirStmtKind::Let {
+                slot: Some(result),
+                value: HirExpr {
+                    kind: HirExprKind::CallExtern {
+                        extern_idx: idx,
+                        args: locals,
+                    },
+                    ty: sig.ret.clone(),
+                    span,
+                },
+            },
+            span,
+        });
+        if let Some(r) = refine.ret {
+            let checks = self.refine_checks(r, result, &sig.ret);
+            stmts.extend(checks.into_iter().map(assert_stmt));
+        }
+        binds.push((String::from("result"), result, sig.ret.clone()));
+        for clause in clauses.iter().filter(|c| c.kind == ContractKind::Ensures) {
+            if let Some(cond) = self.inline_check(module, &binds, &clause.pred) {
+                stmts.push(assert_stmt(HirClause {
+                    cond,
+                    span: clause.span,
+                    message: None,
+                    text: String::new(),
+                }));
+            }
+        }
+        let tail = HirExpr {
+            kind: HirExprKind::Local(result),
+            ty: sig.ret.clone(),
+            span,
+        };
+        let block = HirBlock {
+            stmts,
+            tail: Some(bx(tail)),
+            ty: sig.ret.clone(),
+            span,
+        };
+        Some(Ck::new(
+            HirExprKind::Block(block),
+            sig.ret.clone(),
+            span,
+            div,
+        ))
+    }
+
+    /// Prelude `assume(cond)` in a `test` body: `if !cond { return false }`.
+    fn assume_call(&mut self, args: &[Expr], span: Span) -> Option<Ck> {
+        let [cond] = args else {
+            self.d
+                .error("E0202", span, "`assume` expects exactly 1 argument");
+            for arg in args {
+                let _ = self.expr(arg, None);
+            }
+            return None;
+        };
+        if !self.in_test {
+            let _ = self.expr(cond, None);
+            self.d.report(
+                Diagnostic::error(
+                    "E0430",
+                    span,
+                    "`assume` can only be used inside `test` blocks",
+                )
+                .with_label("not inside a `test` block")
+                .with_hint(
+                    "use `assume(cond)` in a property test to discard generated inputs; in functions, state the condition with `requires` or check it and return early",
+                ),
+            );
+            return None;
+        }
+        if self.reject_in_lambda("`assume`", span) {
+            let _ = self.expr(cond, None);
+            return None;
+        }
+        let cond = self.expr_against(cond, &TypeRef::Bool)?;
+        self.saw_assume = true;
+        let cond_span = cond.e.span;
+        let not = HirExpr {
+            kind: HirExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: bx(cond.e),
+            },
+            ty: TypeRef::Bool,
+            span: cond_span,
+        };
+        let discard = HirBlock {
+            stmts: alloc::vec![HirStmt {
+                kind: HirStmtKind::Return(Some(HirExpr {
+                    kind: HirExprKind::Bool(false),
+                    ty: TypeRef::Bool,
+                    span,
+                })),
+                span,
+            }],
+            tail: None,
+            ty: TypeRef::Unit,
+            span,
+        };
+        let check = HirExpr {
+            kind: HirExprKind::If {
+                cond: bx(not),
+                then_block: discard,
+                else_expr: None,
+            },
+            ty: TypeRef::Unit,
+            span,
+        };
+        let block = HirBlock {
+            stmts: alloc::vec![HirStmt {
+                kind: HirStmtKind::Expr(check),
+                span,
+            }],
+            tail: None,
+            ty: TypeRef::Unit,
+            span,
+        };
+        Some(Ck::new(
+            HirExprKind::Block(block),
+            TypeRef::Unit,
+            span,
+            cond.div,
+        ))
+    }
+
+    /// The refined alias that `receiver` names (`Percent` or `mod.Percent`), if any.
+    fn refined_receiver(&mut self, receiver: &Expr) -> Option<u32> {
+        let g = self.g;
+        match &receiver.kind {
+            ExprKind::Ident(name) if self.local(name).is_none() => {
+                let entry = g
+                    .items
+                    .get(self.module)
+                    .and_then(|ns| ns.get(name.as_str()))
+                    .copied()
+                    .or_else(|| {
+                        g.selective_items
+                            .get(self.module)
+                            .and_then(|sel| sel.get(name.as_str()))
+                            .map(|s| s.entry)
+                    })?;
+                let ItemKind::TypeAlias(idx) = entry.kind else {
+                    return None;
+                };
+                g.refines.contains_key(&idx).then_some(idx)
+            }
+            ExprKind::Field {
+                target,
+                field,
+                field_span,
+            } => {
+                let ExprKind::Ident(m) = &target.kind else {
+                    return None;
+                };
+                if self.local(m).is_some() || !self.is_module_ref(m) {
+                    return None;
+                }
+                let target_mod = g.imported_module(self.module, m)?;
+                let entry = g.items.get(target_mod)?.get(field.as_str()).copied()?;
+                let ItemKind::TypeAlias(idx) = entry.kind else {
+                    return None;
+                };
+                if !g.refines.contains_key(&idx) {
+                    return None;
+                }
+                if !entry.is_pub {
+                    self.d.error_hint(
+                        "E0102",
+                        *field_span,
+                        format!("type `{m}.{field}` is private"),
+                        format!("mark `{field}` as `pub` in module `{m}`"),
+                    );
+                }
+                Some(idx)
+            }
+            _ => None,
+        }
+    }
+
+    /// `Refined.of(x)`: `Some(x)` when `x` satisfies the refinement, else `None`.
+    ///
+    /// Lowers to: `x` into a temporary, then `if pred(temp) { Some(temp) } else { None }`.
+    fn refined_of(&mut self, refine: u32, args: &[Expr], span: Span) -> Option<Ck> {
+        let g = self.g;
+        let name = g.refines.get(&refine).map(|r| r.name.clone())?;
+        let [arg] = args else {
+            self.d.error(
+                "E0202",
+                span,
+                format!("`{name}.of` expects exactly 1 argument"),
+            );
+            for arg in args {
+                let _ = self.expr(arg, None);
+            }
+            return None;
+        };
+        let base = g.alias_type(refine)?;
+        let value = self.expr_against(arg, &base)?;
+        if self.table.is_none() {
+            self.d.error(
+                "E0207",
+                span,
+                format!("`{name}.of` cannot be used inside a refinement predicate"),
+            );
+            return None;
+        }
+        let slot = self.fresh_slot();
+        let mut cond: Option<HirExpr> = None;
+        for check in self.refine_checks(refine, slot, &base) {
+            cond = Some(match cond {
+                None => check.cond,
+                Some(prev) => HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOp::And,
+                        left: bx(prev),
+                        right: bx(check.cond),
+                    },
+                    ty: TypeRef::Bool,
+                    span,
+                },
+            });
+        }
+        let cond = cond?;
+        let opt_ty = TypeRef::Option(bx(base.clone()));
+        let value_span = value.e.span;
+        let some = HirExpr {
+            kind: HirExprKind::VariantInit {
+                type_id: OPTION_TYPE_ID,
+                variant_idx: 1,
+                args: alloc::vec![HirExpr {
+                    kind: HirExprKind::Local(slot),
+                    ty: base,
+                    span: value_span,
+                }],
+            },
+            ty: opt_ty.clone(),
+            span,
+        };
+        let none = HirExpr {
+            kind: HirExprKind::VariantInit {
+                type_id: OPTION_TYPE_ID,
+                variant_idx: 0,
+                args: Vec::new(),
+            },
+            ty: opt_ty.clone(),
+            span,
+        };
+        let pick = HirExpr {
+            kind: HirExprKind::If {
+                cond: bx(cond),
+                then_block: HirBlock {
+                    stmts: Vec::new(),
+                    tail: Some(bx(some)),
+                    ty: opt_ty.clone(),
+                    span,
+                },
+                else_expr: Some(bx(none)),
+            },
+            ty: opt_ty.clone(),
+            span,
+        };
+        let block = HirBlock {
+            stmts: alloc::vec![HirStmt {
+                kind: HirStmtKind::Let {
+                    slot: Some(slot),
+                    value: value.e,
+                },
+                span: value_span,
+            }],
+            tail: Some(bx(pick)),
+            ty: opt_ty.clone(),
+            span,
+        };
+        self.of_sites.push((span, refine));
+        Some(Ck::new(HirExprKind::Block(block), opt_ty, span, value.div))
     }
 }

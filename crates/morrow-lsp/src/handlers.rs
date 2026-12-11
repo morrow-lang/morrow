@@ -20,9 +20,10 @@ pub const KEYWORDS: &[&str] = &[
     "type", "impl", "self",
 ];
 
-/// Contextual keywords: reserved only in their position (`pure fn`, `uses [...]`), so they
-/// stay valid identifiers but are still offered as completions.
-pub const CONTEXTUAL_KEYWORDS: &[&str] = &["pure", "uses"];
+/// Contextual keywords: reserved only in their position (`pure fn`, `uses [...]`,
+/// `type T = U where ...`, `fn f() requires ... ensures ...`), so they stay valid identifiers
+/// but are still offered as completions.
+pub const CONTEXTUAL_KEYWORDS: &[&str] = &["pure", "uses", "where", "requires", "ensures"];
 
 /// Whether `name` is a valid, non-keyword Morrow identifier.
 pub fn is_identifier(name: &str) -> bool {

@@ -1,5 +1,5 @@
 /**
- * @file Tree-sitter grammar for Morrow v0.9
+ * @file Tree-sitter grammar for Morrow v0.12
  * @license MIT
  *
  * Statement termination mirrors the reference lexer/parser in
@@ -9,6 +9,10 @@
  * `.`, `|>` or `else`. The external scanner (`src/scanner.c`) emits the hidden
  * `_newline` token only when the parse state accepts it, and also lexes raw
  * strings `r#"..."#` with any number of `#`s.
+ *
+ * Contextual keywords (`pure`, `uses`, `where`, `requires`, `ensures`) are
+ * keyword tokens only where the parse state accepts them, so they stay valid
+ * identifiers everywhere else, as in the reference parser.
  */
 
 /// <reference types="tree-sitter-cli/dsl" />
@@ -140,7 +144,32 @@ module.exports = grammar({
       field('name', $._type_identifier),
       '=',
       field('type', $._type),
+      optional(field('refinement', $.refinement_clause)),
     ),
+
+    // `where <pred> [else "message"]`: the alias is a refined type.
+    refinement_clause: $ => seq(
+      'where',
+      field('condition', $._expression),
+      optional(field('message', $.contract_message)),
+    ),
+
+    // `else "message"` after a refinement or contract predicate.
+    contract_message: $ => seq('else', field('text', $.string)),
+
+    requires_clause: $ => seq(
+      'requires',
+      field('condition', $._expression),
+      optional(field('message', $.contract_message)),
+    ),
+
+    ensures_clause: $ => seq(
+      'ensures',
+      field('condition', $._expression),
+      optional(field('message', $.contract_message)),
+    ),
+
+    _contract_clause: $ => choice($.requires_clause, $.ensures_clause),
 
     record_declaration: $ => seq(
       optional($.visibility_modifier),
@@ -203,6 +232,7 @@ module.exports = grammar({
       field('parameters', $.method_parameters),
       optional(seq('->', field('return_type', $._type))),
       optional(field('uses', $.uses_clause)),
+      repeat(field('contract', $._contract_clause)),
       field('body', $.block),
     ),
 
@@ -233,6 +263,7 @@ module.exports = grammar({
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
       optional(field('uses', $.uses_clause)),
+      repeat(field('contract', $._contract_clause)),
       field('body', $.block),
     ),
 
@@ -243,6 +274,7 @@ module.exports = grammar({
       field('name', $.identifier),
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
+      repeat(field('contract', $._contract_clause)),
     ),
 
     // Contextual interface contracts: `expect` is only special before `pub` at item level.
@@ -255,6 +287,7 @@ module.exports = grammar({
       field('parameters', $.parameters),
       optional(seq('->', field('return_type', $._type))),
       optional(field('uses', $.uses_clause)),
+      repeat(field('contract', $._contract_clause)),
     ),
 
     expect_const_declaration: $ => seq(

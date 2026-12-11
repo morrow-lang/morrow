@@ -20,6 +20,12 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "debug")]
+use morrow_bytecode::Program;
+#[cfg(feature = "debug")]
+use morrow_bytecode::opcode::{Op, decode_inst};
+#[cfg(feature = "debug")]
+use morrow_core::{HostError, Limits};
 use morrow_core::{
     HostValue, MapKey, MapKeyType, RunStats, Trap, TrapKind, TypeDef, TypeRef, TypeTable,
 };
@@ -467,7 +473,7 @@ impl Generator<'_, '_> {
 }
 
 /// Generate arguments for `params` from a live stream, returning them with their tape.
-fn generate_from_seed(
+pub(crate) fn generate_from_seed(
     types: &TypeTable,
     params: &[TypeRef],
     stream_seed: u64,
@@ -541,20 +547,22 @@ fn simpler(a: &[u64], b: &[u64]) -> bool {
 }
 
 /// The current best failing case and the shrinking budget.
-struct Shrink<'a, F> {
+///
+/// `eval` reports how a candidate fails (`None` when it does not fail); a candidate is kept
+/// only when it is simpler and fails with exactly `key`.
+struct Shrink<'a, K, F> {
     types: &'a TypeTable,
     params: &'a [TypeRef],
-    identity: FailureIdentity,
-    run: F,
+    key: &'a K,
+    eval: F,
     best_tape: Vec<u64>,
     best_args: Vec<HostValue>,
-    best_trap: Trap,
     steps: u64,
     attempts: u64,
     limit: u64,
 }
 
-impl<F: FnMut(&[HostValue]) -> CaseOutcome> Shrink<'_, F> {
+impl<K: Eq, F: FnMut(&[HostValue]) -> Option<K>> Shrink<'_, K, F> {
     const fn exhausted(&self) -> bool {
         self.steps >= self.limit || self.attempts >= self.limit.saturating_mul(ATTEMPTS_PER_STEP)
     }
@@ -571,11 +579,10 @@ impl<F: FnMut(&[HostValue]) -> CaseOutcome> Shrink<'_, F> {
         if !simpler(&used, &self.best_tape) {
             return false;
         }
-        match (self.run)(&args) {
-            CaseOutcome::Failed(trap) if FailureIdentity::of(&trap) == self.identity => {
+        match (self.eval)(&args) {
+            Some(key) if key == *self.key => {
                 self.best_tape = used;
                 self.best_args = args;
-                self.best_trap = trap;
                 self.steps = self.steps.saturating_add(1);
                 true
             }
@@ -679,6 +686,43 @@ impl<F: FnMut(&[HostValue]) -> CaseOutcome> Shrink<'_, F> {
     }
 }
 
+/// Shrink the failing case recorded on `tape` (arguments of types `types`, described by
+/// `table`), keeping only candidates that `eval` reports as failing with `initial_key`.
+///
+/// This is the one deterministic shrinking engine shared by property tests and differential
+/// comparison: it deletes and zeroes tape chunks and lowers single draws toward `0`, accepting
+/// at most `limit` steps. Returns the simplest tape found, its arguments, and the accepted
+/// steps. A tape that cannot be regenerated (a malformed type table) is returned unchanged
+/// with no arguments.
+pub(crate) fn shrink_tape_with<K: Eq, F>(
+    tape: &[u64],
+    types: &[TypeRef],
+    table: &TypeTable,
+    initial_key: &K,
+    limit: u64,
+    eval: F,
+) -> (Vec<u64>, Vec<HostValue>, u64)
+where
+    F: FnMut(&[HostValue]) -> Option<K>,
+{
+    let Some((args, used)) = generate_from_tape(table, types, tape) else {
+        return (tape.to_vec(), Vec::new(), 0);
+    };
+    let mut shrink = Shrink {
+        types: table,
+        params: types,
+        key: initial_key,
+        eval,
+        best_tape: used,
+        best_args: args,
+        steps: 0,
+        attempts: 0,
+        limit,
+    };
+    shrink.run_passes();
+    (shrink.best_tape, shrink.best_args, shrink.steps)
+}
+
 /// Run a property test: generate `options.cases` cases for `params`, run each with `run`,
 /// and shrink the first failure.
 ///
@@ -719,29 +763,40 @@ where
             }
             CaseOutcome::Failed(trap) => {
                 report.cases_run = report.cases_run.saturating_add(1);
-                let mut shrink = Shrink {
-                    types,
+                let identity = FailureIdentity::of(&trap);
+                let (_, shrunk_args, steps) = shrink_tape_with(
+                    &tape,
                     params,
-                    identity: FailureIdentity::of(&trap),
-                    run: &mut run,
-                    best_tape: tape,
-                    best_args: args.clone(),
-                    best_trap: trap,
-                    steps: 0,
-                    attempts: 0,
-                    limit: options.shrink_limit,
+                    types,
+                    &identity,
+                    options.shrink_limit,
+                    |candidate| match run(candidate) {
+                        CaseOutcome::Failed(t) => Some(FailureIdentity::of(&t)),
+                        _ => None,
+                    },
+                );
+                // Re-run the minimized case for its trap; runs are deterministic, so this is
+                // the trap the accepted shrink step saw.
+                let (minimized_args, best_trap, shrink_steps) = if steps == 0 {
+                    (args.clone(), trap, 0)
+                } else {
+                    match run(&shrunk_args) {
+                        CaseOutcome::Failed(t) if FailureIdentity::of(&t) == identity => {
+                            (shrunk_args, t, steps)
+                        }
+                        _ => (args.clone(), trap, 0),
+                    }
                 };
-                shrink.run_passes();
-                let stats = shrink.best_trap.stats;
+                let stats = best_trap.stats;
                 report.failure = Some(FuzzFailure {
                     seed: options.seed,
                     case_index,
-                    shrink_steps: shrink.steps,
+                    shrink_steps,
                     original_args: args,
-                    minimized_args: shrink.best_args,
+                    minimized_args,
                     original_json: String::new(),
                     minimized_json: String::new(),
-                    trap: shrink.best_trap,
+                    trap: best_trap,
                     transcript: None,
                 });
                 return (report, stats);
@@ -749,6 +804,252 @@ where
         }
     }
     (report, peak)
+}
+
+// -------------------------------------------------------------------------------------------
+// Boundary seeds and tape encoding
+// -------------------------------------------------------------------------------------------
+
+/// Sort key that orders integers smallest-magnitude first, positive before negative:
+/// `0, 1, -1, 2, -2, ..`.
+pub(crate) const fn int_rank_key(n: i64) -> (u64, bool) {
+    (n.unsigned_abs(), n < 0)
+}
+
+/// Boundary-biased integer seeds: `0`, `1`, `-1`, and `c - 1`, `c`, `c + 1` for every
+/// constant `c`, deduplicated, smallest magnitude first, at most `cap` values.
+pub(crate) fn boundary_ints(consts: &[i64], cap: usize) -> Vec<i64> {
+    let mut set: std::collections::BTreeSet<(u64, bool, i64)> = std::collections::BTreeSet::new();
+    let mut add = |n: i64| {
+        let (mag, neg) = int_rank_key(n);
+        set.insert((mag, neg, n));
+    };
+    add(0);
+    add(1);
+    add(-1);
+    for &c in consts {
+        add(c);
+        if let Some(below) = c.checked_sub(1) {
+            add(below);
+        }
+        if let Some(above) = c.checked_add(1) {
+            add(above);
+        }
+    }
+    set.into_iter().map(|(_, _, n)| n).take(cap).collect()
+}
+
+/// Boundary values for one parameter type: the integers in `ints` for `Int`, both booleans
+/// for `Bool`, and `()` for `Unit`. `None` for every other type.
+pub(crate) fn boundary_values(ty: &TypeRef, ints: &[i64]) -> Option<Vec<HostValue>> {
+    match ty {
+        TypeRef::Int => Some(ints.iter().map(|&n| HostValue::Int(n)).collect()),
+        TypeRef::Bool => Some(vec![HostValue::Bool(false), HostValue::Bool(true)]),
+        TypeRef::Unit => Some(vec![HostValue::Unit]),
+        _ => None,
+    }
+}
+
+/// Append the draws that make [`gen_int`] produce `n`.
+fn encode_int(n: i64, out: &mut Vec<u64>) {
+    let magnitude = n.unsigned_abs();
+    let selector = if magnitude <= 100 {
+        0
+    } else if magnitude <= 1 << 16 {
+        8
+    } else {
+        13
+    };
+    out.push(selector);
+    out.push(magnitude);
+    if magnitude != 0 {
+        out.push(u64::from(n < 0));
+    }
+}
+
+/// A draw tape that regenerates exactly `args` for `params`, so a concrete (for example
+/// boundary-seeded) input can be shrunk like a generated one.
+///
+/// Supports `Int`, `Bool`, and `Unit` parameters; `None` for any other type or when the tape
+/// does not replay to `args`.
+pub(crate) fn encode_args_tape(
+    table: &TypeTable,
+    params: &[TypeRef],
+    args: &[HostValue],
+) -> Option<Vec<u64>> {
+    if params.len() != args.len() {
+        return None;
+    }
+    let mut tape = Vec::new();
+    for (ty, arg) in params.iter().zip(args) {
+        match (ty, arg) {
+            (TypeRef::Int, HostValue::Int(n)) => encode_int(*n, &mut tape),
+            (TypeRef::Bool, HostValue::Bool(b)) => tape.push(u64::from(*b)),
+            (TypeRef::Unit, HostValue::Unit) => {}
+            _ => return None,
+        }
+    }
+    let (again, used) = generate_from_tape(table, params, &tape)?;
+    (again.as_slice() == args && used == tape).then_some(tape)
+}
+
+// -------------------------------------------------------------------------------------------
+// Assertion details
+// -------------------------------------------------------------------------------------------
+
+/// Which assertion form failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionKind {
+    /// `assert(cond)` (or `fail(..)`): no operands to show.
+    Assert,
+    /// `assert_eq(left, right)`.
+    AssertEq,
+}
+
+impl AssertionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assert => "assert",
+            Self::AssertEq => "assert_eq",
+        }
+    }
+}
+
+/// The failing assertion of a run, with the operands it compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssertionDetail {
+    pub kind: AssertionKind,
+    /// Morrow-like rendering of the left `assert_eq` operand.
+    pub left: Option<String>,
+    /// Morrow-like rendering of the right `assert_eq` operand.
+    pub right: Option<String>,
+    /// Source name of the assertion.
+    pub source: Option<String>,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+/// Node budget for rendering assertion operands.
+#[cfg(feature = "debug")]
+const ASSERT_INSPECT_NODES: usize = 512;
+/// Instructions one assertion capture may observe.
+#[cfg(feature = "debug")]
+const ASSERT_MAX_STEPS: u64 = 4_000_000;
+
+/// Decoded instruction at `(func_idx, pc)`.
+#[cfg(feature = "debug")]
+pub(crate) fn op_at(program: &Program, func_idx: u32, pc: u32) -> Option<(Op, u32)> {
+    let func = program.funcs.get(usize::try_from(func_idx).ok()?)?;
+    if pc >= func.code_len {
+        return None;
+    }
+    let at = usize::try_from(func.code_start.checked_add(pc)?).ok()?;
+    decode_inst(*program.code.get(at)?)
+}
+
+/// A host that defers every call, so the caller answers it with `Vm::provide`.
+#[cfg(feature = "debug")]
+pub(crate) struct DeferHost;
+
+#[cfg(feature = "debug")]
+impl morrow_vm::Host for DeferHost {
+    fn call(
+        &mut self,
+        _extern_idx: u32,
+        _args: &[HostValue],
+        _ctx: &mut morrow_vm::HostCtx<'_>,
+    ) -> Result<HostValue, HostError> {
+        Err(HostError::new("deferred host"))
+    }
+
+    fn call_step(
+        &mut self,
+        _extern_idx: u32,
+        _args: &[HostValue],
+        _ctx: &mut morrow_vm::HostCtx<'_>,
+    ) -> Result<morrow_vm::HostReply, HostError> {
+        Ok(morrow_vm::HostReply::Pending)
+    }
+}
+
+/// Re-run `func_idx` with `args` one instruction at a time and describe the assertion that
+/// fails it, reading `assert_eq` operands off the operand stack before `AssertEq` runs.
+///
+/// `func_idx` may be a test function (its mocks answer host calls, as in `morrow test`) or
+/// an export. Returns `None` when the run does not fail an assertion. Pure and deterministic:
+/// the run is observed from outside the VM, which executes it unchanged.
+#[cfg(feature = "debug")]
+pub fn capture_assertion_detail(
+    program: &Program,
+    func_idx: u32,
+    args: &[HostValue],
+    limits: Limits,
+) -> Option<AssertionDetail> {
+    let mut view = crate::testing::runnable_view(program);
+    if let Some(func) = view.funcs.get_mut(usize::try_from(func_idx).ok()?) {
+        func.is_export = true;
+    }
+    // Host replies come from the test's mocks, recorded by one ordinary run.
+    let replies = view
+        .tests
+        .iter()
+        .find(|t| t.func_idx == func_idx)
+        .and_then(|test| crate::testing::record_test_case(&view, test, args, limits))
+        .map(|t| t.calls)
+        .unwrap_or_default();
+    let mut replies = replies.into_iter();
+    let mut vm = morrow_vm::Vm::new();
+    vm.start(&view, func_idx, args, limits).ok()?;
+    let mut steps = 0_u64;
+    loop {
+        if steps >= ASSERT_MAX_STEPS {
+            vm.cancel();
+            return None;
+        }
+        steps = steps.saturating_add(1);
+        let pos = vm.position()?;
+        let pending = match op_at(&view, pos.func_idx, pos.pc) {
+            Some((Op::AssertEq, _)) => {
+                let inspection = vm.inspect(&view, ASSERT_INSPECT_NODES);
+                let stack = inspection.frames.first().map(|f| f.stack.as_slice());
+                let (left, right) = match stack {
+                    Some([.., l, r]) => (Some(l.display()), Some(r.display())),
+                    _ => (None, None),
+                };
+                Some((AssertionKind::AssertEq, left, right))
+            }
+            Some((Op::Trap, code)) if code == TrapKind::AssertionFailed.code() => {
+                Some((AssertionKind::Assert, None, None))
+            }
+            _ => None,
+        };
+        match vm.resume(&view, &mut DeferHost, 1) {
+            Ok(morrow_vm::Step::Yielded) => {}
+            Ok(morrow_vm::Step::Done(_)) => return None,
+            Ok(morrow_vm::Step::HostCall(_)) => {
+                let (reply, fuel) = match replies.next() {
+                    Some(call) => (call.reply.map_err(HostError::new), call.host_fuel),
+                    None => (Err(HostError::new("unexpected host call")), 0),
+                };
+                if vm.provide(&view, reply, fuel).is_err() {
+                    return None;
+                }
+            }
+            Err(trap) => {
+                let (kind, left, right) =
+                    pending.filter(|_| trap.kind == TrapKind::AssertionFailed)?;
+                let location = view.lookup_debug(pos.func_idx, pos.pc);
+                return Some(AssertionDetail {
+                    kind,
+                    left,
+                    right,
+                    source: location.and_then(|(src, _, _)| src.map(String::from)),
+                    line: location.map(|(_, line, _)| line),
+                    col: location.map(|(_, _, col)| col),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

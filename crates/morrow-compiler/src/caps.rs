@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use morrow_core::{Diagnostic, Span};
 
-use crate::hir::{HirFn, direct_call_edges};
+use crate::hir::{HirExpr, HirExprKind, HirFn, direct_call_edges, visit_expr};
 use crate::resolve::{Diags, Globals, ResolvedCaps};
 
 /// One violating shortest call path from a constrained function to a disallowed extern.
@@ -332,4 +332,59 @@ fn attach_hop_labels(mut diag: Diagnostic, hops: &[(String, Span)], ext_name: &s
         diag = diag.with_secondary_label(*span, label);
     }
     diag
+}
+
+/// Verify that refinement predicates and contract clauses (`what`, `span`, checked
+/// expressions) cannot reach any host extern, directly or through called functions.
+pub fn verify_pure_exprs(
+    g: &Globals<'_>,
+    funcs: &[Option<HirFn>],
+    items: &[(String, Span, Vec<&HirExpr>)],
+    d: &mut Diags<'_>,
+) {
+    let cg = CallGraph::build(g, funcs);
+    let allowed = BTreeSet::new();
+    for (what, span, exprs) in items {
+        let mut direct_fns: BTreeMap<u32, Span> = BTreeMap::new();
+        let mut direct_exts: BTreeMap<u32, Span> = BTreeMap::new();
+        for expr in exprs {
+            visit_expr(expr, &mut |e| match &e.kind {
+                HirExprKind::CallFn { func_idx, .. } => {
+                    direct_fns.entry(*func_idx).or_insert(e.span);
+                }
+                HirExprKind::CallExtern { extern_idx, .. } => {
+                    direct_exts.entry(*extern_idx).or_insert(e.span);
+                }
+                _ => {}
+            });
+        }
+        let found = if let Some((ext, call_span)) = direct_exts.iter().next() {
+            let name = usize::try_from(*ext)
+                .ok()
+                .and_then(|i| g.externs.get(i))
+                .map_or_else(|| format!("extern#{ext}"), |e| e.qualified_name.clone());
+            Some((name.clone(), alloc::vec![(name, *call_span)]))
+        } else {
+            direct_fns.iter().find_map(|(callee, call_span)| {
+                let start = usize::try_from(*callee).ok()?;
+                funcs.get(start)?.as_ref()?;
+                let v = cg.violations(g, start, &allowed).into_iter().next()?;
+                let callee_name = cg.fn_names.get(start).cloned().unwrap_or_default();
+                let mut hops = alloc::vec![(callee_name, *call_span)];
+                hops.extend(v.hops);
+                Some((v.extern_name, hops))
+            })
+        };
+        let Some((ext_name, hops)) = found else {
+            continue;
+        };
+        let diag = Diagnostic::error(
+            "E0342",
+            *span,
+            format!("{what} must be pure, but it can reach host extern `{ext_name}`"),
+        )
+        .with_label("refinement predicates and contract clauses cannot call host functions")
+        .with_hint("compute the value before the call, or move the host call out of the predicate");
+        d.report(attach_hop_labels(diag, &hops, &ext_name));
+    }
 }

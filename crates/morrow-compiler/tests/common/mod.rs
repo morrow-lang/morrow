@@ -415,6 +415,7 @@ pub fn func_vis(
         params: params(ps),
         ret_ty: ret,
         caps: None,
+        contracts: Vec::new(),
         body,
         span: sp(),
     })
@@ -431,6 +432,7 @@ pub fn extern_(is_pub: bool, name: &str, ps: Vec<(&str, TypeExpr)>, ret: Option<
         name: name.to_owned(),
         params: params(ps),
         ret_ty: ret,
+        contracts: Vec::new(),
         span: sp(),
     })
 }

@@ -30,6 +30,7 @@ dependencies = [
  "morrow-lsp",
  "morrow-project",
  "morrow-std",
+ "morrow-syntax",
 ]
 
 [[package]]

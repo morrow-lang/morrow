@@ -20,7 +20,9 @@
 //!
 //! Contextual keywords: `test` starts a top-level test item only when followed
 //! by a string literal, and `mock` starts a mock declaration only at the start
-//! of a test block and when followed by an identifier.
+//! of a test block and when followed by an identifier. `where` (after a type alias)
+//! and `requires` / `ensures` (after a function signature) are recognized only in those
+//! positions, so locals and functions with these names keep parsing unchanged.
 //!
 //! Module-qualified calls: when `m` names a module imported with `import m`,
 //! `m.f(args)` parses as [`ExprKind::Call`] whose callee is
@@ -34,12 +36,13 @@ use alloc::vec::Vec;
 use morrow_core::{Applicability, CompileLimits, Diagnostic, Fix, SourceId, Span, TextEdit};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, CapName, CapSpec, ConstDecl, ConstLit, ConstStr, EnumDecl,
-    ExpectConstDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FieldDecl, FnDecl, FormatAlign,
-    FormatRadix, FormatSpec, Ident, ImplDecl, ImplMethod, ImportDecl, Item, LValue, LValueStep,
-    MAX_FORMAT_PRECISION, MAX_FORMAT_WIDTH, MatchArm, MockDecl, Module, Param, Pattern,
-    PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl,
-    TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
+    AssignOp, BinOp, Block, CapName, CapSpec, ConstDecl, ConstLit, ConstStr, ContractClause,
+    ContractKind, ContractMessage, EnumDecl, ExpectConstDecl, ExpectFnDecl, Expr, ExprKind,
+    ExternFnDecl, FieldDecl, FnDecl, FormatAlign, FormatRadix, FormatSpec, Ident, ImplDecl,
+    ImplMethod, ImportDecl, Item, LValue, LValueStep, MAX_FORMAT_PRECISION, MAX_FORMAT_WIDTH,
+    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr,
+    Refinement, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind,
+    UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::{lex, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -720,11 +723,13 @@ impl<'d> Parser<'d> {
                 self.bump();
                 self.expect(&T::Fn, "`fn` after `extern`")?;
                 let (name, params, ret_ty) = self.parse_signature()?;
+                let contracts = self.parse_contracts()?;
                 Some(Item::ExternFn(ExternFnDecl {
                     is_pub,
                     name,
                     params,
                     ret_ty,
+                    contracts,
                     span: self.span_from(start),
                 }))
             }
@@ -754,11 +759,13 @@ impl<'d> Parser<'d> {
                 let before_uses_end = self.prev_end;
                 let uses_clause = self.parse_optional_uses()?;
                 let caps = self.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
+                let contracts = self.parse_contracts()?;
                 Some(Item::ExpectFn(ExpectFnDecl {
                     name,
                     params,
                     ret_ty,
                     caps,
+                    contracts,
                     span: self.span_from(start),
                 }))
             }
@@ -824,18 +831,97 @@ impl<'d> Parser<'d> {
         })
     }
 
-    /// Parse `type Name = TypeExpr`; the current token is `type`.
+    /// Parse `type Name = TypeExpr [where pred [else "message"]]`; the current token is
+    /// `type`.
     fn parse_type_alias(&mut self, start: Span, is_pub: bool) -> Option<TypeAliasDecl> {
         self.bump();
         let (name, _) = self.expect_ident("type alias name")?;
         self.expect(&T::Eq, "`=`")?;
         let ty = self.parse_type()?;
+        let refinement = if self.at_contextual_word("where") {
+            self.skip_newlines();
+            let kw = self.bump().span;
+            let pred = self.parse_expr()?;
+            let message = self.parse_else_message()?;
+            Some(Refinement {
+                pred,
+                message,
+                span: self.span_from(kw),
+            })
+        } else {
+            None
+        };
         Some(TypeAliasDecl {
             is_pub,
             name,
             ty,
+            refinement,
             span: self.span_from(start),
         })
+    }
+
+    /// Whether the next significant token (allowing leading newlines) is the contextual
+    /// keyword `word` followed by something that can start an expression.
+    fn at_contextual_word(&self, word: &str) -> bool {
+        let next = self.skip_newlines_from(self.pos);
+        if !matches!(self.kind_at(next), T::Ident(w) if w == word) {
+            return false;
+        }
+        !matches!(
+            self.kind_at(next.saturating_add(1)),
+            T::Newline | T::Eof | T::Eq | T::Colon | T::Comma | T::RBrace | T::Semi
+        )
+    }
+
+    /// Parse zero or more `requires pred [else "msg"]` / `ensures pred [else "msg"]`
+    /// clauses after a function signature (newlines before each keyword are allowed).
+    fn parse_contracts(&mut self) -> Option<Vec<ContractClause>> {
+        let mut out = Vec::new();
+        loop {
+            let kind = if self.at_contextual_word("requires") {
+                ContractKind::Requires
+            } else if self.at_contextual_word("ensures") {
+                ContractKind::Ensures
+            } else {
+                return Some(out);
+            };
+            self.skip_newlines();
+            let kw = self.bump().span;
+            let pred = self.parse_expr()?;
+            let message = self.parse_else_message()?;
+            out.push(ContractClause {
+                kind,
+                pred,
+                message,
+                span: self.span_from(kw),
+            });
+        }
+    }
+
+    /// Parse an optional `else "message"` after a refinement or contract predicate.
+    ///
+    /// The outer `None` is a parse error (already reported); the inner one an absent message.
+    #[allow(
+        clippy::option_option,
+        reason = "the parser reports failure as an outer `None`, like every `parse_*`"
+    )]
+    fn parse_else_message(&mut self) -> Option<Option<ContractMessage>> {
+        let next = self.skip_newlines_from(self.pos);
+        if !matches!(self.kind_at(next), T::Else) {
+            return Some(None);
+        }
+        self.skip_newlines();
+        self.bump();
+        if let T::String(text) = self.peek().clone() {
+            let tok = self.bump();
+            Some(Some(ContractMessage {
+                text,
+                span: tok.span,
+            }))
+        } else {
+            self.error_expected("a string literal message after `else`");
+            None
+        }
     }
 
     fn parse_const(&mut self, start: Span, is_pub: bool) -> Option<ConstDecl> {
@@ -1038,6 +1124,7 @@ impl<'d> Parser<'d> {
         let before_uses_end = self.prev_end;
         let uses_clause = self.parse_optional_uses()?;
         let caps = self.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
+        let contracts = self.parse_contracts()?;
         let body = self.parse_block()?;
         Some(FnDecl {
             is_pub,
@@ -1046,6 +1133,7 @@ impl<'d> Parser<'d> {
             params: sig.params,
             ret_ty: sig.ret_ty,
             caps,
+            contracts,
             body,
             span: self.span_from(start),
         })
@@ -1099,6 +1187,7 @@ impl<'d> Parser<'d> {
                     let before_uses_end = p.prev_end;
                     let uses_clause = p.parse_optional_uses()?;
                     let caps = p.finish_caps(fn_span, pure_span, before_uses_end, uses_clause);
+                    let contracts = p.parse_contracts()?;
                     let body = p.parse_block()?;
                     methods.push(ImplMethod {
                         is_pub,
@@ -1109,6 +1198,7 @@ impl<'d> Parser<'d> {
                         params,
                         ret_ty,
                         caps,
+                        contracts,
                         body,
                         span: p.span_from(method_start),
                     });

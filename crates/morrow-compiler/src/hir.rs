@@ -72,6 +72,60 @@ pub struct HirFn {
     /// Named local bindings with their lexical scopes. Empty unless the checker was asked
     /// to collect debug locals (see [`crate::compile_with_debug_sidecar`]).
     pub locals: Vec<HirLocal>,
+    /// Contracts and refinement facts; `None` for functions that use neither, which keeps
+    /// their lowering byte-for-byte unchanged.
+    pub contracts: Option<Box<HirContracts>>,
+}
+
+/// One lowered runtime check: a `Bool` condition that traps `AssertionFailed` when false.
+#[derive(Debug, Clone)]
+pub struct HirClause {
+    pub cond: HirExpr,
+    /// Span of the source clause (`requires ...`, `ensures ...`, or `where ...`); a failing
+    /// check traps here.
+    pub span: Span,
+    /// The clause's `else "..."` text, if any.
+    pub message: Option<String>,
+    /// Canonical source text of the predicate, for diagnostics.
+    pub text: String,
+}
+
+/// Contracts and refinement metadata of one function.
+///
+/// `prologue` and `ensures` are emitted; the rest only feeds the static prover.
+#[derive(Debug, Clone, Default)]
+pub struct HirContracts {
+    /// Checks run on entry, in order: refinements of an export's refined parameters, then
+    /// `requires` clauses.
+    pub prologue: Vec<HirClause>,
+    /// `requires` clauses over the parameter slots (receiver first for methods).
+    pub requires: Vec<HirClause>,
+    /// `ensures` clauses over the parameter slots and [`Self::result_slot`], run on every
+    /// normal return.
+    pub ensures: Vec<HirClause>,
+    /// Slot holding the return value while the `ensures` clauses run.
+    pub result_slot: u32,
+    /// Refinement (alias index) of each parameter.
+    pub param_refines: Vec<Option<u32>>,
+    /// Refinement (alias index) of the return type.
+    pub ret_refine: Option<u32>,
+    /// `let` bindings annotated with a refined type: `(slot, alias index, annotation span)`.
+    pub let_refines: Vec<(u32, u32, Span)>,
+    /// `Type.of(x)` sites: `(span of the call, alias index)`.
+    pub of_sites: Vec<(Span, u32)>,
+}
+
+impl HirContracts {
+    /// Whether nothing would be emitted or proven for this function.
+    pub fn is_empty(&self) -> bool {
+        self.prologue.is_empty()
+            && self.requires.is_empty()
+            && self.ensures.is_empty()
+            && self.ret_refine.is_none()
+            && self.param_refines.iter().all(Option::is_none)
+            && self.let_refines.is_empty()
+            && self.of_sites.is_empty()
+    }
 }
 
 /// A named local binding and the source byte range in which it is in scope.
@@ -614,7 +668,7 @@ pub struct CallEdge {
 pub fn direct_call_edges(func: &HirFn) -> (Vec<CallEdge>, Vec<CallEdge>) {
     let mut fns: alloc::collections::BTreeMap<u32, Span> = alloc::collections::BTreeMap::new();
     let mut externs: alloc::collections::BTreeMap<u32, Span> = alloc::collections::BTreeMap::new();
-    visit_block(&func.body, &mut |e| match &e.kind {
+    let mut record = |e: &HirExpr| match &e.kind {
         HirExprKind::CallFn { func_idx, .. } => {
             fns.entry(*func_idx).or_insert(e.span);
         }
@@ -622,7 +676,13 @@ pub fn direct_call_edges(func: &HirFn) -> (Vec<CallEdge>, Vec<CallEdge>) {
             externs.entry(*extern_idx).or_insert(e.span);
         }
         _ => {}
-    });
+    };
+    if let Some(contracts) = &func.contracts {
+        for clause in contracts.prologue.iter().chain(&contracts.ensures) {
+            visit_expr(&clause.cond, &mut record);
+        }
+    }
+    visit_block(&func.body, &mut record);
     let fn_edges = fns
         .into_iter()
         .map(|(target, span)| CallEdge { target, span })

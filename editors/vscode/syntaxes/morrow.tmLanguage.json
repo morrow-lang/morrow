@@ -200,6 +200,15 @@
           }
         },
         {
+          "comment": "contextual where / requires / ensures clauses: a keyword only when an expression follows on the same line (`let where = 1`, `requires + 1`, and `fn ensures()` stay identifiers)",
+          "match": "(?<![.\\w])(where|requires|ensures)\\b(?=[ \\t]+(?:[A-Za-z_0-9\"(\\[|]|!(?!=)|-(?![\\s=>])))",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contract.morrow"
+            }
+          }
+        },
+        {
           "match": "\\b(record)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
@@ -655,6 +664,15 @@
     },
     "calls": {
       "patterns": [
+        {
+          "comment": "Prelude assertions; `assume` discards property-test inputs",
+          "match": "\\b(assert|assert_eq|assume)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "support.function.builtin.morrow"
+            }
+          }
+        },
         {
           "comment": "Record literal or update: Name(field: v) / Name(..base)",
           "match": "\\b([A-Z][A-Za-z0-9_]*)\\s*(?=\\()",

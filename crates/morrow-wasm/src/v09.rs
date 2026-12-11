@@ -1,6 +1,7 @@
-//! v0.9 and v0.10 browser operations: deterministic profiles and their diffs, offline MCP
+//! v0.9 to v0.12 browser operations: deterministic profiles and their diffs, offline MCP
 //! interface generation, regression replay of recorded transcripts, behavioral impact
-//! analysis over many recorded runs, and regression tests generated from a recorded run.
+//! analysis over many recorded runs, regression tests generated from a recorded run, and
+//! differential comparison and branch exploration of one pure export.
 //!
 //! Sealed checkpoint operations need live sessions, so they live with the session store in
 //! `rpc.rs` and only borrow the helpers here.
@@ -9,11 +10,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use morrow::{
-    DebugSidecar, ImpactBaseline, ImpactOptions, InterfaceError, McpOptions, NamedTranscript,
-    NoopHost, Percent, ProfileOptions, ProfileReport, ProfileThresholds, Program, ReachSnapshot,
-    RegressionOptions, ReturnStyle, SealMeta, SourceSet, TestGenOptions, Transcript,
-    analyze_impact, diff_profiles, interface_from_mcp, profile_run, profile_transcript,
-    replay_regression, test_from_transcript,
+    CompareOptions, DebugSidecar, ExploreOptions, ImpactBaseline, ImpactOptions, InterfaceError,
+    McpOptions, NamedTranscript, NoopHost, Percent, ProfileOptions, ProfileReport,
+    ProfileThresholds, Program, ReachSnapshot, RegressionOptions, ReturnStyle, SealMeta, SourceSet,
+    TestGenOptions, Transcript, analyze_impact, compare_exports, diff_profiles, explore_export,
+    generate_compare_test, interface_from_mcp, profile_run, profile_transcript, replay_regression,
+    test_from_transcript,
 };
 use morrow_core::json::JsonWriter;
 
@@ -417,4 +419,110 @@ pub fn generate_test(request: &Request<'_>) -> Result<String, String> {
             Ok(response.finish())
         }
     }
+}
+
+// -------------------------------------------------------------------------------------------
+// Differential comparison and branch exploration
+// -------------------------------------------------------------------------------------------
+
+/// Most inputs one browser comparison or exploration may run.
+const MAX_SEARCH_CASES: u64 = 100_000;
+
+/// Exports of `program` that reach no host extern, in declaration order.
+fn pure_exports(program: &Program) -> Vec<String> {
+    program
+        .funcs
+        .iter()
+        .zip(0_u32..)
+        .filter(|(f, idx)| f.is_export && program.reachable_externs(*idx).is_empty())
+        .map(|(f, _)| f.name.clone())
+        .collect()
+}
+
+/// `export` from the request, or the only candidate pure export.
+fn chosen_export(request: &Request<'_>, candidates: &[String]) -> Result<String, String> {
+    if let Some(export) = optional_text(request, "export")? {
+        return Ok(export.to_owned());
+    }
+    match candidates {
+        [only] => Ok(only.clone()),
+        [] => Err(String::from(
+            "no pure export to choose from; pass `export` to pick one",
+        )),
+        many => Err(format!(
+            "several pure exports ({}); pass `export` to pick one",
+            many.join(", ")
+        )),
+    }
+}
+
+fn search_cases(request: &Request<'_>, default: u64) -> Result<u64, String> {
+    Ok(request
+        .number("cases", Some(default))?
+        .min(MAX_SEARCH_CASES))
+}
+
+/// Compare `export` of `old_source` and `new_source` (each with the shared `libs`) on the
+/// same inputs and report the first disagreement, minimized. Optional `cases`, `seed`,
+/// `shrink_limit`, `fuel`, `memory`, and `depth`. A disagreement where the old program
+/// returned also carries `test_source`, a regression test for the new program.
+pub fn compare(request: &Request<'_>) -> Result<String, String> {
+    let (old, _, _) = match compile_side_debug(request, "old_source", "libs")? {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let (new, _, _) = match compile_side_debug(request, "new_source", "libs")? {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let new_pure = pure_exports(&new);
+    let common: Vec<String> = pure_exports(&old)
+        .into_iter()
+        .filter(|name| new_pure.contains(name))
+        .collect();
+    let export = chosen_export(request, &common)?;
+    let defaults = CompareOptions::default();
+    let options = CompareOptions {
+        seed: request.number("seed", Some(defaults.seed))?,
+        cases: search_cases(request, defaults.cases)?,
+        shrink_limit: request.number("shrink_limit", Some(defaults.shrink_limit))?,
+        limits: request.limits()?,
+        domain: None,
+    };
+    let report = compare_exports(&old, &new, &export, &options).map_err(|err| err.to_string())?;
+    let mut response = Response::new(true);
+    response.text("status", report.status.as_str());
+    response.raw("report", &report.to_json());
+    if report.witness.is_some()
+        && let Ok(generated) = generate_compare_test(&old, &new, &report, "")
+    {
+        response.text("test_source", &generated.source);
+    }
+    Ok(response.finish())
+}
+
+/// Explore the branch coverage of `export` of `source` (with optional `libs`): every source
+/// branch edge with the simplest input that reaches it. Optional `cases`, `seed`, `fuel`,
+/// `memory`, and `depth`. The browser build runs the coverage-guided search only, so an
+/// edge it misses is reported `uncovered`, never proven unreachable.
+pub fn explore(request: &Request<'_>) -> Result<String, String> {
+    let (program, _, sidecar) = match compile_side_debug(request, "source", "libs")? {
+        Ok(compiled) => compiled,
+        Err(response) => return Ok(response),
+    };
+    let export = chosen_export(request, &pure_exports(&program))?;
+    let defaults = ExploreOptions::default();
+    let options = ExploreOptions {
+        seed: request.number("seed", Some(defaults.seed))?,
+        cases: search_cases(request, defaults.cases)?,
+        limits: request.limits()?,
+        symbolic: false,
+        ..defaults
+    };
+    let report = explore_export(&program, Some(&sidecar), &export, &options)
+        .map_err(|err| err.to_string())?;
+    let mut response = Response::new(true);
+    response.text("status", report.status.as_str());
+    response.raw("report", &report.to_json());
+    Ok(response.finish())
 }

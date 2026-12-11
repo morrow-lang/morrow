@@ -1,0 +1,2679 @@
+//! Diagnostics-only static prover for refined types and function contracts.
+//!
+//! The prover never changes lowering: every runtime check is emitted regardless of what it
+//! proves, so fuel accounting stays exact. It only adds diagnostics:
+//!
+//! - `E0410`: a value where a refined type is expected definitely violates its predicate, or
+//!   cannot be proven to satisfy it (the hint suggests the `Type.of(...)` smart constructor).
+//! - `E0412`: a definite violation of a host policy (a refined `extern fn` parameter or a
+//!   refinement with an `else "..."` message). When an omitted record field default causes
+//!   it, the diagnostic names the default and offers a machine-applicable fix.
+//! - `E0420` / `E0421`: a call that definitely violates the callee's `requires` clause, or a
+//!   return value that definitely violates the function's `ensures` clause. Unknown outcomes
+//!   are left to the always-on runtime checks.
+//!
+//! Each function body is walked once, in evaluation order, with an abstract environment per
+//! local slot: checked `i64` intervals, string facts (exact value, byte-length bounds,
+//! known prefix), record field values (including omitted defaults, with provenance),
+//! possible enum / `Option` / `Result` variants with payload facts, and the refinements a
+//! value is known to satisfy (from refined parameters, results, fields, `let` annotations,
+//! and `Type.of`). Immutable `let` values propagate; `if` / `match` / `&&` / `||` narrow
+//! along each branch; branch joins are conservative; assignments, mutating methods, and
+//! loop bodies invalidate what they may change. Evaluation is step-budgeted, and anything
+//! the prover cannot model is unknown, so it never claims a fact that does not hold.
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt::Write as _;
+
+use morrow_bytecode::BuiltinId;
+use morrow_core::{Applicability, Diagnostic, Fix, Span, TypeDef, TypeId, TypeRef};
+use morrow_syntax::{BinOp, Expr, ExprKind, UnaryOp};
+
+use crate::check::ContractTable;
+use crate::hir::{
+    HirBlock, HirClause, HirContracts, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep,
+    HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
+    HirResultHofKind, HirStmt, HirStmtKind, visit_expr,
+};
+use crate::resolve::{Diags, Globals};
+
+/// Abstract evaluation steps allowed per function body.
+const FN_STEP_BUDGET: u32 = 200_000;
+/// Abstract evaluation steps allowed per predicate evaluation.
+const PRED_STEP_BUDGET: u32 = 4_000;
+
+/// Three-valued truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tri {
+    True,
+    False,
+    Unknown,
+}
+
+/// What is known about a `String`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct StrFacts {
+    exact: Option<String>,
+    min_len: u64,
+    max_len: Option<u64>,
+    prefix: String,
+}
+
+/// A record construction site, for fix-its that add an omitted field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Site {
+    span: Span,
+    /// Byte offset where a new `field: value` goes.
+    insert_at: u32,
+    /// Whether any field was written explicitly (the insertion then starts with `, `).
+    has_explicit: bool,
+}
+
+/// Provenance of a field value filled in from its declared default at a construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DefaultMark {
+    record: TypeId,
+    field: u32,
+    site: Site,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Top,
+    Bool(bool),
+    Int(i64, i64),
+    Str(StrFacts),
+    Record {
+        fields: Vec<AVal>,
+        site: Option<Site>,
+    },
+    /// Possible variants (by index) with facts about their payloads.
+    Variant(BTreeMap<u8, Vec<AVal>>),
+}
+
+/// Abstract value.
+#[derive(Debug, Clone, PartialEq)]
+struct AVal {
+    shape: Shape,
+    /// Refinements (alias indices) the value is known to satisfy.
+    tags: Vec<u32>,
+    defaulted: Option<DefaultMark>,
+}
+
+const fn of(shape: Shape) -> AVal {
+    AVal {
+        shape,
+        tags: Vec::new(),
+        defaulted: None,
+    }
+}
+
+const fn top() -> AVal {
+    of(Shape::Top)
+}
+
+const fn int(lo: i64, hi: i64) -> AVal {
+    of(Shape::Int(lo, hi))
+}
+
+const fn boolean(b: bool) -> AVal {
+    of(Shape::Bool(b))
+}
+
+fn str_exact(s: &str) -> AVal {
+    let len = u64::try_from(s.len()).unwrap_or(u64::MAX);
+    of(Shape::Str(StrFacts {
+        exact: Some(String::from(s)),
+        min_len: len,
+        max_len: Some(len),
+        prefix: String::from(s),
+    }))
+}
+
+const fn tri(v: &AVal) -> Tri {
+    match v.shape {
+        Shape::Bool(true) => Tri::True,
+        Shape::Bool(false) => Tri::False,
+        _ => Tri::Unknown,
+    }
+}
+
+const fn from_tri(t: Tri) -> AVal {
+    match t {
+        Tri::True => boolean(true),
+        Tri::False => boolean(false),
+        Tri::Unknown => top(),
+    }
+}
+
+const fn not(t: Tri) -> Tri {
+    match t {
+        Tri::True => Tri::False,
+        Tri::False => Tri::True,
+        Tri::Unknown => Tri::Unknown,
+    }
+}
+
+fn add_tag(v: &mut AVal, refine: u32) {
+    if !v.tags.contains(&refine) {
+        v.tags.push(refine);
+    }
+}
+
+fn common_prefix(a: &str, b: &str) -> String {
+    let mut out = String::new();
+    for (x, y) in a.chars().zip(b.chars()) {
+        if x != y {
+            break;
+        }
+        out.push(x);
+    }
+    out
+}
+
+fn join_str(a: &StrFacts, b: &StrFacts) -> StrFacts {
+    StrFacts {
+        exact: if a.exact == b.exact {
+            a.exact.clone()
+        } else {
+            None
+        },
+        min_len: a.min_len.min(b.min_len),
+        max_len: match (a.max_len, b.max_len) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            _ => None,
+        },
+        prefix: common_prefix(&a.prefix, &b.prefix),
+    }
+}
+
+fn join(a: &AVal, b: &AVal) -> AVal {
+    let tags = a
+        .tags
+        .iter()
+        .filter(|t| b.tags.contains(t))
+        .copied()
+        .collect();
+    let defaulted = if a.defaulted == b.defaulted {
+        a.defaulted.clone()
+    } else {
+        None
+    };
+    let shape = match (&a.shape, &b.shape) {
+        (Shape::Bool(x), Shape::Bool(y)) if x == y => Shape::Bool(*x),
+        (Shape::Int(l1, h1), Shape::Int(l2, h2)) => Shape::Int(*l1.min(l2), *h1.max(h2)),
+        (Shape::Str(x), Shape::Str(y)) => Shape::Str(join_str(x, y)),
+        (
+            Shape::Record {
+                fields: f1,
+                site: s1,
+            },
+            Shape::Record {
+                fields: f2,
+                site: s2,
+            },
+        ) if f1.len() == f2.len() => Shape::Record {
+            fields: f1.iter().zip(f2).map(|(x, y)| join(x, y)).collect(),
+            site: if s1 == s2 { s1.clone() } else { None },
+        },
+        (Shape::Variant(m1), Shape::Variant(m2)) => {
+            let mut out = m1.clone();
+            for (idx, payload) in m2 {
+                let merged = match out.get(idx) {
+                    Some(prev) if prev.len() == payload.len() => {
+                        prev.iter().zip(payload).map(|(x, y)| join(x, y)).collect()
+                    }
+                    Some(prev) => prev.iter().map(|_| top()).collect(),
+                    None => payload.clone(),
+                };
+                out.insert(*idx, merged);
+            }
+            Shape::Variant(out)
+        }
+        _ => Shape::Top,
+    };
+    AVal {
+        shape,
+        tags,
+        defaulted,
+    }
+}
+
+fn join_env(a: &BTreeMap<u32, AVal>, b: &BTreeMap<u32, AVal>) -> BTreeMap<u32, AVal> {
+    a.iter()
+        .filter_map(|(slot, x)| b.get(slot).map(|y| (*slot, join(x, y))))
+        .collect()
+}
+
+/// `(slot, [(record type, field index)])` of a local or a field path on a local.
+fn place(e: &HirExpr) -> Option<(u32, Vec<(TypeId, u32)>)> {
+    match &e.kind {
+        HirExprKind::Local(slot) => Some((*slot, Vec::new())),
+        HirExprKind::FieldGet { target, field_idx } => {
+            let TypeRef::Record(id) = target.ty else {
+                return None;
+            };
+            let (slot, mut path) = place(target)?;
+            path.push((id, *field_idx));
+            Some((slot, path))
+        }
+        _ => None,
+    }
+}
+
+/// Slots that `block` may assign, mutate, or bind.
+fn assigned_in_block(block: &HirBlock, out: &mut BTreeSet<u32>) {
+    for stmt in &block.stmts {
+        assigned_in_stmt(stmt, out);
+    }
+    if let Some(tail) = &block.tail {
+        assigned_in_expr(tail, out);
+    }
+}
+
+fn assigned_in_stmt(stmt: &HirStmt, out: &mut BTreeSet<u32>) {
+    match &stmt.kind {
+        HirStmtKind::Let { slot, value } => {
+            if let Some(slot) = slot {
+                out.insert(*slot);
+            }
+            assigned_in_expr(value, out);
+        }
+        HirStmtKind::Assign { target, value, .. } => {
+            out.insert(target.root_slot);
+            assigned_in_place(target, out);
+            assigned_in_expr(value, out);
+        }
+        HirStmtKind::ForList {
+            item_slot,
+            list,
+            body,
+        } => {
+            out.insert(*item_slot);
+            assigned_in_expr(list, out);
+            assigned_in_block(body, out);
+        }
+        HirStmtKind::ForListIndexed {
+            index_slot,
+            item_slot,
+            list,
+            body,
+        } => {
+            out.insert(*index_slot);
+            out.insert(*item_slot);
+            assigned_in_expr(list, out);
+            assigned_in_block(body, out);
+        }
+        HirStmtKind::ForMap {
+            key_slot,
+            val_slot,
+            map,
+            body,
+        } => {
+            out.insert(*key_slot);
+            out.insert(*val_slot);
+            assigned_in_expr(map, out);
+            assigned_in_block(body, out);
+        }
+        HirStmtKind::ForRange {
+            var_slot,
+            start,
+            end,
+            body,
+        }
+        | HirStmtKind::ForRangeInclusive {
+            var_slot,
+            start,
+            end,
+            body,
+        } => {
+            out.insert(*var_slot);
+            assigned_in_expr(start, out);
+            assigned_in_expr(end, out);
+            assigned_in_block(body, out);
+        }
+        HirStmtKind::While { cond, body } => {
+            assigned_in_expr(cond, out);
+            assigned_in_block(body, out);
+        }
+        HirStmtKind::Assert { cond: e }
+        | HirStmtKind::Expr(e)
+        | HirStmtKind::Fail { message: e }
+        | HirStmtKind::Return(Some(e)) => assigned_in_expr(e, out),
+        HirStmtKind::AssertEq { left, right } => {
+            assigned_in_expr(left, out);
+            assigned_in_expr(right, out);
+        }
+        HirStmtKind::Break | HirStmtKind::Continue | HirStmtKind::Return(None) => {}
+    }
+}
+
+fn assigned_in_place(place: &HirLValue, out: &mut BTreeSet<u32>) {
+    for step in &place.steps {
+        match step {
+            HirLValueStep::Field { .. } => {}
+            HirLValueStep::ListIndex { index: e, .. } | HirLValueStep::MapIndex { key: e, .. } => {
+                assigned_in_expr(e, out);
+            }
+        }
+    }
+}
+
+fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
+    visit_expr(expr, &mut |e| match &e.kind {
+        HirExprKind::MutMethod { target, .. } => {
+            out.insert(target.root_slot);
+        }
+        HirExprKind::Block(block) => {
+            for stmt in &block.stmts {
+                assigned_shallow(stmt, out);
+            }
+        }
+        HirExprKind::If { then_block, .. } => {
+            for stmt in &then_block.stmts {
+                assigned_shallow(stmt, out);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                pattern_slots(&arm.pattern, out);
+            }
+        }
+        HirExprKind::ListHof { kind, .. } => match kind {
+            HirListHofKind::Fold {
+                acc_slot,
+                item_slot,
+                ..
+            } => {
+                out.insert(*acc_slot);
+                out.insert(*item_slot);
+            }
+            HirListHofKind::Map { item_slot, .. }
+            | HirListHofKind::Filter { item_slot, .. }
+            | HirListHofKind::Any { item_slot, .. }
+            | HirListHofKind::All { item_slot, .. }
+            | HirListHofKind::Find { item_slot, .. }
+            | HirListHofKind::FlatMap { item_slot, .. }
+            | HirListHofKind::SortByKey { item_slot, .. }
+            | HirListHofKind::GroupBy { item_slot, .. } => {
+                out.insert(*item_slot);
+            }
+        },
+        HirExprKind::OptionHof { kind, .. } => match kind {
+            HirOptionHofKind::Map { val_slot, .. } | HirOptionHofKind::AndThen { val_slot, .. } => {
+                out.insert(*val_slot);
+            }
+            HirOptionHofKind::OkOr { .. } => {}
+        },
+        HirExprKind::ResultHof { kind, .. } => match kind {
+            HirResultHofKind::Map { val_slot, .. } | HirResultHofKind::AndThen { val_slot, .. } => {
+                out.insert(*val_slot);
+            }
+            HirResultHofKind::MapErr { err_slot, .. } => {
+                out.insert(*err_slot);
+            }
+        },
+        _ => {}
+    });
+}
+
+/// Statement effects that [`visit_expr`] does not expose (assignment roots, bindings, and
+/// loop bodies); nested expressions are visited by the caller.
+fn assigned_shallow(stmt: &HirStmt, out: &mut BTreeSet<u32>) {
+    match &stmt.kind {
+        HirStmtKind::Let {
+            slot: Some(slot), ..
+        } => {
+            out.insert(*slot);
+        }
+        HirStmtKind::Assign { target, .. } => {
+            out.insert(target.root_slot);
+        }
+        HirStmtKind::ForList { .. }
+        | HirStmtKind::ForListIndexed { .. }
+        | HirStmtKind::ForMap { .. }
+        | HirStmtKind::ForRange { .. }
+        | HirStmtKind::ForRangeInclusive { .. }
+        | HirStmtKind::While { .. } => assigned_in_stmt(stmt, out),
+        _ => {}
+    }
+}
+
+fn pattern_slots(pattern: &HirPattern, out: &mut BTreeSet<u32>) {
+    match &pattern.kind {
+        HirPatternKind::Binding(slot) => {
+            out.insert(*slot);
+        }
+        HirPatternKind::Variant { args, .. } => {
+            for arg in args {
+                pattern_slots(arg, out);
+            }
+        }
+        HirPatternKind::Record { fields, .. } => {
+            for (_, p) in fields {
+                pattern_slots(p, out);
+            }
+        }
+        HirPatternKind::Or(alts) => {
+            for alt in alts {
+                pattern_slots(alt, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Why a predicate evaluated to `false`: an omitted field's default compared against a value.
+#[derive(Debug, Clone)]
+struct Blame {
+    mark: DefaultMark,
+    /// Short rendering of the default (`Public`).
+    actual: String,
+    /// Full rendering of the value the predicate wanted (`Visibility::Internal`).
+    required: Option<String>,
+}
+
+/// Where a refined type is expected.
+#[derive(Debug, Clone)]
+enum Ctx {
+    Arg {
+        callee: String,
+        param: String,
+        is_extern: bool,
+    },
+    Let {
+        ann: Span,
+    },
+    Return,
+    Field {
+        record: String,
+        field: String,
+    },
+}
+
+struct Prover<'p, 'g, 'a> {
+    g: &'g Globals<'a>,
+    table: &'p ContractTable,
+    funcs: &'p [Option<HirFn>],
+    env: BTreeMap<u32, AVal>,
+    dead: bool,
+    steps: u32,
+    budget: u32,
+    /// Report obligations (off while evaluating predicates and peeking at conditions).
+    checking: bool,
+    blame: Option<Blame>,
+    func_name: String,
+    contracts: Option<&'p HirContracts>,
+    let_refines: BTreeMap<u32, (u32, Span)>,
+    out: Vec<Diagnostic>,
+}
+
+/// Run the prover over every checked function and test body, reporting its diagnostics.
+pub fn prove_program(
+    g: &Globals<'_>,
+    table: &ContractTable,
+    funcs: &[Option<HirFn>],
+    tests: &[&HirFn],
+    d: &mut Diags<'_>,
+) {
+    let has_work = !g.refines.is_empty()
+        || !table.externs.is_empty()
+        || funcs.iter().flatten().any(|f| f.contracts.is_some())
+        || tests.iter().any(|t| t.contracts.is_some());
+    if !has_work {
+        return;
+    }
+    let mut prover = Prover {
+        g,
+        table,
+        funcs,
+        env: BTreeMap::new(),
+        dead: false,
+        steps: 0,
+        budget: FN_STEP_BUDGET,
+        checking: true,
+        blame: None,
+        func_name: String::new(),
+        contracts: None,
+        let_refines: BTreeMap::new(),
+        out: Vec::new(),
+    };
+    for func in funcs.iter().flatten() {
+        prover.run_fn(func);
+    }
+    for test in tests {
+        prover.run_fn(test);
+    }
+    let mut seen: BTreeSet<(&'static str, u32, u32, u32)> = BTreeSet::new();
+    for diag in prover.out {
+        if seen.insert((
+            diag.code,
+            diag.span.source.0,
+            diag.span.start,
+            diag.span.end,
+        )) {
+            d.report(diag);
+        }
+    }
+}
+
+impl<'p> Prover<'p, '_, '_> {
+    fn run_fn(&mut self, func: &'p HirFn) {
+        self.env.clear();
+        self.dead = false;
+        self.steps = 0;
+        self.budget = FN_STEP_BUDGET;
+        self.checking = true;
+        self.blame = None;
+        self.func_name.clone_from(&func.name);
+        self.contracts = func.contracts.as_deref();
+        self.let_refines = self
+            .contracts
+            .map(|c| {
+                c.let_refines
+                    .iter()
+                    .map(|(slot, refine, span)| (*slot, (*refine, *span)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(contracts) = self.contracts else {
+            let _ = self.block(&func.body, false);
+            return;
+        };
+        {
+            for (i, refine) in contracts.param_refines.iter().enumerate() {
+                let (Some(refine), Ok(slot)) = (refine, u32::try_from(i)) else {
+                    continue;
+                };
+                let mut v = top();
+                self.assume_refined(&mut v, *refine);
+                self.env.insert(slot, v);
+            }
+            for clause in &contracts.requires {
+                self.assume(&clause.cond, true);
+            }
+        }
+        if self.dead {
+            return;
+        }
+        let ret = contracts.ret_refine.is_some() || !contracts.ensures.is_empty();
+        let _ = self.block(&func.body, ret);
+    }
+
+    // ----- refinement facts -------------------------------------------------------------
+
+    fn chain(&self, refine: u32) -> Vec<u32> {
+        self.g.refine_chain(refine)
+    }
+
+    fn has_tag(&self, v: &AVal, refine: u32) -> bool {
+        v.tags.iter().any(|t| self.chain(*t).contains(&refine))
+    }
+
+    /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
+    fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
+        for alias in self.chain(refine).into_iter().rev() {
+            let Some(Some(pred)) = self.table.preds.get(&alias) else {
+                continue;
+            };
+            let saved_env = core::mem::take(&mut self.env);
+            let saved_dead = core::mem::replace(&mut self.dead, false);
+            self.env.insert(0, v.clone());
+            self.assume(pred, true);
+            if !self.dead
+                && let Some(narrowed) = self.env.remove(&0)
+            {
+                *v = narrowed;
+            }
+            self.env = saved_env;
+            self.dead = saved_dead;
+        }
+        add_tag(v, refine);
+    }
+
+    /// Evaluate `cond` (no obligations) in a fresh environment holding only `binds`, or in
+    /// the current one extended by `binds`.
+    fn eval_pred(
+        &mut self,
+        cond: &HirExpr,
+        binds: &[(u32, AVal)],
+        fresh: bool,
+    ) -> (Tri, Option<Blame>) {
+        let saved_env = if fresh {
+            core::mem::take(&mut self.env)
+        } else {
+            self.env.clone()
+        };
+        let saved_dead = core::mem::replace(&mut self.dead, false);
+        let saved_checking = core::mem::replace(&mut self.checking, false);
+        let saved_blame = self.blame.take();
+        let saved_steps = core::mem::replace(&mut self.steps, 0);
+        let saved_budget = core::mem::replace(&mut self.budget, PRED_STEP_BUDGET);
+        for (slot, v) in binds {
+            self.env.insert(*slot, v.clone());
+        }
+        let v = self.eval(cond, false);
+        let t = if self.steps > self.budget {
+            Tri::Unknown
+        } else {
+            tri(&v)
+        };
+        let blame = self.blame.take();
+        self.env = saved_env;
+        self.dead = saved_dead;
+        self.checking = saved_checking;
+        self.blame = saved_blame;
+        self.steps = saved_steps;
+        self.budget = saved_budget;
+        (t, blame.filter(|_| t == Tri::False))
+    }
+
+    /// Evaluate `e` without obligations or lasting effects.
+    fn peek(&mut self, e: &HirExpr) -> AVal {
+        let saved_env = self.env.clone();
+        let saved_dead = self.dead;
+        let saved_checking = core::mem::replace(&mut self.checking, false);
+        let saved_blame = self.blame.take();
+        let v = self.eval(e, false);
+        self.env = saved_env;
+        self.dead = saved_dead;
+        self.checking = saved_checking;
+        self.blame = saved_blame;
+        v
+    }
+
+    fn havoc(&mut self, slots: &BTreeSet<u32>) {
+        for slot in slots {
+            let mut v = top();
+            if let Some((refine, _)) = self.let_refines.get(slot).copied() {
+                add_tag(&mut v, refine);
+            }
+            self.env.insert(*slot, v);
+        }
+    }
+
+    // ----- obligations ------------------------------------------------------------------
+
+    fn check_refine(&mut self, refine: u32, v: &AVal, span: Span, ctx: &Ctx) {
+        if !self.checking || self.dead || self.has_tag(v, refine) {
+            return;
+        }
+        let mut unknown = false;
+        for alias in self.chain(refine).into_iter().rev() {
+            if self.has_tag(v, alias) {
+                continue;
+            }
+            let Some(Some(pred)) = self.table.preds.get(&alias) else {
+                continue;
+            };
+            let (t, blame) = self.eval_pred(pred, &[(0, v.clone())], true);
+            match t {
+                Tri::True => {}
+                Tri::False => {
+                    self.report_violation(alias, refine, v, span, ctx, blame);
+                    return;
+                }
+                Tri::Unknown => unknown = true,
+            }
+        }
+        if unknown {
+            self.report_unknown(refine, span, ctx);
+        }
+    }
+
+    fn refine_name(&self, refine: u32) -> String {
+        self.g
+            .refines
+            .get(&refine)
+            .map_or_else(|| String::from("<refined type>"), |r| r.name.clone())
+    }
+
+    fn pred_text(&self, refine: u32) -> String {
+        self.g
+            .refines
+            .get(&refine)
+            .map(|r| expr_text(&r.refinement.pred))
+            .unwrap_or_default()
+    }
+
+    fn with_ctx(&self, mut diag: Diagnostic, ctx: &Ctx, outer: &str, policy: bool) -> Diagnostic {
+        let pred = self.pred_text_for(outer);
+        match ctx {
+            Ctx::Arg {
+                callee,
+                param,
+                is_extern: true,
+            } => {
+                diag = diag.with_note(format!(
+                    "`{callee}` takes `{param}: {outer}`, a host policy that requires `{pred}`"
+                ));
+            }
+            Ctx::Arg { callee, param, .. } => {
+                diag = diag.with_note(format!(
+                    "`{callee}` expects `{param}: {outer}`, which requires `{pred}`"
+                ));
+            }
+            Ctx::Let { ann } => {
+                diag = diag.with_secondary_label(
+                    *ann,
+                    format!("expected `{outer}` because of this annotation"),
+                );
+            }
+            Ctx::Return => {
+                diag = diag.with_note(format!(
+                    "`{}` returns `{outer}`, which requires `{pred}`",
+                    self.func_name
+                ));
+            }
+            Ctx::Field { record, field } => {
+                diag = diag.with_note(format!(
+                    "field `{record}.{field}` has type `{outer}`, which requires `{pred}`"
+                ));
+            }
+        }
+        if policy {
+            diag
+        } else {
+            diag.with_note(format!("`{outer}` is `{pred}`"))
+        }
+    }
+
+    fn pred_text_for(&self, name: &str) -> String {
+        self.g
+            .refines
+            .values()
+            .find(|r| r.name == name)
+            .map(|r| expr_text(&r.refinement.pred))
+            .unwrap_or_default()
+    }
+
+    fn report_violation(
+        &mut self,
+        alias: u32,
+        refine: u32,
+        v: &AVal,
+        span: Span,
+        ctx: &Ctx,
+        blame: Option<Blame>,
+    ) {
+        let Some(entry) = self.g.refines.get(&alias) else {
+            return;
+        };
+        let name = entry.name.clone();
+        let outer = self.refine_name(refine);
+        let pred = self.pred_text(alias);
+        let message = entry.refinement.message.as_ref().map(|m| m.text.clone());
+        let policy = message.is_some()
+            || matches!(
+                ctx,
+                Ctx::Arg {
+                    is_extern: true,
+                    ..
+                }
+            );
+        let (code, headline) = if policy {
+            let headline = message.unwrap_or_else(|| match ctx {
+                Ctx::Arg { callee, .. } => {
+                    format!("argument violates host policy `{outer}` of `{callee}`")
+                }
+                _ => format!("value violates host policy `{outer}`"),
+            });
+            ("E0412", headline)
+        } else {
+            (
+                "E0410",
+                format!("value does not satisfy refined type `{outer}`"),
+            )
+        };
+        let field_name = |mark: &DefaultMark| -> String {
+            match self.g.table.get(mark.record) {
+                Some(TypeDef::Record { fields, .. }) => usize::try_from(mark.field)
+                    .ok()
+                    .and_then(|i| fields.get(i))
+                    .map_or_else(|| format!("field #{}", mark.field), |f| f.name.clone()),
+                _ => format!("field #{}", mark.field),
+            }
+        };
+        let label = blame.as_ref().map_or_else(
+            || match &v.shape {
+                Shape::Int(lo, hi) if lo == hi => {
+                    format!("this is `{lo}`, but `{name}` requires `{pred}`")
+                }
+                Shape::Str(StrFacts { exact: Some(s), .. }) => {
+                    format!("this is {}, but `{name}` requires `{pred}`", quote(s))
+                }
+                _ => format!("this value never satisfies `{pred}`"),
+            },
+            |b| format!("{} defaults to {}", field_name(&b.mark), b.actual),
+        );
+        let decl_label = if policy {
+            format!("host policy `{name}` declared here")
+        } else {
+            format!("refined type `{name}` declared here")
+        };
+        let mut diag = Diagnostic::error(code, span, headline)
+            .with_label(label)
+            .with_secondary_label(entry.refinement.span, decl_label);
+        diag = self.with_ctx(diag, ctx, &outer, policy);
+        if let Some(b) = blame {
+            let field = field_name(&b.mark);
+            diag = diag.with_note(format!(
+                "`{field}` was omitted, so it took its declared default `{}`",
+                b.actual
+            ));
+            if let Some(required) = b.required {
+                let insert = Span::new(
+                    b.mark.site.span.source,
+                    b.mark.site.insert_at,
+                    b.mark.site.insert_at,
+                );
+                let text = if b.mark.site.has_explicit {
+                    format!(", {field}: {required}")
+                } else {
+                    format!("{field}: {required}")
+                };
+                diag = diag
+                    .with_hint(format!("add the required field {field}: {required},"))
+                    .with_fix(Fix::single(
+                        format!("add the required field `{field}: {required}`"),
+                        Applicability::MachineApplicable,
+                        insert,
+                        text,
+                    ));
+            }
+        }
+        self.out.push(diag);
+    }
+
+    fn report_unknown(&mut self, refine: u32, span: Span, ctx: &Ctx) {
+        let Some(entry) = self.g.refines.get(&refine) else {
+            return;
+        };
+        let name = entry.name.clone();
+        let pred = expr_text(&entry.refinement.pred);
+        let mut diag = Diagnostic::error(
+            "E0410",
+            span,
+            format!("cannot prove value satisfies refined type `{name}`"),
+        )
+        .with_label(format!("this value is not known to satisfy `{pred}`"))
+        .with_secondary_label(entry.refinement.span, format!("refined type `{name}` declared here"))
+        .with_hint(format!(
+            "check the value at runtime with `{name}.of(value)`, which returns `Option<{name}>`: `match {name}.of(value) {{ Some(v) => ..., None => ... }}`"
+        ));
+        diag = self.with_ctx(diag, ctx, &name, true);
+        self.out.push(diag);
+    }
+
+    fn report_requires(&mut self, callee: &str, clause: &HirClause, span: Span) {
+        let message = clause
+            .message
+            .clone()
+            .unwrap_or_else(|| format!("this call violates the precondition of `{callee}`"));
+        self.out.push(
+            Diagnostic::error("E0420", span, message)
+                .with_label(format!("this call always fails `requires {}`", clause.text))
+                .with_secondary_label(clause.span, "precondition declared here")
+                .with_hint("change the arguments so the precondition holds"),
+        );
+    }
+
+    /// Obligations of a value returned from the current function at `span`.
+    fn ret_obligations(&mut self, v: &AVal, span: Span) {
+        if !self.checking || self.dead {
+            return;
+        }
+        let Some(contracts) = self.contracts else {
+            return;
+        };
+        if let Some(refine) = contracts.ret_refine {
+            self.check_refine(refine, v, span, &Ctx::Return);
+        }
+        for clause in &contracts.ensures {
+            let (t, _) = self.eval_pred(&clause.cond, &[(contracts.result_slot, v.clone())], false);
+            if t == Tri::False {
+                let message = clause.message.clone().unwrap_or_else(|| {
+                    format!(
+                        "this return value violates the postcondition of `{}`",
+                        self.func_name
+                    )
+                });
+                self.out.push(
+                    Diagnostic::error("E0421", span, message)
+                        .with_label(format!("this value always fails `ensures {}`", clause.text))
+                        .with_secondary_label(clause.span, "postcondition declared here")
+                        .with_hint("return a value that satisfies the postcondition"),
+                );
+            }
+        }
+    }
+
+    // ----- statements -------------------------------------------------------------------
+
+    fn block(&mut self, block: &HirBlock, ret: bool) -> AVal {
+        for stmt in &block.stmts {
+            if self.dead {
+                return top();
+            }
+            self.stmt(stmt);
+        }
+        if let Some(tail) = &block.tail {
+            return self.eval(tail, ret);
+        }
+        if ret {
+            self.ret_obligations(&top(), block.span);
+        }
+        top()
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn stmt(&mut self, stmt: &HirStmt) {
+        match &stmt.kind {
+            HirStmtKind::Let { slot, value } => {
+                let mut v = self.eval(value, false);
+                if let Some(slot) = slot {
+                    if let Some((refine, ann)) = self.let_refines.get(slot).copied() {
+                        self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
+                        add_tag(&mut v, refine);
+                    }
+                    self.env.insert(*slot, v);
+                }
+            }
+            HirStmtKind::Assign { target, op, value } => {
+                let v = self.eval(value, false);
+                for step in &target.steps {
+                    match step {
+                        HirLValueStep::Field { .. } => {}
+                        HirLValueStep::ListIndex { index: e, .. }
+                        | HirLValueStep::MapIndex { key: e, .. } => {
+                            let _ = self.eval(e, false);
+                        }
+                    }
+                }
+                let root = target.root_slot;
+                let fields: Option<Vec<u32>> = target
+                    .steps
+                    .iter()
+                    .map(|s| match s {
+                        HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
+                        _ => None,
+                    })
+                    .collect();
+                let mut next = match (op, fields) {
+                    (morrow_syntax::AssignOp::Assign, Some(path)) if path.is_empty() => v,
+                    (morrow_syntax::AssignOp::Assign, Some(path)) => {
+                        let mut cur = self.env.get(&root).cloned().unwrap_or_else(top);
+                        cur.tags.clear();
+                        if set_path(&mut cur, &path, v) {
+                            cur
+                        } else {
+                            top()
+                        }
+                    }
+                    _ => top(),
+                };
+                if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
+                    self.check_refine(refine, &next, stmt.span, &Ctx::Let { ann });
+                    add_tag(&mut next, refine);
+                }
+                self.env.insert(root, next);
+            }
+            HirStmtKind::ForList {
+                item_slot,
+                list,
+                body,
+            } => {
+                let _ = self.eval(list, false);
+                self.loop_body(body, None, &[(*item_slot, top())]);
+            }
+            HirStmtKind::ForListIndexed {
+                index_slot,
+                item_slot,
+                list,
+                body,
+            } => {
+                let _ = self.eval(list, false);
+                self.loop_body(
+                    body,
+                    None,
+                    &[(*index_slot, int(0, i64::MAX)), (*item_slot, top())],
+                );
+            }
+            HirStmtKind::ForMap {
+                key_slot,
+                val_slot,
+                map,
+                body,
+            } => {
+                let _ = self.eval(map, false);
+                self.loop_body(body, None, &[(*key_slot, top()), (*val_slot, top())]);
+            }
+            HirStmtKind::ForRange {
+                var_slot,
+                start,
+                end,
+                body,
+            } => {
+                let s = self.eval(start, false);
+                let e = self.eval(end, false);
+                let var = match (&s.shape, &e.shape) {
+                    (Shape::Int(lo, _), Shape::Int(_, hi)) => int(*lo, hi.saturating_sub(1)),
+                    _ => top(),
+                };
+                self.loop_body(body, None, &[(*var_slot, var)]);
+            }
+            HirStmtKind::ForRangeInclusive {
+                var_slot,
+                start,
+                end,
+                body,
+            } => {
+                let s = self.eval(start, false);
+                let e = self.eval(end, false);
+                let var = match (&s.shape, &e.shape) {
+                    (Shape::Int(lo, _), Shape::Int(_, hi)) => int(*lo, *hi),
+                    _ => top(),
+                };
+                self.loop_body(body, None, &[(*var_slot, var)]);
+            }
+            HirStmtKind::While { cond, body } => {
+                let mut slots = BTreeSet::new();
+                assigned_in_block(body, &mut slots);
+                assigned_in_expr(cond, &mut slots);
+                self.havoc(&slots);
+                let _ = self.eval(cond, false);
+                self.loop_body(body, Some(cond), &[]);
+            }
+            // Asserts neither narrow nor end the path: lowered contract checks precede the
+            // call they guard, and the call must still be seen to report its obligation.
+            HirStmtKind::Assert { cond } => {
+                let _ = self.eval(cond, false);
+            }
+            HirStmtKind::AssertEq { left, right } => {
+                let _ = self.eval(left, false);
+                let _ = self.eval(right, false);
+            }
+            HirStmtKind::Break | HirStmtKind::Continue => self.dead = true,
+            HirStmtKind::Return(value) => {
+                match value {
+                    Some(value) => {
+                        let _ = self.eval(value, true);
+                    }
+                    None => self.ret_obligations(&top(), stmt.span),
+                }
+                self.dead = true;
+            }
+            HirStmtKind::Expr(e) => {
+                let _ = self.eval(e, false);
+            }
+            HirStmtKind::Fail { message } => {
+                let _ = self.eval(message, false);
+                self.dead = true;
+            }
+        }
+    }
+
+    /// Walk a loop body once with everything it may change unknown; the state after the
+    /// loop is the state before the body with those slots unknown.
+    fn loop_body(&mut self, body: &HirBlock, cond: Option<&HirExpr>, vars: &[(u32, AVal)]) {
+        if self.dead {
+            return;
+        }
+        let mut slots = BTreeSet::new();
+        assigned_in_block(body, &mut slots);
+        if let Some(cond) = cond {
+            assigned_in_expr(cond, &mut slots);
+        }
+        self.havoc(&slots);
+        let before = self.env.clone();
+        for (slot, v) in vars {
+            self.env.insert(*slot, v.clone());
+        }
+        if let Some(cond) = cond {
+            self.assume(cond, true);
+        }
+        if !self.dead {
+            let _ = self.block(body, false);
+        }
+        self.env = before;
+        self.dead = false;
+    }
+
+    // ----- expressions ------------------------------------------------------------------
+
+    #[allow(clippy::too_many_lines)]
+    fn eval(&mut self, e: &HirExpr, ret: bool) -> AVal {
+        if self.dead {
+            return top();
+        }
+        self.steps = self.steps.saturating_add(1);
+        let v = match &e.kind {
+            HirExprKind::Unit | HirExprKind::Float(_) => top(),
+            HirExprKind::Bool(b) => boolean(*b),
+            HirExprKind::Int(n) => int(*n, *n),
+            HirExprKind::String(s) => str_exact(s),
+            HirExprKind::FString(items) => {
+                for item in items {
+                    let _ = self.eval(item, false);
+                }
+                of(Shape::Str(StrFacts::default()))
+            }
+            HirExprKind::Local(slot) => self.env.get(slot).cloned().unwrap_or_else(top),
+            HirExprKind::List(items) => {
+                for item in items {
+                    let _ = self.eval(item, false);
+                }
+                top()
+            }
+            HirExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    let _ = self.eval(k, false);
+                    let _ = self.eval(v, false);
+                }
+                top()
+            }
+            HirExprKind::RecordInit {
+                type_id,
+                fields,
+                defaulted,
+            } => self.record_init(*type_id, fields, defaulted, e.span),
+            HirExprKind::RecordUpdate {
+                type_id,
+                base,
+                overrides,
+            } => {
+                let mut b = self.eval(base, false);
+                b.tags.clear();
+                b.defaulted = None;
+                let refines = self.g.field_refines.get(type_id).cloned();
+                for (idx, value) in overrides {
+                    let v = self.eval(value, false);
+                    if let Some(Some(refine)) = refines
+                        .as_ref()
+                        .and_then(|r| usize::try_from(*idx).ok().and_then(|i| r.get(i)))
+                    {
+                        let ctx = self.field_ctx(*type_id, *idx);
+                        self.check_refine(*refine, &v, value.span, &ctx);
+                    }
+                    if !set_path(&mut b, &[*idx], v) {
+                        b = top();
+                    }
+                }
+                b
+            }
+            HirExprKind::VariantInit {
+                variant_idx, args, ..
+            } => {
+                let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
+                let mut map = BTreeMap::new();
+                map.insert(*variant_idx, vals);
+                of(Shape::Variant(map))
+            }
+            HirExprKind::Unary { op, expr } => {
+                let v = self.eval(expr, false);
+                match (op, &v.shape) {
+                    (UnaryOp::Not, _) => from_tri(not(tri(&v))),
+                    (UnaryOp::Neg, Shape::Int(lo, hi)) => {
+                        match (hi.checked_neg(), lo.checked_neg()) {
+                            (Some(a), Some(b)) => int(a, b),
+                            _ => top(),
+                        }
+                    }
+                    _ => top(),
+                }
+            }
+            HirExprKind::Binary { op, left, right } => self.binary(*op, left, right),
+            HirExprKind::FieldGet { target, field_idx } => {
+                let t = self.eval(target, false);
+                let mut v = match &t.shape {
+                    Shape::Record { fields, .. } => usize::try_from(*field_idx)
+                        .ok()
+                        .and_then(|i| fields.get(i))
+                        .cloned()
+                        .unwrap_or_else(top),
+                    _ => top(),
+                };
+                if let TypeRef::Record(id) = target.ty
+                    && let Some(Some(refine)) = self
+                        .g
+                        .field_refines
+                        .get(&id)
+                        .and_then(|r| usize::try_from(*field_idx).ok().and_then(|i| r.get(i)))
+                {
+                    add_tag(&mut v, *refine);
+                }
+                v
+            }
+            HirExprKind::ListLen(inner) | HirExprKind::MapLen(inner) => {
+                let _ = self.eval(inner, false);
+                int(0, i64::MAX)
+            }
+            HirExprKind::ListGet {
+                target: a,
+                index: b,
+            }
+            | HirExprKind::MapGet { target: a, key: b } => {
+                let _ = self.eval(a, false);
+                let _ = self.eval(b, false);
+                top()
+            }
+            HirExprKind::CallFn { func_idx, args } => self.call_fn(*func_idx, args, e.span),
+            HirExprKind::CallExtern { extern_idx, args } => {
+                self.call_extern(*extern_idx, args, e.span)
+            }
+            HirExprKind::CallBuiltin { builtin, args } => self.builtin(*builtin, args),
+            HirExprKind::MutMethod { target, op } => {
+                match &**op {
+                    HirMutOp::ListPush(a) | HirMutOp::MapRemove { key: a } => {
+                        let _ = self.eval(a, false);
+                    }
+                    HirMutOp::ListPop => {}
+                    HirMutOp::ListSet { index: a, value: b }
+                    | HirMutOp::MapInsert { key: a, value: b } => {
+                        let _ = self.eval(a, false);
+                        let _ = self.eval(b, false);
+                    }
+                }
+                let root = target.root_slot;
+                let mut next = top();
+                if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
+                    self.check_refine(refine, &next, e.span, &Ctx::Let { ann });
+                    add_tag(&mut next, refine);
+                }
+                self.env.insert(root, next);
+                top()
+            }
+            HirExprKind::TryOption(inner) => self.try_value(inner, 0, 1, e.span),
+            HirExprKind::TryResult(inner) => self.try_value(inner, 1, 0, e.span),
+            HirExprKind::If {
+                cond,
+                then_block,
+                else_expr,
+            } => return self.if_expr(cond, then_block, else_expr.as_deref(), ret, e.span),
+            HirExprKind::Match { scrutinee, arms } => return self.match_expr(scrutinee, arms, ret),
+            HirExprKind::Block(block) => {
+                let mut v = self.block(block, ret);
+                self.tag_of_site(e.span, &mut v);
+                return v;
+            }
+            HirExprKind::ListHof { list, kind } => {
+                let _ = self.eval(list, false);
+                self.list_hof(kind);
+                top()
+            }
+            HirExprKind::OptionHof { opt, kind } => {
+                let _ = self.eval(opt, false);
+                let saved = self.env.clone();
+                match kind {
+                    HirOptionHofKind::Map { val_slot, body }
+                    | HirOptionHofKind::AndThen { val_slot, body } => {
+                        self.env.insert(*val_slot, top());
+                        let _ = self.eval(body, false);
+                    }
+                    HirOptionHofKind::OkOr { err } => {
+                        let _ = self.eval(err, false);
+                    }
+                }
+                self.env = saved;
+                self.dead = false;
+                top()
+            }
+            HirExprKind::ResultHof { res, kind } => {
+                let _ = self.eval(res, false);
+                let saved = self.env.clone();
+                match kind {
+                    HirResultHofKind::Map { val_slot, body }
+                    | HirResultHofKind::AndThen { val_slot, body } => {
+                        self.env.insert(*val_slot, top());
+                        let _ = self.eval(body, false);
+                    }
+                    HirResultHofKind::MapErr { err_slot, body } => {
+                        self.env.insert(*err_slot, top());
+                        let _ = self.eval(body, false);
+                    }
+                }
+                self.env = saved;
+                self.dead = false;
+                top()
+            }
+            HirExprKind::JsonDecode { input: inner, .. }
+            | HirExprKind::JsonEncode { value: inner, .. }
+            | HirExprKind::Digest { value: inner, .. } => {
+                let _ = self.eval(inner, false);
+                top()
+            }
+        };
+        if ret {
+            self.ret_obligations(&v, e.span);
+        }
+        if self.steps > self.budget { top() } else { v }
+    }
+
+    fn list_hof(&mut self, kind: &HirListHofKind) {
+        let saved = self.env.clone();
+        match kind {
+            HirListHofKind::Fold {
+                init,
+                acc_slot,
+                item_slot,
+                body,
+            } => {
+                let _ = self.eval(init, false);
+                self.env.insert(*acc_slot, top());
+                self.env.insert(*item_slot, top());
+                let _ = self.eval(body, false);
+            }
+            HirListHofKind::Map { item_slot, body }
+            | HirListHofKind::Filter { item_slot, body }
+            | HirListHofKind::Any { item_slot, body }
+            | HirListHofKind::All { item_slot, body }
+            | HirListHofKind::Find { item_slot, body }
+            | HirListHofKind::FlatMap { item_slot, body }
+            | HirListHofKind::SortByKey { item_slot, body }
+            | HirListHofKind::GroupBy { item_slot, body } => {
+                self.env.insert(*item_slot, top());
+                let _ = self.eval(body, false);
+            }
+        }
+        self.env = saved;
+        self.dead = false;
+    }
+
+    /// The `Some` payload of a `Type.of(x)` result satisfies the refinement.
+    fn tag_of_site(&self, span: Span, v: &mut AVal) {
+        let Some(refine) = self
+            .contracts
+            .and_then(|c| c.of_sites.iter().find(|(s, _)| *s == span))
+            .map(|(_, r)| *r)
+        else {
+            return;
+        };
+        if !matches!(v.shape, Shape::Variant(_)) {
+            let mut map = BTreeMap::new();
+            map.insert(0, Vec::new());
+            map.insert(1, alloc::vec![top()]);
+            v.shape = Shape::Variant(map);
+        }
+        if let Shape::Variant(map) = &mut v.shape
+            && let Some(payload) = map.get_mut(&1).and_then(|p| p.get_mut(0))
+        {
+            add_tag(payload, refine);
+        }
+    }
+
+    fn field_ctx(&self, record: TypeId, field: u32) -> Ctx {
+        let (record_name, field_name) = match self.g.table.get(record) {
+            Some(TypeDef::Record { name, fields }) => (
+                name.clone(),
+                usize::try_from(field)
+                    .ok()
+                    .and_then(|i| fields.get(i))
+                    .map_or_else(String::new, |f| f.name.clone()),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        Ctx::Field {
+            record: record_name,
+            field: field_name,
+        }
+    }
+
+    fn record_init(
+        &mut self,
+        type_id: TypeId,
+        fields: &[HirExpr],
+        defaulted: &[u32],
+        span: Span,
+    ) -> AVal {
+        let mut vals: Vec<AVal> = fields.iter().map(|f| self.eval(f, false)).collect();
+        let is_default = |i: usize| u32::try_from(i).is_ok_and(|i| defaulted.contains(&i));
+        let explicit_end = fields
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !is_default(*i) && f.span.source == span.source)
+            .map(|(_, f)| f.span.end)
+            .filter(|end| *end <= span.end)
+            .max();
+        let site = Site {
+            span,
+            insert_at: explicit_end.unwrap_or_else(|| span.end.saturating_sub(1)),
+            has_explicit: explicit_end.is_some(),
+        };
+        if let Some(refines) = self.g.field_refines.get(&type_id).cloned() {
+            for (i, refine) in refines.iter().enumerate() {
+                let (Some(refine), Some(v), Some(f), Ok(idx)) =
+                    (refine, vals.get(i), fields.get(i), u32::try_from(i))
+                else {
+                    continue;
+                };
+                let at = if is_default(i) { span } else { f.span };
+                let ctx = self.field_ctx(type_id, idx);
+                let v = v.clone();
+                self.check_refine(*refine, &v, at, &ctx);
+            }
+        }
+        for (i, v) in vals.iter_mut().enumerate() {
+            if let Ok(field) = u32::try_from(i)
+                && defaulted.contains(&field)
+            {
+                v.defaulted = Some(DefaultMark {
+                    record: type_id,
+                    field,
+                    site: site.clone(),
+                });
+            }
+        }
+        of(Shape::Record {
+            fields: vals,
+            site: Some(site),
+        })
+    }
+
+    fn callee_param_name(&self, func_idx: u32, i: usize) -> String {
+        let Some(entry) = usize::try_from(func_idx)
+            .ok()
+            .and_then(|f| self.g.fns.get(f))
+        else {
+            return format!("#{i}");
+        };
+        let receiver = entry.source.self_param().is_some();
+        let idx = if receiver { i.checked_sub(1) } else { Some(i) };
+        idx.map_or_else(
+            || String::from("self"),
+            |k| {
+                entry
+                    .source
+                    .params()
+                    .get(k)
+                    .map_or_else(|| format!("#{i}"), |p| p.name.clone())
+            },
+        )
+    }
+
+    fn call_fn(&mut self, func_idx: u32, args: &[HirExpr], span: Span) -> AVal {
+        let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
+        let funcs = self.funcs;
+        let callee = usize::try_from(func_idx)
+            .ok()
+            .and_then(|i| funcs.get(i))
+            .and_then(Option::as_ref);
+        let Some(callee) = callee else {
+            return top();
+        };
+        let Some(contracts) = callee.contracts.as_deref() else {
+            return top();
+        };
+        if self.checking && !self.dead {
+            for (i, refine) in contracts.param_refines.iter().enumerate() {
+                let (Some(refine), Some(v), Some(arg)) = (refine, vals.get(i), args.get(i)) else {
+                    continue;
+                };
+                let ctx = Ctx::Arg {
+                    callee: callee.name.clone(),
+                    param: self.callee_param_name(func_idx, i),
+                    is_extern: false,
+                };
+                let v = v.clone();
+                self.check_refine(*refine, &v, arg.span, &ctx);
+            }
+            let binds: Vec<(u32, AVal)> = vals
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| u32::try_from(i).ok().map(|s| (s, v.clone())))
+                .collect();
+            for clause in &contracts.requires {
+                let (t, _) = self.eval_pred(&clause.cond, &binds, true);
+                if t == Tri::False {
+                    self.report_requires(&callee.name, clause, span);
+                }
+            }
+        }
+        let mut result = top();
+        if let Some(refine) = contracts.ret_refine {
+            self.assume_refined(&mut result, refine);
+        }
+        result
+    }
+
+    fn call_extern(&mut self, extern_idx: u32, args: &[HirExpr], span: Span) -> AVal {
+        let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
+        let i = usize::try_from(extern_idx).unwrap_or(usize::MAX);
+        let name = self
+            .g
+            .externs
+            .get(i)
+            .map_or_else(String::new, |e| e.qualified_name.clone());
+        let refine = self.g.extern_refines.get(i).cloned().unwrap_or_default();
+        if self.checking && !self.dead {
+            for (k, r) in refine.params.iter().enumerate() {
+                let (Some(r), Some(v), Some(arg)) = (r, vals.get(k), args.get(k)) else {
+                    continue;
+                };
+                let param = self
+                    .g
+                    .extern_decls
+                    .get(i)
+                    .and_then(|d| d.params.get(k))
+                    .map_or_else(|| format!("#{k}"), |p| p.name.clone());
+                let ctx = Ctx::Arg {
+                    callee: name.clone(),
+                    param,
+                    is_extern: true,
+                };
+                let v = v.clone();
+                self.check_refine(*r, &v, arg.span, &ctx);
+            }
+            let table = self.table;
+            if let Some(contracts) = table.externs.get(&extern_idx).filter(|c| c.ok) {
+                let binds: Vec<(u32, AVal)> = vals
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(s, v)| u32::try_from(s).ok().map(|s| (s, v.clone())))
+                    .collect();
+                for clause in &contracts.requires {
+                    let (t, _) = self.eval_pred(&clause.cond, &binds, true);
+                    if t == Tri::False {
+                        self.report_requires(&name, clause, span);
+                    }
+                }
+            }
+        }
+        let mut result = top();
+        if let Some(r) = refine.ret {
+            self.assume_refined(&mut result, r);
+        }
+        result
+    }
+
+    fn builtin(&mut self, id: BuiltinId, args: &[HirExpr]) -> AVal {
+        let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
+        let facts = |i: usize| match vals.get(i).map(|v| &v.shape) {
+            Some(Shape::Str(f)) => Some(f.clone()),
+            _ => None,
+        };
+        match id {
+            BuiltinId::StringIsEmpty => {
+                let Some(f) = facts(0) else {
+                    return top();
+                };
+                if f.min_len > 0 {
+                    boolean(false)
+                } else if f.max_len == Some(0) {
+                    boolean(true)
+                } else {
+                    top()
+                }
+            }
+            BuiltinId::StringByteLen => facts(0).map_or_else(
+                || int(0, i64::MAX),
+                |f| {
+                    int(
+                        i64::try_from(f.min_len).unwrap_or(i64::MAX),
+                        f.max_len
+                            .and_then(|m| i64::try_from(m).ok())
+                            .unwrap_or(i64::MAX),
+                    )
+                },
+            ),
+            BuiltinId::StringCharLen => match facts(0) {
+                Some(StrFacts { exact: Some(s), .. }) => {
+                    let n = i64::try_from(s.chars().count()).unwrap_or(i64::MAX);
+                    int(n, n)
+                }
+                Some(f) => int(
+                    i64::try_from(f.min_len.div_ceil(4)).unwrap_or(i64::MAX),
+                    f.max_len
+                        .and_then(|m| i64::try_from(m).ok())
+                        .unwrap_or(i64::MAX),
+                ),
+                None => int(0, i64::MAX),
+            },
+            BuiltinId::StringStartsWith => {
+                let (Some(recv), Some(StrFacts { exact: Some(p), .. })) = (facts(0), facts(1))
+                else {
+                    return top();
+                };
+                if let Some(s) = &recv.exact {
+                    return boolean(s.starts_with(p.as_str()));
+                }
+                if recv.prefix.starts_with(p.as_str()) {
+                    boolean(true)
+                } else if !p.starts_with(recv.prefix.as_str()) {
+                    boolean(false)
+                } else {
+                    top()
+                }
+            }
+            BuiltinId::StringEndsWith | BuiltinId::StringContains => match (facts(0), facts(1)) {
+                (Some(StrFacts { exact: Some(s), .. }), Some(StrFacts { exact: Some(p), .. })) => {
+                    boolean(if id == BuiltinId::StringEndsWith {
+                        s.ends_with(p.as_str())
+                    } else {
+                        s.contains(p.as_str())
+                    })
+                }
+                _ => top(),
+            },
+            _ => top(),
+        }
+    }
+
+    fn try_value(&mut self, inner: &HirExpr, fail: u8, success: u8, span: Span) -> AVal {
+        let v = self.eval(inner, false);
+        let (fail_possible, payload) = match &v.shape {
+            Shape::Variant(map) => (
+                map.contains_key(&fail),
+                map.get(&success)
+                    .map(|p| p.first().cloned().unwrap_or_else(top)),
+            ),
+            _ => (true, Some(top())),
+        };
+        if fail_possible {
+            let failure = match &v.shape {
+                Shape::Variant(map) => {
+                    let mut only = BTreeMap::new();
+                    if let Some(p) = map.get(&fail) {
+                        only.insert(fail, p.clone());
+                    }
+                    of(Shape::Variant(only))
+                }
+                _ => top(),
+            };
+            self.ret_obligations(&failure, span);
+        }
+        payload.unwrap_or_else(|| {
+            self.dead = true;
+            top()
+        })
+    }
+
+    fn merge(
+        &mut self,
+        outs: Vec<(BTreeMap<u32, AVal>, bool, AVal)>,
+        before: BTreeMap<u32, AVal>,
+    ) -> AVal {
+        let mut acc: Option<(BTreeMap<u32, AVal>, AVal)> = None;
+        for (env, dead, v) in outs {
+            if dead {
+                continue;
+            }
+            acc = Some(match acc {
+                None => (env, v),
+                Some((e, x)) => (join_env(&e, &env), join(&x, &v)),
+            });
+        }
+        let Some((env, v)) = acc else {
+            self.env = before;
+            self.dead = true;
+            return top();
+        };
+        self.env = env;
+        self.dead = false;
+        v
+    }
+
+    fn if_expr(
+        &mut self,
+        cond: &HirExpr,
+        then_block: &HirBlock,
+        else_expr: Option<&HirExpr>,
+        ret: bool,
+        span: Span,
+    ) -> AVal {
+        let c = self.eval(cond, false);
+        if self.dead {
+            return top();
+        }
+        let t = tri(&c);
+        let before = self.env.clone();
+        let mut outs = Vec::with_capacity(2);
+        if t != Tri::False {
+            self.assume(cond, true);
+            let v = if self.dead {
+                top()
+            } else {
+                self.block(then_block, ret)
+            };
+            outs.push((
+                core::mem::replace(&mut self.env, before.clone()),
+                self.dead,
+                v,
+            ));
+            self.dead = false;
+        }
+        if t != Tri::True {
+            self.assume(cond, false);
+            let v = if self.dead {
+                top()
+            } else {
+                self.else_branch(else_expr, ret, span)
+            };
+            outs.push((
+                core::mem::replace(&mut self.env, before.clone()),
+                self.dead,
+                v,
+            ));
+            self.dead = false;
+        }
+        self.merge(outs, before)
+    }
+
+    /// The value of an `if`'s `else` branch; a missing one is `()`.
+    fn else_branch(&mut self, else_expr: Option<&HirExpr>, ret: bool, span: Span) -> AVal {
+        if let Some(e) = else_expr {
+            return self.eval(e, ret);
+        }
+        if ret {
+            self.ret_obligations(&top(), span);
+        }
+        top()
+    }
+
+    fn match_expr(&mut self, scrutinee: &HirExpr, arms: &[HirMatchArm], ret: bool) -> AVal {
+        let s = self.eval(scrutinee, false);
+        if self.dead {
+            return top();
+        }
+        let before = self.env.clone();
+        let mut outs = Vec::with_capacity(arms.len());
+        for arm in arms {
+            self.env = before.clone();
+            self.dead = false;
+            if !self.bind_pattern(&arm.pattern, &s) {
+                continue;
+            }
+            self.narrow_by_pattern(scrutinee, &arm.pattern);
+            if let Some(guard) = &arm.guard {
+                let g = self.eval(guard, false);
+                if tri(&g) == Tri::False || self.dead {
+                    continue;
+                }
+                self.assume(guard, true);
+            }
+            if self.dead {
+                continue;
+            }
+            let v = self.eval(&arm.body, ret);
+            outs.push((core::mem::take(&mut self.env), self.dead, v));
+        }
+        self.dead = false;
+        self.merge(outs, before)
+    }
+
+    /// Bind `pattern`'s variables from `v`; `false` when the pattern cannot match.
+    fn bind_pattern(&mut self, pattern: &HirPattern, v: &AVal) -> bool {
+        match &pattern.kind {
+            HirPatternKind::Wildcard => true,
+            HirPatternKind::Binding(slot) => {
+                self.env.insert(*slot, v.clone());
+                true
+            }
+            HirPatternKind::Bool(b) => !matches!(v.shape, Shape::Bool(x) if x != *b),
+            HirPatternKind::Int(n) => match v.shape {
+                Shape::Int(lo, hi) => lo <= *n && *n <= hi,
+                _ => true,
+            },
+            HirPatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => match v.shape {
+                Shape::Int(lo, hi) => {
+                    let last = if *inclusive {
+                        Some(*end)
+                    } else {
+                        end.checked_sub(1)
+                    };
+                    last.is_some_and(|last| *start <= hi && lo <= last && *start <= last)
+                }
+                _ => true,
+            },
+            HirPatternKind::String(s) => match &v.shape {
+                Shape::Str(StrFacts { exact: Some(x), .. }) => x == s,
+                _ => true,
+            },
+            HirPatternKind::Variant {
+                variant_idx, args, ..
+            } => {
+                let payload = match &v.shape {
+                    Shape::Variant(map) => match map.get(variant_idx) {
+                        None => return false,
+                        Some(p) => p.clone(),
+                    },
+                    _ => Vec::new(),
+                };
+                let mut ok = true;
+                for (i, arg) in args.iter().enumerate() {
+                    let pv = payload.get(i).cloned().unwrap_or_else(top);
+                    ok &= self.bind_pattern(arg, &pv);
+                }
+                ok
+            }
+            HirPatternKind::Record { fields, .. } => {
+                let mut ok = true;
+                for (idx, p) in fields {
+                    let fv = match &v.shape {
+                        Shape::Record { fields: fs, .. } => usize::try_from(*idx)
+                            .ok()
+                            .and_then(|i| fs.get(i))
+                            .cloned()
+                            .unwrap_or_else(top),
+                        _ => top(),
+                    };
+                    ok &= self.bind_pattern(p, &fv);
+                }
+                ok
+            }
+            HirPatternKind::Or(alts) => {
+                let mut any = false;
+                for alt in alts {
+                    any |= self.bind_pattern(alt, v);
+                }
+                any
+            }
+        }
+    }
+
+    fn narrow_by_pattern(&mut self, scrutinee: &HirExpr, pattern: &HirPattern) {
+        if place(scrutinee).is_none() {
+            return;
+        }
+        let ty = scrutinee.ty.clone();
+        let count = self.variant_count(&ty);
+        match &pattern.kind {
+            HirPatternKind::Variant { variant_idx, .. } => {
+                let idx = *variant_idx;
+                self.update_place(scrutinee, &mut |v| {
+                    let mut map = match &v.shape {
+                        Shape::Variant(map) => map.clone(),
+                        _ => match count {
+                            Some(n) => (0..n).map(|i| (i, Vec::new())).collect(),
+                            None => return,
+                        },
+                    };
+                    map.retain(|k, _| *k == idx);
+                    v.shape = Shape::Variant(map);
+                });
+            }
+            HirPatternKind::Int(n) => {
+                let n = *n;
+                self.narrow_int_place(scrutinee, n, n);
+            }
+            HirPatternKind::IntRange {
+                start,
+                end,
+                inclusive,
+            } => {
+                let last = if *inclusive {
+                    Some(*end)
+                } else {
+                    end.checked_sub(1)
+                };
+                if let Some(last) = last {
+                    self.narrow_int_place(scrutinee, *start, last);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn variant_count(&self, ty: &TypeRef) -> Option<u8> {
+        match ty {
+            TypeRef::Option(_) | TypeRef::Result(..) => Some(2),
+            TypeRef::Enum(id) => match self.g.table.get(*id) {
+                Some(TypeDef::Enum { variants, .. }) => u8::try_from(variants.len()).ok(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn record_len(&self, id: TypeId) -> Option<usize> {
+        match self.g.table.get(id) {
+            Some(TypeDef::Record { fields, .. }) => Some(fields.len()),
+            _ => None,
+        }
+    }
+
+    // ----- operators --------------------------------------------------------------------
+
+    fn binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) -> AVal {
+        match op {
+            BinOp::And | BinOp::Or => {
+                let l = self.eval(left, false);
+                let lt = tri(&l);
+                let short = if op == BinOp::And {
+                    Tri::False
+                } else {
+                    Tri::True
+                };
+                if lt == short || self.dead {
+                    return from_tri(short);
+                }
+                let saved_env = self.env.clone();
+                let saved_dead = self.dead;
+                self.assume(left, op == BinOp::And);
+                let rt = if self.dead {
+                    // The right side never runs: the left side alone decides.
+                    short
+                } else {
+                    let r = self.eval(right, false);
+                    tri(&r)
+                };
+                self.env = saved_env;
+                self.dead = saved_dead;
+                let mut changed = BTreeSet::new();
+                assigned_in_expr(right, &mut changed);
+                self.havoc(&changed);
+                let result = match (op, lt, rt) {
+                    (BinOp::And, Tri::True, x) | (BinOp::Or, Tri::False, x) => x,
+                    (BinOp::And, _, Tri::False) => Tri::False,
+                    (BinOp::Or, _, Tri::True) => Tri::True,
+                    _ => Tri::Unknown,
+                };
+                from_tri(result)
+            }
+            _ => {
+                let l = self.eval(left, false);
+                let r = self.eval(right, false);
+                self.binary_values(op, &l, &r, left, right)
+            }
+        }
+    }
+
+    fn binary_values(
+        &mut self,
+        op: BinOp,
+        l: &AVal,
+        r: &AVal,
+        left: &HirExpr,
+        right: &HirExpr,
+    ) -> AVal {
+        match (op, &l.shape, &r.shape) {
+            (
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                Shape::Int(l_lo, l_hi),
+                Shape::Int(r_lo, r_hi),
+            ) => int_arith(op, (*l_lo, *l_hi), (*r_lo, *r_hi)),
+            (
+                BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq,
+                Shape::Int(l_lo, l_hi),
+                Shape::Int(r_lo, r_hi),
+            ) => from_tri(compare(op, (*l_lo, *l_hi), (*r_lo, *r_hi))),
+            (BinOp::Eq | BinOp::NotEq, _, _) => {
+                let eq = equal(l, r);
+                let result = if op == BinOp::Eq { eq } else { not(eq) };
+                if result == Tri::False {
+                    self.note_blame(l, r, &left.ty, &right.ty, op == BinOp::Eq);
+                }
+                from_tri(result)
+            }
+            _ => {
+                if matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq)
+                    && let (Shape::Str(ls), Shape::Str(rs)) = (&l.shape, &r.shape)
+                    && let (Some(lx), Some(rx)) = (&ls.exact, &rs.exact)
+                {
+                    let ord = lx.cmp(rx);
+                    let holds = match op {
+                        BinOp::Lt => ord.is_lt(),
+                        BinOp::LtEq => ord.is_le(),
+                        BinOp::Gt => ord.is_gt(),
+                        _ => ord.is_ge(),
+                    };
+                    return boolean(holds);
+                }
+                top()
+            }
+        }
+    }
+
+    /// Remember that a comparison involving an omitted field's default came out `false`.
+    fn note_blame(&mut self, l: &AVal, r: &AVal, lty: &TypeRef, rty: &TypeRef, wanted_equal: bool) {
+        if self.checking || self.blame.is_some() {
+            return;
+        }
+        let (marked, other, mty, oty) = match (&l.defaulted, &r.defaulted) {
+            (Some(_), _) => (l, r, lty, rty),
+            (None, Some(_)) => (r, l, rty, lty),
+            _ => return,
+        };
+        let Some(mark) = marked.defaulted.clone() else {
+            return;
+        };
+        let Some(actual) = self.render(marked, mty, false) else {
+            return;
+        };
+        let required = if wanted_equal {
+            self.render(other, oty, true)
+        } else {
+            None
+        };
+        self.blame = Some(Blame {
+            mark,
+            actual,
+            required,
+        });
+    }
+
+    /// Source spelling of a constant value (`full` qualifies enum variants).
+    fn render(&self, v: &AVal, ty: &TypeRef, full: bool) -> Option<String> {
+        match &v.shape {
+            Shape::Int(lo, hi) if lo == hi => Some(lo.to_string()),
+            Shape::Bool(b) => Some(b.to_string()),
+            Shape::Str(StrFacts { exact: Some(s), .. }) => Some(quote(s)),
+            Shape::Variant(map) if map.len() == 1 => {
+                let (idx, payload) = map.iter().next()?;
+                if !payload.is_empty() {
+                    return None;
+                }
+                match ty {
+                    TypeRef::Option(_) if *idx == 0 => Some(String::from("None")),
+                    TypeRef::Enum(id) => match self.g.table.get(*id) {
+                        Some(TypeDef::Enum { name, variants }) => {
+                            let variant = variants.get(usize::from(*idx))?;
+                            Some(if full {
+                                format!("{name}::{}", variant.name)
+                            } else {
+                                variant.name.clone()
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    // ----- narrowing --------------------------------------------------------------------
+
+    /// Narrow the environment by `cond` evaluating to `truth`.
+    fn assume(&mut self, cond: &HirExpr, truth: bool) {
+        if self.dead {
+            return;
+        }
+        let mut changed = BTreeSet::new();
+        assigned_in_expr(cond, &mut changed);
+        if !changed.is_empty() {
+            return;
+        }
+        let known = tri(&self.peek(cond));
+        if (known == Tri::True && !truth) || (known == Tri::False && truth) {
+            self.dead = true;
+            return;
+        }
+        match &cond.kind {
+            HirExprKind::Unary {
+                op: UnaryOp::Not,
+                expr,
+            } => self.assume(expr, !truth),
+            HirExprKind::Binary { op, left, right } => match op {
+                BinOp::And if truth => {
+                    self.assume(left, true);
+                    self.assume(right, true);
+                }
+                BinOp::Or if !truth => {
+                    self.assume(left, false);
+                    self.assume(right, false);
+                }
+                BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
+                    let op = if truth { *op } else { negate(*op) };
+                    self.assume_cmp(op, left, right);
+                }
+                _ => {}
+            },
+            HirExprKind::Local(_) | HirExprKind::FieldGet { .. } if cond.ty == TypeRef::Bool => {
+                self.update_place(cond, &mut |v| v.shape = Shape::Bool(truth));
+            }
+            HirExprKind::CallBuiltin { builtin, args } => match (builtin, args.as_slice()) {
+                (BuiltinId::StringIsEmpty, [recv]) => {
+                    self.update_place(recv, &mut |v| {
+                        let f = match &v.shape {
+                            Shape::Str(f) => f.clone(),
+                            Shape::Top => StrFacts::default(),
+                            _ => return,
+                        };
+                        let narrowed = if truth {
+                            StrFacts {
+                                exact: Some(String::new()),
+                                min_len: 0,
+                                max_len: Some(0),
+                                prefix: String::new(),
+                            }
+                        } else {
+                            StrFacts {
+                                min_len: f.min_len.max(1),
+                                ..f
+                            }
+                        };
+                        v.shape = Shape::Str(narrowed);
+                    });
+                }
+                (BuiltinId::StringStartsWith, [recv, prefix]) if truth => {
+                    let p = self.peek(prefix);
+                    let Shape::Str(StrFacts { exact: Some(p), .. }) = p.shape else {
+                        return;
+                    };
+                    self.update_place(recv, &mut |v| {
+                        let mut f = match &v.shape {
+                            Shape::Str(f) => f.clone(),
+                            Shape::Top => StrFacts::default(),
+                            _ => return,
+                        };
+                        if p.starts_with(f.prefix.as_str()) {
+                            f.prefix.clone_from(&p);
+                        }
+                        let len = u64::try_from(p.len()).unwrap_or(u64::MAX);
+                        f.min_len = f.min_len.max(len);
+                        v.shape = Shape::Str(f);
+                    });
+                }
+                _ => {}
+            },
+            HirExprKind::Block(block) if block.stmts.is_empty() => {
+                if let Some(tail) = &block.tail {
+                    self.assume(tail, truth);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assume_cmp(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) {
+        let l = self.peek(left);
+        let r = self.peek(right);
+        if let Shape::Int(lo, hi) = r.shape {
+            self.narrow_int_cmp(left, op, lo, hi);
+        }
+        if let Shape::Int(lo, hi) = l.shape {
+            self.narrow_int_cmp(right, flip(op), lo, hi);
+        }
+        match op {
+            BinOp::Eq => {
+                if is_constant(&r) {
+                    self.set_place_shape(left, &r);
+                } else if is_constant(&l) {
+                    self.set_place_shape(right, &l);
+                }
+            }
+            BinOp::NotEq => {
+                for (place_expr, other) in [(left, &r), (right, &l)] {
+                    let Shape::Variant(m) = &other.shape else {
+                        continue;
+                    };
+                    let Some((idx, payload)) = m.iter().next().filter(|_| m.len() == 1) else {
+                        continue;
+                    };
+                    if !payload.is_empty() {
+                        continue;
+                    }
+                    let idx = *idx;
+                    let count = self.variant_count(&place_expr.ty);
+                    self.update_place(place_expr, &mut |v| {
+                        let mut map = match &v.shape {
+                            Shape::Variant(map) => map.clone(),
+                            _ => match count {
+                                Some(n) => (0..n).map(|i| (i, Vec::new())).collect(),
+                                None => return,
+                            },
+                        };
+                        map.remove(&idx);
+                        v.shape = Shape::Variant(map);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_place_shape(&mut self, target: &HirExpr, value: &AVal) {
+        let shape = value.shape.clone();
+        self.update_place(target, &mut |v| v.shape = shape.clone());
+    }
+
+    /// Narrow `target` (an `Int` place or a `String` place's `byte_len()`) by `target op k`
+    /// for some `k` in `[lo, hi]`.
+    fn narrow_int_cmp(&mut self, target: &HirExpr, op: BinOp, lo: i64, hi: i64) {
+        let (new_lo, new_hi) = match op {
+            BinOp::Lt => (i64::MIN, hi.saturating_sub(1)),
+            BinOp::LtEq => (i64::MIN, hi),
+            BinOp::Gt => (lo.saturating_add(1), i64::MAX),
+            BinOp::GtEq => (lo, i64::MAX),
+            BinOp::Eq => (lo, hi),
+            BinOp::NotEq => {
+                if lo == hi {
+                    self.exclude_int(target, lo);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let HirExprKind::CallBuiltin {
+            builtin: BuiltinId::StringByteLen,
+            args,
+        } = &target.kind
+            && let [recv] = args.as_slice()
+        {
+            let min = u64::try_from(new_lo.max(0)).unwrap_or(0);
+            let max = u64::try_from(new_hi).ok();
+            let mut empty = false;
+            self.update_place(recv, &mut |v| {
+                let mut f = match &v.shape {
+                    Shape::Str(f) => f.clone(),
+                    Shape::Top => StrFacts::default(),
+                    _ => return,
+                };
+                f.min_len = f.min_len.max(min);
+                f.max_len = match (f.max_len, max) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if f.max_len.is_some_and(|m| m < f.min_len) {
+                    empty = true;
+                }
+                v.shape = Shape::Str(f);
+            });
+            if empty {
+                self.dead = true;
+            }
+            return;
+        }
+        self.narrow_int_place(target, new_lo, new_hi);
+    }
+
+    fn narrow_int_place(&mut self, target: &HirExpr, lo: i64, hi: i64) {
+        if target.ty != TypeRef::Int {
+            return;
+        }
+        let mut empty = false;
+        self.update_place(target, &mut |v| {
+            let (cur_lo, cur_hi) = match v.shape {
+                Shape::Int(a, b) => (a, b),
+                Shape::Top => (i64::MIN, i64::MAX),
+                _ => return,
+            };
+            let (a, b) = (cur_lo.max(lo), cur_hi.min(hi));
+            if a > b {
+                empty = true;
+            } else {
+                v.shape = Shape::Int(a, b);
+            }
+        });
+        if empty {
+            self.dead = true;
+        }
+    }
+
+    fn exclude_int(&mut self, target: &HirExpr, k: i64) {
+        if target.ty != TypeRef::Int {
+            return;
+        }
+        let mut empty = false;
+        self.update_place(target, &mut |v| {
+            let Shape::Int(lo, hi) = v.shape else {
+                return;
+            };
+            let (mut a, mut b) = (lo, hi);
+            if a == k {
+                a = a.saturating_add(1);
+            }
+            if b == k {
+                b = b.saturating_sub(1);
+            }
+            if a > b || (lo == k && hi == k) {
+                empty = true;
+            } else {
+                v.shape = Shape::Int(a, b);
+            }
+        });
+        if empty {
+            self.dead = true;
+        }
+    }
+
+    /// Apply `f` to the abstract value at place `target`, materializing record shapes along
+    /// the path. Does nothing when `target` is not a place.
+    fn update_place(&mut self, target: &HirExpr, f: &mut dyn FnMut(&mut AVal)) {
+        let Some((slot, path)) = place(target) else {
+            return;
+        };
+        let lens: Vec<Option<usize>> = path.iter().map(|(id, _)| self.record_len(*id)).collect();
+        let mut cur = self.env.entry(slot).or_insert_with(top);
+        for ((_, idx), len) in path.iter().zip(lens) {
+            if !matches!(cur.shape, Shape::Record { .. }) {
+                let Some(len) = len else {
+                    return;
+                };
+                cur.shape = Shape::Record {
+                    fields: alloc::vec![top(); len],
+                    site: None,
+                };
+            }
+            let Shape::Record { fields, .. } = &mut cur.shape else {
+                return;
+            };
+            let Some(next) = usize::try_from(*idx).ok().and_then(|i| fields.get_mut(i)) else {
+                return;
+            };
+            cur = next;
+        }
+        f(cur);
+    }
+}
+
+/// Set field path `path` of record value `v` to `value`; `false` when `v` is not a known
+/// record along the path.
+fn set_path(v: &mut AVal, path: &[u32], value: AVal) -> bool {
+    let Some((first, rest)) = path.split_first() else {
+        *v = value;
+        return true;
+    };
+    let Shape::Record { fields, .. } = &mut v.shape else {
+        return false;
+    };
+    let Some(field) = usize::try_from(*first).ok().and_then(|i| fields.get_mut(i)) else {
+        return false;
+    };
+    field.tags.clear();
+    set_path(field, rest, value)
+}
+
+fn is_constant(v: &AVal) -> bool {
+    match &v.shape {
+        Shape::Bool(_) => true,
+        Shape::Int(lo, hi) => lo == hi,
+        Shape::Str(f) => f.exact.is_some(),
+        Shape::Variant(m) => m.len() == 1 && m.values().all(Vec::is_empty),
+        _ => false,
+    }
+}
+
+const fn negate(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Eq => BinOp::NotEq,
+        BinOp::NotEq => BinOp::Eq,
+        BinOp::Lt => BinOp::GtEq,
+        BinOp::LtEq => BinOp::Gt,
+        BinOp::Gt => BinOp::LtEq,
+        BinOp::GtEq => BinOp::Lt,
+        other => other,
+    }
+}
+
+const fn flip(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::LtEq => BinOp::GtEq,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::GtEq => BinOp::LtEq,
+        other => other,
+    }
+}
+
+fn equal(l: &AVal, r: &AVal) -> Tri {
+    match (&l.shape, &r.shape) {
+        (Shape::Int(l_lo, l_hi), Shape::Int(r_lo, r_hi)) => {
+            if l_lo == l_hi && r_lo == r_hi && l_lo == r_lo {
+                Tri::True
+            } else if l_hi < r_lo || r_hi < l_lo {
+                Tri::False
+            } else {
+                Tri::Unknown
+            }
+        }
+        (Shape::Bool(x), Shape::Bool(y)) => {
+            if x == y {
+                Tri::True
+            } else {
+                Tri::False
+            }
+        }
+        (Shape::Str(ls), Shape::Str(rs)) => match (&ls.exact, &rs.exact) {
+            (Some(lx), Some(rx)) => {
+                if lx == rx {
+                    Tri::True
+                } else {
+                    Tri::False
+                }
+            }
+            (Some(lx), None) if !lx.starts_with(rs.prefix.as_str()) => Tri::False,
+            (None, Some(rx)) if !rx.starts_with(ls.prefix.as_str()) => Tri::False,
+            _ => Tri::Unknown,
+        },
+        (Shape::Variant(m1), Shape::Variant(m2)) => {
+            if m1.keys().all(|k| !m2.contains_key(k)) {
+                return Tri::False;
+            }
+            let single = |m: &BTreeMap<u8, Vec<AVal>>| {
+                if m.len() == 1 {
+                    m.iter()
+                        .next()
+                        .filter(|(_, p)| p.is_empty())
+                        .map(|(k, _)| *k)
+                } else {
+                    None
+                }
+            };
+            match (single(m1), single(m2)) {
+                (Some(a), Some(b)) if a == b => Tri::True,
+                _ => Tri::Unknown,
+            }
+        }
+        _ => Tri::Unknown,
+    }
+}
+
+/// Interval arithmetic for `+ - * / %`; unknown when a bound may overflow.
+fn int_arith(op: BinOp, (l_lo, l_hi): (i64, i64), (r_lo, r_hi): (i64, i64)) -> AVal {
+    let bounds = match op {
+        BinOp::Add => l_lo.checked_add(r_lo).zip(l_hi.checked_add(r_hi)),
+        BinOp::Sub => l_lo.checked_sub(r_hi).zip(l_hi.checked_sub(r_lo)),
+        BinOp::Mul => {
+            let products: Option<Vec<i64>> = [
+                l_lo.checked_mul(r_lo),
+                l_lo.checked_mul(r_hi),
+                l_hi.checked_mul(r_lo),
+                l_hi.checked_mul(r_hi),
+            ]
+            .into_iter()
+            .collect();
+            products.and_then(|ps| ps.iter().min().copied().zip(ps.iter().max().copied()))
+        }
+        _ => return div_rem(op, (l_lo, l_hi), (r_lo, r_hi)),
+    };
+    bounds.map_or_else(top, |(lo, hi)| int(lo, hi))
+}
+
+/// `[a] / [k]` or `[a] % [k]` for a constant divisor `k`; unknown otherwise (including
+/// divisors that may be zero or `-1`, which can trap).
+fn div_rem(op: BinOp, (lo, hi): (i64, i64), (k_lo, k_hi): (i64, i64)) -> AVal {
+    if k_lo != k_hi {
+        return top();
+    }
+    let k = k_lo;
+    if lo == hi {
+        let exact = if op == BinOp::Div {
+            lo.checked_div(k)
+        } else {
+            lo.checked_rem(k)
+        };
+        return exact.map_or_else(top, |n| int(n, n));
+    }
+    if k <= 0 {
+        return top();
+    }
+    if op == BinOp::Div {
+        // Truncating division by a positive constant is monotonic.
+        match (lo.checked_div(k), hi.checked_div(k)) {
+            (Some(a), Some(b)) => int(a, b),
+            _ => top(),
+        }
+    } else {
+        let bound = k.saturating_sub(1);
+        if lo >= 0 {
+            int(0, hi.min(bound))
+        } else if hi <= 0 {
+            int(lo.max(bound.saturating_neg()), 0)
+        } else {
+            int(bound.saturating_neg(), bound)
+        }
+    }
+}
+
+/// Decide `[a] op [b]` over intervals.
+const fn compare(op: BinOp, (a_lo, a_hi): (i64, i64), (b_lo, b_hi): (i64, i64)) -> Tri {
+    let (always, never) = match op {
+        BinOp::Lt => (a_hi < b_lo, a_lo >= b_hi),
+        BinOp::LtEq => (a_hi <= b_lo, a_lo > b_hi),
+        BinOp::Gt => (a_lo > b_hi, a_hi <= b_lo),
+        BinOp::GtEq => (a_lo >= b_hi, a_hi < b_lo),
+        _ => (false, false),
+    };
+    if always {
+        Tri::True
+    } else if never {
+        Tri::False
+    } else {
+        Tri::Unknown
+    }
+}
+
+fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+const fn binop_prec(op: BinOp) -> u8 {
+    match op {
+        BinOp::Or => 1,
+        BinOp::And => 2,
+        BinOp::Eq | BinOp::NotEq => 3,
+        BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => 4,
+        BinOp::Range | BinOp::RangeInclusive => 5,
+        BinOp::Add | BinOp::Sub => 6,
+        BinOp::Mul | BinOp::Div | BinOp::Rem => 7,
+    }
+}
+
+const fn binop_str(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Rem => "%",
+        BinOp::Eq => "==",
+        BinOp::NotEq => "!=",
+        BinOp::Lt => "<",
+        BinOp::LtEq => "<=",
+        BinOp::Gt => ">",
+        BinOp::GtEq => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::Range => "..",
+        BinOp::RangeInclusive => "..=",
+    }
+}
+
+/// Canonical one-line source text of a predicate expression, for diagnostics.
+pub fn expr_text(e: &Expr) -> String {
+    let mut out = String::new();
+    write_expr(e, &mut out, 0);
+    out
+}
+
+fn write_args(args: &[Expr], out: &mut String) {
+    out.push('(');
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        write_expr(arg, out, 0);
+    }
+    out.push(')');
+}
+
+fn write_expr(e: &Expr, out: &mut String, min_prec: u8) {
+    match &e.kind {
+        ExprKind::Unit => out.push_str("()"),
+        ExprKind::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        ExprKind::Int(n) => out.push_str(&n.to_string()),
+        ExprKind::Float(f) => {
+            let _ = write!(out, "{f:?}");
+        }
+        ExprKind::String(s) => out.push_str(&quote(s)),
+        ExprKind::Ident(name) => out.push_str(name),
+        ExprKind::VariantPath {
+            module,
+            enum_name,
+            variant_name,
+        } => {
+            if let Some(m) = module {
+                out.push_str(m);
+                out.push('.');
+            }
+            out.push_str(enum_name);
+            out.push_str("::");
+            out.push_str(variant_name);
+        }
+        ExprKind::Field { target, field, .. } => {
+            write_expr(target, out, 8);
+            out.push('.');
+            out.push_str(field);
+        }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            write_expr(receiver, out, 8);
+            out.push('.');
+            out.push_str(method);
+            write_args(args, out);
+        }
+        ExprKind::Call { callee, args } => {
+            write_expr(callee, out, 8);
+            write_args(args, out);
+        }
+        ExprKind::Unary { op, expr } => {
+            out.push(if *op == UnaryOp::Not { '!' } else { '-' });
+            write_expr(expr, out, 8);
+        }
+        ExprKind::Binary { op, left, right } => {
+            let prec = binop_prec(*op);
+            let parens = prec < min_prec;
+            if parens {
+                out.push('(');
+            }
+            write_expr(left, out, prec);
+            out.push(' ');
+            out.push_str(binop_str(*op));
+            out.push(' ');
+            write_expr(right, out, prec.saturating_add(1));
+            if parens {
+                out.push(')');
+            }
+        }
+        ExprKind::Index { target, index } => {
+            write_expr(target, out, 8);
+            out.push('[');
+            write_expr(index, out, 0);
+            out.push(']');
+        }
+        _ => out.push_str("..."),
+    }
+}

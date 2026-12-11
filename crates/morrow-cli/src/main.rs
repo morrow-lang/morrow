@@ -1,4 +1,4 @@
-//! `morrow`: check, format, compile, run, test, inspect, replay, profile, fix, explain, and disassemble
+//! `morrow`: check, format, compile, run, test, compare, explore, inspect, replay, profile, fix, explain, and disassemble
 //! Morrow scripts, evaluate pure configs, generate typed host bindings and host interfaces, and
 //! serve the language server and the time-travel debug adapter.
 
@@ -9,6 +9,7 @@ mod config_cmd;
 mod dap;
 mod debug_cmd;
 mod explain;
+mod explore_cmd;
 mod fix;
 mod impact_cmd;
 mod interface_cmd;
@@ -57,6 +58,8 @@ fn main() -> ExitCode {
         Command::Disasm(a) => commands::disasm(a),
         Command::Test(a) => commands::test(a),
         Command::TestReplay(a) => replay_diff_cmd::test_replay(a),
+        Command::Compare(a) => explore_cmd::compare(a),
+        Command::Explore(a) => explore_cmd::explore(a),
         Command::Schema(a) => commands::schema(a),
         Command::Reach(a) => commands::reach(a),
         Command::Replay(a) => a.fork.as_ref().map_or_else(

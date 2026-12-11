@@ -14,6 +14,8 @@ pub enum Sub {
     Run,
     Disasm,
     Test,
+    Compare,
+    Explore,
     Schema,
     Reach,
     Replay,
@@ -40,6 +42,8 @@ impl Sub {
             "run" => Some(Self::Run),
             "disasm" => Some(Self::Disasm),
             "test" => Some(Self::Test),
+            "compare" => Some(Self::Compare),
+            "explore" => Some(Self::Explore),
             "schema" => Some(Self::Schema),
             "reach" => Some(Self::Reach),
             "replay" => Some(Self::Replay),
@@ -67,6 +71,8 @@ impl Sub {
             Self::Run => "run",
             Self::Disasm => "disasm",
             Self::Test => "test",
+            Self::Compare => "compare",
+            Self::Explore => "explore",
             Self::Schema => "schema",
             Self::Reach => "reach",
             Self::Replay => "replay",
@@ -104,10 +110,22 @@ impl Sub {
             Self::Test => {
                 "morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
                  [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>] \
-                 [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>\n       \
+                 [--shrink-limit <N>] [--fuzz-out <dir>] [--save-test <path.mr>] <file.mr>\n       \
                  morrow test --replay <trace.json|dir> [--json] [--lib <name>=<path>]... \
                  [--fuel <N>] [--memory <N>] [--depth <N>] [--allow-output-change] \
                  [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] [file.mr|file.mrb]"
+            }
+            Self::Compare => {
+                "morrow compare [--fn <export>] [--cases <N>] [--seed <N|random>] \
+                 [--shrink-limit <N>] [--domain <json|@path>] [--save-test <path.mr>] [--json] \
+                 [--lib|--old-lib|--new-lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
+                 [--depth <N>] <old.mr|old.mrb> <new.mr|new.mrb>"
+            }
+            Self::Explore => {
+                "morrow explore [--fn <export>] [--cases <N>] [--seed <N|random>] [--exhaustive] \
+                 [--symbolic] [--max-states <N>] [--domain <json|@path>] [--json] \
+                 [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>] \
+                 <file.mr|file.mrb>"
             }
             Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Reach => {
@@ -177,6 +195,8 @@ impl Sub {
             Self::Run => RUN_HELP,
             Self::Disasm => DISASM_HELP,
             Self::Test => TEST_HELP,
+            Self::Compare => COMPARE_HELP,
+            Self::Explore => EXPLORE_HELP,
             Self::Schema => SCHEMA_HELP,
             Self::Reach => REACH_HELP,
             Self::Replay => REPLAY_HELP,
@@ -208,6 +228,8 @@ Commands:
   compile   Compile a script to MRBC v2/v3 bytecode (.mrb)
   run       Run an exported function of a .mr or .mrb file
   test      Run the script's `test \"...\"` blocks in the sandbox
+  compare   Find the smallest input on which two versions of an export disagree
+  explore   Map which branches of an export are reached, uncovered, or proven dead
   schema    Print the capability manifest: exports, externs, and types
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
@@ -398,7 +420,8 @@ Run every `test \"...\"` block of a script in the sandbox.
 Usage:
   morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>]
               [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>]
-              [--shrink-limit <N>] [--fuzz-out <dir>] <file.mr>
+              [--shrink-limit <N>] [--fuzz-out <dir>] [--save-test <path.mr>]
+              <file.mr>
 
 Options:
   --fuel <N>            Fuel budget per test run (default: [limits] or 100000)
@@ -411,6 +434,8 @@ Options:
   --shrink-limit <N>    Maximum shrink steps for a failing property (default: 200)
   --fuzz-out <dir>      Save each failing property's minimized arguments (JSON),
                         replayable transcript, and runnable .mrb test image in <dir>
+  --save-test <path.mr> Append a concrete regression test for each failing property
+                        (its minimized arguments) to <path.mr>, creating it if needed
   --json                Print the test report as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
@@ -420,8 +445,9 @@ Each test runs on a fresh VM. A test's `mock` lambdas answer the host calls it
 makes; calling any other `extern fn` fails the test with HostError.
 
 A property test takes typed parameters, `test \"sorts\"(xs: List<Int>) { ... }`, and
-runs once per generated case. The first failing case is shrunk to a minimal
-counterexample with the same failure. The same seed always generates the same
+runs once per generated case. A case whose `assume(cond)` is false is discarded;
+a property whose every case was discarded fails as inconclusive. The first
+failing case is shrunk to a minimal counterexample with the same failure. The same seed always generates the same
 cases, so failures reproduce; replay a saved transcript with
 `morrow replay --tests <file.mr> <transcript.json>`. Exit code 1 if any test
 fails.
@@ -445,6 +471,75 @@ matched in order by extern name and arguments, recorded replies must fit the
 current return types, and each trace reports its output and exact fuel and
 memory deltas. Exit code 1 on a host-call mismatch, an output change (unless
 allowed), or a cost regression beyond a given budget.
+";
+
+const COMPARE_HELP: &str = "\
+Run the same inputs through an export of two program versions and report the
+first input on which they disagree: a different return value, a trap on only
+one side, or different traps.
+
+Usage:
+  morrow compare [options] <old.mr|old.mrb> <new.mr|new.mrb>
+
+Options:
+  --fn <export>         Export to compare (default: the only pure export both
+                        programs share)
+  --cases <N>           Most inputs evaluated (default: 256)
+  --seed <N|random>     Seed for generated inputs, decimal or 0x hex
+                        (default: 0x5EED0007); `random` picks one and prints it
+  --shrink-limit <N>    Most shrink steps for a disagreement (default: 200)
+  --domain <json|@path> Finite input domain, one entry per parameter:
+                        {\"int\": [min, max]}, {\"bool\": true}, or
+                        {\"explicit\": [values...]}. A domain that fits --cases is
+                        enumerated exhaustively, smallest inputs first
+  --save-test <path.mr> Append a regression test that pins the old program's
+                        result on the disagreeing input to <path.mr>
+  --json                Print the report as JSON on stdout
+  --lib <name>=<path>   Add a module for both programs (repeatable)
+  --old-lib, --new-lib <name>=<path>
+                        Add a module for one side only
+  --fuel, --memory, --depth
+                        Limits for every run
+  -h, --help            Print help
+
+Without --domain, inputs are boundary values (0, 1, -1, and every integer
+constant of either program, plus or minus one) and then pseudo-random cases.
+A disagreement is shrunk and reported as minimized; only exhaustive
+enumeration of a domain reports the smallest disagreeing input. No
+disagreement after a bounded search is not a proof of equivalence.
+
+Exit codes: 0 no disagreement found, 1 disagreement or inconclusive,
+2 usage error.
+";
+
+const EXPLORE_HELP: &str = "\
+Explore which branches of an export inputs can reach. Each edge of every
+`if`, `match` arm, `while`, `&&`, and `||` is reported as reached (with the
+simplest input that takes it), proven unreachable, or uncovered.
+
+Usage:
+  morrow explore [options] <file.mr|file.mrb>
+
+Options:
+  --fn <export>         Export to explore (default: the program's only pure export)
+  --cases <N>           Most concrete VM runs (default: 1024)
+  --seed <N|random>     Seed for generated inputs (default: 0x5EED0007)
+  --exhaustive          Enumerate every input of --domain when it fits --cases
+  --symbolic            Run the bounded interval explorer over Int and Bool
+                        parameters to prove edges unreachable
+  --max-states <N>      Most symbolic path states (default: 4096)
+  --domain <json|@path> Finite input domain (see `morrow compare --help`)
+  --json                Print the report as JSON on stdout
+  --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
+  --fuel, --memory, --depth
+                        Limits for every run
+  -h, --help            Print help
+
+An uncovered edge was not reached by a bounded search; that is not a claim
+that it is unreachable. Every reported witness is a real VM run.
+
+Exit codes: 0 explored (also with uncovered edges), 1 trap found or
+inconclusive, 2 usage error.
 ";
 
 const SCHEMA_HELP: &str = "\
@@ -1097,6 +1192,44 @@ pub struct TestArgs {
     pub seed: Option<SeedArg>,
     pub shrink_limit: Option<u64>,
     pub fuzz_out: Option<PathBuf>,
+    /// `--save-test`: append a regression test for each failing property here.
+    pub save_test: Option<PathBuf>,
+}
+
+/// `morrow compare`: differential comparison of one export across two programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareArgs {
+    pub json: bool,
+    pub export: Option<String>,
+    pub cases: Option<u64>,
+    pub seed: Option<SeedArg>,
+    pub shrink_limit: Option<u64>,
+    /// `--domain`: inline JSON or `@path`.
+    pub domain: Option<String>,
+    pub save_test: Option<PathBuf>,
+    pub libs: Vec<Lib>,
+    pub old_libs: Vec<Lib>,
+    pub new_libs: Vec<Lib>,
+    pub limits: LimitArgs,
+    pub old: PathBuf,
+    pub new: PathBuf,
+}
+
+/// `morrow explore`: branch-coverage exploration of one export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExploreArgs {
+    pub json: bool,
+    pub export: Option<String>,
+    pub cases: Option<u64>,
+    pub seed: Option<SeedArg>,
+    pub exhaustive: bool,
+    pub symbolic: bool,
+    pub max_states: Option<usize>,
+    /// `--domain`: inline JSON or `@path`.
+    pub domain: Option<String>,
+    pub libs: Vec<Lib>,
+    pub limits: LimitArgs,
+    pub input: PathBuf,
 }
 
 /// Regression gates shared by `morrow test --replay` and `morrow replay --diff`.
@@ -1529,6 +1662,8 @@ pub enum Command {
     Disasm(DisasmArgs),
     Test(TestArgs),
     TestReplay(TestReplayArgs),
+    Compare(CompareArgs),
+    Explore(ExploreArgs),
     Schema(SchemaArgs),
     Reach(ReachArgs),
     Replay(ReplayArgs),
@@ -1557,6 +1692,8 @@ impl Command {
             Self::Run(a) => a.json,
             Self::Test(a) => a.json,
             Self::TestReplay(a) => a.json,
+            Self::Compare(a) => a.json,
+            Self::Explore(a) => a.json,
             Self::Schema(a) => a.json,
             Self::Reach(a) => a.json,
             Self::Replay(a) => a.json,
@@ -1768,6 +1905,8 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Run => parse_run(&mut tokens),
         Sub::Disasm => parse_disasm(&mut tokens),
         Sub::Test => parse_test(&mut tokens),
+        Sub::Compare => parse_compare(&mut tokens),
+        Sub::Explore => parse_explore(&mut tokens),
         Sub::Schema => parse_schema(&mut tokens),
         Sub::Reach => parse_reach(&mut tokens),
         Sub::Replay => parse_replay(&mut tokens),
@@ -3084,6 +3223,7 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut seed = None;
     let mut shrink_limit = None;
     let mut fuzz_out = None;
+    let mut save_test = None;
     let mut replay = None;
     let mut gate = GateArgs::default();
     while let Some(arg) = t.next_arg() {
@@ -3107,6 +3247,7 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
                 }
                 "--seed" => seed = Some(parse_seed(t.sub, &t.value(&name, inline)?)?),
                 "--fuzz-out" => fuzz_out = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--save-test" => save_test = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fuel" | "--memory" | "--depth" => {
                     let value = t.value(&name, inline)?;
@@ -3119,7 +3260,12 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
         }
     }
     if let Some(traces) = replay {
-        if fuzz || cases.is_some() || seed.is_some() || shrink_limit.is_some() || fuzz_out.is_some()
+        if fuzz
+            || cases.is_some()
+            || seed.is_some()
+            || shrink_limit.is_some()
+            || fuzz_out.is_some()
+            || save_test.is_some()
         {
             return Err(UsageError::new(
                 t.sub,
@@ -3152,6 +3298,145 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
         seed,
         shrink_limit,
         fuzz_out,
+        save_test,
+    }))
+}
+
+fn parse_compare(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut export = None;
+    let mut cases = None;
+    let mut seed = None;
+    let mut shrink_limit = None;
+    let mut domain = None;
+    let mut save_test = None;
+    let mut libs = Vec::new();
+    let mut old_libs = Vec::new();
+    let mut new_libs = Vec::new();
+    let mut limits = LimitArgs::default();
+    let mut positionals = Vec::new();
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--fn" => export = Some(t.value(&name, inline)?),
+                "--cases" => cases = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?),
+                "--seed" => seed = Some(parse_seed(t.sub, &t.value(&name, inline)?)?),
+                "--shrink-limit" => {
+                    shrink_limit = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?);
+                }
+                "--domain" => domain = Some(t.value(&name, inline)?),
+                "--save-test" => save_test = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--old-lib" => old_libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--new-lib" => new_libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Compare))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => positionals.push(value),
+        }
+    }
+    let mut items = positionals.into_iter();
+    let (Some(old), Some(new)) = (items.next(), items.next()) else {
+        return Err(UsageError::new(
+            t.sub,
+            "`compare` needs two programs: <old.mr|old.mrb> <new.mr|new.mrb>",
+        ));
+    };
+    if let Some(extra) = items.next() {
+        return Err(UsageError::new(
+            t.sub,
+            format!("unexpected argument `{extra}` (use `--fn <export>` to pick an export)"),
+        ));
+    }
+    Ok(Command::Compare(CompareArgs {
+        json,
+        export,
+        cases,
+        seed,
+        shrink_limit,
+        domain,
+        save_test,
+        libs,
+        old_libs,
+        new_libs,
+        limits,
+        old: PathBuf::from(old),
+        new: PathBuf::from(new),
+    }))
+}
+
+fn parse_explore(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut json = false;
+    let mut export = None;
+    let mut cases = None;
+    let mut seed = None;
+    let mut exhaustive = false;
+    let mut symbolic = false;
+    let mut max_states = None;
+    let mut domain = None;
+    let mut libs = Vec::new();
+    let mut limits = LimitArgs::default();
+    let mut input = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name, inline } => match name.as_str() {
+                "--json" => {
+                    t.switch(&name, inline.as_ref())?;
+                    json = true;
+                }
+                "--exhaustive" => {
+                    t.switch(&name, inline.as_ref())?;
+                    exhaustive = true;
+                }
+                "--symbolic" => {
+                    t.switch(&name, inline.as_ref())?;
+                    symbolic = true;
+                }
+                "--fn" => export = Some(t.value(&name, inline)?),
+                "--cases" => cases = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?),
+                "--seed" => seed = Some(parse_seed(t.sub, &t.value(&name, inline)?)?),
+                "--max-states" => {
+                    max_states = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?);
+                }
+                "--domain" => domain = Some(t.value(&name, inline)?),
+                "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
+                "--fuel" | "--memory" | "--depth" => {
+                    let value = t.value(&name, inline)?;
+                    set_limit(t.sub, &mut limits, &name, &value)?;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Explore))),
+                _ => return Err(t.unknown(&name)),
+            },
+            Arg::Positional(value) => t.set_input(&mut input, value)?,
+        }
+    }
+    let input = t.require_input(input)?;
+    if exhaustive && domain.is_none() {
+        return Err(UsageError::new(
+            t.sub,
+            "`--exhaustive` needs an explicit `--domain` to enumerate",
+        ));
+    }
+    Ok(Command::Explore(ExploreArgs {
+        json,
+        export,
+        cases,
+        seed,
+        exhaustive,
+        symbolic,
+        max_states,
+        domain,
+        libs,
+        limits,
+        input,
     }))
 }
 

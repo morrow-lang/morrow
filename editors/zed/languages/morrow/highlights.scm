@@ -166,7 +166,7 @@
   (#any-of? @constant.builtin "None"))
 
 ((identifier) @function.builtin
-  (#any-of? @function.builtin "assert" "assert_eq"))
+  (#any-of? @function.builtin "assert" "assert_eq" "assume"))
 
 (named_argument
   name: (field_identifier) @property)
@@ -266,6 +266,19 @@
   "uses" @keyword.modifier)
 
 (mutable_specifier) @keyword.modifier
+
+; Contextual v0.12 keywords: only keywords in clause position.
+(refinement_clause
+  "where" @keyword)
+
+(requires_clause
+  "requires" @keyword)
+
+(ensures_clause
+  "ensures" @keyword)
+
+(contract_message
+  "else" @keyword)
 
 ; ----- operators and punctuation -----------------------------------------------
 

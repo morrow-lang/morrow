@@ -1,5 +1,6 @@
 //! `textDocument/completion`: import paths, module members, enum variants, record fields and
-//! built-in methods after `.`, and visible names plus keywords everywhere else.
+//! built-in methods after `.`, the `of` smart constructor after a refined type alias, and
+//! visible names plus keywords everywhere else (with `assume` inside `test` blocks).
 
 use std::collections::BTreeSet;
 
@@ -124,6 +125,11 @@ const RESULT_METHODS: &[&str] = &[
 
 const PRELUDE_VALUES: &[&str] = &["Some", "None", "Ok", "Err"];
 const PRELUDE_FUNCTIONS: &[&str] = &["assert", "assert_eq"];
+/// Test-only prelude functions, offered only inside `test` blocks.
+const TEST_FUNCTIONS: &[(&str, &str)] = &[(
+    "assume",
+    "fn assume(cond: Bool) (test only: discards the generated case when false)",
+)];
 const BUILTIN_TYPES: &[&str] = &[
     "Bool", "Float", "Int", "List", "Map", "Option", "Result", "String", "Unit",
 ];
@@ -329,6 +335,9 @@ fn enum_variants(snap: &Snapshot, qualifier: &str, items: &mut Items) {
 fn dot_completion(snap: &Snapshot, module: &ModuleAnalysis, receiver: &str, items: &mut Items) {
     let receiver = receiver.trim_end();
     let (before_ident, ident) = split_trailing_ident(receiver);
+    if !ident.is_empty() && refined_alias_receiver(snap, module, before_ident, ident, items) {
+        return;
+    }
     if !ident.is_empty()
         && !before_ident.ends_with('.')
         && let Some(target) = imported(snap, ident)
@@ -377,6 +386,91 @@ fn dot_completion(snap: &Snapshot, module: &ModuleAnalysis, receiver: &str, item
     if let Some(ty) = ty {
         type_members(snap, module, ty, items);
     }
+}
+
+/// Whether the type alias `symbol` declared in `module` has a `where` refinement.
+///
+/// The alias symbol's span covers the whole declaration, refinement included, so the clause
+/// is found as the contextual keyword `where` after the `=`.
+fn is_refined_alias(snap: &Snapshot, module: &ModuleAnalysis, symbol: &SymbolInfo) -> bool {
+    let decl = snap
+        .source_text(module.source_id)
+        .get(usize_of(symbol.full_span.start)..usize_of(symbol.full_span.end))
+        .unwrap_or("");
+    let Some((_, rhs)) = decl.split_once('=') else {
+        return false;
+    };
+    rhs.split(|c: char| !is_ident_char(c))
+        .any(|word| word == "where")
+}
+
+/// The refined type alias `name` visible in `module`: declared there, selectively imported,
+/// or (with `binding`) a public alias of the module imported as `binding`.
+fn find_refined_alias<'a>(
+    snap: &'a Snapshot,
+    module: &'a ModuleAnalysis,
+    binding: Option<&str>,
+    name: &str,
+) -> Option<(&'a ModuleAnalysis, &'a SymbolInfo)> {
+    let alias_in = |m: &'a ModuleAnalysis, public_only: bool| {
+        m.symbols
+            .iter()
+            .find(|s| {
+                s.kind == SymbolKind::TypeAlias && s.name == name && (s.public || !public_only)
+            })
+            .map(|s| (m, s))
+    };
+    let found = binding.map_or_else(
+        || {
+            alias_in(module, false).or_else(|| {
+                module
+                    .imports
+                    .iter()
+                    .filter(|i| i.items.iter().any(|n| n == name))
+                    .find_map(|i| snap.module_by_name(&i.module_name))
+                    .and_then(|m| alias_in(m, true))
+            })
+        },
+        |binding| imported(snap, binding).and_then(|m| alias_in(m, true)),
+    )?;
+    is_refined_alias(snap, found.0, found.1).then_some(found)
+}
+
+/// The `of` smart constructor after `Alias.` or `mod.Alias.`, where `Alias` is a refined
+/// type alias. Returns whether `ident` named one (and is not shadowed by a local binding).
+fn refined_alias_receiver(
+    snap: &Snapshot,
+    module: &ModuleAnalysis,
+    before_ident: &str,
+    ident: &str,
+    items: &mut Items,
+) -> bool {
+    let binding = if let Some(prefix) = before_ident.strip_suffix('.') {
+        let (before, binding) = split_trailing_ident(prefix);
+        if binding.is_empty() || before.ends_with('.') {
+            return false;
+        }
+        Some(binding)
+    } else {
+        let shadowed = module
+            .symbols
+            .iter()
+            .any(|s| matches!(s.kind, SymbolKind::Local | SymbolKind::Param) && s.name == ident);
+        if shadowed {
+            return false;
+        }
+        None
+    };
+    let Some((_, alias)) = find_refined_alias(snap, module, binding, ident) else {
+        return false;
+    };
+    let base = alias
+        .detail
+        .split_once(" = ")
+        .map_or("_", |(_, base)| base.trim());
+    let detail = format!("fn of(value: {base}) -> Option<{ident}>");
+    items.push("of", KIND_FUNCTION, Some(&detail));
+    true
 }
 
 /// `impl` methods of the user type `name` (only those taking `self` when `self_only`).
@@ -471,7 +565,12 @@ fn selective_items(snap: &Snapshot, module: &ModuleAnalysis, items: &mut Items) 
 
 /// Visible names, prelude items, built-in types, and keywords.
 fn general(snap: &Snapshot, off: usize, items: &mut Items) {
+    let mut in_test = false;
     if let Some(module) = snap.module() {
+        in_test = module
+            .tests
+            .iter()
+            .any(|t| usize_of(t.span.start) <= off && off <= usize_of(t.span.end));
         let enclosing: Vec<Span> = module
             .symbols
             .iter()
@@ -516,6 +615,11 @@ fn general(snap: &Snapshot, off: usize, items: &mut Items) {
     }
     for func in PRELUDE_FUNCTIONS {
         items.push(func, KIND_FUNCTION, Some("prelude"));
+    }
+    if in_test {
+        for (func, detail) in TEST_FUNCTIONS {
+            items.push(func, KIND_FUNCTION, Some(detail));
+        }
     }
     for ty in BUILTIN_TYPES {
         items.push(ty, KIND_CLASS, Some("built-in type"));

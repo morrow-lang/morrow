@@ -27,10 +27,10 @@ use core::fmt::Write as _;
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceId, Span};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstLit, EnumDecl, Expr, ExprKind, Ident,
-    ImplDecl, ImplMethod, Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind,
-    RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind,
-    UnaryOp,
+    AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstLit, ContractClause, ContractMessage,
+    EnumDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FnDecl, Ident, ImplDecl, ImplMethod,
+    Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl,
+    RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind, UnaryOp,
 };
 use crate::lexer::{lex, shebang_line};
 use crate::parser::parse;
@@ -490,6 +490,72 @@ impl Formatter<'_> {
         }
     }
 
+    fn fn_decl(&mut self, d: &FnDecl) {
+        self.visibility(d.is_pub);
+        if matches!(d.caps, Some(CapSpec::Pure(_))) {
+            self.push("pure ");
+        }
+        self.push("fn ");
+        self.push(&d.name);
+        self.type_params(&d.type_params);
+        let uses_start = match &d.caps {
+            Some(CapSpec::Uses { span, .. }) => Some(span.start),
+            _ => None,
+        };
+        let header_end = d
+            .ret_ty
+            .as_ref()
+            .map(|t| t.span.start)
+            .or(uses_start)
+            .or_else(|| d.contracts.first().map(|c| c.span.start))
+            .unwrap_or(d.body.span.start);
+        self.params(&d.params, d.span.start, header_end, 0);
+        self.ret_ty(d.ret_ty.as_ref());
+        self.uses_clause(d.caps.as_ref(), 0);
+        let multi = self.contract_clauses(&d.contracts, 0);
+        self.body_after_contracts(multi, 0);
+        self.block(&d.body, 0, !multi);
+    }
+
+    fn extern_fn_decl(&mut self, d: &ExternFnDecl) {
+        self.visibility(d.is_pub);
+        self.push("extern fn ");
+        self.push(&d.name);
+        let header_end = d
+            .ret_ty
+            .as_ref()
+            .map(|t| t.span.start)
+            .or_else(|| d.contracts.first().map(|c| c.span.start))
+            .unwrap_or(d.span.end);
+        self.params(&d.params, d.span.start, header_end, 0);
+        self.ret_ty(d.ret_ty.as_ref());
+        self.contract_clauses(&d.contracts, 0);
+    }
+
+    fn expect_fn_decl(&mut self, d: &ExpectFnDecl) {
+        self.push("expect pub ");
+        if matches!(d.caps, Some(CapSpec::Pure(_))) {
+            self.push("pure ");
+        }
+        self.push("fn ");
+        self.push(&d.name);
+        let uses_start = match &d.caps {
+            Some(CapSpec::Uses { span, .. }) => Some(span.start),
+            _ => None,
+        };
+        let header_end = d
+            .ret_ty
+            .as_ref()
+            .map(|t| t.span.start)
+            .or(uses_start)
+            .or_else(|| d.contracts.first().map(|c| c.span.start))
+            .unwrap_or(d.span.end);
+        self.params(&d.params, d.span.start, header_end, 0);
+        self.ret_ty(d.ret_ty.as_ref());
+        self.uses_clause(d.caps.as_ref(), 0);
+        self.contract_clauses(&d.contracts, 0);
+    }
+
     fn item(&mut self, item: &Item) {
         match item {
             Item::Import(d) => {
@@ -522,64 +588,25 @@ impl Formatter<'_> {
                 self.push(&d.name);
                 self.push(" = ");
                 self.type_expr(&d.ty);
+                if let Some(refinement) = &d.refinement {
+                    if self.newline_before(refinement.span.start) {
+                        self.out.push('\n');
+                        self.indent(1);
+                    } else {
+                        self.push(" ");
+                    }
+                    self.push("where ");
+                    self.expr(&refinement.pred, 1);
+                    self.else_message(refinement.message.as_ref(), refinement.pred.span.end, 1);
+                }
             }
             Item::Const(d) => self.const_decl(d),
             Item::Record(d) => self.record_decl(d),
             Item::Enum(d) => self.enum_decl(d),
-            Item::Fn(d) => {
-                self.visibility(d.is_pub);
-                if matches!(d.caps, Some(CapSpec::Pure(_))) {
-                    self.push("pure ");
-                }
-                self.push("fn ");
-                self.push(&d.name);
-                self.type_params(&d.type_params);
-                let uses_start = match &d.caps {
-                    Some(CapSpec::Uses { span, .. }) => Some(span.start),
-                    _ => None,
-                };
-                let header_end = d
-                    .ret_ty
-                    .as_ref()
-                    .map(|t| t.span.start)
-                    .or(uses_start)
-                    .unwrap_or(d.body.span.start);
-                self.params(&d.params, d.span.start, header_end, 0);
-                self.ret_ty(d.ret_ty.as_ref());
-                self.uses_clause(d.caps.as_ref(), 0);
-                self.push(" ");
-                self.block(&d.body, 0, true);
-            }
-            Item::ExternFn(d) => {
-                self.visibility(d.is_pub);
-                self.push("extern fn ");
-                self.push(&d.name);
-                let header_end = d.ret_ty.as_ref().map_or(d.span.end, |t| t.span.start);
-                self.params(&d.params, d.span.start, header_end, 0);
-                self.ret_ty(d.ret_ty.as_ref());
-            }
+            Item::Fn(d) => self.fn_decl(d),
+            Item::ExternFn(d) => self.extern_fn_decl(d),
             Item::Test(d) => self.test_decl(d),
-            Item::ExpectFn(d) => {
-                self.push("expect pub ");
-                if matches!(d.caps, Some(CapSpec::Pure(_))) {
-                    self.push("pure ");
-                }
-                self.push("fn ");
-                self.push(&d.name);
-                let uses_start = match &d.caps {
-                    Some(CapSpec::Uses { span, .. }) => Some(span.start),
-                    _ => None,
-                };
-                let header_end = d
-                    .ret_ty
-                    .as_ref()
-                    .map(|t| t.span.start)
-                    .or(uses_start)
-                    .unwrap_or(d.span.end);
-                self.params(&d.params, d.span.start, header_end, 0);
-                self.ret_ty(d.ret_ty.as_ref());
-                self.uses_clause(d.caps.as_ref(), 0);
-            }
+            Item::ExpectFn(d) => self.expect_fn_decl(d),
             Item::ExpectConst(d) => {
                 self.push("expect pub const ");
                 self.push(&d.name);
@@ -714,12 +741,70 @@ impl Formatter<'_> {
             .as_ref()
             .map(|t| t.span.start)
             .or(uses_start)
+            .or_else(|| m.contracts.first().map(|c| c.span.start))
             .unwrap_or(m.body.span.start);
         self.impl_params(m.self_param, &m.params, m.span.start, header_end, 1);
         self.ret_ty(m.ret_ty.as_ref());
         self.uses_clause(m.caps.as_ref(), 1);
-        self.push(" ");
-        self.block(&m.body, 1, true);
+        let multi = self.contract_clauses(&m.contracts, 1);
+        self.body_after_contracts(multi, 1);
+        self.block(&m.body, 1, !multi);
+    }
+
+    /// Whether the source has a line break between the previous token and byte `pos`.
+    fn newline_before(&self, pos: u32) -> bool {
+        let before = self.src(0, pos);
+        let trimmed = before.trim_end_matches([' ', '\t', '\r', '\n']);
+        before
+            .get(trimmed.len()..)
+            .is_some_and(|gap| gap.contains('\n'))
+    }
+
+    /// Print `requires` / `ensures` clauses: each on its own indented line when the source
+    /// broke a line before any of them, otherwise inline. Returns whether they went on their
+    /// own lines.
+    fn contract_clauses(&mut self, clauses: &[ContractClause], indent: usize) -> bool {
+        let multi = clauses.iter().any(|c| self.newline_before(c.span.start));
+        let inner = indent.saturating_add(1);
+        for clause in clauses {
+            if multi {
+                self.out.push('\n');
+                self.indent(inner);
+            } else {
+                self.push(" ");
+            }
+            self.push(clause.kind.keyword());
+            self.push(" ");
+            self.expr(&clause.pred, inner);
+            self.else_message(clause.message.as_ref(), clause.pred.span.end, inner);
+        }
+        multi
+    }
+
+    /// Separator before a function body: a new line after multi-line contract clauses.
+    fn body_after_contracts(&mut self, multi: bool, indent: usize) {
+        if multi {
+            self.out.push('\n');
+            self.indent(indent);
+        } else {
+            self.push(" ");
+        }
+    }
+
+    /// Print ` else "message"`, on its own line at `indent` when the source put it there.
+    fn else_message(&mut self, message: Option<&ContractMessage>, pred_end: u32, indent: usize) {
+        let Some(message) = message else {
+            return;
+        };
+        if self.has_newline(pred_end, message.span.start) {
+            self.out.push('\n');
+            self.indent(indent);
+        } else {
+            self.push(" ");
+        }
+        self.push("else ");
+        let text = self.string_text(message.span, &message.text);
+        self.push(&text);
     }
 
     fn impl_params(

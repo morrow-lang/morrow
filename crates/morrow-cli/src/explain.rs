@@ -529,6 +529,63 @@ bounded number of specializations and nesting depth.",
         verify: Verify::Both,
     },
     Entry {
+        code: "E0410",
+        title: "value does not satisfy a refined type",
+        explanation: "A refined type (`type Percent = Int where self >= 0 && self <= 100`) is \
+its base type plus a pure predicate. Where a refined type is expected (an argument, a return \
+value, a `let` annotation, or a record field), the compiler must prove the value satisfies \
+the predicate: from literals, constants, earlier comparisons, or another value of the same \
+refined type. When the value definitely violates the predicate, or the compiler cannot prove \
+it holds, check it at runtime with `Percent.of(value)`, which returns `Option<Percent>`. \
+Refined values are accepted anywhere their base type is expected.",
+        broken: "type Percent = Int where self >= 0 && self <= 100\n\nfn label(p: Percent) -> Int {\n    p\n}\n\nfn run(x: Int) -> Int {\n    label(x)\n}",
+        fixed: "type Percent = Int where self >= 0 && self <= 100\n\nfn label(p: Percent) -> Int {\n    p\n}\n\nfn run(x: Int) -> Int {\n    match Percent.of(x) {\n        Some(p) => label(p),\n        None => 0,\n    }\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0412",
+        title: "argument violates a host policy",
+        explanation: "A host policy is a refined type on an `extern fn` parameter, or a refined \
+type with an `else \"message\"`. The host relies on it, so a call that always breaks it is a \
+compile error with the policy's message. When an omitted record field takes a declared \
+default that breaks the policy, the diagnostic names the default and offers a fix that adds \
+the required field. The runtime check before the host call stays in place either way.",
+        broken: "enum Visibility {\n    Public,\n    Internal,\n}\n\nrecord Note {\n    body: String,\n    visibility: Visibility = Visibility::Public,\n}\n\ntype InternalNote = Note where self.visibility == Visibility::Internal else \"an internal note could become public\"\n\nextern fn post_note(note: InternalNote)\n\nfn run() {\n    post_note(Note(body: \"triage\"))\n}",
+        fixed: "enum Visibility {\n    Public,\n    Internal,\n}\n\nrecord Note {\n    body: String,\n    visibility: Visibility = Visibility::Public,\n}\n\ntype InternalNote = Note where self.visibility == Visibility::Internal else \"an internal note could become public\"\n\nextern fn post_note(note: InternalNote)\n\nfn run() {\n    post_note(Note(body: \"triage\", visibility: Visibility::Internal))\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0420",
+        title: "call always violates a precondition",
+        explanation: "A `requires` clause is a precondition checked when the function is \
+entered; a call that breaks it traps. When the compiler can show that a call's arguments \
+always break the clause, the call is a compile error. Change the arguments, or check the \
+condition before calling.",
+        broken: "fn ratio(a: Int, b: Int) -> Int\n    requires b != 0 else \"b must not be zero\"\n{\n    a / b\n}\n\nfn run() -> Int {\n    ratio(10, 0)\n}",
+        fixed: "fn ratio(a: Int, b: Int) -> Int\n    requires b != 0 else \"b must not be zero\"\n{\n    a / b\n}\n\nfn run() -> Int {\n    ratio(10, 2)\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0421",
+        title: "return value always violates a postcondition",
+        explanation: "An `ensures` clause is a postcondition over the parameters and `result`, \
+checked on every normal return (the final expression, `return`, and `?`). When the compiler \
+can show that a returned value always breaks the clause, the return is a compile error.",
+        broken: "fn clamp(x: Int) -> Int\n    ensures result >= 0\n{\n    if x < 0 {\n        return -1\n    }\n    x\n}",
+        fixed: "fn clamp(x: Int) -> Int\n    ensures result >= 0\n{\n    if x < 0 {\n        return 0\n    }\n    x\n}",
+        verify: Verify::Both,
+    },
+    Entry {
+        code: "E0430",
+        title: "`assume` outside a test",
+        explanation: "`assume(cond)` discards the current test case when `cond` is false, so a \
+property test only checks inputs that meet its precondition. It has no meaning outside a \
+`test` block. In ordinary code, use `if` or `assert` instead.",
+        broken: "fn half(x: Int) -> Int {\n    assume(x % 2 == 0)\n    x / 2\n}",
+        fixed: "fn half(x: Int) -> Int {\n    x / 2\n}\n\ntest \"halving an even number doubles back\"(x: Int) {\n    assume(x % 2 == 0 && x < 1000000 && x > -1000000)\n    assert(half(x) * 2 == x)\n}",
+        verify: Verify::Both,
+    },
+    Entry {
         code: "E0900",
         title: "internal compiler error",
         explanation: "The compiler produced bytecode that failed its own validation. This is \

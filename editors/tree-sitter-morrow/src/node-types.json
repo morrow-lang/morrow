@@ -586,6 +586,48 @@
     }
   },
   {
+    "type": "contract_message",
+    "named": true,
+    "fields": {
+      "text": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "ensures_clause",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "message": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "contract_message",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "enum_declaration",
     "named": true,
     "fields": {
@@ -712,6 +754,20 @@
     "type": "expect_fn_declaration",
     "named": true,
     "fields": {
+      "contract": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "ensures_clause",
+            "named": true
+          },
+          {
+            "type": "requires_clause",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -787,6 +843,20 @@
     "type": "extern_function_declaration",
     "named": true,
     "fields": {
+      "contract": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "ensures_clause",
+            "named": true
+          },
+          {
+            "type": "requires_clause",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -1015,6 +1085,20 @@
         "types": [
           {
             "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "contract": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "ensures_clause",
+            "named": true
+          },
+          {
+            "type": "requires_clause",
             "named": true
           }
         ]
@@ -1599,6 +1683,20 @@
           }
         ]
       },
+      "contract": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "ensures_clause",
+            "named": true
+          },
+          {
+            "type": "requires_clause",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -2061,6 +2159,58 @@
     }
   },
   {
+    "type": "refinement_clause",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "message": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "contract_message",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "requires_clause",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "message": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "contract_message",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "rest_pattern",
     "named": true,
     "fields": {}
@@ -2262,6 +2412,16 @@
         "types": [
           {
             "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "refinement": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "refinement_clause",
             "named": true
           }
         ]
@@ -2614,6 +2774,10 @@
     "named": false
   },
   {
+    "type": "ensures",
+    "named": false
+  },
+  {
     "type": "enum",
     "named": false
   },
@@ -2710,6 +2874,10 @@
     "named": false
   },
   {
+    "type": "requires",
+    "named": false
+  },
+  {
     "type": "return",
     "named": false
   },
@@ -2748,6 +2916,10 @@
   {
     "type": "visibility_modifier",
     "named": true
+  },
+  {
+    "type": "where",
+    "named": false
   },
   {
     "type": "while",

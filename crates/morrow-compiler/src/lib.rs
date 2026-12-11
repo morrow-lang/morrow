@@ -8,6 +8,7 @@ pub(crate) mod caps;
 pub mod check;
 pub mod emit;
 pub mod hir;
+pub(crate) mod prove;
 pub mod resolve;
 
 use alloc::vec::Vec;

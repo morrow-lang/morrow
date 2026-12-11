@@ -20,6 +20,11 @@
 //! segment; canonical names are kept for qualified extern and type names and for cycle
 //! detection. Non-generic `type` aliases are expanded transparently during resolution;
 //! alias cycles are rejected with `E0110`.
+//!
+//! A `type Name = Base where pred` alias is a refined type. Its representation is erased to
+//! `Base` everywhere (signatures, record fields, bytecode); the refinement itself is kept in
+//! [`Globals::refines`] and attached by alias index to signatures ([`SigRefine`]) and record
+//! fields ([`Globals::field_refines`]) so the checker and prover can enforce it.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -33,8 +38,9 @@ use morrow_core::{
     closest, unique_closest,
 };
 use morrow_syntax::{
-    CapSpec, ConstLit, ExpectConstDecl, ExpectFnDecl, Expr, FnDecl, Ident, ImplDecl, ImplMethod,
-    ImportDecl, Item, Module, TypeAliasDecl, TypeExpr, TypeExprKind,
+    CapSpec, ConstLit, ContractClause, ExpectConstDecl, ExpectFnDecl, Expr, ExternFnDecl, FnDecl,
+    Ident, ImplDecl, ImplMethod, ImportDecl, Item, Module, Refinement, TypeAliasDecl, TypeExpr,
+    TypeExprKind,
 };
 
 use crate::hir::HirExpr;
@@ -55,12 +61,27 @@ pub struct Diags<'d> {
     out: &'d mut Vec<Diagnostic>,
     max: usize,
     errors: usize,
+    /// While muted, diagnostics are dropped and not counted (used when re-checking source
+    /// that was already checked and reported once, such as inlined refinement predicates).
+    muted: bool,
 }
 
 impl<'d> Diags<'d> {
     pub fn new(out: &'d mut Vec<Diagnostic>, max: usize) -> Self {
         let errors = out.iter().filter(|d| d.severity == Severity::Error).count();
-        Self { out, max, errors }
+        Self {
+            out,
+            max,
+            errors,
+            muted: false,
+        }
+    }
+
+    /// Mute or unmute reporting, returning the previous setting.
+    pub const fn set_muted(&mut self, muted: bool) -> bool {
+        let prev = self.muted;
+        self.muted = muted;
+        prev
     }
 
     fn push(&mut self, diag: Diagnostic) {
@@ -70,6 +91,9 @@ impl<'d> Diags<'d> {
     }
 
     pub fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+        if self.muted {
+            return;
+        }
         self.errors = self.errors.saturating_add(1);
         self.push(Diagnostic::error(code, span, message));
     }
@@ -81,16 +105,25 @@ impl<'d> Diags<'d> {
         message: impl Into<String>,
         hint: impl Into<String>,
     ) {
+        if self.muted {
+            return;
+        }
         self.errors = self.errors.saturating_add(1);
         self.push(Diagnostic::error(code, span, message).with_hint(hint));
     }
 
     pub fn warning(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+        if self.muted {
+            return;
+        }
         self.push(Diagnostic::warning(code, span, message));
     }
 
     /// Report a fully built diagnostic (errors are counted).
     pub fn report(&mut self, diag: Diagnostic) {
+        if self.muted {
+            return;
+        }
         if diag.severity == Severity::Error {
             self.errors = self.errors.saturating_add(1);
         }
@@ -432,6 +465,49 @@ impl<'a> FnSource<'a> {
             Self::ImplMethod { self_ty, .. } => self_ty.as_ref(),
         }
     }
+
+    /// `requires` / `ensures` clauses written on the function.
+    pub fn contracts(&self) -> &'a [ContractClause] {
+        match self {
+            Self::Fn(d) => &d.contracts,
+            Self::ImplMethod { decl, .. } => &decl.contracts,
+        }
+    }
+
+    /// Source spans of the parameters (the receiver's `self` first for methods).
+    pub fn param_spans(&self) -> Vec<Span> {
+        let mut out: Vec<Span> = self.self_param().into_iter().collect();
+        out.extend(self.params().iter().map(|p| p.span));
+        out
+    }
+}
+
+/// Refinements (alias indices into [`Globals::refines`]) of a signature's parameters and
+/// return type. A parameter of an impl method's receiver is never refined.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigRefine {
+    pub params: Vec<Option<u32>>,
+    pub ret: Option<u32>,
+}
+
+impl SigRefine {
+    /// Whether no parameter and not the return type is refined.
+    pub fn is_empty(&self) -> bool {
+        self.ret.is_none() && self.params.iter().all(Option::is_none)
+    }
+}
+
+/// A refined type alias: `type Name = Base where pred [else "message"]`.
+#[derive(Debug)]
+pub struct RefineEntry<'a> {
+    pub module: usize,
+    /// Display name (`Name` in the root module, `module.Name` elsewhere).
+    pub name: String,
+    pub decl: &'a TypeAliasDecl,
+    pub refinement: &'a Refinement,
+    /// The refined alias this one is declared over (`type Small = Percent where ...`), whose
+    /// predicate must hold too.
+    pub parent: Option<u32>,
 }
 
 /// Resolved internal function signature with a reference to its body.
@@ -445,6 +521,8 @@ pub struct FnEntry<'a> {
     pub sig_ok: bool,
     pub source: FnSource<'a>,
     pub caps: Option<ResolvedCaps>,
+    /// Refinements of the parameters (receiver first for methods) and return type.
+    pub refine: SigRefine,
 }
 
 /// Generic top-level function awaiting compile-time monomorphization.
@@ -502,6 +580,7 @@ pub struct ExpectFnEntry<'a> {
     pub sig_ok: bool,
     pub decl: &'a ExpectFnDecl,
     pub caps: Option<ResolvedCaps>,
+    pub refine: SigRefine,
 }
 
 /// Resolved `expect pub const` interface contract.
@@ -690,6 +769,14 @@ pub struct Globals<'a> {
     pub extern_origins: Vec<(usize, &'a str)>,
     /// `false` for externs whose signature failed to resolve.
     pub extern_ok: Vec<bool>,
+    /// Declarations of the externs in [`Self::externs`] (for their contract clauses).
+    pub extern_decls: Vec<&'a ExternFnDecl>,
+    /// Refinements of each extern's parameters and return type (host policies).
+    pub extern_refines: Vec<SigRefine>,
+    /// Refined type aliases by alias index (see [`ItemKind::TypeAlias`]).
+    pub refines: BTreeMap<u32, RefineEntry<'a>>,
+    /// Per record type, the refinement of each field (declaration order).
+    pub field_refines: BTreeMap<TypeId, Vec<Option<u32>>>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
     /// Declared record field defaults, lowered lazily by the typechecker.
     pub field_defaults: FieldDefaults<'a>,
@@ -778,6 +865,46 @@ impl Globals<'_> {
     /// Resolve the target of a type alias, if it resolved successfully.
     pub fn alias_type(&self, idx: u32) -> Option<TypeRef> {
         self.aliases.resolved(idx)
+    }
+
+    /// The refined alias that type expression `ty` (written in `module`) names, following
+    /// plain aliases (`type P = Percent`), if any.
+    pub fn refine_of(&self, module: usize, ty: &TypeExpr) -> Option<u32> {
+        refine_of(self, module, ty)
+    }
+
+    /// Refinement chain of `idx`: the alias itself, then every refined alias it is declared
+    /// over, innermost last.
+    pub fn refine_chain(&self, idx: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut cur = Some(idx);
+        while let Some(id) = cur {
+            if out.contains(&id) || out.len() >= MAX_ALIAS_CHAIN {
+                break;
+            }
+            out.push(id);
+            cur = self.refines.get(&id).and_then(|r| r.parent);
+        }
+        out
+    }
+
+    /// Refinements of a signature written in `module`.
+    pub fn sig_refine(
+        &self,
+        module: usize,
+        receiver: bool,
+        params: &[morrow_syntax::Param],
+        ret: Option<&TypeExpr>,
+    ) -> SigRefine {
+        let mut out: Vec<Option<u32>> = Vec::with_capacity(params.len().saturating_add(1));
+        if receiver {
+            out.push(None);
+        }
+        out.extend(params.iter().map(|p| self.refine_of(module, &p.ty)));
+        SigRefine {
+            params: out,
+            ret: ret.and_then(|t| self.refine_of(module, t)),
+        }
     }
 
     /// Look up the origin module of an unqualified or qualified item name.
@@ -1048,6 +1175,38 @@ impl TypeScope for Registration<'_, '_> {
 }
 
 /// Type-like item names visible in `module` plus the built-in scalar type names.
+/// The refined alias named by `ty` in `module`, following plain aliases.
+fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32> {
+    let mut module = module;
+    let mut ty = ty;
+    for _ in 0..MAX_ALIAS_CHAIN {
+        let TypeExprKind::Named {
+            module: qualifier,
+            name,
+        } = &ty.kind
+        else {
+            return None;
+        };
+        let entry = match qualifier {
+            None => scope.type_item(module, name)?,
+            Some(q) => {
+                let target = scope.import_target(module, q)?;
+                scope.declared_type_item(target, name)?
+            }
+        };
+        let ItemKind::TypeAlias(idx) = entry.kind else {
+            return None;
+        };
+        let (alias_module, decl) = *scope.aliases().decls.get(usize::try_from(idx).ok()?)?;
+        if decl.refinement.is_some() {
+            return Some(idx);
+        }
+        module = alias_module;
+        ty = &decl.ty;
+    }
+    None
+}
+
 fn type_candidates(scope: &impl TypeScope, module: usize) -> Vec<&str> {
     let mut out: Vec<&str> = alloc::vec!["Unit", "Bool", "Int", "Float", "String"];
     if let Some(ns) = scope.namespace(module) {
@@ -1461,6 +1620,46 @@ pub fn collect_globals<'a>(
         }
     }
 
+    // Pass 1c: refined aliases and the refinements of record fields.
+    let mut refines: BTreeMap<u32, RefineEntry<'a>> = BTreeMap::new();
+    let mut field_refines: BTreeMap<TypeId, Vec<Option<u32>>> = BTreeMap::new();
+    {
+        let scope = Registration {
+            graph: &graph,
+            items: &items,
+            selective_items: &selective_items,
+            aliases: &aliases,
+        };
+        for (idx, (module_idx, decl)) in aliases.decls.iter().enumerate() {
+            let (Some(refinement), Ok(idx)) = (&decl.refinement, u32::try_from(idx)) else {
+                continue;
+            };
+            refines.insert(
+                idx,
+                RefineEntry {
+                    module: *module_idx,
+                    name: qualify(&graph, *module_idx, &decl.name),
+                    decl,
+                    refinement,
+                    parent: refine_of(&scope, *module_idx, &decl.ty),
+                },
+            );
+        }
+        for (i, pending) in pending_types.iter().enumerate() {
+            let (Item::Record(decl), Some(id)) = (pending.item, next_type_id(i)) else {
+                continue;
+            };
+            let per_field: Vec<Option<u32>> = decl
+                .fields
+                .iter()
+                .map(|f| refine_of(&scope, pending.module, &f.ty))
+                .collect();
+            if per_field.iter().any(Option::is_some) {
+                field_refines.insert(id, per_field);
+            }
+        }
+    }
+
     // Pass 2: resolve record fields and enum variants.
     let mut defs: Vec<TypeDef> = Vec::with_capacity(pending_types.len());
     let mut field_defaults: Vec<Vec<Option<(usize, &'a Expr)>>> =
@@ -1540,6 +1739,10 @@ pub fn collect_globals<'a>(
         externs: Vec::new(),
         extern_origins: Vec::new(),
         extern_ok: Vec::new(),
+        extern_decls: Vec::new(),
+        extern_refines: Vec::new(),
+        refines,
+        field_refines,
         consts: Vec::new(),
         field_defaults: FieldDefaults::new(field_defaults),
         expect_fns: Vec::new(),
@@ -1565,6 +1768,9 @@ pub fn collect_globals<'a>(
             .extern_origins
             .push((module_idx, decl.name.as_str()));
         globals.extern_ok.push(sig_ok);
+        let refine = globals.sig_refine(module_idx, false, &decl.params, decl.ret_ty.as_ref());
+        globals.extern_refines.push(refine);
+        globals.extern_decls.push(decl);
     }
 
     // Pass 4b: top-level concrete functions, generic functions, `impl` methods, and constants.
@@ -1578,6 +1784,7 @@ pub fn collect_globals<'a>(
         );
         let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
         let is_export = module_idx == globals.graph.root && decl.is_pub;
+        let refine = globals.sig_refine(module_idx, false, &decl.params, decl.ret_ty.as_ref());
         globals.fns.push(FnEntry {
             module: module_idx,
             name: qualify(&globals.graph, module_idx, &decl.name),
@@ -1586,6 +1793,7 @@ pub fn collect_globals<'a>(
             sig_ok,
             source: FnSource::Fn(decl),
             caps,
+            refine,
         });
     }
     for (module_idx, decl) in generic_fn_decls {
@@ -1623,12 +1831,14 @@ pub fn collect_globals<'a>(
             diags,
         );
         let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
+        let refine = globals.sig_refine(module_idx, false, &decl.params, decl.ret_ty.as_ref());
         globals.expect_fns.push(ExpectFnEntry {
             module: module_idx,
             sig,
             sig_ok,
             decl,
             caps,
+            refine,
         });
     }
     for (module_idx, decl) in expect_const_decls {
@@ -2021,6 +2231,12 @@ fn resolve_impls<'a>(
                     diags.error("E0104", method.span, "too many functions");
                     continue;
                 };
+                let refine = globals.sig_refine(
+                    module_idx,
+                    self_ty.is_some(),
+                    &method.params,
+                    method.ret_ty.as_ref(),
+                );
                 globals.fns.push(FnEntry {
                     module: module_idx,
                     name: qualified_name.clone(),
@@ -2032,6 +2248,7 @@ fn resolve_impls<'a>(
                         self_ty,
                     },
                     caps,
+                    refine,
                 });
                 globals
                     .methods

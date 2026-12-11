@@ -160,6 +160,8 @@ impl Store {
             },
             "impact" => v09::impact(request),
             "generate_test" => v09::generate_test(request),
+            "compare" => v09::compare(request),
+            "explore" => v09::explore(request),
             "checkpoint_seal" => self.checkpoint_seal(request),
             "checkpoint_inspect_sealed" => checkpoint_inspect_sealed(request),
             "checkpoint_open" => self.checkpoint_open(request),

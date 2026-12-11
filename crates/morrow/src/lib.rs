@@ -15,10 +15,13 @@
 //! interfaces from MCP `tools/list` results and JSON Schema ([`interface_gen`]).
 
 pub mod cache;
+pub mod compare;
 pub mod config;
 pub mod contract;
 #[cfg(feature = "debug")]
 pub mod debug;
+#[cfg(feature = "debug")]
+pub mod explore;
 pub mod fuzz;
 pub mod impact;
 pub mod interface_gen;
@@ -46,6 +49,10 @@ pub use cache::{
     CACHE_ENVELOPE_VERSION, CACHE_HEADER_LEN, CACHE_MAGIC, CacheEnvelope, CacheError,
     source_fingerprint,
 };
+pub use compare::{
+    CompareError, CompareOptions, CompareReport, CompareWitness, DisagreementKind, DomainIter,
+    InputDomain, ParamDomain, VerificationStatus, compare_exports, generate_compare_test,
+};
 #[cfg(feature = "compiler")]
 pub use config::eval_config_source;
 pub use config::{
@@ -58,7 +65,14 @@ pub use debug::{
     Breakpoint, DebugError, DebugOptions, DebugSession, HostCallEvent, NamedValue, StopFrame,
     StopReason, StopState, TimelinePoint,
 };
-pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
+#[cfg(feature = "debug")]
+pub use explore::{
+    BranchCoverageItem, BranchStatus, ExploreError, ExploreOptions, ExploreReport,
+    ExploreTrapWitness, explore_export,
+};
+#[cfg(feature = "debug")]
+pub use fuzz::capture_assertion_detail;
+pub use fuzz::{AssertionDetail, AssertionKind, FuzzFailure, FuzzOptions, FuzzReport};
 pub use impact::{
     CauseKind, ExecutionImpact, ExecutionStatus, IMPACT_FORMAT, IMPACT_SCHEMA_VERSION,
     ImpactBaseline, ImpactChangeKind, ImpactGroup, ImpactOptions, ImpactReport, ImpactSummary,

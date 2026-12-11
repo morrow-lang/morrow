@@ -15,11 +15,12 @@ name = "morrow"
 path = "src/main.rs"
 
 [dependencies]
-morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot"] }
+morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot", "symbolic"] }
 morrow-core.workspace = true
 morrow-lsp.workspace = true
 morrow-project.workspace = true
 morrow-std = { workspace = true, features = ["regex"] }
+morrow-syntax.workspace = true
 
 [lints]
 workspace = true

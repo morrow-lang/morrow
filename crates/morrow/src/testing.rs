@@ -6,12 +6,17 @@
 //!
 //! A property test (`test "name"(x: Int) { ... }`) runs once per generated case, each on a
 //! fresh `Vm`; see [`crate::fuzz`] for generation and shrinking.
+//!
+//! A test body that calls `assume(cond)` returns `false` when an assumption does not hold.
+//! A property case that returns `false` is discarded, not failed; a property test whose
+//! generated cases were all discarded, or a plain test that returns `false`, fails as
+//! inconclusive because it checked nothing.
 
 use std::collections::BTreeMap;
 
 use morrow_bytecode::{Program, TestDesc};
 use morrow_core::json::JsonWriter;
-use morrow_core::{HostError, HostValue, Limits, RunStats, Trap, TypeRef};
+use morrow_core::{HostError, HostValue, Limits, RunStats, Trap, TrapKind, TypeRef};
 use morrow_vm::{Host, HostCtx, HostReply, Outcome, PendingCall, Step, Vm};
 
 use crate::config::value_to_typed_json;
@@ -417,8 +422,36 @@ pub fn run_tests_with(program: &Program, limits: Limits, options: &FuzzOptions) 
     report
 }
 
+/// A test whose body calls `assume(...)` returns `false` when an assumption did not hold.
+const fn assumption_failed(outcome: &Outcome) -> bool {
+    matches!(outcome.value, HostValue::Bool(false))
+}
+
+/// The failure reported for a test that checked nothing because `assume(...)` discarded it.
+const fn inconclusive(message: String, stats: RunStats) -> Trap {
+    Trap {
+        kind: TrapKind::AssertionFailed,
+        message,
+        frames: Vec::new(),
+        omitted_frames: 0,
+        stats,
+    }
+}
+
 fn plain_case(view: &Program, test: &TestDesc, limits: Limits) -> TestCaseResult {
     match run_with_mocks(view, test.func_idx, &[], limits, &test.mocks) {
+        Ok(outcome) if assumption_failed(&outcome) => TestCaseResult {
+            name: test.name.clone(),
+            passed: false,
+            trap: Some(inconclusive(
+                String::from(
+                    "inconclusive: an assume(...) condition was false, so the test checked nothing",
+                ),
+                outcome.stats,
+            )),
+            stats: outcome.stats,
+            fuzz: None,
+        },
         Ok(outcome) => TestCaseResult {
             name: test.name.clone(),
             passed: true,
@@ -450,22 +483,135 @@ fn property_case(
             &test.name,
             options,
             |args| match run_with_mocks(view, test.func_idx, args, limits, &test.mocks) {
+                Ok(outcome) if assumption_failed(&outcome) => CaseOutcome::Discarded,
                 Ok(outcome) => CaseOutcome::Passed(outcome.stats),
                 Err(RunError::Start(_)) => CaseOutcome::Discarded,
                 Err(RunError::Trap(trap)) => CaseOutcome::Failed(trap),
             },
         );
-    let trap = fuzz.failure.as_mut().map(|failure| {
+    let mut trap = fuzz.failure.as_mut().map(|failure| {
         failure.original_json = args_to_typed_json(view, params, &failure.original_args);
         failure.minimized_json = args_to_typed_json(view, params, &failure.minimized_args);
         failure.transcript = record_test_case(view, test, &failure.minimized_args, limits);
         failure.trap.clone()
     });
+    if trap.is_none() && fuzz.cases_run == 0 && fuzz.discarded > 0 {
+        trap = Some(inconclusive(
+            format!(
+                "inconclusive: all {} generated cases were discarded by assume(...)",
+                fuzz.discarded
+            ),
+            stats,
+        ));
+    }
     TestCaseResult {
         name: test.name.clone(),
         passed: trap.is_none(),
         trap,
         stats,
         fuzz: Some(fuzz),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::{CompileLimits, CompileOptions, SourceSet, compile_with_options};
+
+    fn report(source: &str) -> TestReport {
+        let mut sources = SourceSet::new();
+        sources.add("app", source).unwrap();
+        let options = CompileOptions {
+            limits: CompileLimits::default(),
+            include_tests: true,
+        };
+        let program = compile_with_options(&sources, "app", &options)
+            .unwrap_or_else(|err| panic!("{:?}", err.diagnostics()));
+        run_tests_with(&program, Limits::default(), &FuzzOptions::fuzz())
+    }
+
+    fn case<'r>(report: &'r TestReport, name: &str) -> &'r TestCaseResult {
+        report.results.iter().find(|r| r.name == name).unwrap()
+    }
+
+    #[test]
+    fn assume_discards_cases_and_shrinks_within_the_assumption() {
+        let report = report(
+            r#"
+test "non-negative numbers stay small"(x: Int) {
+    assume(x >= 0)
+    assert(x < 1000)
+}
+
+test "assumed non-negative"(x: Int) {
+    assume(x >= 0)
+    assert(x >= 0)
+}
+
+test "abs is non-negative"(x: Int) {
+    assume(x > -1000000 && x < 1000000)
+    let a = if x < 0 { -x } else { x }
+    assert(a >= 0)
+}
+"#,
+        );
+        let small = case(&report, "non-negative numbers stay small");
+        assert!(!small.passed);
+        let failure = small.fuzz.as_ref().unwrap().failure.as_ref().unwrap();
+        // The counterexample satisfies the assumption, and shrinking keeps it there.
+        assert_eq!(failure.minimized_json, "[1000]");
+
+        let assumed = case(&report, "assumed non-negative");
+        assert!(assumed.passed, "{assumed:?}");
+        let fuzz = assumed.fuzz.as_ref().unwrap();
+        assert!(fuzz.discarded > 0 && fuzz.cases_run > 0, "{fuzz:?}");
+
+        let abs = case(&report, "abs is non-negative");
+        assert!(abs.passed, "{abs:?}");
+        assert!(abs.fuzz.as_ref().unwrap().cases_run > 0);
+    }
+
+    #[test]
+    fn all_discarded_cases_are_inconclusive() {
+        let report = report(
+            r#"
+test "impossible"(x: Int) {
+    assume(x > 0 && x < 0)
+    assert(false)
+}
+
+test "plain discard" {
+    assume(false)
+}
+"#,
+        );
+        let impossible = case(&report, "impossible");
+        assert!(!impossible.passed);
+        let fuzz = impossible.fuzz.as_ref().unwrap();
+        assert_eq!(fuzz.cases_run, 0);
+        assert!(fuzz.failure.is_none());
+        let trap = impossible.trap.as_ref().unwrap();
+        assert_eq!(
+            trap.message,
+            format!(
+                "inconclusive: all {} generated cases were discarded by assume(...)",
+                fuzz.discarded
+            )
+        );
+
+        let plain = case(&report, "plain discard");
+        assert!(!plain.passed);
+        assert!(
+            plain
+                .trap
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("an assume(...) condition was false"),
+            "{plain:?}"
+        );
+        assert_eq!(report.failed, 2);
     }
 }

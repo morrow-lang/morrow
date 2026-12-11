@@ -1,0 +1,387 @@
+================================================================================
+Refined type aliases
+================================================================================
+
+pub type Percent = Int where self >= 0 && self <= 100
+
+type NonEmpty = String where !self.is_empty()
+
+type Port = Int
+    where self >= 1 && self <= 65535
+
+type Plain = Int
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_alias_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (type_identifier)
+    (refinement_clause
+      (binary_expression
+        (binary_expression
+          (self)
+          (integer))
+        (binary_expression
+          (self)
+          (integer)))))
+  (type_alias_declaration
+    (type_identifier)
+    (type_identifier)
+    (refinement_clause
+      (unary_expression
+        (call_expression
+          (field_expression
+            (self)
+            (field_identifier))
+          (arguments)))))
+  (type_alias_declaration
+    (type_identifier)
+    (type_identifier)
+    (refinement_clause
+      (binary_expression
+        (binary_expression
+          (self)
+          (integer))
+        (binary_expression
+          (self)
+          (integer)))))
+  (type_alias_declaration
+    (type_identifier)
+    (type_identifier)))
+
+================================================================================
+Host policies with else messages
+================================================================================
+
+pub record PostReplyInput {
+    ticket_id: String,
+    visibility: PostReplyInputVisibility = PostReplyInputVisibility::Public,
+}
+
+pub type InternalNote = PostReplyInput
+    where self.visibility == PostReplyInputVisibility::Internal
+    else "an internal note could become public"
+
+pub extern fn post_note(input: InternalNote) -> Bool
+
+pub extern fn post_body(body: String) -> Result<Int, String> requires body.len() > 0 else "empty"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (record_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier)
+        (variant_expression
+          (identifier)
+          (identifier)))))
+  (type_alias_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (type_identifier)
+    (refinement_clause
+      (binary_expression
+        (field_expression
+          (self)
+          (field_identifier))
+        (variant_expression
+          (identifier)
+          (identifier)))
+      (contract_message
+        (string
+          (string_content)))))
+  (extern_function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier))
+  (extern_function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)
+        (type_identifier)))
+    (requires_clause
+      (binary_expression
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments))
+        (integer))
+      (contract_message
+        (string
+          (string_content))))))
+
+================================================================================
+Requires and ensures contracts on every function form
+================================================================================
+
+fn checked_div(a: Int, b: Int) -> Int
+    requires b != 0 else "b must not be zero"
+{
+    a / b
+}
+
+pub fn clamp(x: Int) -> Int
+    requires x > -1000
+    ensures result >= 0 && result <= 100 else "out of range"
+{
+    if x < 0 { 0 } else { x }
+}
+
+fn fetch() -> String uses [sys.read_text] requires true ensures !result.is_empty() {
+    "ok"
+}
+
+expect pub fn render(n: Int) -> String
+    requires n >= 0
+    ensures !result.is_empty()
+
+impl Point {
+    pub fn scale(self, k: Int) -> Int
+        requires k != 0
+        ensures result != 0
+    {
+        self.x * k
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (requires_clause
+      (binary_expression
+        (identifier)
+        (integer))
+      (contract_message
+        (string
+          (string_content))))
+    (block
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (function_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (requires_clause
+      (binary_expression
+        (identifier)
+        (unary_expression
+          (integer))))
+    (ensures_clause
+      (binary_expression
+        (binary_expression
+          (identifier)
+          (integer))
+        (binary_expression
+          (identifier)
+          (integer)))
+      (contract_message
+        (string
+          (string_content))))
+    (block
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (integer))
+          (block
+            (expression_statement
+              (integer)))
+          (block
+            (expression_statement
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (uses_clause
+      (capability_path
+        (identifier)
+        (identifier)))
+    (requires_clause
+      (boolean))
+    (ensures_clause
+      (unary_expression
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments))))
+    (block
+      (expression_statement
+        (string
+          (string_content)))))
+  (expect_fn_declaration
+    (visibility_modifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (requires_clause
+      (binary_expression
+        (identifier)
+        (integer)))
+    (ensures_clause
+      (unary_expression
+        (call_expression
+          (field_expression
+            (identifier)
+            (field_identifier))
+          (arguments)))))
+  (impl_declaration
+    (type_identifier)
+    (impl_body
+      (method_declaration
+        (visibility_modifier)
+        (identifier)
+        (method_parameters
+          (self_parameter)
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (type_identifier)
+        (requires_clause
+          (binary_expression
+            (identifier)
+            (integer)))
+        (ensures_clause
+          (binary_expression
+            (identifier)
+            (integer)))
+        (block
+          (expression_statement
+            (binary_expression
+              (field_expression
+                (self)
+                (field_identifier))
+              (identifier))))))))
+
+================================================================================
+Assume in property tests
+================================================================================
+
+test "assumed non-negative"(x: Int) {
+    assume(x >= 0)
+    assert(x + 1 > x)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (test_declaration
+    (string
+      (string_content))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (test_body
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (identifier)
+              (integer)))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (integer))
+              (identifier))))))))
+
+================================================================================
+Where, requires, ensures, and result remain identifiers
+================================================================================
+
+fn where(requires: Int, ensures: Int) -> Int {
+    let result = requires + ensures
+    let where = result
+    where
+}
+
+fn requires() -> Int { 1 }
+
+fn ensures() -> Int { requires() }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (let_statement
+        (identifier)
+        (identifier))
+      (expression_statement
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (expression_statement
+        (integer))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (type_identifier)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments))))))

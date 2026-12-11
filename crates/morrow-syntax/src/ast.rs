@@ -87,7 +87,55 @@ pub struct ImplMethod {
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
     pub caps: Option<CapSpec>,
+    /// `requires` / `ensures` contract clauses, in source order.
+    pub contracts: Vec<ContractClause>,
     pub body: Block,
+    pub span: Span,
+}
+
+/// Plain string literal message after `else` in a refinement or contract clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractMessage {
+    pub text: String,
+    pub span: Span,
+}
+
+/// Kind of a function contract clause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractKind {
+    /// `requires <pred>`: checked against the arguments on entry.
+    Requires,
+    /// `ensures <pred>`: checked against the parameters and `result` on every return.
+    Ensures,
+}
+
+impl ContractKind {
+    /// Source keyword of the clause.
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Requires => "requires",
+            Self::Ensures => "ensures",
+        }
+    }
+}
+
+/// `requires <pred> [else "message"]` or `ensures <pred> [else "message"]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContractClause {
+    pub kind: ContractKind,
+    pub pred: Expr,
+    pub message: Option<ContractMessage>,
+    /// From the keyword through the message (or the predicate).
+    pub span: Span,
+}
+
+/// `where <pred> [else "message"]` refinement of a type alias.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refinement {
+    /// Predicate over `self` (of the alias's base type).
+    pub pred: Expr,
+    pub message: Option<ContractMessage>,
+    /// From `where` through the message (or the predicate).
     pub span: Span,
 }
 
@@ -98,12 +146,16 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// Non-generic type alias: `[pub] type Name = TypeExpr`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Non-generic type alias: `[pub] type Name = TypeExpr [where pred [else "message"]]`.
+///
+/// With a `where` clause the alias is a refined type: values of the base type that satisfy
+/// the predicate.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeAliasDecl {
     pub is_pub: bool,
     pub name: String,
     pub ty: TypeExpr,
+    pub refinement: Option<Refinement>,
     pub span: Span,
 }
 
@@ -256,16 +308,20 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
     pub caps: Option<CapSpec>,
+    /// `requires` / `ensures` contract clauses, in source order.
+    pub contracts: Vec<ContractClause>,
     pub body: Block,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExternFnDecl {
     pub is_pub: bool,
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
+    /// `requires` / `ensures` contract clauses, checked around the host call.
+    pub contracts: Vec<ContractClause>,
     pub span: Span,
 }
 
@@ -274,12 +330,14 @@ pub struct ExternFnDecl {
 /// Signature only (no body). It emits no code; tools such as `morrow bindgen` read it to
 /// generate typed invokers for the functions a guest module must export. The `///` doc
 /// comment above it is recovered from the source text like any other item.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExpectFnDecl {
     pub name: String,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
     pub caps: Option<CapSpec>,
+    /// `requires` / `ensures` clauses inherited by the guest export.
+    pub contracts: Vec<ContractClause>,
     pub span: Span,
 }
 

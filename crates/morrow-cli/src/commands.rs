@@ -1000,7 +1000,7 @@ fn write_private(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
 
 /// The OS-entropy seed for `--seed random`. Only the CLI reads entropy; the generator in
 /// the core stays deterministic for a given seed.
-fn random_seed() -> u64 {
+pub fn random_seed() -> u64 {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher as _, Hasher as _};
     let mut hasher = RandomState::new().build_hasher();
@@ -1035,25 +1035,6 @@ fn fuzz_options(args: &TestArgs) -> (FuzzOptions, bool) {
         options.shrink_limit = limit;
     }
     (options, random)
-}
-
-/// `name = value` lines for generated arguments, as typed JSON.
-fn args_text(
-    program: &Program,
-    params: &[TypeRef],
-    names: Option<&Vec<String>>,
-    values: &[HostValue],
-) -> String {
-    let mut out = String::new();
-    for (i, (ty, value)) in params.iter().zip(values).enumerate() {
-        let name = names
-            .and_then(|names| names.get(i))
-            .map_or_else(|| format!("#{}", i.saturating_add(1)), Clone::clone);
-        let json = morrow::value_to_typed_json(program, ty, value)
-            .unwrap_or_else(|_| value.format_canonical());
-        let _ = writeln!(out, "  {name} = {json}");
-    }
-    out
 }
 
 /// File-name stem for a test: lowercase ASCII letters and digits joined by `-`.
@@ -1163,6 +1144,12 @@ fn case_summary(case: &TestCaseResult) -> String {
     } else {
         String::new()
     };
+    if is_inconclusive(case) {
+        return format!(
+            "{status} (inconclusive: {} cases ran{discarded})",
+            fuzz.cases_run
+        );
+    }
     fuzz.failure.as_ref().map_or_else(
         || format!("{status} ({} cases{discarded})", fuzz.cases_run),
         |failure| {
@@ -1181,18 +1168,28 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
     if random {
         report::stderr(&format!("morrow test: random seed {}\n", options.seed));
     }
-    let report = morrow::run_tests_with(program, args.limits.resolve(loaded.limits), &options);
+    let limits = args.limits.resolve(loaded.limits);
+    let report = morrow::run_tests_with(program, limits, &options);
     let saved = match &args.fuzz_out {
         Some(dir) => save_fuzz_artifacts(dir, program, &report)?,
         None => BTreeMap::new(),
+    };
+    let source_text = read_text(&args.input).ok();
+    let saved_tests = match &args.save_test {
+        Some(path) => save_counterexample_tests(path, program, &report, source_text.as_deref())?,
+        None => Vec::new(),
     };
     if args.json {
         let mut text = report.to_json();
         text.push('\n');
         report::stdout(&text)?;
+        for line in &saved_tests {
+            report::stderr(&format!("{line}\n"));
+        }
     } else {
-        let names: BTreeMap<String, Vec<String>> = read_text(&args.input)
-            .map(|text| morrow::test_param_names(&text).into_iter().collect())
+        let names: BTreeMap<String, Vec<String>> = source_text
+            .as_deref()
+            .map(|text| morrow::test_param_names(text).into_iter().collect())
             .unwrap_or_default();
         let view = morrow::runnable_view(program);
         let mut text = String::new();
@@ -1204,44 +1201,31 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
                 continue;
             };
             let _ = writeln!(text, "\n---- {} ----", case.name);
+            if is_inconclusive(case) {
+                text.push_str(&inconclusive_text(case));
+                continue;
+            }
             if let Some(failure) = case.fuzz.as_ref().and_then(|f| f.failure.as_ref()) {
-                let params = morrow::testing::test_params(&view, test);
-                let names = names.get(&case.name);
-                let _ = writeln!(
-                    text,
-                    "property failed with seed {} at case {}; shrunk in {} step(s)",
-                    failure.seed, failure.case_index, failure.shrink_steps
-                );
-                text.push_str("minimized input:\n");
-                text.push_str(&args_text(program, params, names, &failure.minimized_args));
-                if failure.minimized_args != failure.original_args {
-                    text.push_str("original input:\n");
-                    text.push_str(&args_text(program, params, names, &failure.original_args));
-                }
-                let fuzz_flag = if args.fuzz { "--fuzz " } else { "" };
-                let _ = writeln!(
-                    text,
-                    "reproduce: morrow test {fuzz_flag}--seed {} {}",
-                    failure.seed,
-                    args.input.display()
-                );
-                if let Some(saved) = saved.get(&case.name) {
-                    let _ = writeln!(text, "saved: {}", saved.args.display());
-                    if let Some(path) = &saved.transcript {
-                        let _ = writeln!(
-                            text,
-                            "replay: morrow replay --tests {} {}",
-                            args.input.display(),
-                            path.display()
-                        );
-                    }
-                }
+                let context = CounterexampleContext {
+                    args,
+                    program,
+                    limits,
+                    names: names.get(&case.name),
+                    saved: saved.get(&case.name),
+                };
+                text.push_str(&counterexample_text(&context, &view, test, case, failure));
             }
             text.push_str(&report::render_trap(
                 trap,
                 loaded.sources.as_ref(),
                 Stream::Stdout,
             ));
+        }
+        if !saved_tests.is_empty() {
+            text.push('\n');
+            for line in &saved_tests {
+                let _ = writeln!(text, "{line}");
+            }
         }
         let verdict = if report.all_passed() { "ok" } else { "FAILED" };
         let _ = writeln!(
@@ -1256,6 +1240,285 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
     } else {
         Err(Failure::Reported)
     }
+}
+
+/// What a counterexample block needs besides the failing case itself.
+struct CounterexampleContext<'a> {
+    args: &'a TestArgs,
+    program: &'a Program,
+    limits: Limits,
+    /// Parameter names from the source, when it could be read.
+    names: Option<&'a Vec<String>>,
+    /// Where `--fuzz-out` saved this case's artifacts.
+    saved: Option<&'a SavedFailure>,
+}
+
+/// Why a test that `assume(...)` discarded checked nothing.
+fn inconclusive_text(case: &TestCaseResult) -> String {
+    case.fuzz.as_ref().map_or_else(
+        || {
+            String::from(
+                "  Inconclusive: an assume(...) condition was false, so the test checked \
+                 nothing.\n",
+            )
+        },
+        |fuzz| {
+            format!(
+                "  Inconclusive: all {} generated cases were discarded by assume(...), so the \
+                 property checked nothing.\n  Loosen the assumptions or generate more cases \
+                 with --cases <N>.\n",
+                fuzz.discarded
+            )
+        },
+    )
+}
+
+/// The counterexample block of a failing property test: the minimized input by parameter
+/// name, the `assert_eq` operands, how far it shrank, and how to reproduce and keep it.
+fn counterexample_text(
+    ctx: &CounterexampleContext<'_>,
+    view: &Program,
+    test: &morrow::TestDesc,
+    case: &TestCaseResult,
+    failure: &morrow::FuzzFailure,
+) -> String {
+    let program = ctx.program;
+    let display = |v: &HostValue| morrow::testgen::display_value(v, &program.types);
+    let params = morrow::testing::test_params(view, test);
+    let names = param_labels(ctx.names, params.len());
+    let plural = |n: u64| if n == 1 { "" } else { "s" };
+    let mut out = String::new();
+    let executions = case.fuzz.as_ref().map_or(0, |f| f.cases_run);
+    let _ = writeln!(
+        out,
+        "  Found a counterexample after {executions} execution{}.\n",
+        plural(executions)
+    );
+    let values: Vec<String> = failure.minimized_args.iter().map(display).collect();
+    out.push_str(&crate::explore_cmd::arg_table("    ", &names, &values));
+    if let Some(detail) = morrow::capture_assertion_detail(
+        program,
+        test.func_idx,
+        &failure.minimized_args,
+        ctx.limits,
+    ) && let (Some(left), Some(right)) = (&detail.left, &detail.right)
+    {
+        let _ = writeln!(out, "\n    Expected: {right}\n    Actual:   {left}");
+    }
+    if failure.shrink_steps > 0 && failure.minimized_args != failure.original_args {
+        let original: Vec<String> = failure
+            .original_args
+            .iter()
+            .zip(&names)
+            .map(|(v, name)| format!("{name} = {}", display(v)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "\n    Reduced from {} ({} shrink step{}).",
+            original.join(", "),
+            failure.shrink_steps,
+            plural(failure.shrink_steps)
+        );
+    }
+    let input = ctx.args.input.display();
+    let fuzz_flag = if ctx.args.fuzz { "--fuzz " } else { "" };
+    let _ = writeln!(
+        out,
+        "\n  Seed {seed} found it at case {}. Reproduce: morrow test {fuzz_flag}--seed {seed} {input}",
+        failure.case_index,
+        seed = failure.seed,
+    );
+    if ctx.args.save_test.is_none() {
+        let _ = writeln!(
+            out,
+            "  Keep it as a regression test: morrow test --save-test {input} {input}"
+        );
+    }
+    if let Some(saved) = ctx.saved {
+        let _ = writeln!(out, "  Saved: {}", saved.args.display());
+        if let Some(path) = &saved.transcript {
+            let _ = writeln!(
+                out,
+                "  Replay: morrow replay --tests {input} {}",
+                path.display()
+            );
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// A test that failed only because `assume(...)` discarded everything it would check.
+fn is_inconclusive(case: &TestCaseResult) -> bool {
+    !case.passed
+        && case.fuzz.as_ref().is_none_or(|f| f.failure.is_none())
+        && case
+            .trap
+            .as_ref()
+            .is_some_and(|t| t.message.starts_with("inconclusive:"))
+}
+
+/// Parameter names from the source, falling back to `arg0`, `arg1`, ... when unknown.
+fn param_labels(names: Option<&Vec<String>>, count: usize) -> Vec<String> {
+    (0..count)
+        .map(|i| {
+            names
+                .and_then(|names| names.get(i))
+                .cloned()
+                .unwrap_or_else(|| format!("arg{i}"))
+        })
+        .collect()
+}
+
+/// Text of `span` in `text`.
+fn span_text(text: &str, span: morrow::Span) -> Option<&str> {
+    text.get(usize::try_from(span.start).ok()?..usize::try_from(span.end).ok()?)
+}
+
+/// A plain `test` block that runs the body of property test `name` (declared in `source`)
+/// on one concrete input: the leading mocks, then a typed `let` per parameter bound to its
+/// minimized value, then the original body.
+fn counterexample_test(
+    source: &str,
+    name: &str,
+    test_name: &str,
+    program: &Program,
+    params: &[TypeRef],
+    args: &[HostValue],
+) -> Result<String, String> {
+    let mut diags = Vec::new();
+    let module = morrow_syntax::parse(
+        morrow::SourceId(0),
+        source,
+        &CompileLimits::default(),
+        &mut diags,
+    );
+    let decl = module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            morrow_syntax::Item::Test(test) if test.name == name && !test.params.is_empty() => {
+                Some(test)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("property test \"{name}\" is not declared in the input file"))?;
+    let text = span_text(source, decl.span).ok_or("test span out of range")?;
+    let params_end = decl
+        .params
+        .last()
+        .map_or(decl.span.start, |p| p.span.end)
+        .saturating_sub(decl.span.start);
+    let open = text
+        .get(usize::try_from(params_end).unwrap_or(0)..)
+        .and_then(|rest| rest.find('{'))
+        .and_then(|i| i.checked_add(usize::try_from(params_end).ok()?))
+        .ok_or("cannot find the test body")?;
+    let close = text
+        .rfind('}')
+        .ok_or("cannot find the end of the test body")?;
+    let body_start = match decl.mocks.last() {
+        Some(mock) => usize::try_from(mock.span.end.saturating_sub(decl.span.start))
+            .map_err(|_| "mock span out of range")?,
+        None => open.saturating_add(1),
+    };
+    let body = text
+        .get(body_start..close)
+        .ok_or("test body out of range")?;
+    let mut out = format!("test {} {{\n", morrow::testgen::string_literal(test_name));
+    if let (Some(first), Some(last)) = (decl.mocks.first(), decl.mocks.last()) {
+        let start = first.span;
+        let mocks = span_text(
+            source,
+            morrow::Span {
+                end: last.span.end,
+                ..start
+            },
+        )
+        .ok_or("mock span out of range")?;
+        let _ = writeln!(out, "    {mocks}");
+    }
+    for ((param, ty), value) in decl.params.iter().zip(params).zip(args) {
+        let literal = morrow::mr_literal(value, ty, &program.types, None)
+            .map_err(|err| format!("cannot write `{}` as a literal: {err}", param.name))?;
+        let binding = span_text(source, param.span).unwrap_or(&param.name);
+        let _ = writeln!(out, "    let {binding} = {literal}");
+    }
+    out.push_str(
+        body.trim_start_matches([' ', '\t'])
+            .trim_start_matches('\n'),
+    );
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("}\n");
+    Ok(morrow::format_source(&out).unwrap_or(out))
+}
+
+/// `--save-test`: append a concrete regression test for each failing property test to
+/// `path`. Returns one human-readable line per saved (or skipped) test.
+fn save_counterexample_tests(
+    path: &Path,
+    program: &Program,
+    report: &TestReport,
+    source: Option<&str>,
+) -> Result<Vec<String>, Failure> {
+    let view = morrow::runnable_view(program);
+    let existing = if path.exists() {
+        read_text(path)?
+    } else {
+        String::new()
+    };
+    let mut lines = Vec::new();
+    let mut tests = Vec::new();
+    for (case, test) in report.results.iter().zip(&view.tests) {
+        let Some(failure) = case.fuzz.as_ref().and_then(|f| f.failure.as_ref()) else {
+            continue;
+        };
+        let Some(source) = source else {
+            lines.push(format!(
+                "Skipped \"{}\": the input source could not be read",
+                case.name
+            ));
+            continue;
+        };
+        let base = format!("{} (counterexample)", case.name);
+        let mut test_name = base.clone();
+        let mut n = 2_u32;
+        let taken = |name: &str| {
+            let quoted = morrow::testgen::string_literal(name);
+            existing.contains(&format!("test {quoted}"))
+                || tests
+                    .iter()
+                    .any(|t: &String| t.contains(&format!("test {quoted}")))
+        };
+        while taken(&test_name) {
+            test_name = format!("{base} {n}");
+            n = n.saturating_add(1);
+        }
+        let params = morrow::testing::test_params(&view, test);
+        match counterexample_test(
+            source,
+            &case.name,
+            &test_name,
+            program,
+            params,
+            &failure.minimized_args,
+        ) {
+            Ok(test_source) => {
+                lines.push(format!(
+                    "Saved regression test \"{test_name}\" to {}.",
+                    path.display()
+                ));
+                tests.push(test_source);
+            }
+            Err(message) => lines.push(format!("Skipped \"{}\": {message}", case.name)),
+        }
+    }
+    if !tests.is_empty() {
+        crate::explore_cmd::save_tests(path, &tests)?;
+    }
+    Ok(lines)
 }
 
 pub fn type_list(program: &Program, types: &[morrow::TypeRef]) -> String {

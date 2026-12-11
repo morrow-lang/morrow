@@ -578,16 +578,13 @@ fn test_fuzz_shrinks_saves_and_replays_counterexamples() {
         text.contains("test points stay close ... FAILED (failed at case "),
         "{text}"
     );
+    assert!(text.contains("Seed 7 found it at case "), "{text}");
     assert!(
-        text.contains("property failed with seed 7 at case "),
+        text.contains("    p     = Point(x: 100, y: 0)\n    label = \"\"\n"),
         "{text}"
     );
     assert!(
-        text.contains("minimized input:\n  p = {\"x\":100,\"y\":0}\n  label = \"\"\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("reproduce: morrow test --fuzz --seed 7 {path}\n")),
+        text.contains(&format!("Reproduce: morrow test --fuzz --seed 7 {path}\n")),
         "{text}"
     );
     // The same seed reproduces the same report.
@@ -606,7 +603,7 @@ fn test_fuzz_shrinks_saves_and_replays_counterexamples() {
     let transcript = out_dir.join("points-stay-close.transcript.json");
     let transcript_path = transcript.display().to_string();
     assert!(text.contains(&format!(
-        "replay: morrow replay --tests {path} {transcript_path}\n"
+        "Replay: morrow replay --tests {path} {transcript_path}\n"
     )));
 
     let out = morrow(&["replay", "--tests", &path, &transcript_path]);

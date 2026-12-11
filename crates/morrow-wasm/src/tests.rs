@@ -1667,3 +1667,161 @@ fn replay_checkpoint_bytes_are_capped_across_sessions() -> Result<(), String> {
     });
     Ok(())
 }
+
+// -------------------------------------------------------------------------------------------
+// compare and explore
+// -------------------------------------------------------------------------------------------
+
+const OLD_DISCOUNT: &str = r"
+pub fn price(base: Int, discount: Int) -> Int {
+    if discount > 100 {
+        return 0
+    }
+    base - base * discount / 100
+}
+";
+
+const NEW_DISCOUNT: &str = r"
+pub fn price(base: Int, discount: Int) -> Int {
+    if discount > 101 {
+        return 0
+    }
+    base - base * discount / 100
+}
+";
+
+#[test]
+fn compare_finds_the_discount_boundary_and_offers_a_regression_test() -> Result<(), String> {
+    let response = reply(&request(&[
+        ("op", r#""compare""#),
+        ("old_source", &quoted(OLD_DISCOUNT)),
+        ("new_source", &quoted(NEW_DISCOUNT)),
+        ("export", r#""price""#),
+    ]))?;
+    assert!(is_ok(&response), "{response:?}");
+    assert_eq!(text(&response, "status"), Some("counterexample"));
+    let report = response.get("report").ok_or("missing report")?;
+    let witness = report.get("witness").ok_or("missing witness")?;
+    let display = witness
+        .get("args_display")
+        .and_then(json::Json::as_array)
+        .ok_or("missing args_display")?;
+    assert_eq!(display.get(1).and_then(json::Json::as_str), Some("101"));
+    assert_eq!(
+        witness.get("is_smallest"),
+        Some(&json::Json::Bool(false)),
+        "heuristic shrinking only minimizes"
+    );
+    let test_source = text(&response, "test_source").ok_or("missing test_source")?;
+    assert!(test_source.contains("assert_eq(price("), "{test_source}");
+
+    // `export` may be omitted when the programs share exactly one pure export, and the
+    // same seed gives the same report.
+    let again = reply(&request(&[
+        ("op", r#""compare""#),
+        ("old_source", &quoted(OLD_DISCOUNT)),
+        ("new_source", &quoted(NEW_DISCOUNT)),
+    ]))?;
+    assert_eq!(again.get("report"), response.get("report"));
+
+    // Identical programs: a bounded search finds nothing, which is not a proof.
+    let same = reply(&request(&[
+        ("op", r#""compare""#),
+        ("old_source", &quoted(OLD_DISCOUNT)),
+        ("new_source", &quoted(OLD_DISCOUNT)),
+        ("cases", "64"),
+        ("seed", "7"),
+    ]))?;
+    assert!(is_ok(&same), "{same:?}");
+    assert_eq!(text(&same, "status"), Some("searched"));
+    assert!(same.get("test_source").is_none());
+    let report = same.get("report").ok_or("missing report")?;
+    assert_eq!(num(report, &["cases_run"]), Some(64));
+    assert_eq!(num(report, &["seed"]), Some(7));
+    Ok(())
+}
+
+#[test]
+fn compare_reports_missing_exports_and_compile_errors() -> Result<(), String> {
+    let missing = reply(&request(&[
+        ("op", r#""compare""#),
+        ("old_source", &quoted(OLD_DISCOUNT)),
+        ("new_source", &quoted(NEW_DISCOUNT)),
+        ("export", r#""nope""#),
+    ]))?;
+    assert!(!is_ok(&missing));
+    assert!(
+        text(&missing, "error").is_some_and(|e| e.contains("nope")),
+        "{missing:?}"
+    );
+    let broken = reply(&request(&[
+        ("op", r#""compare""#),
+        ("old_source", &quoted(OLD_DISCOUNT)),
+        (
+            "new_source",
+            &quoted("pub fn price(base: Int) -> Int { base + }"),
+        ),
+    ]))?;
+    assert!(!is_ok(&broken), "{broken:?}");
+    Ok(())
+}
+
+#[test]
+fn explore_reports_branch_witnesses_without_symbolic_claims() -> Result<(), String> {
+    let source = r"
+pub fn quote(units: Int, coupon: Int) -> Int {
+    if units > 10 {
+        if units < 5 {
+            return -1
+        }
+        return units * 9
+    }
+    if units == 7 && coupon == 4242 {
+        return 0
+    }
+    units * 10
+}
+";
+    let response = reply(&request(&[
+        ("op", r#""explore""#),
+        ("source", &quoted(source)),
+        ("export", r#""quote""#),
+        ("cases", "512"),
+    ]))?;
+    assert!(is_ok(&response), "{response:?}");
+    assert_eq!(text(&response, "status"), Some("searched"));
+    let report = response.get("report").ok_or("missing report")?;
+    assert_eq!(num(report, &["total_edges"]), Some(8));
+    assert_eq!(num(report, &["reached_edges"]), Some(7));
+    // The browser build never proves an edge unreachable; the dead edge stays uncovered.
+    assert_eq!(num(report, &["proven_unreachable_edges"]), Some(0));
+    let branches = report
+        .get("branches")
+        .and_then(json::Json::as_array)
+        .ok_or("missing branches")?;
+    let dead = branches
+        .iter()
+        .find(|b| num(b, &["line"]) == Some(4))
+        .ok_or("missing dead branch")?;
+    assert_eq!(
+        dead.get("true").and_then(|t| text(t, "status")),
+        Some("uncovered")
+    );
+    let coupon = branches
+        .iter()
+        .find(|b| num(b, &["line"]) == Some(9) && text(b, "kind") == Some("if"))
+        .ok_or("missing coupon branch")?;
+    let witness = coupon
+        .get("true")
+        .and_then(|t| t.get("witness"))
+        .and_then(json::Json::as_array)
+        .ok_or("missing coupon witness")?;
+    assert_eq!(
+        witness
+            .get(1)
+            .and_then(|w| w.get("int"))
+            .and_then(json::Json::as_str),
+        Some("4242")
+    );
+    Ok(())
+}
