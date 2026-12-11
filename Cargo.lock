@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "morrow"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-compiler",
@@ -16,14 +16,14 @@ dependencies = [
 
 [[package]]
 name = "morrow-bytecode"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
  "morrow-core",
@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-compiler"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-conformance"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
  "morrow-bytecode",
@@ -54,18 +54,18 @@ dependencies = [
 
 [[package]]
 name = "morrow-core"
-version = "0.9.0"
+version = "0.10.0"
 
 [[package]]
 name = "morrow-ffi"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
 ]
 
 [[package]]
 name = "morrow-lsp"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
  "morrow-compiler",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-project"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-core",
  "morrow-syntax",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-std"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
  "morrow-core",
@@ -92,14 +92,14 @@ dependencies = [
 
 [[package]]
 name = "morrow-syntax"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-vm"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-wasm"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "morrow",
  "morrow-core",
