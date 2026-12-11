@@ -2,7 +2,7 @@
   "name": "morrow",
   "displayName": "Morrow",
   "description": "Morrow language support: syntax highlighting, diagnostics, hover, inlay hints, tests through `morrow lsp`, and Morrow Replay time-travel debugging through `morrow dap`.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "morrow-lang",
   "license": "MIT",
   "repository": {
