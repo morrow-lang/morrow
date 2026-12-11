@@ -25,6 +25,8 @@ pub mod interface_gen;
 mod json_read;
 pub mod linker;
 pub mod profile;
+#[cfg(feature = "debug")]
+pub mod replay;
 pub mod replay_diff;
 pub mod schema;
 pub mod sealed;
@@ -53,8 +55,8 @@ pub use config::{
 };
 #[cfg(feature = "debug")]
 pub use debug::{
-    Breakpoint, DebugError, DebugOptions, DebugSession, NamedValue, StopFrame, StopReason,
-    StopState, TimelinePoint,
+    Breakpoint, DebugError, DebugOptions, DebugSession, HostCallEvent, NamedValue, StopFrame,
+    StopReason, StopState, TimelinePoint,
 };
 pub use fuzz::{FuzzFailure, FuzzOptions, FuzzReport};
 pub use impact::{
@@ -103,6 +105,11 @@ pub use profile::{
 };
 #[cfg(feature = "debug")]
 pub use profile::{profile_run, profile_transcript};
+#[cfg(feature = "debug")]
+pub use replay::{
+    CallCompareStatus, ForkError, ForkPoint, PendingHostCall, ReplaySession, ReplyProvenance,
+    TimelineCallComparison, TimelineDiff, TimelineId, TimelineMeta, TimelineStatus,
+};
 pub use replay_diff::{
     CallDiff, CallDiffKind, CallDivergence, CallSite, CostDelta, HostCallComparison, Percent,
     RegressionError, RegressionOptions, RegressionReport, RegressionStatus, RunSummary,

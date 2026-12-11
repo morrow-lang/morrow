@@ -591,6 +591,8 @@ Usage:
   morrow replay [--json] [--tests] [--lib <name>=<path>]... <file.mr|file.mrb> <transcript.json>
   morrow replay --debug [--tests] [--source <file.mr>] [--lib <name>=<path>]... \
       <file.mr|file.mrb> <transcript.json>
+  morrow replay --fork <call> (--reply <json> | --reply-error <msg>) [fork options] \
+      <file.mr|file.mrb> <transcript.json>
 
 Options:
   --json                Print the result as JSON on stdout
@@ -598,7 +600,8 @@ Options:
                         transcript (from `morrow test --fuzz-out`)
   --debug               Open an interactive time-travel debugger on the replayed run
                         (step, back, next, seek <fuel>, break <line>, continue,
-                        reverse-continue, frames, locals, calls; `help` lists all)
+                        reverse-continue, frames, locals, calls, fork, provide,
+                        timelines, switch, compare, save-test; `help` lists all)
   --source <file.mr>    Source of a .mrb program, for line excerpts while debugging
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable;
                         overrides a `morrow.toml` lib of the same name)
@@ -607,6 +610,25 @@ Options:
 The program must match the transcript's SHA-256. Every host call must match the
 recording in order, and the value or trap, fuel_used, and mem_peak must be
 identical. Exit code 1 on any divergence.
+
+Fork (Morrow Replay what-if, never calls a live host):
+  --fork <call>         Re-run the recording with host call <call> (0-based)
+                        answered differently
+  --reply <json|@path>  The overriding reply, as tagged transcript JSON
+                        (e.g. {\"string\":\"hi\"}) or @file holding it
+  --reply-error <msg>   The overridden call fails with <msg> instead
+  --provide <json|@path>
+                        Answer the next host call the recording cannot answer
+                        (repeatable, used in order)
+  --provide-error <msg> Fail the next unanswerable host call with <msg>
+  --out <fork.json>     Write the finished forked run as a v1 transcript
+  --save-test <file.mr> Write the program plus a generated `test` block that
+                        reproduces the forked run with mocks
+  --compare             Show the recorded and forked runs side by side
+
+Later host calls reuse the recorded reply when the extern and arguments are
+unchanged; any other call needs a --provide. Exit code 1 when the fork still
+awaits a reply after every --provide is used.
 
 Diff:
   morrow replay --diff [options] <old.json> <new.json>
@@ -1229,6 +1251,33 @@ pub struct ReplayArgs {
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     pub transcript: PathBuf,
+    /// `--fork`: branch the recorded run at a host call instead of verifying it.
+    pub fork: Option<ReplayForkArgs>,
+}
+
+/// A host reply given on the command line: tagged JSON (inline or `@path`) or an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyArg {
+    /// `--reply` / `--provide`: a tagged JSON value, or `@<path>` to read one from a file.
+    Value(String),
+    /// `--reply-error` / `--provide-error`: the host call fails with this message.
+    Error(String),
+}
+
+/// `morrow replay --fork <call> --reply <json>`: a non-interactive Morrow Replay fork.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayForkArgs {
+    /// Host call (0-based) whose reply is overridden.
+    pub call_index: usize,
+    pub reply: ReplyArg,
+    /// Replies for later host calls the recording cannot answer, in order.
+    pub provide: Vec<ReplyArg>,
+    /// Write the finished forked run as a v1 transcript.
+    pub out: Option<PathBuf>,
+    /// Write the program with a generated regression test for the forked run.
+    pub save_test: Option<PathBuf>,
+    /// Print the original and forked runs side by side.
+    pub compare: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3374,6 +3423,7 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut source = None;
     let mut libs = Vec::new();
     let mut positionals = Vec::new();
+    let mut fork = ForkFlags::default();
     while let Some(arg) = t.next_arg() {
         match arg {
             Arg::Flag { name, inline } => match name.as_str() {
@@ -3381,6 +3431,8 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
                     t.switch(&name, inline.as_ref())?;
                     json = true;
                 }
+                "--fork" | "--reply" | "--reply-error" | "--provide" | "--provide-error"
+                | "--out" | "--save-test" | "--compare" => fork.flag(t, &name, inline)?,
                 "--diff" => {
                     t.switch(&name, inline.as_ref())?;
                     diff = true;
@@ -3403,6 +3455,14 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
             },
             Arg::Positional(value) => positionals.push(value),
         }
+    }
+    let fork = fork.finish(t.sub)?;
+    if fork.is_some() && (diff || debug || source.is_some()) {
+        return Err(UsageError::new(
+            t.sub,
+            "`--fork` cannot be combined with `--diff`, `--debug`, or `--source` \
+             (use `fork` inside `--debug` instead)",
+        ));
     }
     if diff {
         if tests || debug || source.is_some() {
@@ -3451,7 +3511,94 @@ fn parse_replay(t: &mut Tokens) -> Result<Command, UsageError> {
         libs,
         input,
         transcript,
+        fork,
     }))
+}
+
+/// The `morrow replay --fork` flags as given, validated by [`ForkFlags::finish`].
+#[derive(Default)]
+struct ForkFlags {
+    call_index: Option<usize>,
+    reply: Option<ReplyArg>,
+    provide: Vec<ReplyArg>,
+    out: Option<PathBuf>,
+    save_test: Option<PathBuf>,
+    compare: bool,
+    /// Every fork-only flag seen, for the "needs `--fork`" error.
+    seen: Vec<String>,
+}
+
+impl ForkFlags {
+    fn flag(
+        &mut self,
+        t: &mut Tokens,
+        name: &str,
+        inline: Option<String>,
+    ) -> Result<(), UsageError> {
+        self.seen.push(name.to_owned());
+        match name {
+            "--fork" => {
+                let value = t.value(name, inline)?;
+                let index = value.parse::<usize>().map_err(|_| {
+                    UsageError::new(
+                        t.sub,
+                        format!("`--fork` expects a host call index, got `{value}`"),
+                    )
+                })?;
+                if self.call_index.replace(index).is_some() {
+                    return Err(UsageError::new(t.sub, "`--fork` given more than once"));
+                }
+            }
+            "--reply" | "--reply-error" => {
+                let value = t.value(name, inline)?;
+                let reply = if name == "--reply" {
+                    ReplyArg::Value(value)
+                } else {
+                    ReplyArg::Error(value)
+                };
+                if self.reply.replace(reply).is_some() {
+                    return Err(UsageError::new(
+                        t.sub,
+                        "give one `--reply` or `--reply-error`",
+                    ));
+                }
+            }
+            "--provide" => self.provide.push(ReplyArg::Value(t.value(name, inline)?)),
+            "--provide-error" => self.provide.push(ReplyArg::Error(t.value(name, inline)?)),
+            "--out" => self.out = Some(PathBuf::from(t.value(name, inline)?)),
+            "--save-test" => self.save_test = Some(PathBuf::from(t.value(name, inline)?)),
+            _ => {
+                t.switch(name, inline.as_ref())?;
+                self.compare = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, sub: Option<Sub>) -> Result<Option<ReplayForkArgs>, UsageError> {
+        let Some(call_index) = self.call_index else {
+            return self.seen.first().map_or(Ok(None), |flag| {
+                Err(UsageError::new(
+                    sub,
+                    format!("`{flag}` applies only with `--fork <call>`"),
+                ))
+            });
+        };
+        let reply = self.reply.ok_or_else(|| {
+            UsageError::new(
+                sub,
+                "`--fork` needs `--reply <json>` or `--reply-error <msg>`",
+            )
+        })?;
+        Ok(Some(ReplayForkArgs {
+            call_index,
+            reply,
+            provide: self.provide,
+            out: self.out,
+            save_test: self.save_test,
+            compare: self.compare,
+        }))
+    }
 }
 
 /// Default number of rows per `morrow profile` table.
@@ -3904,6 +4051,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one table of replay flag combinations
     fn parses_reach_diff_and_replay_debug() {
         assert!(parse(argv(&["reach", "--exit-code", "a.mr"])).is_err());
         assert!(parse(argv(&["reach", "--diff", "a.mr"])).is_err());
@@ -3968,6 +4116,82 @@ mod tests {
         assert_eq!(debug.source, Some(PathBuf::from("a.mr")));
         assert!(parse(argv(&["replay", "--debug", "--json", "a.mr", "t.json"])).is_err());
         assert!(parse(argv(&["replay", "--source", "a.mr", "a.mrb", "t.json"])).is_err());
+        assert!(replay.fork.is_none());
+
+        let Command::Replay(forked) = parse(argv(&[
+            "replay",
+            "--fork",
+            "2",
+            "--reply",
+            "{\"unit\":null}",
+            "--provide",
+            "@a.json",
+            "--provide-error=boom",
+            "--out",
+            "f.json",
+            "--save-test",
+            "f.mr",
+            "--compare",
+            "--json",
+            "a.mr",
+            "t.json",
+        ]))
+        .unwrap() else {
+            panic!("expected replay");
+        };
+        let fork = forked.fork.unwrap();
+        assert_eq!(fork.call_index, 2);
+        assert_eq!(fork.reply, ReplyArg::Value(String::from("{\"unit\":null}")));
+        assert_eq!(
+            fork.provide,
+            vec![
+                ReplyArg::Value(String::from("@a.json")),
+                ReplyArg::Error(String::from("boom"))
+            ]
+        );
+        assert_eq!(fork.out, Some(PathBuf::from("f.json")));
+        assert_eq!(fork.save_test, Some(PathBuf::from("f.mr")));
+        assert!(fork.compare && forked.json);
+        let Command::Replay(failing) = parse(argv(&[
+            "replay",
+            "--fork=0",
+            "--reply-error",
+            "down",
+            "a.mr",
+            "t.json",
+        ]))
+        .unwrap() else {
+            panic!("expected replay");
+        };
+        assert_eq!(
+            failing.fork.unwrap().reply,
+            ReplyArg::Error(String::from("down"))
+        );
+        for bad in [
+            &["replay", "--fork", "x", "--reply", "{}", "a.mr", "t.json"][..],
+            &["replay", "--fork", "0", "a.mr", "t.json"],
+            &["replay", "--reply", "{}", "a.mr", "t.json"],
+            &["replay", "--compare", "a.mr", "t.json"],
+            &[
+                "replay",
+                "--fork",
+                "0",
+                "--reply",
+                "{}",
+                "--reply-error",
+                "e",
+                "a.mr",
+                "t.json",
+            ],
+            &[
+                "replay", "--fork", "0", "--reply", "{}", "--debug", "a.mr", "t.json",
+            ],
+            &[
+                "replay", "--fork", "0", "--reply", "{}", "--diff", "a.json", "b.json",
+            ],
+        ] {
+            assert!(parse(argv(bad)).is_err(), "{bad:?}");
+        }
         assert_eq!(parse(argv(&["dap"])).unwrap(), Command::Dap);
         assert!(parse(argv(&["dap", "x"])).is_err());
     }

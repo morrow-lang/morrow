@@ -21,7 +21,7 @@ use std::sync::Arc;
 use morrow_bytecode::{DebugEntry, DebugSidecar, LocalSymbol, Program};
 use morrow_core::json::JsonWriter;
 use morrow_core::{HostValue, Limits, RunStats, Trap, TrapKind};
-use morrow_vm::{DebugValue, FrameView, Step, Vm, VmInspection, VmStatus};
+use morrow_vm::{DebugValue, FrameView, Step, Vm, VmInspection, VmPosition, VmStatus};
 
 use crate::schema::program_sha256;
 use crate::transcript::{
@@ -375,6 +375,76 @@ impl TimelinePoint {
     }
 }
 
+/// One host call of the debugged run, unsampled: every call is indexed exactly, even when
+/// [`DebugSession::timeline_samples`] downsamples the timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCallEvent {
+    /// Position of the call in the run's host-call sequence.
+    pub call_index: usize,
+    /// Timeline point at the call instruction, before the host answered.
+    pub step: usize,
+    /// `fuel_used` at that point.
+    pub fuel_used: u64,
+    pub extern_name: String,
+    pub args: Vec<HostValue>,
+    pub reply: Result<HostValue, String>,
+    /// Extra fuel the host charged for the call.
+    pub host_fuel: u64,
+    /// Source (module) name of the call site, if known.
+    pub source: Option<String>,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+impl HostCallEvent {
+    /// Canonical JSON for editors, browsers, and scripted tests.
+    pub fn to_json(&self) -> String {
+        let mut w = JsonWriter::new();
+        self.write_json(&mut w);
+        w.into_string()
+    }
+
+    pub fn write_json(&self, w: &mut JsonWriter) {
+        w.push_raw("{\"call_index\":");
+        w.push_u64(count(self.call_index));
+        w.push_raw(",\"step\":");
+        w.push_u64(count(self.step));
+        w.push_raw(",\"fuel_used\":");
+        w.push_u64(self.fuel_used);
+        w.push_raw(",\"extern\":");
+        w.push_str(&self.extern_name);
+        w.push_raw(",\"args\":[");
+        for (i, arg) in self.args.iter().enumerate() {
+            if i > 0 {
+                w.push_char(',');
+            }
+            write_host_value(w, arg);
+        }
+        w.push_raw("],\"host_fuel\":");
+        w.push_u64(self.host_fuel);
+        match &self.reply {
+            Ok(value) => {
+                w.push_raw(",\"reply\":");
+                write_host_value(w, value);
+            }
+            Err(message) => {
+                w.push_raw(",\"error\":");
+                w.push_str(message);
+            }
+        }
+        w.push_raw(",\"source\":");
+        match &self.source {
+            Some(source) => w.push_str(source),
+            None => w.push_null(),
+        }
+        w.push_raw(",\"line\":");
+        push_opt_u32(w, self.line);
+        w.push_raw(",\"col\":");
+        push_opt_u32(w, self.col);
+        w.push_char('}');
+    }
+}
+
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -383,7 +453,7 @@ fn count(n: usize) -> u64 {
 const NO_ENTRY: u32 = u32::MAX;
 
 /// Compact per-instruction timeline entry.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Point {
     fuel: u64,
     mem_live: u64,
@@ -396,12 +466,12 @@ struct Point {
 }
 
 /// `Program::debug_entries` sorted by `(func_idx, pc)` for `O(log n)` lookups.
-struct LineIndex {
+pub(crate) struct LineIndex {
     entries: Vec<DebugEntry>,
 }
 
 impl LineIndex {
-    fn new(program: &Program) -> Self {
+    pub(crate) fn new(program: &Program) -> Self {
         let mut entries = program.debug_entries.clone();
         // Stable: among equal keys the later table entry stays later and wins, exactly as
         // in `Program::lookup_debug`.
@@ -432,6 +502,45 @@ impl LineIndex {
     fn line(&self, entry: u32) -> Option<u32> {
         self.get(entry).map(|e| e.line)
     }
+
+    /// `(source, line, col)` of debug entry `entry`.
+    fn location(&self, program: &Program, entry: u32) -> CallSite {
+        self.get(entry).map_or((None, None, None), |e| {
+            let source = usize::try_from(e.source_id)
+                .ok()
+                .and_then(|i| program.debug_sources.get(i))
+                .cloned();
+            (source, Some(e.line), Some(e.col))
+        })
+    }
+
+    /// `(source, line, col)` of the instruction at `pos` (from `Vm::position`).
+    pub(crate) fn locate(&self, program: &Program, pos: Option<VmPosition>) -> CallSite {
+        pos.map_or((None, None, None), |pos| {
+            self.location(program, self.lookup(pos.func_idx, pos.pc))
+        })
+    }
+}
+
+/// Source name, line, and column of an instruction.
+pub(crate) type CallSite = (Option<String>, Option<u32>, Option<u32>);
+
+/// Approximate fixed cost of one retained VM checkpoint beyond its live heap bytes (frames,
+/// operand stack, and bookkeeping).
+const CHECKPOINT_OVERHEAD_BYTES: usize = 512;
+
+/// Approximate bytes a retained copy of `vm` holds.
+pub(crate) fn retained_vm_bytes(vm: &Vm) -> usize {
+    usize::try_from(vm.mem_live())
+        .unwrap_or(usize::MAX)
+        .saturating_add(CHECKPOINT_OVERHEAD_BYTES)
+}
+
+/// A cloned VM positioned at timeline point `step`, before host call `calls` is made.
+pub(crate) struct ResumePoint {
+    pub(crate) step: usize,
+    pub(crate) vm: Vm,
+    pub(crate) calls: usize,
 }
 
 /// A saved VM at a timeline point, with the host calls answered so far.
@@ -458,6 +567,8 @@ pub struct DebugSession {
     args: Vec<HostValue>,
     limits: Limits,
     calls: Vec<RecordedCall>,
+    /// Every host call, unsampled.
+    events: Vec<HostCallEvent>,
     options: DebugOptions,
     lines: LineIndex,
     points: Vec<Point>,
@@ -589,17 +700,10 @@ impl DebugSession {
         calls: Vec<RecordedCall>,
         options: DebugOptions,
     ) -> Result<Self, DebugError> {
-        if let Some(sidecar) = &sidecar {
-            let actual = program_sha256(&program);
-            if sidecar.program_sha256 != actual {
-                return Err(DebugError::SidecarMismatch {
-                    expected: sidecar.program_sha256.clone(),
-                    actual,
-                });
-            }
-        }
+        check_sidecar(&program, sidecar.as_ref())?;
         let lines = LineIndex::new(&program);
         let mut points: Vec<Point> = Vec::new();
+        let mut events: Vec<HostCallEvent> = Vec::new();
         let mut checkpoints: Vec<Checkpoint> = Vec::new();
         let mut interval: usize = 256;
         let mut vm = Vm::new();
@@ -626,7 +730,11 @@ impl DebugSession {
                             max_steps: options.max_steps,
                         });
                     }
-                    match vm.resume(&program, &mut host, 1) {
+                    let (before, pre) = (host.next, pre_point(&points));
+                    let resumed = vm.resume(&program, &mut host, 1);
+                    let made = calls.get(before..host.next).unwrap_or_default();
+                    push_events(&mut events, before, made, pre, &lines, &program);
+                    match resumed {
                         Ok(Step::Yielded) => {
                             let step = points.len();
                             points.push(live_point(&vm, &lines, host.next));
@@ -679,6 +787,7 @@ impl DebugSession {
             args,
             limits,
             calls,
+            events,
             options,
             lines,
             points,
@@ -687,6 +796,29 @@ impl DebugSession {
             current: 0,
             cursor: None,
         })
+    }
+
+    /// Index a run that answers its host calls from `calls`, exactly as recorded there (used
+    /// by forked replay timelines). Fails unless the run makes exactly those calls.
+    #[allow(clippy::too_many_arguments)] // mirrors `build`
+    pub(crate) fn from_calls(
+        program: Arc<Program>,
+        sidecar: Option<DebugSidecar>,
+        export_idx: u32,
+        args: Vec<HostValue>,
+        limits: Limits,
+        calls: Vec<RecordedCall>,
+        options: DebugOptions,
+    ) -> Result<Self, DebugError> {
+        let expected = calls.len();
+        let session = Self::build(program, sidecar, export_idx, args, limits, calls, options)?;
+        if session.events.len() != expected {
+            return Err(DebugError::Replay(ReplayError::MissingCalls {
+                expected,
+                replayed: session.events.len(),
+            }));
+        }
+        Ok(session)
     }
 
     /// Check that the indexed run reproduced the transcript exactly.
@@ -746,6 +878,80 @@ impl DebugSession {
     /// Recorded host calls the run answers from.
     pub fn host_calls(&self) -> &[RecordedCall] {
         &self.calls
+    }
+
+    /// Every host call of the run with its exact step, fuel, reply, and call site,
+    /// independent of timeline sampling.
+    pub fn call_events(&self) -> &[HostCallEvent] {
+        &self.events
+    }
+
+    /// Approximate logical bytes retained by this session's in-memory VM checkpoints
+    /// (including the cached cursor), for hosts that cap memory across sessions.
+    pub fn total_checkpoint_bytes(&self) -> usize {
+        self.checkpoints
+            .iter()
+            .chain(self.cursor.as_ref())
+            .map(|c| retained_vm_bytes(&c.vm))
+            .fold(0usize, usize::saturating_add)
+    }
+
+    /// Counters of the whole run (`fuel_used` and `mem_peak`).
+    pub const fn run_stats(&self) -> RunStats {
+        self.end.stats
+    }
+
+    /// Number of timeline points (`last_step() + 1`).
+    pub const fn step_count(&self) -> usize {
+        self.points.len()
+    }
+
+    pub(crate) const fn export_index(&self) -> u32 {
+        self.export_idx
+    }
+
+    /// A copy of the nearest checkpoint taken before host call `call_index` was made.
+    pub(crate) fn resume_point(&self, call_index: usize) -> Option<ResumePoint> {
+        self.checkpoints
+            .iter()
+            .rev()
+            .find(|c| c.calls <= call_index)
+            .map(|c| ResumePoint {
+                step: c.step,
+                vm: c.vm.clone(),
+                calls: c.calls,
+            })
+    }
+
+    /// Leading timeline points identical (position, fuel, memory, calls) in both sessions.
+    pub(crate) fn common_point_prefix(&self, other: &Self) -> usize {
+        self.points
+            .iter()
+            .zip(&other.points)
+            .take_while(|(a, b)| a == b)
+            .count()
+    }
+
+    /// The run as a v1 [`Transcript`] that [`crate::replay_transcript`] reproduces exactly.
+    pub(crate) fn to_transcript(&self) -> Transcript {
+        let result = match &self.end.result {
+            Ok(value) => Ok(morrow_vm::Outcome {
+                value: value.clone(),
+                stats: self.end.stats,
+            }),
+            Err(trap) => Err(trap.clone()),
+        };
+        let (outcome, stats) = RecordedOutcome::from_result(&result);
+        Transcript {
+            version: TRANSCRIPT_VERSION,
+            program_sha256: program_sha256(&self.program),
+            export: self.export_name().to_owned(),
+            args: self.args.clone(),
+            limits: self.limits,
+            calls: self.calls.clone(),
+            outcome,
+            stats,
+        }
     }
 
     /// The run's final value or trap.
@@ -1251,5 +1457,75 @@ fn end_point(end: &End, lines: &LineIndex, calls: usize) -> Point {
         func_idx: top.map_or(u32::MAX, |f| f.func_idx),
         entry: top.map_or(NO_ENTRY, |f| lines.lookup(f.func_idx, f.at_pc)),
         depth,
+    }
+}
+
+/// The [`HostCallEvent`] for recorded call `call_index` made at point `step`.
+pub(crate) fn call_event(
+    call_index: usize,
+    step: usize,
+    fuel_used: u64,
+    call: &RecordedCall,
+    site: &CallSite,
+) -> HostCallEvent {
+    HostCallEvent {
+        call_index,
+        step,
+        fuel_used,
+        extern_name: call.extern_name.clone(),
+        args: call.args.clone(),
+        reply: call.reply.clone(),
+        host_fuel: call.host_fuel,
+        source: site.0.clone(),
+        line: site.1,
+        col: site.2,
+    }
+}
+
+/// Append events for `made`, the calls answered from timeline point `pre` (`(step, fuel,
+/// debug entry)`), numbered from `first`.
+fn push_events(
+    events: &mut Vec<HostCallEvent>,
+    first: usize,
+    made: &[RecordedCall],
+    pre: (usize, u64, u32),
+    lines: &LineIndex,
+    program: &Program,
+) {
+    if made.is_empty() {
+        return;
+    }
+    let site = lines.location(program, pre.2);
+    for (offset, call) in made.iter().enumerate() {
+        events.push(call_event(
+            first.saturating_add(offset),
+            pre.0,
+            pre.1,
+            call,
+            &site,
+        ));
+    }
+}
+
+/// `(step, fuel, debug entry)` of the last timeline point.
+fn pre_point(points: &[Point]) -> (usize, u64, u32) {
+    let step = points.len().saturating_sub(1);
+    points
+        .last()
+        .map_or((step, 0, NO_ENTRY), |p| (step, p.fuel, p.entry))
+}
+
+fn check_sidecar(program: &Program, sidecar: Option<&DebugSidecar>) -> Result<(), DebugError> {
+    let Some(sidecar) = sidecar else {
+        return Ok(());
+    };
+    let actual = program_sha256(program);
+    if sidecar.program_sha256 == actual {
+        Ok(())
+    } else {
+        Err(DebugError::SidecarMismatch {
+            expected: sidecar.program_sha256.clone(),
+            actual,
+        })
     }
 }

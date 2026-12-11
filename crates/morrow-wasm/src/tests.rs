@@ -1165,3 +1165,505 @@ fn generate_test_returns_a_passing_regression_test() -> Result<(), String> {
     assert!(text(&failing, "error").is_some(), "{failing:?}");
     Ok(())
 }
+
+// -------------------------------------------------------------------------------------------
+// Morrow Replay: forkable timelines over the debug bridge
+// -------------------------------------------------------------------------------------------
+
+const AGENT_TRIAGE: &str = include_str!("../../../examples/agent_triage.mr");
+const MCP_TOOLS: &str = include_str!("../../../examples/mcp_tools.mr");
+
+fn hv_text(text: &str) -> morrow::HostValue {
+    morrow::HostValue::String(text.to_owned())
+}
+
+fn hv_record(type_name: &str, fields: Vec<morrow::HostValue>) -> morrow::HostValue {
+    morrow::HostValue::Record {
+        type_name: type_name.to_owned(),
+        fields,
+    }
+}
+
+fn hv_variant(type_name: &str, name: &str, fields: Vec<morrow::HostValue>) -> morrow::HostValue {
+    morrow::HostValue::Variant {
+        type_name: type_name.to_owned(),
+        variant_name: name.to_owned(),
+        fields,
+    }
+}
+
+fn hv_ok(value: morrow::HostValue) -> morrow::HostValue {
+    hv_variant("Result", "Ok", vec![value])
+}
+
+fn agent_sources() -> Result<morrow::SourceSet, String> {
+    // The bridge adds modules in name order; matching it keeps the program digest equal.
+    let mut sources = morrow::SourceSet::new();
+    sources
+        .add("agent_triage", AGENT_TRIAGE)
+        .map_err(|e| e.to_string())?;
+    sources
+        .add("mcp_tools", MCP_TOOLS)
+        .map_err(|e| e.to_string())?;
+    Ok(sources)
+}
+
+/// `triage("T-1042")` recorded against tools that report an urgent ticket, no orders, and a
+/// pending internal note: three host calls.
+fn record_urgent_triage() -> Result<(std::sync::Arc<morrow::Program>, String), String> {
+    let (program, _, _) = morrow::compile_with_debug_sidecar(
+        &agent_sources()?,
+        "agent_triage",
+        &morrow::CompileOptions::default(),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut linker = morrow::Linker::<()>::new();
+    linker
+        .bind("mcp_tools.read_ticket", |_, (), _| {
+            Ok(hv_ok(hv_record(
+                "mcp_tools.ReadTicketOutput",
+                vec![
+                    hv_text("T-1042"),
+                    hv_text("Where is my order?"),
+                    hv_text("I ordered a week ago."),
+                    hv_variant("mcp_tools.TicketStatus", "Open", vec![]),
+                    hv_variant("mcp_tools.ReadTicketOutputPriority", "Urgent", vec![]),
+                    hv_text("C-7"),
+                    hv_variant("Option", "None", vec![]),
+                    morrow::HostValue::List(vec![]),
+                ],
+            )))
+        })
+        .map_err(|e| e.to_string())?
+        .bind("mcp_tools.list_orders", |_, (), _| {
+            Ok(hv_ok(hv_record(
+                "mcp_tools.ListOrdersOutput",
+                vec![
+                    morrow::HostValue::List(vec![]),
+                    hv_variant("Option", "None", vec![]),
+                ],
+            )))
+        })
+        .map_err(|e| e.to_string())?
+        .bind("mcp_tools.post_reply", |_, (), _| {
+            Ok(hv_ok(hv_record(
+                "mcp_tools.PostReplyOutput",
+                vec![
+                    hv_text("R-1"),
+                    hv_variant("mcp_tools.PostReplyOutputTicketStatus", "Pending", vec![]),
+                ],
+            )))
+        })
+        .map_err(|e| e.to_string())?
+        .bind("mcp_tools.delete_database", |_, (), _| {
+            Err(morrow::HostError::new("never"))
+        })
+        .map_err(|e| e.to_string())?;
+    let instance = linker.instantiate(&program).map_err(|e| e.to_string())?;
+    let (result, transcript) = instance
+        .record(
+            &mut morrow::Vm::new(),
+            &mut (),
+            "triage",
+            &[hv_text("T-1042")],
+            morrow::Limits::default(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(result.is_ok(), "{result:?}");
+    Ok((program, transcript.to_json()))
+}
+
+/// Send `op` with `fields` and return the response, failed or not.
+fn try_op(op: &str, fields: &str) -> Result<json::Json, String> {
+    reply(&format!(r#"{{"op":"{op}",{fields}}}"#))
+}
+
+fn error_text(response: &json::Json) -> String {
+    assert!(!is_ok(response), "expected an error: {response:?}");
+    text(response, "error").unwrap_or_default().to_owned()
+}
+
+fn array<'a>(response: &'a json::Json, key: &str) -> &'a [json::Json] {
+    response
+        .get(key)
+        .and_then(json::Json::as_array)
+        .unwrap_or_default()
+}
+
+/// The `status` of timeline `id` in a `debug_calls` response.
+fn timeline_status(calls: &json::Json, id: u64) -> Option<String> {
+    array(calls, "timelines")
+        .iter()
+        .find(|t| num(t, &["id"]) == Some(id))
+        .and_then(|t| text(t, "status"))
+        .map(str::to_owned)
+}
+
+/// Open the urgent triage recording as a Replay session and check its host calls.
+fn open_triage() -> Result<(std::sync::Arc<morrow::Program>, u32), String> {
+    let (program, transcript) = record_urgent_triage()?;
+    let mut open = JsonWriter::new();
+    open.push_raw(r#""root":"agent_triage","sources":{"mcp_tools":"#);
+    open.push_str(MCP_TOOLS);
+    open.push_raw(r#","agent_triage":"#);
+    open.push_str(AGENT_TRIAGE);
+    open.push_raw(r#"},"transcript_json":"#);
+    open.push_str(&transcript);
+    let opened = debug_request("debug_open", open.as_str())?;
+    let session = id(&opened, "debug")?;
+    assert_eq!(id(&opened, "host_calls")?, 3);
+    assert_eq!(id(&opened, "timeline_id")?, 0);
+
+    // Every host call of the recorded run, unsampled, with the root timeline's lineage.
+    let calls = debug_request("debug_calls", &format!(r#""session":{session}"#))?;
+    assert_eq!(num(&calls, &["total"]), Some(3));
+    let externs: Vec<&str> = array(&calls, "calls")
+        .iter()
+        .filter_map(|c| text(c, "extern"))
+        .collect();
+    assert_eq!(
+        externs,
+        [
+            "mcp_tools.read_ticket",
+            "mcp_tools.list_orders",
+            "mcp_tools.post_reply"
+        ]
+    );
+    let provenance: Vec<&str> = array(&calls, "provenance")
+        .iter()
+        .filter_map(json::Json::as_str)
+        .collect();
+    assert_eq!(provenance, ["recorded"; 3]);
+    let timelines = array(&calls, "timelines");
+    assert_eq!(timelines.len(), 1);
+    assert_eq!(text(&timelines[0], "label"), Some("recorded"));
+    assert_eq!(timelines[0].get("parent"), Some(&json::Json::Null));
+    assert_eq!(timeline_status(&calls, 0).as_deref(), Some("complete"));
+    let page = debug_request(
+        "debug_calls",
+        &format!(r#""session":{session},"offset":1,"limit":1"#),
+    )?;
+    assert_eq!(num(&page, &["total"]), Some(3));
+    let only = array(&page, "calls");
+    assert_eq!(only.len(), 1);
+    assert_eq!(num(&only[0], &["call_index"]), Some(1));
+
+    Ok((program, session))
+}
+
+/// Fork at the ticket read, refuse a bad reply, then answer the paused post.
+fn fork_triage_to_normal(session: u32) -> Result<(), String> {
+    // Flip the ticket from Urgent to Normal. `list_orders` is asked the same question and
+    // reuses its recorded reply; the reply post changes, so the fork waits there.
+    let normal = r#"{"Ok":{"id":"T-1042","subject":"Where is my order?","body":"I ordered a week ago.","status":"Open","priority":"Normal","customer_id":"C-7","assignee":null,"tags":[]}}"#;
+    let forked = debug_request(
+        "debug_fork",
+        &format!(
+            r#""session":{session},"label":"normal priority","call_index":0,"reply_json":{normal}"#
+        ),
+    )?;
+    assert_eq!(id(&forked, "timeline_id")?, 1);
+    assert_eq!(text(&forked, "status"), Some("awaiting_reply"));
+    assert_eq!(
+        id(&forked, "active_timeline")?,
+        0,
+        "a paused fork is not active"
+    );
+    let pending = forked.get("pending").ok_or("missing pending")?;
+    assert_eq!(num(pending, &["call_index"]), Some(2));
+    assert_eq!(text(pending, "extern"), Some("mcp_tools.post_reply"));
+    assert_eq!(text(pending, "source"), Some("agent_triage"));
+    assert!(forked.get("state").is_none());
+
+    // A reply of the wrong type is refused and leaves the timeline paused where it was.
+    let bad = try_op(
+        "debug_provide",
+        &format!(r#""session":{session},"timeline_id":1,"reply_json":{{"Ok":5}}"#),
+    )?;
+    assert!(error_text(&bad).contains("mcp_tools.post_reply"), "{bad:?}");
+    let calls = debug_request(
+        "debug_calls",
+        &format!(r#""session":{session},"timeline_id":1"#),
+    )?;
+    assert_eq!(
+        timeline_status(&calls, 1).as_deref(),
+        Some("awaiting_reply")
+    );
+    assert_eq!(num(&calls, &["total"]), Some(2));
+    let provenance: Vec<&str> = array(&calls, "provenance")
+        .iter()
+        .filter_map(json::Json::as_str)
+        .collect();
+    assert_eq!(provenance, ["overridden", "recorded"]);
+    // A paused timeline cannot be scrubbed, switched to, compared, or exported yet.
+    for (op, fields) in [
+        ("debug_switch", r#""timeline_id":1"#),
+        ("debug_seek", r#""timeline_id":1,"step":0"#),
+        ("debug_compare", r#""timeline_a":0,"timeline_b":1"#),
+        ("debug_transcript", r#""timeline_id":1"#),
+        ("debug_test", r#""timeline_id":1"#),
+    ] {
+        let refused = try_op(op, &format!(r#""session":{session},{fields}"#))?;
+        assert!(!is_ok(&refused), "{op} accepted a paused timeline");
+    }
+    // Only a paused timeline takes a reply.
+    let not_paused = try_op(
+        "debug_provide",
+        &format!(r#""session":{session},"timeline_id":0,"reply_error":"x""#),
+    )?;
+    assert!(
+        error_text(&not_paused).contains("not waiting"),
+        "{not_paused:?}"
+    );
+
+    // Answer the new post; the finished fork becomes the active timeline.
+    let provided = debug_request(
+        "debug_provide",
+        &format!(
+            r#""session":{session},"timeline_id":1,"reply_json":{{"Ok":{{"reply_id":"R-1","ticket_status":"Solved"}}}}"#
+        ),
+    )?;
+    assert_eq!(text(&provided, "status"), Some("complete"));
+    assert_eq!(id(&provided, "active_timeline")?, 1);
+    assert_eq!(num(&provided, &["total_steps"]), Some(88), "last_step + 1");
+    assert_eq!(num(&provided, &["calls"]), Some(3));
+    assert!(provided.get("state").and_then(|s| s.get("step")).is_some());
+
+    // Existing scrubbing ops follow the active timeline unless told otherwise.
+    let active = debug_request("debug_timeline", &format!(r#""debug":{session}"#))?;
+    assert_eq!(num(&active, &["last_step"]), Some(87));
+    let root = debug_request(
+        "debug_timeline",
+        &format!(r#""debug":{session},"timeline_id":0"#),
+    )?;
+    assert_eq!(num(&root, &["last_step"]), Some(88));
+    let end = debug_request(
+        "debug_seek",
+        &format!(r#""debug":{session},"fuel":999999999"#),
+    )?;
+    assert_eq!(stop_number(&end, "step")?, 87);
+
+    Ok(())
+}
+
+/// Compare the fork with the recording and export it as a transcript and a test.
+fn compare_and_export_triage(program: &morrow::Program, session: u32) -> Result<(), String> {
+    // Side by side: the read reply changed, the order lookup did not, the post changed both.
+    let compared = debug_request(
+        "debug_compare",
+        &format!(r#""session":{session},"timeline_a":0,"timeline_b":1"#),
+    )?;
+    let diff = compared.get("diff").ok_or("missing diff")?;
+    assert_eq!(num(diff, &["steps_a"]), Some(88));
+    assert_eq!(num(diff, &["steps_b"]), Some(87));
+    assert_eq!(num(diff, &["divergence_call_index"]), Some(0));
+    assert_eq!(diff.get("outcome_changed"), Some(&json::Json::Bool(false)));
+    let statuses: Vec<&str> = array(diff, "call_comparisons")
+        .iter()
+        .filter_map(|c| text(c, "status"))
+        .collect();
+    assert_eq!(statuses, ["reply_changed", "same", "both_changed"]);
+
+    // The fork exports as a v1 transcript that replays strictly on its own...
+    let exported = debug_request(
+        "debug_transcript",
+        &format!(r#""session":{session},"timeline_id":1"#),
+    )?;
+    let forked_transcript = morrow::Transcript::from_json(
+        text(&exported, "transcript_json").ok_or("missing transcript_json")?,
+    )?;
+    let replayed =
+        morrow::replay_transcript(program, &forked_transcript).map_err(|e| e.to_string())?;
+    assert_eq!(replayed.calls_replayed, 3);
+
+    // ...and as a regression test that passes next to the module's own tests.
+    let generated = debug_request(
+        "debug_test",
+        &format!(r#""session":{session},"test_name":"normal priority closes the ticket""#),
+    )?;
+    assert_eq!(
+        text(&generated, "test_name"),
+        Some("normal priority closes the ticket")
+    );
+    assert!(generated.get("uses_call_ordinals").is_some());
+    assert!(
+        generated
+            .get("warnings")
+            .and_then(json::Json::as_array)
+            .is_some()
+    );
+    let test_source = text(&generated, "source").ok_or("missing source")?;
+    assert!(
+        test_source.contains("Hi! I could not find any orders on your account yet."),
+        "{test_source}"
+    );
+    let mut with_test = morrow::SourceSet::new();
+    with_test
+        .add("mcp_tools", MCP_TOOLS)
+        .map_err(|e| e.to_string())?;
+    with_test
+        .add("agent_triage", format!("{AGENT_TRIAGE}\n{test_source}"))
+        .map_err(|e| e.to_string())?;
+    let options = morrow::CompileOptions {
+        include_tests: true,
+        ..morrow::CompileOptions::default()
+    };
+    let tested = morrow::compile_with_options(&with_test, "agent_triage", &options)
+        .map_err(|e| e.to_string())?;
+    let report = morrow::run_tests(&tested, morrow::Limits::default());
+    assert!(report.all_passed(), "{report:?}");
+
+    Ok(())
+}
+
+#[test]
+fn replay_forks_a_triage_run_answers_it_compares_and_exports() -> Result<(), String> {
+    let (program, session) = open_triage()?;
+    fork_triage_to_normal(session)?;
+    compare_and_export_triage(&program, session)?;
+    // Switch back to the recorded run; scrubbing follows.
+    let switched = debug_request(
+        "debug_switch",
+        &format!(r#""session":{session},"timeline_id":0"#),
+    )?;
+    assert_eq!(num(&switched, &["total_steps"]), Some(89));
+    assert_eq!(id(&switched, "active_timeline")?, 0);
+    let root = debug_request("debug_timeline", &format!(r#""debug":{session}"#))?;
+    assert_eq!(num(&root, &["last_step"]), Some(88));
+
+    // Unknown timelines and sessions are rejected cleanly.
+    for (op, fields) in [
+        ("debug_switch", r#""timeline_id":42"#),
+        ("debug_calls", r#""timeline_id":42"#),
+        ("debug_compare", r#""timeline_a":0,"timeline_b":42"#),
+        ("debug_provide", r#""timeline_id":42,"reply_error":"x""#),
+        (
+            "debug_fork",
+            r#""from_timeline":42,"call_index":0,"reply_error":"x""#,
+        ),
+        ("debug_fork", r#""call_index":9,"reply_error":"x""#),
+        ("debug_seek", r#""timeline_id":42,"step":0"#),
+    ] {
+        let refused = try_op(op, &format!(r#""session":{session},{fields}"#))?;
+        assert!(!error_text(&refused).is_empty(), "{op} {fields}");
+    }
+    debug_request("debug_close", &format!(r#""debug":{session}"#))?;
+    for op in ["debug_calls", "debug_transcript", "debug_test"] {
+        let gone = try_op(op, &format!(r#""session":{session}"#))?;
+        assert!(
+            error_text(&gone).contains("unknown debug session"),
+            "{op}: {gone:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_forks_a_pure_call_with_new_arguments() -> Result<(), String> {
+    let (session, _) = open_debug(r#""export":"total","args_json":[4]"#)?;
+    let calls = debug_request("debug_calls", &format!(r#""session":{session}"#))?;
+    assert_eq!(num(&calls, &["total"]), Some(0));
+    assert_eq!(timeline_status(&calls, 0).as_deref(), Some("complete"));
+    assert_eq!(
+        array(&calls, "timelines")
+            .first()
+            .and_then(|t| text(t, "label")),
+        Some("original")
+    );
+
+    let neither = try_op("debug_fork", &format!(r#""session":{session}"#))?;
+    assert!(error_text(&neither).contains("call_index"), "{neither:?}");
+    let wrong = try_op(
+        "debug_fork",
+        &format!(r#""session":{session},"args_json":["four"]"#),
+    )?;
+    assert!(error_text(&wrong).contains("argument"), "{wrong:?}");
+
+    let forked = debug_request(
+        "debug_fork",
+        &format!(r#""session":{session},"args_json":[6]"#),
+    )?;
+    assert_eq!(text(&forked, "status"), Some("complete"));
+    assert_eq!(id(&forked, "timeline_id")?, 1);
+    assert_eq!(id(&forked, "active_timeline")?, 1);
+    assert!(forked.get("state").is_some(), "{forked:?}");
+    // Scrubbing now follows the fork: its entry sees the new argument.
+    let entry = debug_request("debug_seek", &format!(r#""debug":{session},"step":0"#))?;
+    assert_eq!(local_text(&entry, "n").as_deref(), Some("6"));
+
+    let compared = debug_request(
+        "debug_compare",
+        &format!(r#""session":{session},"timeline_a":0,"timeline_b":1"#),
+    )?;
+    let diff = compared.get("diff").ok_or("missing diff")?;
+    assert_eq!(diff.get("outcome_changed"), Some(&json::Json::Bool(true)));
+    assert_eq!(diff.get("divergence_call_index"), Some(&json::Json::Null));
+    assert!(
+        num(diff, &["steps_b"]) > num(diff, &["steps_a"]),
+        "{diff:?}"
+    );
+
+    // The argument fork lists its parent and the active flag moves with it.
+    let calls = debug_request("debug_calls", &format!(r#""session":{session}"#))?;
+    let timelines = array(&calls, "timelines");
+    assert_eq!(timelines.len(), 2);
+    assert_eq!(num(&timelines[1], &["parent"]), Some(0));
+    assert_eq!(text(&timelines[1], "label"), Some("arguments"));
+    assert_eq!(timelines[1].get("active"), Some(&json::Json::Bool(true)));
+    let end = debug_request(
+        "debug_seek",
+        &format!(r#""debug":{session},"fuel":999999999"#),
+    )?;
+    let ret = end
+        .get("stop")
+        .and_then(|s| s.get("return_value"))
+        .ok_or("missing return value")?;
+    assert_eq!(ret, &json::parse(r#"{"int":"15"}"#)?);
+    debug_request("debug_close", &format!(r#""debug":{session}"#))?;
+    Ok(())
+}
+
+#[test]
+fn replay_checkpoint_bytes_are_capped_across_sessions() -> Result<(), String> {
+    let (first, _) = open_debug(r#""export":"total","args_json":[4]"#)?;
+    let calls = debug_request("debug_calls", &format!(r#""session":{first}"#))?;
+    let retained = usize::try_from(
+        num(&calls, &["retained_checkpoint_bytes"]).ok_or("missing retained bytes")?,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(retained > 0, "the opened run keeps checkpoints");
+
+    // Room for this session plus half another: forks and new sessions no longer fit.
+    crate::rpc::with_debugs(|debugs| debugs.set_checkpoint_cap(retained + retained / 2));
+    let fork = try_op(
+        "debug_fork",
+        &format!(r#""session":{first},"args_json":[5]"#),
+    )?;
+    assert!(error_text(&fork).contains("limit"), "{fork:?}");
+    let second = reply(&{
+        let mut request = JsonWriter::new();
+        request.push_raw(r#"{"op":"debug_open","root":"main","sources":{"main":"#);
+        request.push_str(DEBUG_SOURCE);
+        request.push_raw(r#"},"export":"total","args_json":[4]}"#);
+        request.into_string()
+    })?;
+    assert!(error_text(&second).contains("limit"), "{second:?}");
+    // The refused fork left the session as it was.
+    let calls = debug_request("debug_calls", &format!(r#""session":{first}"#))?;
+    assert_eq!(array(&calls, "timelines").len(), 1);
+
+    // Closing frees the budget again.
+    debug_request("debug_close", &format!(r#""debug":{first}"#))?;
+    let (again, _) = open_debug(r#""export":"total","args_json":[4]"#)?;
+    crate::rpc::with_debugs(|debugs| debugs.set_checkpoint_cap(retained * 3));
+    let fork = debug_request(
+        "debug_fork",
+        &format!(r#""session":{again},"args_json":[4]"#),
+    )?;
+    assert_eq!(text(&fork, "status"), Some("complete"));
+    debug_request("debug_close", &format!(r#""debug":{again}"#))?;
+    crate::rpc::with_debugs(|debugs| {
+        debugs.set_checkpoint_cap(crate::debug::MAX_TOTAL_CHECKPOINT_BYTES);
+    });
+    Ok(())
+}

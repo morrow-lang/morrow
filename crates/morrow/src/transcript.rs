@@ -105,7 +105,7 @@ struct RecordingHost<'r> {
     log: &'r mut Log,
 }
 
-fn extern_name(program: &Program, extern_idx: u32) -> String {
+pub(crate) fn extern_name(program: &Program, extern_idx: u32) -> String {
     usize::try_from(extern_idx)
         .ok()
         .and_then(|idx| program.externs.get(idx))

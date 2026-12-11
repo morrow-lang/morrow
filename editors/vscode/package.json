@@ -1,7 +1,7 @@
 {
   "name": "morrow",
   "displayName": "Morrow",
-  "description": "Morrow language support: syntax highlighting, diagnostics, hover, inlay hints, and tests through `morrow lsp`.",
+  "description": "Morrow language support: syntax highlighting, diagnostics, hover, inlay hints, tests through `morrow lsp`, and Morrow Replay time-travel debugging through `morrow dap`.",
   "version": "0.10.0",
   "publisher": "morrow-lang",
   "license": "MIT",
@@ -15,17 +15,24 @@
   },
   "categories": [
     "Programming Languages",
+    "Debuggers",
     "Testing"
   ],
   "keywords": [
     "morrow",
     "embedded",
     "scripting",
-    "lsp"
+    "lsp",
+    "debugger",
+    "replay",
+    "time-travel"
   ],
   "main": "./out/extension.js",
   "activationEvents": [
-    "onLanguage:morrow"
+    "onLanguage:morrow",
+    "onDebugResolve:morrow",
+    "onDebugDynamicConfigurations:morrow",
+    "onCommand:morrow.openReplay"
   ],
   "contributes": {
     "languages": [
@@ -91,6 +98,12 @@
         "command": "morrow.restartServer",
         "title": "Restart Language Server",
         "category": "Morrow"
+      },
+      {
+        "command": "morrow.openReplay",
+        "title": "Open Morrow Replay Timeline",
+        "category": "Morrow",
+        "icon": "$(history)"
       }
     ],
     "menus": {
@@ -98,6 +111,16 @@
         {
           "command": "morrow.runTests",
           "when": "editorLangId == morrow"
+        },
+        {
+          "command": "morrow.openReplay"
+        }
+      ],
+      "debug/toolBar": [
+        {
+          "command": "morrow.openReplay",
+          "when": "debugType == morrow",
+          "group": "navigation"
         }
       ]
     },
@@ -113,6 +136,86 @@
             "description": "The Morrow source file whose tests to run."
           }
         }
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "morrow"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "morrow",
+        "label": "Morrow Replay (Time-Travel)",
+        "languages": [
+          "morrow"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program",
+              "transcript"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The Morrow program (.mr source or .mrb bytecode) the transcript was recorded from.",
+                "default": "${file}"
+              },
+              "transcript": {
+                "type": "string",
+                "description": "A recorded run (v1 transcript JSON) to replay, step through, and fork.",
+                "default": "${workspaceFolder}/transcript.json"
+              },
+              "source": {
+                "type": "string",
+                "description": "Source of a .mrb program, for line excerpts and breakpoints."
+              },
+              "libs": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Extra modules by import name, like `--lib <name>=<path>` (for example { \"mcp_tools\": \"${workspaceFolder}/mcp_tools.mr\" }).",
+                "default": {}
+              },
+              "tests": {
+                "type": "boolean",
+                "description": "Compile the program with its `test` blocks, to replay a test transcript.",
+                "default": false
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first instruction instead of running to the first breakpoint.",
+                "default": true
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "morrow",
+            "request": "launch",
+            "name": "Morrow Replay: transcript",
+            "program": "${file}",
+            "transcript": "${workspaceFolder}/transcript.json",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Morrow Replay: debug a recorded transcript",
+            "description": "Time-travel through a recorded run and fork it with different host replies.",
+            "body": {
+              "type": "morrow",
+              "request": "launch",
+              "name": "Morrow Replay: ${1:transcript}",
+              "program": "^\"\\${file}\"",
+              "transcript": "^\"\\${workspaceFolder}/${2:transcript.json}\"",
+              "stopOnEntry": true
+            }
+          }
+        ]
       }
     ]
   },

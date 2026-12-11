@@ -59,7 +59,10 @@ fn main() -> ExitCode {
         Command::TestReplay(a) => replay_diff_cmd::test_replay(a),
         Command::Schema(a) => commands::schema(a),
         Command::Reach(a) => commands::reach(a),
-        Command::Replay(a) => commands::replay(a),
+        Command::Replay(a) => a.fork.as_ref().map_or_else(
+            || commands::replay(a),
+            |fork| debug_cmd::replay_fork(a, fork),
+        ),
         Command::ReplayDiff(a) => replay_diff_cmd::replay_diff(a),
         Command::Impact(a) => impact_cmd::impact(a),
         Command::Profile(a) => profile_cmd::profile(a),

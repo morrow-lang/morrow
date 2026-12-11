@@ -334,7 +334,7 @@ fn dap_steps_breaks_and_reverses_over_a_transcript() {
         .unwrap();
     assert_eq!(
         threads[0].get("name").and_then(JsonValue::as_str),
-        Some("main")
+        Some("timeline 0 (original)")
     );
 
     let body = dap.request("stackTrace", r#"{"threadId":1}"#);

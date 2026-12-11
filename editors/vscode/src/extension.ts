@@ -1,8 +1,12 @@
-// VS Code client for the Morrow language server (`morrow lsp`).
+// VS Code client for the Morrow language server (`morrow lsp`) and the Morrow
+// Replay time-travel debugger (`morrow dap`).
 //
 // The extension starts `morrow lsp` over stdio, forwards the `morrow.*`
-// settings to it, and adds two commands: run the current file's tests in a
-// task terminal, and restart the server.
+// settings to it, and adds commands to run the current file's tests in a task
+// terminal and to restart the server. Debug sessions of type `morrow` run
+// `morrow dap` over stdio; `Morrow: Open Morrow Replay Timeline` opens a panel
+// that lists host calls, forks timelines, compares them, and creates
+// regression tests through the adapter's `morrow/*` requests.
 
 import * as os from "os";
 import * as path from "path";
@@ -13,6 +17,7 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { ReplayPanel } from "./replayPanel";
 
 const LANGUAGE_ID = "morrow";
 const CONFIG_SECTION = "morrow";
@@ -156,12 +161,85 @@ async function runTests(): Promise<void> {
   await vscode.tasks.executeTask(task);
 }
 
+/** Runs `morrow dap` over stdio for every `morrow` debug session. */
+class MorrowDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+  createDebugAdapterDescriptor(
+    session: vscode.DebugSession,
+  ): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+    const { command } = serverSettings();
+    const folder = session.workspaceFolder ?? vscode.workspace.workspaceFolders?.[0];
+    return new vscode.DebugAdapterExecutable(
+      command,
+      ["dap"],
+      folder ? { cwd: folder.uri.fsPath } : undefined,
+    );
+  }
+}
+
+/** Fills in a launch configuration for F5 on a `.mr` file and asks for a missing transcript. */
+class MorrowDebugConfigurationProvider implements vscode.DebugConfigurationProvider {
+  async resolveDebugConfiguration(
+    folder: vscode.WorkspaceFolder | undefined,
+    config: vscode.DebugConfiguration,
+  ): Promise<vscode.DebugConfiguration | undefined> {
+    if (!config.type && !config.request && !config.name) {
+      const document = vscode.window.activeTextEditor?.document;
+      if (!document || document.languageId !== LANGUAGE_ID) {
+        return config;
+      }
+      config.type = LANGUAGE_ID;
+      config.request = "launch";
+      config.name = "Morrow Replay";
+      config.program = document.uri.fsPath;
+      config.stopOnEntry = true;
+    }
+    if (config.type === LANGUAGE_ID && !config.transcript) {
+      const picked = await vscode.window.showOpenDialog({
+        title: "Morrow Replay: choose a recorded transcript",
+        canSelectMany: false,
+        defaultUri: folder?.uri,
+        filters: { "Morrow transcript": ["json"] },
+      });
+      if (!picked || picked.length === 0) {
+        return undefined;
+      }
+      config.transcript = picked[0].fsPath;
+    }
+    return config;
+  }
+}
+
+/** Tells the Replay panel when a `morrow` session stops or gains a timeline thread. */
+const replayTracker: vscode.DebugAdapterTrackerFactory = {
+  createDebugAdapterTracker(session: vscode.DebugSession): vscode.DebugAdapterTracker {
+    return {
+      onDidSendMessage(message: { type?: string; event?: string; body?: unknown }) {
+        if (message.type === "event" && (message.event === "stopped" || message.event === "thread")) {
+          ReplayPanel.notify(session, message.event, message.body);
+        }
+      },
+    };
+  },
+};
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   output = vscode.window.createOutputChannel("Morrow");
   context.subscriptions.push(
     output,
     vscode.commands.registerCommand("morrow.runTests", runTests),
     vscode.commands.registerCommand("morrow.restartServer", restartClient),
+    vscode.commands.registerCommand("morrow.openReplay", () =>
+      ReplayPanel.show(context.extensionUri),
+    ),
+    vscode.debug.registerDebugAdapterDescriptorFactory(
+      LANGUAGE_ID,
+      new MorrowDebugAdapterFactory(),
+    ),
+    vscode.debug.registerDebugConfigurationProvider(
+      LANGUAGE_ID,
+      new MorrowDebugConfigurationProvider(),
+    ),
+    vscode.debug.registerDebugAdapterTrackerFactory(LANGUAGE_ID, replayTracker),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (
         event.affectsConfiguration("morrow.server.path") ||

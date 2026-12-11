@@ -126,6 +126,13 @@ impl Store {
             "debug_step" => self.debugs.step(request),
             "debug_timeline" => self.debugs.timeline(request),
             "debug_close" => self.debugs.close(request),
+            "debug_calls" => self.debugs.calls(request),
+            "debug_fork" => self.debugs.fork(request),
+            "debug_provide" => self.debugs.provide(request),
+            "debug_switch" => self.debugs.switch(request),
+            "debug_compare" => self.debugs.compare(request),
+            "debug_transcript" => self.debugs.transcript(request),
+            "debug_test" => self.debugs.test(request),
             "config_eval" => config_eval(request),
             "config_diff" => config_diff(request),
             "reach_diff" => reach_diff(request),
@@ -585,7 +592,7 @@ impl<'a> Request<'a> {
         value::decode_arguments(args, params, types, false)
     }
 
-    fn optional_json(&self, key: &str) -> Result<Option<Json>, String> {
+    pub fn optional_json(&self, key: &str) -> Result<Option<Json>, String> {
         match self.0.get(key) {
             Some(Json::String(text)) => json::parse(text).map(Some),
             other => Ok(other.cloned()),
@@ -610,6 +617,12 @@ impl<'a> Request<'a> {
             .ok_or("`sources` must be an object")?;
         Ok(compiler::Sources { root, modules })
     }
+}
+
+/// Run `f` on the current thread's debug sessions (tests lower limits through this).
+#[cfg(test)]
+pub fn with_debugs<R>(f: impl FnOnce(&mut Debugs) -> R) -> R {
+    STORE.with_borrow_mut(|store| f(&mut store.debugs))
 }
 
 /// Process a browser request over the current thread's program and session handles.
