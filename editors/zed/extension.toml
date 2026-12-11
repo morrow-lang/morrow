@@ -1,6 +1,6 @@
 id = "morrow"
 name = "Morrow"
-version = "0.11.0"
+version = "0.12.0"
 schema_version = 1
 authors = ["Niklas Heer"]
 description = "Morrow language support: Tree-sitter highlighting, outline, and the `morrow lsp` language server."
@@ -16,5 +16,5 @@ languages = ["Morrow"]
 # ("Use a local grammar").
 [grammars.morrow]
 repository = "https://github.com/morrow-lang/morrow"
-rev = "545b6aba11e63f8e9fa9c21a7188b0facfccb2bb"
+rev = "ff7700431a875d8e54bcc0a492b364f634a46981"
 path = "editors/tree-sitter-morrow"
