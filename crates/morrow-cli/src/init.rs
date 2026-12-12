@@ -384,7 +384,7 @@ fn add_host_app(plan: &mut InitPlan, host: InitHost, files: &TemplateFiles, name
         InitHost::Rust => {
             plan.add(
                 "Cargo.toml",
-                fill(include_str!("init/templates/rust/Cargo.toml")),
+                fill(include_str!("init/templates/rust/Cargo.toml.in")),
             );
             let main = fill(include_str!("init/templates/rust/main.rs"))
                 .replace(HOST_MARKER, files.rust_host.trim_end())

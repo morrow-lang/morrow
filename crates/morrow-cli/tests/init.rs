@@ -192,6 +192,17 @@ fn refuses_to_overwrite_without_force() {
 }
 
 #[test]
+fn cargo_cannot_discover_unfilled_manifests_in_git_dependencies() {
+    let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/init/templates");
+    for path in files_under(&templates) {
+        assert!(
+            !path.ends_with("Cargo.toml"),
+            "Cargo scans Git dependencies for manifests, including {path}"
+        );
+    }
+}
+
+#[test]
 fn directory_and_name_defaults() {
     let dir = scratch("defaults");
     // No directory and no name: the current directory, named `morrow-plugin`.

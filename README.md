@@ -96,6 +96,8 @@ cargo run -- --watch
 
 The last command starts the host and requires Rust and Cargo. Edit `plugins/sample.mr` while it runs. The host checks the interface, permissions and tests before switching to the new code. If a check fails, the previous version keeps running.
 
+When Cargo fetches the `v1.0.0` tag, it may report an invalid package name, `{{package}}`, in Morrow's template directory. Cargo can still build your app. Later checkouts give the template a separate filename.
+
 For shell completions, use `--template plugin`. For a support agent, use `--template agent`.
 
 The [project generator](https://morrow-lang.org/docs.html#morrow-init) also supports `go`, `python` and `typescript`. Their hosts need additional setup. Follow the generated README and the [Go header and library instructions](go/README.md#use-the-go-module-in-another-project) if you use Go.
