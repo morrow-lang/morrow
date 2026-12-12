@@ -1,0 +1,12 @@
+pub pure fn complete(prefix: String) -> List<String> {
+    let words = ["map", "match", "max", "print"]
+    words.filter(|word| word.starts_with(prefix))
+}
+
+pub pure fn main() -> List<String> {
+    complete("ma")
+}
+
+test "one more letter" {
+    assert_eq(complete("mat"), ["match"])
+}

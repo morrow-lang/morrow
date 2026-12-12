@@ -1,4 +1,5 @@
-// Home page workbench: three live demos beside one editable Morrow editor.
+// Home page: the three-app hero and the workbench of three live demos beside one
+// editable Morrow editor.
 //
 // One Web Worker runs the zero-import WASM module (the real compiler and VM). Each demo
 // lives in /demos/ and gets the same small context: the worker RPC, the shared editor,
@@ -15,7 +16,7 @@ import { RuntimeWorker } from "./labs/worker-client.js";
 import { TW_MODULE, TW_RULE, TW_WORLD, createTinyWorld } from "./demos/tiny-world.js";
 import { AG_SOURCE, AG_TOOLS, createAiAgent } from "./demos/ai-agent.js";
 import { PR_RULE, PR_SHOP, createProdRule } from "./demos/prod-rule.js";
-import { startCheckout } from "./demos/checkout.js";
+import { createThreeApps } from "./demos/three-apps.js";
 
 export const WORKBENCH_DEMOS = [
   {
@@ -58,6 +59,7 @@ function init() {
   const msg = $("#wb-msg");
 
   const worker = new RuntimeWorker();
+  const apps = createThreeApps();
   const call = (op, payload) => worker.call(op, payload, 20000);
   const byKey = Object.fromEntries(WORKBENCH_DEMOS.map((d) => [d.key, d]));
   const sources = Object.fromEntries(WORKBENCH_DEMOS.map((d) => [d.key, d.source]));
@@ -249,12 +251,12 @@ function init() {
   worker.init(20000).then(async (info) => {
     if (!info.ok) {
       setStatus("WASM failed to load", "err");
-      $("#order-note").textContent = "The browser runtime could not load. Try the CLI example in the README.";
+      if (apps) apps.unavailable();
       report("Runtime", "error", tok("err", info.error || "the WASM module did not load"));
       return;
     }
     ready = true;
-    startCheckout(call);
+    if (apps) apps.start(call);
     root.dataset.ready = "true";
     root.dataset.wasmMs = String(Math.round(info.elapsedMs || 0));
     put($("#wb-wasm"), h("span", { class: "ws-dot" }), `Real compiler and VM: WASM ready in ${fmtMs(info.elapsedMs || 0)}, 0 host imports`);

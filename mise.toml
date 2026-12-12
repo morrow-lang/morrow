@@ -80,6 +80,10 @@ run = [
   "cd editors/tree-sitter-morrow && tree-sitter test && tree-sitter parse --quiet ../../crates/morrow-std/std/*.mr ../../examples/*.mr ../../conformance/run/*.mr ../../conformance/host/*.mr ../../conformance/limits/*.mr",
 ]
 
+[tasks.site]
+description = "Serve the local website on http://127.0.0.1:8788 with production security headers"
+run = "node site/tests/serve.mjs"
+
 [tasks."test-site"]
 description = "Check site scripts, lab logic on the bundled WASM, and every page in headless Chrome (requires Node 22+ and Chrome)"
 run = [

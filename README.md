@@ -3,30 +3,26 @@
 </p>
 
 <p align="center">
-  <a href="https://morrow-lang.org/#checkout">Try it live</a> ·
+  <a href="https://morrow-lang.org/#game">Try it live</a> ·
   <a href="#install">Install</a> ·
   <a href="#embedding">Embed in your app</a> ·
   <a href="https://morrow-lang.org/docs.html">Documentation</a> ·
   <a href="https://morrow-lang.org/changelog.html">Changelog</a>
 </p>
 
-Morrow is a small, statically typed scripting language you embed in your app. Let customers write pricing rules, contributors build plugins or an AI agent call tools. Your app decides which functions a script can call and how much work it can do.
+Morrow is a small, statically typed programming language you embed in your app. You give a script a few functions it can call, set a budget for each run and let people change how your app behaves.
 
-When someone edits a script, **replay the same requests against the new code**. Morrow shows which calls and results changed, down to individual fields. Replay runs offline, so you can investigate a refund without issuing it twice.
+**Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
-## Can a bigger discount cost more?
+## One language, three apps
 
-A shop offers free shipping on orders of $50 or more. You raise the discount from 5% to 8%. Here's what happens when Morrow replays one $53 order.
+| Try it in your browser | What to change | What happens |
+| --- | --- | --- |
+| [Game](https://morrow-lang.org/#game) | Tell creatures to wander off when they crowd together. | In the same world, five of six survive to tick 100. The original rule kept two alive. |
+| [Editor plugin](https://morrow-lang.org/#editor) | Type `ma`, then add a `t`. | A Morrow function narrows three suggestions to one, `match`. |
+| [AI tool](https://morrow-lang.org/#tool) | Add a call to send a reply in a script that can only read tickets. | The compiler points to the forbidden call before the script runs. |
 
-| | Original · 5% | Replay · 8% |
-| --- | ---: | ---: |
-| Discount | −$2.65 | −$4.24 |
-| Shipping | Free | $4.95 |
-| **Customer pays** | **$50.35** | **$53.71** |
-
-The customer pays **$3.36 more**. The rule checks for free shipping *after* the discount. At 8% off, the order drops to $48.76 and loses free shipping.
-
-[Change the rule in your browser](https://morrow-lang.org/#checkout) or [replay 60 sample orders and generate a regression test](https://morrow-lang.org/#orders).
+Each example runs the Morrow compiler and virtual machine in your browser.
 
 ## Install
 
@@ -40,55 +36,52 @@ brew install niklas-heer/tap/morrow
 
 ## Quickstart
 
-Save this [checkout rule](site/demos/checkout.mr) as `checkout.mr` in an empty directory. All amounts are in cents.
+Here’s the editor plugin with a small `main` function so you can run it without an editor. Save it as [`complete.mr`](examples/complete.mr).
 
 ```morrow
-pub record Receipt {
-    discount: Int,
-    shipping: Int,
-    total: Int,
+pub pure fn complete(prefix: String) -> List<String> {
+    let words = ["map", "match", "max", "print"]
+    words.filter(|word| word.starts_with(prefix))
 }
 
-pub pure fn main() -> Receipt {
-    let subtotal = 5300
-    let percent = 5
-    let discount = subtotal * percent / 100
-    let net = subtotal - discount
-    let shipping = if net >= 5000 { 0 } else { 495 }
-    Receipt(discount, shipping, total: net + shipping)
+pub pure fn main() -> List<String> {
+    complete("ma")
+}
+
+test "one more letter" {
+    assert_eq(complete("mat"), ["match"])
 }
 ```
 
-Record the original order. Make a copy with the bigger discount and ask Morrow to compare the receipts.
+Record what the editor would suggest for `ma`.
 
 ```sh
-morrow run --record order.json checkout.mr
-sed 's/percent = 5/percent = 8/' checkout.mr > next.mr
-morrow impact --against order.json --baseline checkout.mr next.mr
+morrow test complete.mr
+morrow run --record run.json complete.mr
+# ["map", "match", "max"]
 ```
 
-The report includes these changes. The command exits with status 1 when it finds a difference, so you can use it in CI.
+Copy `complete.mr` to `next.mr` and add `"main"` to the end of the word list. Replay the original request against the new plugin.
+
+```sh
+morrow impact --against run.json --baseline complete.mr next.mr
+```
+
+Morrow reports the new suggestion and exits with status 1 so CI can flag the change.
 
 ```diff
-- result.discount: 265
-+ result.discount: 424
-- result.shipping: 0
-+ result.shipping: 495
-- result.total: 5035
-+ result.total: 5371
++ result.[3]: "main"
 ```
-
-If the shop wants to qualify orders **before** the discount, change `net >= 5000` to `subtotal >= 5000` in `next.mr`. Run the same impact command again. The shipping difference disappears and the customer pays $48.76.
 
 [Impact analysis](https://morrow-lang.org/docs.html#impact) covers the inputs you recorded. If a call's arguments change, Morrow reuses the recorded reply and labels later differences uncertain. If the script asks for a different or extra call, that replay stops as incomplete.
 
 ## Embedding
 
-Generate a Rust app with a pricing plugin, tests and two recorded orders. You can run the tests and replay a recording with just the Morrow CLI.
+Generate a Rust app with a shell completion plugin. It asks the host for Git branches and suggests names for `git switch`. You can replay the recorded request with just the Morrow CLI.
 
 ```sh
-morrow init --host rust --template rules shop
-cd shop
+morrow init --host rust --template plugin suggest
+cd suggest
 morrow test plugins/sample.mr
 morrow replay plugins/sample.mr traces/sample.json
 cargo run -- --watch
@@ -98,7 +91,7 @@ The last command starts the host and requires Rust and Cargo. Edit `plugins/samp
 
 When Cargo fetches the `v1.0.0` tag, it may report an invalid package name, `{{package}}`, in Morrow's template directory. Cargo can still build your app. Later checkouts give the template a separate filename.
 
-For shell completions, use `--template plugin`. For a support agent, use `--template agent`.
+Use `--template agent` for a support agent or `--template rules` for pricing rules.
 
 The [project generator](https://morrow-lang.org/docs.html#morrow-init) also supports `go`, `python` and `typescript`. Their hosts need additional setup. Follow the generated README and the [Go header and library instructions](go/README.md#use-the-go-module-in-another-project) if you use Go.
 
@@ -155,6 +148,8 @@ The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON
 The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations. The [1.0 simulation](conformance/soak_report.json) ran 10,112,513 VM executions with zero reported failures. It tested generated programs, damaged bytecode and interruptions. An independent sandbox audit is still pending.
 
 ## Development
+
+Preview the website with `mise run site` and open [localhost:8788](http://127.0.0.1:8788/).
 
 Run the baseline checks with `mise run check`. The other tasks exercise specific parts of the project.
 

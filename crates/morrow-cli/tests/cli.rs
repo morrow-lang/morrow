@@ -205,6 +205,7 @@ fn check_lithra_package_with_lib() {
 fn examples_are_canonically_formatted() {
     for name in [
         "hello.mr",
+        "complete.mr",
         "zdeck.mr",
         "zdeck_completer.mr",
         "lithra.mr",
@@ -505,6 +506,7 @@ fn help_lists_v02_commands() {
 fn test_runs_every_example_suite() {
     for (lib, file, passed) in [
         (None, "hello.mr", 5),
+        (None, "complete.mr", 1),
         (Some(zdeck_lib()), "zdeck_completer.mr", 6),
         (Some(lithra_lib()), "lithra_package.mr", 7),
         (None, "durable_approval.mr", 2),

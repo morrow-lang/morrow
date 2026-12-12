@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ATTACKS, CAPABILITIES } from "../labs/attacks.js";
-import { ReplyBook, plainToTagged } from "../labs/host-values.js";
+import { ReplyBook, plainToTagged, recordedToPlain } from "../labs/host-values.js";
 import { FLIP_TARGETS, base64ToBytes, bytesToBase64, flipBit, readHeader } from "../labs/mrck.js";
 import { LAB_ALIASES, LAB_ORDER, PRESETS, TOUR, sourcesFor, toggleNetFetch, toggleTourBreak } from "../labs/presets.js";
 import {
@@ -25,12 +25,14 @@ import { AGENT_SOURCE, runAgentScenario, sneakySource } from "../labs/agent-scen
 import { readEnvelope, sealedFlipTargets } from "../labs/mrse.js";
 import { flameRows, flameTree } from "../labs/profiler.js";
 import { runTour } from "../labs/tour.js";
-import { recordCheckout } from "../demos/checkout.js";
+import {
+  EDITOR_SOURCE, GAME_EDITED, GAME_TICKS, TOOL_SOURCE, compileCompleter, complete, gameExcerpt, playGame, runTool, toggleToolPost,
+} from "../demos/three-apps.js";
 import { WORKBENCH_DEMOS } from "../hero.js";
 import { REPLAY_HELPERS, REPLAY_OPS, RuntimeWorker } from "../labs/worker-client.js";
 import { diffLines, simulatedReply } from "../labs/time-travel.js";
 import {
-  DEFAULT_SEED, TW_RULE, cloneWorld, compileRule, createWorld, hasCrowdEdit, simulate, toggleCrowdEdit, worldHash,
+  DEFAULT_SEED, TW_RULE, aliveCount, cloneWorld, compileRule, createWorld, hasCrowdEdit, simulate, toggleCrowdEdit, worldHash,
 } from "../demos/tiny-world.js";
 import {
   AG_SOURCE, AG_TOOLS, agentSources, declaredUses, hasDelete, hasVisibility, interfaceExterns, runAgent, toggleDelete,
@@ -196,7 +198,29 @@ test("worker client exposes a helper for every Replay and impact RPC", () => {
   for (const name of REPLAY_HELPERS) assert.equal(typeof RuntimeWorker.prototype[name], "function", name);
 });
 
-test("checkout replays the recorded total, including the free shipping threshold", async () => {
+// Keep the WebAssembly impact report in sync with the CLI for the checkout fixture.
+async function recordCheckout(call, original) {
+  const built = await call("compile", { root: "main", sources: { main: original } });
+  assert.ok(built.ok, built.error);
+  const run = await recordRun(call, {
+    handle: built.handle, schema: built.schema, exportName: "main", args: [],
+    limits: { fuel: 20000, memory: 1048576, depth: 64 },
+  });
+  await call("drop", { handle: built.handle });
+  const before = recordedToPlain(run.transcript.outcome.value, built.schema);
+  const traces = JSON.stringify([{ name: "order", transcript: run.transcript }]);
+  return async (percent, fixed) => {
+    let source = original.replace("percent = 5", `percent = ${percent}`);
+    if (fixed) source = source.replace("net >= 5000", "subtotal >= 5000");
+    const result = await call("impact", { source, baseline_source: original, traces_json: traces });
+    assert.ok(result.ok, result.error);
+    const after = { ...before };
+    for (const group of result.report.groups) after[group.path_text] = Number(group.after.int);
+    return { before, after };
+  };
+}
+
+test("checkout.mr replays the recorded total, including the free shipping threshold", async () => {
   const { call } = await loadRuntime();
   const source = await readFile(new URL("../demos/checkout.mr", import.meta.url), "utf8");
   const replay = await recordCheckout(call, source);
@@ -208,10 +232,49 @@ test("checkout replays the recorded total, including the free shipping threshold
   assert.deepEqual((await replay(8, true)).after, { discount: 424, shipping: 0, total: 4876 });
 });
 
+test("hero game: seed 7 keeps 2 creatures alive at tick 100, the crowd rule keeps 5", async () => {
+  const { call } = await loadRuntime();
+  const before = await playGame(call, TW_RULE);
+  const after = await playGame(call, GAME_EDITED);
+  assert.equal(before.length, GAME_TICKS + 1);
+  assert.equal(aliveCount(before[0]), 6);
+  assert.equal(aliveCount(after[0]), 6);
+  assert.equal(aliveCount(before[GAME_TICKS]), 2);
+  assert.equal(aliveCount(after[GAME_TICKS]), 5);
+  const excerpt = gameExcerpt(GAME_EDITED);
+  assert.deepEqual(excerpt.filter((l) => l.added).map((l) => l.text.trim()), ["if view.crowd >= 2 {", "return wander(view)", "}"]);
+  assert.equal(gameExcerpt(TW_RULE).some((l) => l.added), false);
+});
+
+test("hero editor: complete filters the words with starts_with", async () => {
+  const { call } = await loadRuntime();
+  assert.match(EDITOR_SOURCE, /pub fn complete\(prefix: String\) -> List<String>/);
+  const handle = await compileCompleter(call);
+  assert.deepEqual(await complete(call, handle, "ma"), ["map", "match", "max"]);
+  assert.deepEqual(await complete(call, handle, "mat"), ["match"]);
+  assert.deepEqual(await complete(call, handle, "p"), ["print"]);
+  assert.deepEqual(await complete(call, handle, "z"), []);
+});
+
+test("hero AI tool: draft reads the ticket, and post_reply fails with E0342", async () => {
+  const { call } = await loadRuntime();
+  const ok = await runTool(call, TOOL_SOURCE);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.calls.map((c) => c.name), ["read_ticket"]);
+  assert.equal(ok.value, "Thanks for asking about keyboard shortcuts.");
+  const edited = toggleToolPost(TOOL_SOURCE);
+  assert.match(edited, /read_ticket\(id\)\n    post_reply\(subject\)\n/);
+  const bad = await runTool(call, edited);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.diagnostic.code, "E0342");
+  assert.ok(bad.diagnostic.notes.includes("call chain: draft -> post_reply"));
+  assert.equal(toggleToolPost(edited), TOOL_SOURCE);
+});
+
 test("every demo script parses", async () => {
   const dir = new URL("../demos/", import.meta.url);
   const files = (await readdir(dir)).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["ai-agent.js", "checkout.js", "prod-rule.js", "tiny-world.js"]);
+  assert.deepEqual(files.sort(), ["ai-agent.js", "prod-rule.js", "three-apps.js", "tiny-world.js"]);
   for (const f of files) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(f, dir))]);
 });
 

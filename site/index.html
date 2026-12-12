@@ -60,45 +60,66 @@
         <div class="intro">
           <div class="overline">An embeddable scripting language</div>
           <h1 id="headline">See what your<br>code will do<br><em>tomorrow.</em></h1>
-          <p>Let people write plugins and rules for your app. You decide what their code can call. Morrow replays recorded runs to show you what an edit would change.</p>
+          <p><strong>Morrow</strong> is a typed programming language you embed in your app. Let people change a game rule, write an editor plugin or build an AI tool. You decide what their code can call.</p>
           <div class="hero-actions">
-            <a class="btn btn-primary" href="#try">Try it live <span aria-hidden="true">↓</span></a>
+            <a class="btn btn-primary" href="#apps">Try all three <span aria-hidden="true">↓</span></a>
             <a class="btn btn-secondary" id="watch-film" href="#film"><span aria-hidden="true">▶</span> Watch the film</a>
           </div>
         </div>
 
-        <form id="checkout" aria-labelledby="order-question">
-          <div class="order-bar"><span>checkout.mr</span><span id="order-status">morrow impact</span></div>
-          <div class="order-body">
-            <h2 id="order-question">Can a bigger discount cost more?</h2>
-            <p>Free shipping starts at $50. Try a new discount.</p>
-            <fieldset id="order-controls" disabled>
-              <legend class="sr-only">New discount and shipping rule</legend>
-              <div class="order-options">
-                <label><input type="radio" name="percent" value="5"><span>5%</span></label>
-                <label><input type="radio" name="percent" value="6"><span>6%</span></label>
-                <label><input type="radio" name="percent" value="8" checked><span>8%</span></label>
-                <label><input type="radio" name="percent" value="10"><span>10%</span></label>
-                <label><input type="radio" name="percent" value="15"><span>15%</span></label>
-              </div>
-              <table aria-label="Order totals in dollars">
-                <thead><tr><th>$53 order</th><th>Original · 5%</th><th id="replay-rate">Replay</th></tr></thead>
-                <tbody>
-                  <tr><th>Discount</th><td id="before-discount"></td><td id="after-discount"></td></tr>
-                  <tr><th>Shipping</th><td id="before-shipping"></td><td id="after-shipping"></td></tr>
-                  <tr><th>Total</th><td id="before-total"></td><td id="after-total"></td></tr>
-                </tbody>
-              </table>
-              <div class="order-result" role="status"><strong id="order-delta"></strong> <span id="order-note">Loading the compiler in your browser…</span></div>
-              <label class="fix"><input type="checkbox" name="fixed"> Check free shipping before the discount</label>
-            </fieldset>
-            <details class="order-details">
-              <summary>View Morrow source</summary>
-              <pre id="order-source" tabindex="0"></pre>
-            </details>
-            <noscript>Enable JavaScript to run this example or <a href="https://github.com/morrow-lang/morrow#quickstart">try the CLI</a>.</noscript>
+        <div class="apps" id="apps" data-app="game">
+          <div class="apps-bar">
+            <div class="apps-tabs" role="tablist" aria-label="One language, three apps">
+              <button class="apps-tab" id="apps-tab-game" type="button" role="tab" data-app="game" aria-controls="game" aria-selected="true">Game</button>
+              <button class="apps-tab" id="apps-tab-editor" type="button" role="tab" data-app="editor" aria-controls="editor" aria-selected="false" tabindex="-1">Editor</button>
+              <button class="apps-tab" id="apps-tab-tool" type="button" role="tab" data-app="tool" aria-controls="tool" aria-selected="false" tabindex="-1">AI tool</button>
+            </div>
+            <span class="apps-live" id="apps-live" role="status">Loading</span>
           </div>
-        </form>
+
+          <section class="apps-panel" id="game" role="tabpanel" aria-labelledby="apps-tab-game">
+            <p class="apps-lede">The game asks a Morrow rule where each creature moves.</p>
+            <div class="game-stage">
+              <canvas id="game-canvas" role="img" aria-label="Creatures foraging for food on a grid, driven by the Morrow rule below"></canvas>
+              <div class="game-hud" aria-live="off"><span id="game-tick">tick 0</span><span id="game-alive">6 of 6 alive</span></div>
+            </div>
+            <div class="apps-file">rule.mr <span>excerpt</span></div>
+            <pre class="apps-code" id="game-code" tabindex="0" aria-label="Excerpt of the game rule"></pre>
+            <div class="apps-actions">
+              <button class="apps-change" id="game-change" type="button" aria-pressed="false" disabled>+ Spread out when crowded</button>
+              <button class="apps-ghost" id="game-play" type="button" disabled>▶ Play</button>
+            </div>
+            <p class="apps-note" id="game-note" role="status">Loading the compiler and VM in your browser…</p>
+          </section>
+
+          <section class="apps-panel" id="editor" role="tabpanel" aria-labelledby="apps-tab-editor" hidden>
+            <p class="apps-lede">An editor plugin asks Morrow which words complete what you typed.</p>
+            <div class="ed-stage">
+              <div class="ed-line"><span class="ed-ln" aria-hidden="true">12</span><span class="tok-kw">let</span>&nbsp;f&nbsp;=&nbsp;<label class="ed-input"><span class="sr-only">Prefix to complete</span><input id="editor-prefix" value="ma" maxlength="12" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></label></div>
+              <ul class="ed-popup" id="editor-list" role="listbox" aria-label="Completions"></ul>
+            </div>
+            <div class="apps-file">complete.mr</div>
+            <pre class="apps-code" id="editor-code" tabindex="0" aria-label="The completion plugin"></pre>
+            <div class="apps-actions" role="group" aria-label="Try a prefix">
+              <button class="apps-chip" type="button" data-prefix="ma" aria-pressed="true">ma</button>
+              <button class="apps-chip" type="button" data-prefix="mat" aria-pressed="false">mat</button>
+              <button class="apps-chip" type="button" data-prefix="p" aria-pressed="false">p</button>
+            </div>
+            <p class="apps-note" id="editor-note" role="status">Type in the line above.</p>
+          </section>
+
+          <section class="apps-panel" id="tool" role="tabpanel" aria-labelledby="apps-tab-tool" hidden>
+            <p class="apps-lede">This AI tool can read a ticket and draft a reply. Can it send one?</p>
+            <div class="tl-stage" id="tool-out" aria-live="polite"></div>
+            <div class="apps-file">support.mr</div>
+            <pre class="apps-code" id="tool-code" tabindex="0" aria-label="The support tool"></pre>
+            <div class="apps-actions">
+              <button class="apps-change" id="tool-change" type="button" aria-pressed="false" disabled>+ Add post_reply(subject)</button>
+            </div>
+            <p class="apps-note" id="tool-note" role="status"></p>
+          </section>
+          <noscript><p class="apps-note">Enable JavaScript to run these examples, or <a href="https://github.com/morrow-lang/morrow#quickstart">try the CLI</a>.</p></noscript>
+        </div>
       </div>
     </section>
 
@@ -299,7 +320,7 @@
         <div class="start-project">
           <div>
             <h3>Run your first plugin</h3>
-            <p>Generate an app with pricing rules, tests and two sample orders. Replay them with the CLI. The generated README explains how to set up the host.</p>
+            <p>Build a shell plugin that suggests Git branches. Run its tests and replay a recorded completion with the CLI. The generated README explains how to start the host.</p>
             <a href="/docs.html#morrow-init">Explore all project templates →</a>
           </div>
           <div class="code-window">

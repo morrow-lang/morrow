@@ -1,6 +1,6 @@
 # Morrow examples
 
-These scripts show Morrow v0.9 on its own, as a capability-gated standalone CLI tool, and inside host applications. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
+These scripts show Morrow 1.0 on its own, as a capability-gated standalone CLI tool, and inside host applications. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
 
 Build the CLI first with `cargo build -p morrow-cli`; the binary is `target/debug/morrow`.
 
@@ -13,6 +13,10 @@ morrow run examples/hello.mr
 morrow run --json examples/hello.mr
 morrow test examples/hello.mr
 ```
+
+## Editor completions
+
+[`complete.mr`](complete.mr) filters four words by prefix. Run `morrow run examples/complete.mr` to see the suggestions for `ma`. The [quickstart](../README.md#quickstart) shows how to record and replay the result after an edit.
 
 ## Host interfaces and plugins
 

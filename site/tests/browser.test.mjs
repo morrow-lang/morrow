@@ -254,24 +254,58 @@ test("the header keeps one row of links down to 961px on every page", async () =
   }
 });
 
-test("checkout shows the rule that changed, and the starter switches hosts", async () => {
+test("hero: one language in a game, an editor and an AI tool, and the starter switches hosts", async () => {
   const page = await open("/", 320);
-  const state = (value) => page.waitFor(`document.querySelector('#checkout').dataset.state === '${value}'`);
-  await state("higher");
-  assert.equal(await page.text("#order-delta"), "$3.36 more");
-  await page.click(".order-details summary");
-  await page.click("input[name=fixed]");
-  await state("lower");
-  assert.equal(await page.text("#after-total"), "$48.76");
-  assert.match(await page.text("#order-source"), /if subtotal >= 5000/);
-  await page.click('input[name=percent][value="5"]');
-  await state("same");
-  assert.equal(await page.text("#order-delta"), "Same total");
+  await page.waitFor("document.querySelector('#apps').dataset.ready === 'true'", 30000, "hero to load");
+  const game = () => page.evaluate("({ ...document.querySelector('#game').dataset })");
+  assert.equal(await page.evaluate("document.querySelector('#apps').dataset.app"), "game", "the game opens first");
+  assert.equal((await game()).alive, "2");
+  await page.click("#game-change");
+  await page.waitFor("document.querySelector('#game').dataset.alive === '5'", 20000, "the crowd rule");
+  assert.equal(await page.evaluate("document.querySelectorAll('#game-code .ln-add').length"), 3);
+  await assertNoOverflow(page, "hero game");
+
+  await page.click("#apps-tab-editor");
+  assert.equal(await page.evaluate("location.hash"), "#editor");
+  assert.equal(await page.evaluate("document.querySelector('#editor').dataset.words"), "map,match,max");
+  await page.fill("#editor-prefix", "mat");
+  await page.waitFor("document.querySelector('#editor').dataset.words === 'match'");
+  assert.equal(await page.evaluate("document.querySelector('#game').hidden"), true);
+  await assertNoOverflow(page, "hero editor");
+
+  await page.click("#apps-tab-tool");
+  assert.equal(await page.evaluate("document.querySelector('#tool').dataset.code"), "ok");
+  assert.match(await page.text("#tool-out"), /Thanks for asking about keyboard shortcuts\./);
+  await page.click("#tool-change");
+  await page.waitFor("document.querySelector('#tool').dataset.code === 'E0342'");
+  assert.match(await page.text("#tool-out"), /call chain: draft -> post_reply/);
+  assert.equal(await page.evaluate("document.querySelectorAll('#tool-code .ln-bad').length"), 1);
+  await assertNoOverflow(page, "hero tool");
+
   await page.fill("#starter-host", "python");
-  assert.match(await page.text("#starter-code"), /--host python --template rules shop/);
-  await assertNoOverflow(page, "expanded checkout");
-  await assertClean(page, "checkout");
+  assert.match(await page.text("#starter-code"), /--host python --template plugin suggest/);
+  await assertClean(page, "hero");
   await page.close();
+});
+
+test("#game, #editor and #tool open the matching hero tab", async () => {
+  for (const key of ["editor", "tool", "game"]) {
+    const page = await open(`/#${key}`, 390);
+    await page.waitFor("document.querySelector('#apps').dataset.ready === 'true'", 30000, `${key} to load`);
+    assert.equal(await page.evaluate("document.querySelector('#apps').dataset.app"), key);
+    assert.equal(await page.evaluate(`document.querySelector('#${key}').hidden`), false);
+    // Smooth scrolling may still be moving; wait until the hero sits under the header.
+    await page.waitFor("(() => { const top = document.querySelector('#apps').getBoundingClientRect().top; return top >= 0 && top < 120; })()", 5000, `#${key} scrolled into view`);
+    assert.equal(await page.evaluate(`(() => {
+      const tab = document.querySelector('#apps-tab-game');
+      const r = tab.getBoundingClientRect();
+      return tab.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    })()`), true, "the sunrise and header leave the tabs clickable");
+    await page.click("#apps-tab-game");
+    assert.ok(await page.evaluate("document.querySelector('#game-canvas').width > 200"), "the game redraws when revealed");
+    await assertClean(page, `#${key}`);
+    await page.close();
+  }
 });
 
 test("links to a specific workbench example select the requested tab", async () => {

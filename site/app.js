@@ -854,8 +854,8 @@ cd morrow && cargo build --release -p morrow-cli
   const host = document.getElementById("starter-host");
   const starter = document.getElementById("starter-code");
   function showStarter() {
-    starter.textContent = `morrow init --host ${host.value} --template rules shop
-cd shop
+    starter.textContent = `morrow init --host ${host.value} --template plugin suggest
+cd suggest
 morrow test plugins/sample.mr
 morrow replay plugins/sample.mr traces/sample.json`;
   }
