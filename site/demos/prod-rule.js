@@ -153,7 +153,10 @@ export async function afterValues(call, source, orders) {
       const run = await recordRun(call, {
         handle: built.handle, schema: built.schema, exportName: PR_EXPORT, args: [order], limits: LIMITS, book: new ReplyBook({}),
       });
-      if (run.ok && run.transcript.outcome.value) out.set(order.order_id, recordedToPlain(run.transcript.outcome.value, built.schema));
+      const outcome = run.ok && run.transcript.outcome;
+      out.set(order.order_id, outcome && outcome.value
+        ? recordedToPlain(outcome.value, built.schema)
+        : { error: outcome.trap || run.error || "No result" });
     }
   } finally {
     await call("drop", { handle: built.handle });
@@ -255,7 +258,7 @@ export function createProdRule(ctx) {
   function select(name) {
     const entry = day && day.recorded.find((r) => r.name === name);
     if (!entry) return;
-    if (!selected || selected.name !== name) testOut.hidden = true;
+    testOut.hidden = true;
     selected = entry;
     stage.dataset.selected = name;
     for (const row of ordersEl.querySelectorAll("button[data-order]")) {
@@ -263,6 +266,11 @@ export function createProdRule(ctx) {
       row.setAttribute("aria-pressed", String(row.dataset.order === name));
     }
     const now = after.get(name) || entry.before;
+    if (now.error) {
+      put(inspectEl, code(name), tok("err", " · Replay failed: " + now.error));
+      testBtn.disabled = false;
+      return;
+    }
     const diffs = fieldDiffs(entry.before, now);
     const changedFields = new Set(diffs.map((d) => d.field));
     const o = entry.order;
@@ -284,6 +292,11 @@ export function createProdRule(ctx) {
     renderEdits();
     if (!day) return;
     const mine = ++seq;
+    stage.dataset.state = "checking";
+    testOut.hidden = true;
+    testBtn.disabled = true;
+    delete stage.dataset.selected;
+    for (const el of [metricsEl, groupsEl, ordersEl, inspectEl]) put(el);
     const source = ctx.source();
     const t0 = performance.now();
     const res = await runImpact(ctx.call, source, day);
@@ -301,8 +314,24 @@ export function createProdRule(ctx) {
     ctx.markErrors([]);
     const report = res.report;
     summary = summarize(report, day);
-    after = await afterValues(ctx.call, source, summary.changedOrders.map((r) => r.order)) || new Map();
+    if (summary.incomplete) {
+      const problem = report.executions.find((e) => e.status === "invalid" || e.status === "incomplete");
+      stage.dataset.state = "incomplete";
+      ctx.setStatus("Replay incomplete", "warn");
+      const message = `${summary.incomplete} of ${summary.replayed} orders could not be compared. ${problem?.note || ""}`;
+      put(metricsEl, h("p", { class: "pg-meta" }, message));
+      ctx.report("morrow impact", "rejected", tok("warn", message));
+      return;
+    }
+    const values = await afterValues(ctx.call, source, summary.changedOrders.map((r) => r.order));
     if (mine !== seq) return;
+    if (!values) {
+      stage.dataset.state = "error";
+      ctx.setStatus("Replay failed", "err");
+      ctx.report("morrow impact", "rejected", tok("err", "Could not load the edited rule."));
+      return;
+    }
+    after = values;
     stage.dataset.state = "ok";
     stage.dataset.replayed = String(summary.replayed);
     stage.dataset.changed = String(summary.changed);
@@ -321,12 +350,12 @@ export function createProdRule(ctx) {
         code(g.path_text || "(result)"), ": ", g.before_display, " → ", tok("kw", g.after_display),
         tok("dim", ` · ${plural(g.affected_executions, "order")}${g.certain ? "" : " (uncertain)"}`)))
       : h("li", { class: "tt-empty" }, `Every one of the ${fmtInt(summary.replayed)} recorded orders gets exactly the same discount.`));
-    const rows = summary.changedOrders.slice(0, 40).map((entry) => {
+    const rows = summary.changedOrders.map((entry) => {
       const now = after.get(entry.name);
       const button = h("button", { type: "button", class: "pr-row", dataset: { order: entry.name }, "aria-pressed": "false" },
         h("span", null, entry.name), h("span", null, entry.order.customer_id), h("span", null, entry.order.tier),
         h("span", null, money(entry.order.subtotal_cents)),
-        h("span", { class: "pr-delta" }, money(entry.before.cents), " → ", now ? money(now.cents) : "?"));
+        h("span", { class: "pr-delta" }, money(entry.before.cents), " → ", now.error ? "Error" : money(now.cents)));
       button.addEventListener("click", () => select(entry.name));
       return h("li", null, button);
     });
@@ -343,18 +372,25 @@ export function createProdRule(ctx) {
     if (!selected) return;
     testBtn.disabled = true;
     const source = ctx.source();
+    const current = selected;
+    const generation = seq;
+    const stale = () => generation !== seq || current !== selected || source !== ctx.source();
     const now = after.get(selected.name) || selected.before;
     const diffs = fieldDiffs(selected.before, now);
     const label = diffs.length ? diffs.map((d) => `${d.field} ${JSON.stringify(d.before)} -> ${JSON.stringify(d.after)}`).join(", ") : "discount unchanged";
     const res = await regressionTest(ctx.call, source, selected, label);
-    testBtn.disabled = false;
-    testOut.hidden = false;
+    if (stale()) return;
     if (!res.ok) {
+      testBtn.disabled = false;
+      testOut.hidden = false;
       put(testOut, tok("err", res.rendered || res.error || "generate_test failed"));
       return;
     }
     const today = await testAgainst(ctx.call, day.source, res.source, res.test_name);
     const edited = await testAgainst(ctx.call, source, res.source, res.test_name);
+    if (stale()) return;
+    testBtn.disabled = false;
+    testOut.hidden = false;
     testOut.dataset.today = today;
     testOut.dataset.edited = edited;
     put(testOut,

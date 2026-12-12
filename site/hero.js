@@ -15,6 +15,7 @@ import { RuntimeWorker } from "./labs/worker-client.js";
 import { TW_MODULE, TW_RULE, TW_WORLD, createTinyWorld } from "./demos/tiny-world.js";
 import { AG_SOURCE, AG_TOOLS, createAiAgent } from "./demos/ai-agent.js";
 import { PR_RULE, PR_SHOP, createProdRule } from "./demos/prod-rule.js";
+import { startCheckout } from "./demos/checkout.js";
 
 export const WORKBENCH_DEMOS = [
   {
@@ -136,7 +137,7 @@ function init() {
     editor.set(sources[key]);
     if (scroller) scroller.scrollTop = 0;
     renderLibs(demo);
-    if (!keepHash && isDemoShareHash(location.hash)) history.replaceState(null, "", location.pathname);
+    if (!keepHash) history.replaceState(null, "", "#workbench");
     if (ready) {
       setStatus("Checking", "warn");
       start(key).then(() => {
@@ -174,9 +175,16 @@ function init() {
     await start(link.demo, { autoplay: false });
     await instances[link.demo].restore(link);
     root.dataset.restored = link.demo;
+    root.scrollIntoView({ block: "start" });
   }
 
   function route() {
+    const named = { "#orders": "prod-rule", "#agent": "ai-agent", "#world": "tiny-world" }[location.hash];
+    if (named) {
+      select(named, true);
+      root.scrollIntoView({ block: "start" });
+      return;
+    }
     if (!isDemoShareHash(location.hash)) return;
     const link = decodeDemoShare(location.hash);
     if (!link || !byKey[link.demo]) {
@@ -241,10 +249,12 @@ function init() {
   worker.init(20000).then(async (info) => {
     if (!info.ok) {
       setStatus("WASM failed to load", "err");
+      $("#order-note").textContent = "The browser runtime could not load. Try the CLI example in the README.";
       report("Runtime", "error", tok("err", info.error || "the WASM module did not load"));
       return;
     }
     ready = true;
+    startCheckout(call);
     root.dataset.ready = "true";
     root.dataset.wasmMs = String(Math.round(info.elapsedMs || 0));
     put($("#wb-wasm"), h("span", { class: "ws-dot" }), `Real compiler and VM: WASM ready in ${fmtMs(info.elapsedMs || 0)}, 0 host imports`);

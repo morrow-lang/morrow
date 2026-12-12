@@ -7,11 +7,11 @@
   <meta name="description" content="Morrow v1.0.0 documentation: compile-time capability contracts (pure and uses), impl methods and generics, the deterministic profiler with CI budgets, HMAC-sealed checkpoints, interfaces generated from MCP tools, regression replay, 26 stdlib modules, and embedding in 17 host ecosystems.">
   <meta property="og:title" content="Morrow Documentation">
   <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.0.0.">
-  <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://morrow-lang.org/assets/social-preview.png">
+  <meta name="twitter:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
@@ -199,8 +199,8 @@
       <header>
         <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v1.0.0</div>
         <h1>Morrow documentation</h1>
-        <p>Morrow is a small, statically typed language that runs inside your app or as standalone shell scripts. Embedded scripts can only call functions your app binds. Standalone scripts stay sandboxed until you pass explicit flags like <code>--allow-read</code>, and you can inspect every permission before running with <code>--plan</code>. This guide covers the language, the <code>morrow</code> CLI and REPL, all 26 standard library modules, and embedding in 17 host languages.</p>
-        <p>New in v1.0.0: a written <a href="#v1-stability">compatibility promise</a> for bytecode, the C ABI, and transcripts, and a <a href="#sandbox-audit">sandbox audit preparation package</a>. Since v0.10: <a href="#impact"><code>morrow impact</code></a>, <a href="#morrow-replay">Morrow Replay</a>, <a href="#refined-types">refined types, host policies, and contracts</a>, <a href="#compare-explore"><code>compare</code> and <code>explore</code></a>, and <a href="#morrow-init"><code>morrow init</code></a>. Read the <a href="/changelog.html#v1.0.0">changelog</a>.</p>
+        <p>Morrow runs statically typed scripts inside your app or from the command line. To start, <a href="#first-script">write a script</a> or <a href="#morrow-init">generate a plugin host</a>.</p>
+        <p>Before you load a plugin, <a href="#capability-contracts">check what it can call</a>. To review an edit, <a href="#impact">replay recorded runs</a> or <a href="#compare-explore">search for an input that changes the result</a>.</p>
       </header>
 
       <!-- ============================================================ -->
@@ -897,7 +897,7 @@ fn ratio(a: Int, b: Int) -&gt; Int
 {
     a / b
 }</pre>
-        <p>Contracts add no opcodes and no trap kinds; programs without them compile to the same bytes as before. <a class="card-link" href="/#workbench">Trigger E0412 and apply the fix on the homepage &rarr;</a></p>
+        <p>Contracts add no opcodes and no trap kinds; programs without them compile to the same bytes as before. <a class="card-link" href="/#agent">Trigger E0412 and apply the fix on the homepage &rarr;</a></p>
 
         <h3 id="consts">Constants and pub const metadata</h3>
         <p><code>const NAME = literal</code> declares a module constant. The type can be written or inferred. Values must be literals.</p>
@@ -1930,19 +1930,20 @@ $ morrow replay --fork 0 --reply @approved.json --save-test refund_test.mr refun
         <p>The browser build exposes the same engine as <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code>. <a class="card-link" href="/playground.html#replay">Fork a refund decision in the playground &rarr;</a></p>
 
         <h3 id="impact">Change impact: morrow impact</h3>
-        <p><code>morrow impact</code> replays recorded production runs against a changed script, offline, and groups what changed. It is the question to ask before you ship a rule change: which real runs would behave differently, and how?</p>
+        <p>Which orders would cost more if you changed a discount? <code>morrow impact</code> runs the edited script against recorded inputs and groups the differences by field. It never calls a live service.</p>
+        <p><a href="/#checkout">Try the $53 order</a> or <a href="https://github.com/morrow-lang/morrow#quickstart">run the same example locally</a>.</p>
         <pre data-lang="text" data-title="terminal">
 $ morrow impact --against traces/ --baseline rule_v1.mr rule.mr
 $ morrow impact --against traces/ --inspect g1 rule.mr
-$ morrow impact --against traces/ --save-test g1 --out rule_test.mr rule.mr
+$ morrow impact --against traces/ --save-test g1 --out rule.mr rule.mr
 $ morrow impact --against traces/ --fail-on behavior --json rule.mr</pre>
         <ul>
-          <li>Each run is answered with its recorded host replies. Arguments of matching calls are compared field by field. A call to a different extern, or an extra call, cannot be answered, so that run counts as incomplete.</li>
-          <li>Changes are grouped by kind, call site, and field path (for example <code>percent: 10 -&gt; 12</code> in 12 runs), each with example runs. <code>--inspect g1</code> prints one group's representative run, and <code>--save-test g1</code> turns it into a regression test.</li>
+          <li>Each run is answered with its recorded host replies. Arguments of matching calls are compared field by field. If an argument changes, Morrow reuses the recorded reply and marks later differences as uncertain. A different or extra call stops that replay as incomplete.</li>
+          <li>Changes are grouped by kind, call site, and field path (for example <code>percent: 10 -&gt; 12</code> in 12 runs), each with example runs. <code>--inspect g1</code> prints one group's representative run, and <code>--save-test g1</code> appends a regression test for the recorded behavior when you pass <code>--out</code>. Expect that test to fail against an edit that changes the result.</li>
           <li><code>--baseline</code> takes the program the runs were recorded with, or a <code>morrow reach --json</code> snapshot. It adds a permission diff; without it, permissions are reported as unknown, never guessed.</li>
           <li><code>--fail-on behavior|permissions|any|none</code> gates CI (default <code>any</code>). <code>--json</code> prints the morrow-impact v1 report.</li>
         </ul>
-        <p>The browser build runs the same report through the <code>impact</code> and <code>generate_test</code> RPCs. <a class="card-link" href="/#workbench">Replay 60 orders against a pricing edit on the homepage &rarr;</a></p>
+        <p>The browser build runs the same report through the <code>impact</code> and <code>generate_test</code> RPCs. <a class="card-link" href="/#orders">Replay 60 orders against a pricing edit on the homepage &rarr;</a></p>
 
         <h3 id="compare-explore">Find differences: morrow compare and morrow explore</h3>
         <p><code>morrow compare</code> runs the same inputs through an export of two program versions and reports the first input where they disagree. <code>morrow explore</code> reports, for each branch edge of an export, whether some input reaches it.</p>
@@ -1971,7 +1972,7 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         </ul>
 
         <h2 id="embedding">6. Host embedding</h2>
-        <p>The Rust crate <code>morrow</code> is the reference API. Every other language goes through one C99 ABI (<code>c/include/morrow.h</code>, ABI version 1) with idiomatic wrappers on top. All bindings support blocking calls, stepped runs, and deferred host calls.</p>
+        <p>Rust uses the <code>morrow</code> crate directly. JavaScript and TypeScript use WebAssembly. The other bindings share the C99 interface (<code>c/include/morrow.h</code>, ABI version 1). All bindings support blocking calls, stepped runs, and deferred host calls.</p>
 
         <nav class="jump-index" aria-label="Host languages">
           <div class="jump-index-head"><span>Jump to a host language</span><span>17 languages</span></div>
@@ -2285,6 +2286,7 @@ defer outcome.deinit();
         <p>For stepped runs, declare externs with <code>linker.deferExtern(...)</code>, then <code>vm.start</code>, <code>vm.step</code>, and <code>vm.provide</code>.</p>
 
         <h3 id="go">Go 1.27</h3>
+        <p>Using the published Go module? Set <code>CGO_CFLAGS</code> to include the directory containing <code>morrow.h</code> and <code>CGO_LDFLAGS</code> to the static library path. Follow the <a href="https://github.com/morrow-lang/morrow/blob/main/go/README.md">Go setup guide</a>.</p>
         <p>The <code>go/</code> package uses cgo against the static library and passes <code>go test -race</code>. With <code>Linker.Defer</code>, host calls are answered from plain Go code, so C never calls back into Go.</p>
         <pre data-lang="go">
 linker := morrow.NewLinker()

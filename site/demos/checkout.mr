@@ -1,0 +1,14 @@
+pub record Receipt {
+    discount: Int,
+    shipping: Int,
+    total: Int,
+}
+
+pub pure fn main() -> Receipt {
+    let subtotal = 5300
+    let percent = 5
+    let discount = subtotal * percent / 100
+    let net = subtotal - discount
+    let shipping = if net >= 5000 { 0 } else { 495 }
+    Receipt(discount, shipping, total: net + shipping)
+}

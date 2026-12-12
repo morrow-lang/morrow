@@ -25,7 +25,7 @@
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 1.0", cls: "bar-morrow" },
+    morrow: { name: "Morrow 0.9", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -37,32 +37,32 @@
     startup: {
       workload: "cold_vm_new",
       subs: { morrow: "Vm::new()", lua55: "luaL_newstate + safe libs", luajit: "luaL_newstate + safe + jit", rhai: "Engine::new()" },
-      note: "Time to create a fresh sandbox (lower is better). Morrow allocates nothing until the first call, so starting a new sandbox takes 0.02 us (358x faster than Lua 5.5 and 3,617x faster than Rhai).",
+      note: "Create an empty VM. This excludes compiling or loading a script and calling it.",
     },
     cold: {
       workload: "cold_plugin_call",
       subs: { rust: "reference baseline", morrow: "load + link + Vm::new + call", lua55: "new state + load chunk + call", luajit: "new state + load chunk + call", rhai: "new Engine + call shared AST" },
-      note: "One plugin call inside a brand-new sandbox, including load, link, and run. Morrow finishes in 18.67 us, beating Lua 5.5 (24.22 us), LuaJIT (37.84 us), and Rhai (186.13 us).",
+      note: "Load a plugin into a fresh sandbox and call it once.",
     },
     json: {
       workload: "warm_json_digest",
       subs: { rust: "reference baseline", morrow: "parse_json + digest()", rhai: "built-in JSON + Rust SHA-256", luajit: "pure Lua JSON + bit SHA-256", lua55: "pure Lua JSON + SHA-256" },
-      note: "Parse a JSON config, update fields, format it canonically, and compute a SHA-256 hash. Every engine produced the same 64-hex hash. Morrow runs 27.5x faster than Lua 5.5, 3.1x faster than LuaJIT, and 2.6x faster than Rhai.",
+      note: "Parse JSON, update the config, write canonical JSON and compute SHA-256. Every engine produced the same digest.",
     },
     completer: {
       workload: "warm_completer_50",
       subs: { rust: "reference baseline", luajit: "warm JIT trace", lua55: "warm interpreter", morrow: "warm blocking call", morrow_stepped: "slice=200 + deferred host", rhai: "warm AST interpreter" },
-      note: "Filter 50 git branches, rank the default branch first, sort, and keep the top 12. Honest result: Lua 5.5 wins the median (8.74 us vs 12.36 us) and LuaJIT is faster still. Morrow has no garbage-collector pauses, so its 12.56 us p95 beats Lua 5.5 (12.88 us p95), and it is 7.2x faster than Rhai. Pausing every 200 instructions adds 0.24 us.",
+      note: "Rank 50 Git branches and keep the top 12. The stepped variant pauses every 200 instructions and handles a deferred host call.",
     },
     compute: {
       workload: "warm_sieve_2000",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Pure compute: sieve of Eratosthenes to 2,000 (303 primes). Honest trade-off: LuaJIT is 12.1x faster and Lua 5.5 is 2.0x faster because Morrow meters instructions and memory on every step. The v0.9 VM cut this from 104.13 us to 74.44 us (29% faster than v0.6.0), and Morrow is 20.1x faster than Rhai. Pick LuaJIT for heavy numeric loops.",
+      note: "Find the 303 primes below 2,000 with the sieve of Eratosthenes.",
     },
     fib: {
       workload: "warm_fib_22",
       subs: { rust: "LLVM -O3", luajit: "tracing JIT", lua55: "register interpreter", morrow: "instruction-capped VM", rhai: "AST interpreter" },
-      note: "Recursive fib(22), a function-call stress test. The v0.9 VM cut this from 1,269.51 us to 812.84 us (36% faster than v0.6.0). Lua 5.5 still wins by 3.2% (788.02 us), LuaJIT is 8.8x faster, and Morrow is 25.7x faster than Rhai.",
+      note: "Call a recursive Fibonacci function with an input of 22.",
     },
     footprint: {
       unit: "KiB",
@@ -73,7 +73,7 @@
         { key: "morrow_full_delta", name: "Morrow full", sub: "VM + compiler + stdlib", cls: "bar-stepped" },
         { key: "rhai_full_delta", name: "Rhai 1.27.0", sub: "default features, binary delta", cls: "bar-rhai" },
       ],
-      note: "Stripped binary size (lower is better), built with the size profile and fat LTO. The Morrow VM-only build adds 280 KiB and includes bytecode validation, stepped execution, checkpoints, typed JSON, SHA-256, and glob matching. That is 5% smaller than liblua.so.5.5 (294 KiB) and 5.7x smaller than Rhai (1,585 KiB).",
+      note: "Compare stripped libraries with the code added to a host binary. The VM-only build runs precompiled scripts.",
     },
   };
 
@@ -831,12 +831,6 @@ cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };
 
-  // One-line commands for the install bar in the hero. The full list is INSTALL_SNIPPETS.
-  const INSTALL_QUICK = {
-    brew: "brew install niklas-heer/tap/morrow",
-    nix: "nix profile install github:morrow-lang/morrow"
-  };
-
   if (typeof module === "object" && module && module.exports) {
     module.exports.SCENARIOS = SCENARIOS;
     module.exports.BENCH_RESULTS = BENCH_RESULTS;
@@ -857,25 +851,17 @@ cd morrow && cargo build --release -p morrow-cli
     });
   }
 
-  // Hero install bar: brew / nix switch and copy
-  let activeQuick = "brew";
-  const quickCmd = document.getElementById("qi-cmd");
-  function renderQuick(key) {
-    if (!INSTALL_QUICK[key] || !quickCmd) return;
-    activeQuick = key;
-    quickCmd.textContent = INSTALL_QUICK[key];
-    quickCmd.scrollLeft = 0;
-    document.querySelectorAll("[data-quick]").forEach((b) => {
-      const on = b.dataset.quick === key;
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-pressed", String(on));
-    });
+  const host = document.getElementById("starter-host");
+  const starter = document.getElementById("starter-code");
+  function showStarter() {
+    starter.textContent = `morrow init --host ${host.value} --template rules shop
+cd shop
+morrow test plugins/sample.mr
+morrow replay plugins/sample.mr traces/sample.json`;
   }
-  document.querySelectorAll("[data-quick]").forEach((btn) => {
-    btn.addEventListener("click", () => renderQuick(btn.dataset.quick));
-  });
-  wireCopy(document.getElementById("copy-quick"), () => INSTALL_QUICK[activeQuick]);
-  renderQuick("brew");
+  host.addEventListener("change", showStarter);
+  showStarter();
+  wireCopy(document.getElementById("copy-starter"), () => starter.textContent);
 
   // Launch film. Without this script the video keeps its native controls. With it, a
   // play overlay covers the poster until playback starts, then the controls take over.
@@ -910,7 +896,7 @@ cd morrow && cargo build --release -p morrow-cli
   const benchBars = document.getElementById("bench-bars");
   const benchNote = document.getElementById("bench-note");
   const benchLog = document.getElementById("bench-log");
-  let activeBench = "startup";
+  let activeBench = "cold";
 
   function fmtNum(v) {
     if (v >= 100) return v.toLocaleString("en-US", { maximumFractionDigits: 1 });
@@ -971,13 +957,14 @@ cd morrow && cargo build --release -p morrow-cli
     benchNote.innerHTML = `${BENCH_VIEWS[key].note} <span class="bench-meta">${key === "footprint" ? "Stripped builds" : "p50 of warmed runs"}, measured ${measured} on ${BENCH_RESULTS.machine}.</span> <a href="https://github.com/morrow-lang/morrow/tree/main/benchmarks" target="_blank" rel="noopener">Inspect benchmarks/ &rarr;</a>`;
     document.querySelectorAll("[data-bench-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.benchTab === key);
+      b.setAttribute("aria-pressed", String(b.dataset.benchTab === key));
     });
   }
   document.querySelectorAll("[data-bench-tab]").forEach((btn) => {
     btn.addEventListener("click", () => renderBench(btn.dataset.benchTab));
   });
   if (benchLog) benchLog.addEventListener("change", () => renderBench(activeBench));
-  renderBench("startup");
+  renderBench("cold");
 
   // "Why Morrow over Lua and Rhai?" scenario switcher
   function escHtml(s) {
@@ -1017,20 +1004,20 @@ cd morrow && cargo build --release -p morrow-cli
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
     vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 1.0", s.morrow);
-    vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
+    vsTrade.innerHTML = `${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsTry.textContent = s.playground.startsWith("/sandbox.html")
       ? "Try this attack in the Sandbox \u2192"
-      : "Try this live in Playground \u2192";
+      : "Try it in the playground \u2192";
     vsPills.querySelectorAll("[data-vs]").forEach((b) => {
       const on = b.dataset.vs === id;
       b.classList.toggle("active", on);
-      b.setAttribute("aria-selected", String(on));
+      b.setAttribute("aria-pressed", String(on));
     });
   }
 
   if (vsPills) {
-    vsPills.innerHTML = SCENARIOS.map((s, i) => `<button class="vs-pill" type="button" role="tab" data-vs="${s.id}"><span>${i + 1}</span>${escHtml(s.title)}</button>`).join("");
+    vsPills.innerHTML = SCENARIOS.map((s, i) => `<button class="vs-pill" type="button" data-vs="${s.id}"><span>${i + 1}</span>${escHtml(s.title)}</button>`).join("");
     vsPills.querySelectorAll("[data-vs]").forEach((b) => b.addEventListener("click", () => renderScenario(b.dataset.vs)));
     renderScenario(SCENARIOS[0].id);
   }
@@ -1090,6 +1077,7 @@ cd morrow && cargo build --release -p morrow-cli
     installCode.innerHTML = highlightCode(raw, "sh");
     document.querySelectorAll("[data-install-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.installTab === key);
+      b.setAttribute("aria-pressed", String(b.dataset.installTab === key));
     });
   }
   document.querySelectorAll("[data-install-tab]").forEach((btn) => {

@@ -397,102 +397,6 @@ h1 {
   background: #172136;
 }
 
-/* Hero: one-line install bar with a brew / nix switch. */
-.quick-install {
-  max-width: 560px;
-}
-
-.qi-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 8px 7px 14px;
-  background: var(--bg-code);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: 0.84rem;
-  transition: border-color 0.15s ease;
-}
-
-.qi-bar:hover {
-  border-color: var(--border-strong);
-}
-
-.qi-prompt {
-  flex: none;
-  color: var(--amber);
-  user-select: none;
-}
-
-/* The command stays on one line. On very narrow phones it scrolls inside the bar. */
-.qi-cmd {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-  font: inherit;
-  line-height: 1.9;
-  color: #dbe4f0;
-}
-
-.qi-cmd::-webkit-scrollbar {
-  display: none;
-}
-
-.qi-bar .copy-btn {
-  flex: none;
-}
-
-.qi-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  margin-top: 10px;
-}
-
-.qi-chips {
-  display: inline-flex;
-  gap: 6px;
-}
-
-.qi-chip {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  line-height: 1.5;
-  padding: 3px 11px;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-}
-
-.qi-chip:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
-}
-
-.qi-chip.active {
-  color: var(--amber);
-  background: var(--amber-soft);
-  border-color: rgba(242, 160, 70, 0.28);
-}
-
-.qi-more {
-  font-size: 0.84rem;
-  color: var(--text-muted);
-  transition: color 0.15s ease;
-}
-
-.qi-more:hover {
-  color: var(--amber);
-}
-
 /* Launch film */
 .film {
   max-width: 1000px;
@@ -1347,11 +1251,6 @@ footer.footer {
   .hero-copy .hero-actions .btn-primary,
   .hero-copy .hero-actions .btn-secondary {
     flex: 1 1 100%;
-  }
-  .qi-bar {
-    font-size: 0.74rem;
-    padding-left: 12px;
-    gap: 8px;
   }
   .hero-grid pre.code-body {
     font-size: 0.76rem;
@@ -3457,87 +3356,6 @@ section[id], .showcase-tab {
 }
 
 /* ---- Labs shared by the playground and the sandbox page ---- */
-
-/* Landing page: one compact row linking the features merged since the last tag. */
-.new-strip {
-  display: grid;
-  grid-template-columns: auto repeat(6, minmax(0, 1fr));
-  gap: 8px;
-  align-items: stretch;
-  margin-top: 16px;
-}
-
-.new-strip-label {
-  display: flex;
-  align-items: center;
-  padding-right: 6px;
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--amber);
-  white-space: nowrap;
-}
-
-.new-chip {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  min-width: 0;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  color: var(--text);
-  text-decoration: none;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.new-chip:hover,
-.new-chip:focus-visible {
-  border-color: rgba(242, 160, 70, 0.5);
-  background: var(--amber-soft);
-}
-
-.new-chip strong {
-  font-size: 0.8125rem;
-  line-height: 1.25;
-}
-
-.new-chip span {
-  font-size: 0.75rem;
-  line-height: 1.3;
-  color: var(--text-muted);
-}
-
-.new-chip-cta {
-  border-color: rgba(242, 160, 70, 0.4);
-}
-
-.new-chip-cta strong {
-  color: var(--amber);
-}
-
-@media (max-width: 1100px) {
-  .new-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .new-strip-label {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 700px) {
-  .new-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .new-chip span {
-    display: none;
-  }
-}
 
 .pg-hero-note {
   margin: 14px 2px 0;
@@ -5817,20 +5635,6 @@ a.cl-version:hover {
   color: #f4c1c9;
 }
 
-.bench-v09 {
-  border-color: rgba(242, 160, 70, 0.3);
-  background: rgba(242, 160, 70, 0.06);
-}
-
-.bench-v09 .prod-tag {
-  color: var(--amber);
-  background: var(--amber-soft);
-}
-
-.new-chip code {
-  font-size: 0.92em;
-}
-
 @media (max-width: 560px) {
   .hero-editor {
     max-height: 320px;
@@ -5987,60 +5791,10 @@ a.cl-version:hover {
 }
 
 /* ------------------------------------------------------------------------------------
-   v0.13 home page: "See what your code will do tomorrow" and the three-demo workbench
+   Homepage workbench
    ------------------------------------------------------------------------------------ */
 
 .tok-warn { color: var(--amber); font-weight: 600; }
-
-.hero-tomorrow {
-  padding-top: 56px;
-}
-
-.hero-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
-  gap: 48px;
-  align-items: end;
-  margin-bottom: 32px;
-}
-
-.hero-tomorrow h1 {
-  font-size: clamp(2.3rem, 5vw, 3.9rem);
-}
-
-.hero-tomorrow .hero-lead {
-  max-width: 660px;
-}
-
-.hero-tomorrow .hero-actions {
-  margin-bottom: 0;
-}
-
-.hero-side {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-
-.hero-points {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-  font-size: 0.88rem;
-  color: var(--text-muted);
-}
-
-.hero-points li {
-  padding-left: 14px;
-  border-left: 2px solid var(--border-strong);
-}
-
-.hero-points strong {
-  color: var(--amber);
-}
 
 .workbench {
   min-width: 0;
@@ -6713,12 +6467,6 @@ a.cl-version:hover {
 }
 
 @media (max-width: 1100px) {
-  .hero-head {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
-    align-items: start;
-  }
-
   .wb-split {
     grid-template-columns: minmax(0, 1fr);
   }

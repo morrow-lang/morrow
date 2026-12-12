@@ -25,6 +25,7 @@ import { AGENT_SOURCE, runAgentScenario, sneakySource } from "../labs/agent-scen
 import { readEnvelope, sealedFlipTargets } from "../labs/mrse.js";
 import { flameRows, flameTree } from "../labs/profiler.js";
 import { runTour } from "../labs/tour.js";
+import { recordCheckout } from "../demos/checkout.js";
 import { WORKBENCH_DEMOS } from "../hero.js";
 import { REPLAY_HELPERS, REPLAY_OPS, RuntimeWorker } from "../labs/worker-client.js";
 import { diffLines, simulatedReply } from "../labs/time-travel.js";
@@ -195,10 +196,22 @@ test("worker client exposes a helper for every Replay and impact RPC", () => {
   for (const name of REPLAY_HELPERS) assert.equal(typeof RuntimeWorker.prototype[name], "function", name);
 });
 
+test("checkout replays the recorded total, including the free shipping threshold", async () => {
+  const { call } = await loadRuntime();
+  const source = await readFile(new URL("../demos/checkout.mr", import.meta.url), "utf8");
+  const replay = await recordCheckout(call, source);
+  const original = { discount: 265, shipping: 0, total: 5035 };
+  assert.deepEqual((await replay(5, false)).after, original);
+  const edited = await replay(8, false);
+  assert.deepEqual(edited.before, original);
+  assert.deepEqual(edited.after, { discount: 424, shipping: 495, total: 5371 });
+  assert.deepEqual((await replay(8, true)).after, { discount: 424, shipping: 0, total: 4876 });
+});
+
 test("every demo script parses", async () => {
   const dir = new URL("../demos/", import.meta.url);
   const files = (await readdir(dir)).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["ai-agent.js", "prod-rule.js", "tiny-world.js"]);
+  assert.deepEqual(files.sort(), ["ai-agent.js", "checkout.js", "prod-rule.js", "tiny-world.js"]);
   for (const f of files) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(f, dir))]);
 });
 

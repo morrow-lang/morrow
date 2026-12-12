@@ -254,6 +254,36 @@ test("the header keeps one row of links down to 961px on every page", async () =
   }
 });
 
+test("checkout shows the rule that changed, and the starter switches hosts", async () => {
+  const page = await open("/", 320);
+  const state = (value) => page.waitFor(`document.querySelector('#checkout').dataset.state === '${value}'`);
+  await state("higher");
+  assert.equal(await page.text("#order-delta"), "$3.36 more");
+  await page.click(".order-details summary");
+  await page.click("input[name=fixed]");
+  await state("lower");
+  assert.equal(await page.text("#after-total"), "$48.76");
+  assert.match(await page.text("#order-source"), /if subtotal >= 5000/);
+  await page.click('input[name=percent][value="5"]');
+  await state("same");
+  assert.equal(await page.text("#order-delta"), "Same total");
+  await page.fill("#starter-host", "python");
+  assert.match(await page.text("#starter-code"), /--host python --template rules shop/);
+  await assertNoOverflow(page, "expanded checkout");
+  await assertClean(page, "checkout");
+  await page.close();
+});
+
+test("links to a specific workbench example select the requested tab", async () => {
+  const page = await open("/#orders");
+  await page.waitFor(homeSettled("prod-rule"), 30000);
+  await page.evaluate("location.hash = '#agent'");
+  await page.waitFor(homeSettled("ai-agent"));
+  assert.equal(await page.evaluate("document.querySelector('#workbench').dataset.demo"), "ai-agent");
+  await assertClean(page, "demo links");
+  await page.close();
+});
+
 test("home tiny world: the rule drives the world, the scrubber rewinds exactly, and an edit forks the future", async () => {
   const page = await open("/", 1440, { "prefers-reduced-motion": "reduce" });
   await page.waitFor(homeSettled("tiny-world"), 20000, "tiny world to load");
@@ -396,6 +426,25 @@ test("home prod rule: impact replays 60 orders, shows field diffs, and the regre
   assert.equal(await shared.evaluate("document.querySelector('#pr-stage').dataset.selected"), "O-4107");
   await assertClean(shared, "shared prod rule");
   await shared.close();
+});
+
+test("orders distinguish traps, incompatible scripts and compile errors from unchanged discounts", async () => {
+  const page = await open("/#orders");
+  await page.waitFor(homeSettled("prod-rule"), 30000);
+  const original = await page.evaluate("document.querySelector('#wb-input').value");
+  await page.fill("#wb-input", original.replace("let cents =", "let cents = 1 / (percent - percent) +"));
+  await page.waitFor("document.querySelectorAll('#pr-orders button').length === 60");
+  assert.match(await page.text("#pr-inspect"), /DivisionByZero/);
+  await page.fill("#wb-input", original.replace("customer_discount", "renamed"));
+  await page.waitFor("document.querySelector('#pr-stage').dataset.state === 'incomplete'");
+  assert.match(await page.text("#pr-metrics"), /60 of 60 orders could not be compared/);
+  assert.equal(await page.text("#pr-inspect"), "");
+  await page.fill("#wb-input", "broken");
+  await page.waitFor("document.querySelector('#pr-stage').dataset.state === 'rejected'");
+  assert.equal(await page.text("#pr-metrics"), "");
+  assert.equal(await page.evaluate("document.querySelector('#pr-test').disabled"), true);
+  await assertClean(page, "invalid rules");
+  await page.close();
 });
 
 test("home workbench: every demo fits small screens while it is used", async () => {
