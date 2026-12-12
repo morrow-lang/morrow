@@ -791,7 +791,12 @@ const fn template_docs(template: InitTemplate) -> TemplateDocs {
                        After a call's arguments change, Morrow reuses the recorded reply \
                        and marks later differences as uncertain.\n\n\
                        Add `--inspect g1` to see an example or `--save-test g1` to print a \
-                       test that checks the original behavior.\n",
+                       test that checks the original behavior.\n\n\
+                       For a change the sample orders miss, start over with a fresh copy. \
+                       Change `host.Tier::Gold => 5` to `host.Tier::Gold => 8`. The Gold \
+                       order already gets 20% off with a coupon, so neither recorded total \
+                       changes. Add `--cases 4096` to the compare command above to find a \
+                       Gold order without a coupon that pays less.\n",
         },
         InitTemplate::Agent => TemplateDocs {
             what: "an AI support agent: the agent script reads tickets and answers them through \

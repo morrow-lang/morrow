@@ -573,6 +573,46 @@ fn rules_readme_example_edit_is_caught_by_compare_and_impact() {
     );
 }
 
+#[test]
+fn wider_compare_finds_a_discount_change_that_recorded_coupons_mask() {
+    let dir = scratch("rules-readme-coupon");
+    let project = scaffold(&dir, "rust", "rules", "rules");
+    let readme = fs::read_to_string(project.join("README.md")).unwrap();
+    assert!(readme.contains("--cases 4096"), "{readme}");
+    let rules = fs::read_to_string(project.join("plugins/sample.mr")).unwrap();
+    let next = rules.replace("host.Tier::Gold => 5", "host.Tier::Gold => 8");
+    fs::write(project.join("plugins/next.mr"), next).unwrap();
+    let impact = morrow_in(
+        &project,
+        &[
+            "impact",
+            "--against",
+            "traces/",
+            "--baseline",
+            "permissions.reach.json",
+            "plugins/next.mr",
+        ],
+    );
+    assert_exit(&impact, 0);
+    assert!(stdout(&impact).contains("0 changed behavior"));
+    let compared = morrow_in(
+        &project,
+        &[
+            "compare",
+            "--fn",
+            "quote",
+            "--cases",
+            "4096",
+            "plugins/sample.mr",
+            "plugins/next.mr",
+        ],
+    );
+    assert_exit(&compared, 1);
+    let text = stdout(&compared);
+    assert!(text.contains("host.Tier::Gold"), "{text}");
+    assert!(text.contains("coupon: None"), "{text}");
+}
+
 /// The agent README's suggested reply-text edit fails the sample test and shows up in impact,
 /// as the README says.
 #[test]
