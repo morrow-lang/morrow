@@ -207,7 +207,7 @@ fn directory_and_name_defaults() {
         0,
     );
     let go_mod = fs::read_to_string(dir.join("Shop/go.mod")).unwrap();
-    assert!(go_mod.starts_with("module shop\n"), "{go_mod}");
+    assert_eq!(go_mod.lines().next(), Some("module shop"), "{go_mod}");
     let go_require = format!(
         "require github.com/morrow-lang/morrow/go v{}",
         env!("CARGO_PKG_VERSION")

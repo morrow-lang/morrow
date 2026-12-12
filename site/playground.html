@@ -83,7 +83,7 @@
             <span class="num">02</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
           </button>
           <button class="lab-tab" id="v09-tab" data-lab="v09" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">03</span><strong>Language v0.9</strong><span class="desc">pure, uses, impl, b'x'</span>
+            <span class="num">03</span><strong>Language Tour</strong><span class="desc">pure, uses, impl, b'x'</span>
           </button>
           <button class="lab-tab" id="profiler-tab" data-lab="profiler" role="tab" aria-selected="false" tabindex="-1" type="button">
             <span class="num">04</span><strong>Profiler</strong><span class="desc">flame graph &amp; --diff</span>
@@ -242,7 +242,7 @@
             <!-- Language v0.9 tour -->
             <div class="code-window pg-panel" data-lab-panel="v09" hidden>
               <div class="window-bar">
-                <span class="pg-panel-title">Language v0.9, checked live</span>
+                <span class="pg-panel-title">Language Tour, checked live</span>
                 <span class="pg-badge" id="tr-state">Waiting for WASM</span>
               </div>
               <div class="pg-panel-body">
@@ -512,7 +512,7 @@ fn complete(ctx) {
               <p>Rhai scripts are dynamically typed, so a map key typo is only found when that branch executes.</p>
             </article>
             <article class="vs-card good">
-              <header><span class="vs-engine morrow">Morrow 0.9</span><span class="vs-badge good">Rejected before load</span></header>
+              <header><span class="vs-engine morrow">Morrow 1.0</span><span class="vs-badge good">Rejected before load</span></header>
               <pre class="code-body" data-lang="sh">$ morrow check complete.mr</pre>
               <div class="vs-out"><span class="tok-err">error[E0203]</span>: record `zdeck.Context` has no field `currnt`
   = help: did you mean `current`?
