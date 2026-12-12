@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://morrow-lang.org/#game">Try it live</a> ·
-  <a href="https://morrow-lang.org/#film">Watch the film (55s)</a> ·
+  <a href="https://youtu.be/xMgkaCNFiqE">Watch on YouTube (55s)</a> ·
   <a href="#install">Install</a> ·
   <a href="#embedding">Embed in your app</a> ·
   <a href="https://morrow-lang.org/docs.html">Documentation</a> ·
@@ -16,6 +16,10 @@ Morrow is a small, statically typed programming language you embed in your app. 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
 ## One language, three apps
+
+<p align="center">
+  <a href="https://youtu.be/xMgkaCNFiqE"><img src="site/assets/morrow-watch.webp" width="640" alt="Watch Morrow 1.0 on YouTube. One language, three apps in 55 seconds."></a>
+</p>
 
 | Try it in your browser | What to change | What happens |
 | --- | --- | --- |

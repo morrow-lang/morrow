@@ -863,34 +863,23 @@ morrow replay plugins/sample.mr traces/sample.json`;
   showStarter();
   wireCopy(document.getElementById("copy-starter"), () => starter.textContent);
 
-  // Launch film. Without this script the video keeps its native controls. With it, a
-  // play overlay covers the poster until playback starts, then the controls take over.
-  const filmVideo = document.getElementById("film-video");
-  const filmPlay = document.getElementById("film-play");
+  // The local poster and transcript load without contacting YouTube.
   const filmFrame = document.getElementById("film-frame");
-  function playFilm() {
-    if (!filmVideo) return;
-    const started = filmVideo.play();
-    if (started && typeof started.catch === "function") started.catch(() => {});
+  const player = document.getElementById("film-player")?.content.querySelector("iframe");
+  function playFilm(event) {
+    if (!filmFrame || !player || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    let frame = filmFrame.querySelector("iframe");
+    if (!frame) {
+      frame = player.cloneNode(true);
+      filmFrame.replaceChildren(frame);
+    }
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    filmFrame.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
+    frame.focus({ preventScroll: true });
   }
-  if (filmVideo && filmPlay) {
-    filmVideo.controls = false;
-    filmPlay.hidden = false;
-    filmPlay.addEventListener("click", playFilm);
-    filmVideo.addEventListener("play", () => {
-      filmPlay.hidden = true;
-      filmVideo.controls = true;
-    });
-  }
-  const watchFilm = document.getElementById("watch-film");
-  if (watchFilm && filmVideo && filmFrame) {
-    watchFilm.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      filmFrame.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "center" });
-      playFilm();
-    });
-  }
+  document.getElementById("film-play")?.addEventListener("click", playFilm);
+  document.getElementById("watch-film")?.addEventListener("click", playFilm);
 
   // Benchmark explorer, built from BENCH_RESULTS
   const benchBars = document.getElementById("bench-bars");

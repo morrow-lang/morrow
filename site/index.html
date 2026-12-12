@@ -8,9 +8,9 @@
   <meta property="og:title" content="Morrow | See what your code will do tomorrow">
   <meta property="og:description" content="Embed a typed scripting language in your app. Limit what plugins can call and replay recorded runs against an edit to see exactly what changes.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
-  <meta property="og:video" content="https://morrow-lang.org/assets/morrow-three-apps.mp4">
-  <meta property="og:video:secure_url" content="https://morrow-lang.org/assets/morrow-three-apps.mp4">
-  <meta property="og:video:type" content="video/mp4">
+  <meta property="og:video" content="https://www.youtube-nocookie.com/embed/xMgkaCNFiqE">
+  <meta property="og:video:secure_url" content="https://www.youtube-nocookie.com/embed/xMgkaCNFiqE">
+  <meta property="og:video:type" content="text/html">
   <meta property="og:video:width" content="1920">
   <meta property="og:video:height" content="1080">
   <meta property="og:url" content="https://morrow-lang.org">
@@ -275,20 +275,21 @@
         <div class="section-header"><span class="overline">Morrow 1.0 · 55 seconds</span><h2>One language, three apps</h2></div>
         <figure class="film">
           <div class="film-frame" id="film-frame">
-            <video id="film-video" aria-label="One language, three apps" controls playsinline preload="none" width="1920" height="1080" poster="/assets/morrow-three-apps.jpg">
-              <source src="/assets/morrow-three-apps.mp4" type="video/mp4">
-              <track kind="captions" src="/assets/morrow-three-apps.en.vtt" srclang="en" label="English">
-              <a href="/assets/morrow-three-apps.mp4">Download the Morrow 1.0 film (MP4)</a>
-            </video>
-            <button class="film-play" id="film-play" type="button" aria-label="Play the Morrow 1.0 film" hidden>
+            <img class="film-poster" src="/assets/morrow-three-apps.jpg" alt="" width="1920" height="1080" loading="lazy">
+            <template id="film-player">
+              <iframe title="Morrow 1.0, one language, three apps" src="https://www.youtube-nocookie.com/embed/xMgkaCNFiqE?autoplay=1"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
+                referrerpolicy="strict-origin-when-cross-origin"></iframe>
+            </template>
+            <a class="film-play" id="film-play" href="https://youtu.be/xMgkaCNFiqE" aria-label="Play the Morrow 1.0 film on YouTube">
               <span class="film-play-disc">
                 <svg viewBox="0 0 16 16" width="30" height="30" fill="currentColor" aria-hidden="true"><path d="M3.5 1.8v12.4a.6.6 0 0 0 .92.5l9.6-6.2a.6.6 0 0 0 0-1L4.42 1.3a.6.6 0 0 0-.92.5Z"/></svg>
               </span>
-            </button>
+            </a>
           </div>
           <figcaption>
             <span>English captions · Narrated with Niklas’s AI voice clone</span>
-            <span><a class="card-link" href="/assets/morrow-three-apps.mp4" download>Download MP4</a> &middot; <a class="card-link" href="#apps">Try all three ↑</a></span>
+            <span><a class="card-link" href="https://youtu.be/xMgkaCNFiqE">Watch on YouTube</a> &middot; <a class="card-link" href="/assets/morrow-three-apps.mp4" download>Download MP4</a> &middot; <a class="card-link" href="#apps">Try all three ↑</a></span>
             <details class="film-text">
               <summary>Read the film</summary>
               <p>Morrow is a programming language you embed in your app. One language. Three very different apps.</p>

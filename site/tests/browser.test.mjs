@@ -186,7 +186,7 @@ test("the server sends the strict Content Security Policy", async () => {
   const res = await fetch(`${base}/sandbox.html`);
   assert.equal(res.headers.get("content-security-policy"),
     "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-    + "media-src 'self'; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+    + "media-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
 });
 
 test("every page at every width: no sideways scroll, console errors, or CSP violations", async () => {
@@ -308,26 +308,32 @@ test("#game, #editor and #tool open the matching hero tab", async () => {
   }
 });
 
-test("the narrated film plays with English captions and a transcript", async (t) => {
-  const page = await open("/", 320);
-  try {
-    await page.click(".film-text summary");
-    assert.match(await page.text(".film-text"), /five survive/);
-    await assertNoOverflow(page, "film transcript");
-    const video = "document.querySelector('#film-video')";
-    if (!await page.evaluate(`${video}.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"')`)) {
-      t.skip("Browser lacks H.264 and AAC playback");
-      return;
+test("the poster and film link load YouTube only on demand", async () => {
+  for (const trigger of ["#film-play", "#watch-film"]) {
+    const page = await open("/", 320);
+    try {
+      await page.click(".film-text summary");
+      assert.match(await page.text(".film-text"), /five survive/);
+      await assertNoOverflow(page, "film transcript");
+      assert.equal(await page.evaluate("document.querySelectorAll('#film-frame iframe').length"), 0);
+      const url = new URL(await page.evaluate("document.querySelector('#film-play').href"));
+      assert.equal(url.origin, "https://youtu.be");
+      assert.match(url.pathname, /^\/[A-Za-z0-9_-]{11}$/);
+      // Verify the exact embed URL, then use an inert player for the offline test.
+      const source = await page.evaluate(`(() => {
+        const player = document.querySelector('#film-player').content.querySelector('iframe');
+        const src = player.src;
+        player.removeAttribute('src');
+        return src;
+      })()`);
+      assert.equal(source, `https://www.youtube-nocookie.com/embed${url.pathname}?autoplay=1`);
+      await page.click(trigger);
+      assert.equal(await page.evaluate("document.querySelectorAll('#film-frame iframe').length"), 1);
+      await assertNoOverflow(page, "film player");
+      await assertClean(page, "film");
+    } finally {
+      await page.close();
     }
-    await page.evaluate(`${video}.muted = true; ${video}.querySelector("track").track.mode = "showing"`);
-    await page.click("#watch-film");
-    await page.waitFor(`${video}.currentTime > 0 && ${video}.videoWidth === 1920`);
-    await page.waitFor(`${video}.querySelector("track").track.cues?.length === 26`);
-    assert.equal(await page.evaluate(`Math.round(${video}.duration)`), 55);
-    assert.equal(await page.evaluate(`${video}.controls && document.querySelector('#film-play').hidden`), true);
-    await assertClean(page, "film playback");
-  } finally {
-    await page.close();
   }
 });
 
