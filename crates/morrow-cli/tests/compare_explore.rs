@@ -232,6 +232,36 @@ fn compare_save_test_writes_a_runnable_regression_test() {
     assert_exit(&out, 0);
 }
 
+/// Saving twice into the same module must not duplicate the test name, which would make the
+/// module fail to compile.
+#[test]
+fn compare_save_test_twice_keeps_the_module_compiling() {
+    let dir = scratch("compare_save_twice");
+    discount_files(&dir);
+    let save = || {
+        morrow(
+            &dir,
+            &["compare", "--save-test", "new.mr", "old.mr", "new.mr"],
+        )
+    };
+    let first = save();
+    assert_exit(&first, 1);
+    // The test name must still be recognized after a whitespace edit.
+    let path = dir.join("new.mr");
+    let saved = fs::read_to_string(&path).unwrap();
+    fs::write(&path, saved.replace("test \"price", "test   \"price")).unwrap();
+    let second = save();
+    assert_exit(&second, 1);
+    assert!(
+        stdout(&second).contains("Saved regression test \"price matches the previous version 2\""),
+        "{}",
+        stdout(&second)
+    );
+    let out = morrow(&dir, &["test", "new.mr"]);
+    assert_exit(&out, 1);
+    assert!(stdout(&out).contains("2 failed"), "{}", stdout(&out));
+}
+
 #[test]
 fn compare_usage_errors_exit_2_and_list_candidate_exports() {
     let dir = scratch("compare_usage");

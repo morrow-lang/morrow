@@ -398,9 +398,30 @@ fn saved_test_passes_on_the_original_and_fails_on_the_edit() {
             stdout(&out)
         );
     }
+    // A second save must leave both tests runnable and return the actual name in JSON.
+    let out = fx.impact(
+        "agent_new.mr",
+        &[
+            "--baseline",
+            &baseline,
+            "--save-test",
+            "g1",
+            "--out",
+            &fx.path("keep.mr"),
+            "--json",
+        ],
+    );
+    assert_exit(&out, 0);
+    let name = "impact g1: mcp_tools.post_reply visibility changed (urgent-T-1.json) 2";
+    assert!(
+        stdout(&out).contains(&format!("\"test_name\":\"{name}\"")),
+        "{}",
+        stdout(&out)
+    );
     let lib = fx.lib();
     let keep = morrow(&["test", "--lib", &lib, &fx.path("keep.mr")]);
     assert_exit(&keep, 0);
+    assert!(stdout(&keep).contains(name), "{}", stdout(&keep));
     let edit = morrow(&["test", "--lib", &lib, &fx.path("edit.mr")]);
     assert_exit(&edit, 1);
     assert!(stdout(&edit).contains("impact g1"), "{}", stdout(&edit));

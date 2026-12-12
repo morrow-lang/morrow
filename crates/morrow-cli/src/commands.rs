@@ -1,6 +1,6 @@
 //! Subcommand implementations. All I/O happens here; the compiler and VM stay sans-I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -1455,6 +1455,42 @@ fn counterexample_test(
     Ok(morrow::format_source(&out).unwrap_or(out))
 }
 
+/// Reserve names across both the destination module and the tests in one save operation.
+pub struct TestNames(BTreeSet<String>);
+
+impl TestNames {
+    pub fn from_source(source: &str) -> Self {
+        // Parse so that escaped names and unusual spacing still count, and comments do not.
+        let module = morrow_syntax::parse(
+            morrow::SourceId(0),
+            source,
+            &CompileLimits::default(),
+            &mut Vec::new(),
+        );
+        Self(
+            module
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    morrow_syntax::Item::Test(test) => Some(test.name),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    pub fn claim(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 2_usize;
+        while self.0.contains(&name) {
+            name = format!("{base} {n}");
+            n = n.saturating_add(1);
+        }
+        self.0.insert(name.clone());
+        name
+    }
+}
+
 /// `--save-test`: append a concrete regression test for each failing property test to
 /// `path`. Returns one human-readable line per saved (or skipped) test.
 fn save_counterexample_tests(
@@ -1469,6 +1505,7 @@ fn save_counterexample_tests(
     } else {
         String::new()
     };
+    let mut names = TestNames::from_source(&existing);
     let mut lines = Vec::new();
     let mut tests = Vec::new();
     for (case, test) in report.results.iter().zip(&view.tests) {
@@ -1482,20 +1519,7 @@ fn save_counterexample_tests(
             ));
             continue;
         };
-        let base = format!("{} (counterexample)", case.name);
-        let mut test_name = base.clone();
-        let mut n = 2_u32;
-        let taken = |name: &str| {
-            let quoted = morrow::testgen::string_literal(name);
-            existing.contains(&format!("test {quoted}"))
-                || tests
-                    .iter()
-                    .any(|t: &String| t.contains(&format!("test {quoted}")))
-        };
-        while taken(&test_name) {
-            test_name = format!("{base} {n}");
-            n = n.saturating_add(1);
-        }
+        let test_name = names.claim(&format!("{} (counterexample)", case.name));
         let params = morrow::testing::test_params(&view, test);
         match counterexample_test(
             source,

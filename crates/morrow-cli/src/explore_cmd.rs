@@ -418,7 +418,17 @@ fn save_compare_test(
     new: &Side,
     report: &CompareReport,
 ) -> Result<String, String> {
-    let generated = morrow::generate_compare_test(&old.program, &new.program, report, "")
+    let existing = if path.exists() {
+        read_text(path).map_err(|f| match f {
+            Failure::Error(message) => message,
+            _ => format!("cannot read `{}`", path.display()),
+        })?
+    } else {
+        String::new()
+    };
+    let base = format!("{} matches the previous version", report.export);
+    let test_name = commands::TestNames::from_source(&existing).claim(&base);
+    let generated = morrow::generate_compare_test(&old.program, &new.program, report, &test_name)
         .map_err(|err| format!("cannot generate a regression test: {err}"))?;
     save_tests(path, std::slice::from_ref(&generated.source)).map_err(|f| match f {
         Failure::Error(message) => message,

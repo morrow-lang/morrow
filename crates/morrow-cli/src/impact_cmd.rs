@@ -270,13 +270,18 @@ fn save_test(
     named: &NamedTranscript,
     out: Option<&Path>,
 ) -> Result<(), Failure> {
+    let existing = match out {
+        Some(path) if path.exists() => read_text(path)?,
+        _ => String::new(),
+    };
+    let base = format!(
+        "impact {}: {} ({})",
+        group.id,
+        describe_group(group),
+        named.name
+    );
     let options = TestGenOptions {
-        test_name: format!(
-            "impact {}: {} ({})",
-            group.id,
-            describe_group(group),
-            named.name
-        ),
+        test_name: commands::TestNames::from_source(&existing).claim(&base),
         ..TestGenOptions::default()
     };
     let generated = test_from_transcript(program, &named.transcript, &options).map_err(|err| {
@@ -286,11 +291,7 @@ fn save_test(
         ))
     })?;
     if let Some(path) = out {
-        let text = if path.exists() {
-            append_test_to_module(&read_text(path)?, &generated)
-        } else {
-            generated.source.clone()
-        };
+        let text = append_test_to_module(&existing, &generated);
         fs::write(path, text)
             .map_err(|err| Failure::Error(format!("cannot write `{}`: {err}", path.display())))?;
     }
