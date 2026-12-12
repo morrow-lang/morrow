@@ -685,9 +685,12 @@ const fn host_docs(host: InitHost) -> HostDocs {
         InitHost::Go => HostDocs {
             title: "Go",
             app: "`go.mod`, `main.go`",
-            setup: "The Go package links the Morrow C library. Build it in a Morrow checkout with \
-                    `cargo build --release -p morrow-ffi`, then point cgo at it:\n\n\
+            setup: "Build the C library in a Morrow checkout with `cargo build --release -p morrow-ffi`. \
+                    The downloaded Go module lacks the sibling C headers. Back in the generated \
+                    project, point cgo at both the header directory and the library. Replace \
+                    `/path/to/morrow` with the checkout path.\n\n\
                     ```sh\n\
+                    export CGO_CFLAGS=-I/path/to/morrow/c/include\n\
                     export CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a\n\
                     export GOFLAGS=-tags=morrow_external\n\
                     go mod tidy\n\

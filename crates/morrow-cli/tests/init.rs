@@ -283,6 +283,17 @@ fn every_host_and_template_scaffolds_a_complete_project() {
                 );
             }
 
+            if host == "go" {
+                let readme = fs::read_to_string(project.join("README.md")).unwrap();
+                for flag in [
+                    "CGO_CFLAGS=-I/path/to/morrow/c/include",
+                    "CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a",
+                    "GOFLAGS=-tags=morrow_external",
+                ] {
+                    assert!(readme.contains(flag), "{name}: missing {flag}");
+                }
+            }
+
             // The bindings are exactly what `morrow bindgen` writes for the interface.
             let lang = if host == "typescript" { "ts" } else { host };
             let mut args = vec!["bindgen", "--lang", lang];

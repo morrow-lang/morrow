@@ -2,9 +2,21 @@
 
 Package `morrow` wraps the Morrow C ABI (`c/include/morrow.h`) with cgo. Each handle type (`Sources`, `Program`, `Diagnostics`, `Linker`, `Instance`, `VM`, `Value`) owns its C handle and frees it with `Close()`.
 
+## Use the Go module in another project
+
+The downloaded Go module contains the bindings. You also need the matching C header and static library. Build the library in a Morrow checkout with `cargo build --release -p morrow-ffi`. In your Go project, replace `/path/to/morrow` with the checkout path and run
+
+```sh
+export CGO_CFLAGS=-I/path/to/morrow/c/include
+export CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a
+export GOFLAGS=-tags=morrow_external
+go get github.com/morrow-lang/morrow/go@v1.0.0
+go build ./...
+```
+
 ## Run the tests
 
-Build the Rust static library first, then run the Go tests from this directory:
+From the root of a Morrow checkout, run
 
 ```sh
 cargo build -p morrow-ffi
