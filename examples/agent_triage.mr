@@ -98,14 +98,14 @@ fn posted(status: mcp_tools.PostReplyOutputTicketStatus) -> mcp_tools.PostReplyO
 test "replies with the latest order and closes the ticket" {
     mock mcp_tools.read_ticket = |id| Ok(ticket(mcp_tools.TicketStatus::Open, mcp_tools.ReadTicketOutputPriority::Normal))
     mock mcp_tools.list_orders = |input| if input.customer_id == "C-7" { Ok(shipped()) } else { Err("unknown customer") }
-    mock mcp_tools.post_reply = |input| if input.close_ticket && input.body == "Hi! Your latest order O-981 is on its way." { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Solved)) } else { Err("unexpected reply") }
+    mock mcp_tools.post_reply = |input| if input.visibility == mcp_tools.PostReplyInputVisibility::Public && input.close_ticket && input.body == "Hi! Your latest order O-981 is on its way." { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Solved)) } else { Err("unexpected reply") }
     assert_eq(triage("T-1042"), Ok("T-1042: posted R-1"))
 }
 
 test "urgent tickets get an internal note" {
     mock mcp_tools.read_ticket = |id| Ok(ticket(mcp_tools.TicketStatus::Pending, mcp_tools.ReadTicketOutputPriority::Urgent))
     mock mcp_tools.list_orders = |input| Ok(mcp_tools.ListOrdersOutput(orders: []))
-    mock mcp_tools.post_reply = |input| if input.close_ticket { Err("must stay open") } else { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Pending)) }
+    mock mcp_tools.post_reply = |input| if input.visibility == mcp_tools.PostReplyInputVisibility::Internal && !input.close_ticket { Ok(posted(mcp_tools.PostReplyOutputTicketStatus::Pending)) } else { Err("urgent notes must stay internal and leave the ticket open") }
     assert_eq(triage("T-1042"), Ok("T-1042: posted R-1"))
 }
 
