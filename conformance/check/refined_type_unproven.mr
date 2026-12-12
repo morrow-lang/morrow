@@ -1,0 +1,12 @@
+//! expect: diagnostics E0410
+// A base-type value the compiler cannot prove is rejected where a refined type is expected.
+// Check it at runtime with `Port.of(x)` instead.
+type Port = Int where self >= 1 && self <= 65535
+
+fn listen(p: Port) -> Int {
+    p
+}
+
+pub fn main(x: Int) -> Int {
+    listen(x)
+}

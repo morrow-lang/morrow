@@ -1,0 +1,22 @@
+//! expect: ok
+// `where`, `requires`, `ensures`, `result`, and `assume` stay ordinary identifiers outside
+// their clause positions. Contracts are also allowed on `extern fn` and `expect pub fn`.
+extern fn charge(cents: Int) -> Int
+    requires cents > 0
+    ensures result >= 0
+
+expect pub fn main() -> Int
+    ensures result >= 0
+
+fn requires(where: Int, ensures: Int) -> Int {
+    let result = where + ensures
+    result
+}
+
+fn assume(x: Int) -> Int {
+    x
+}
+
+pub fn main() -> Int {
+    requires(1, 2) + assume(3)
+}

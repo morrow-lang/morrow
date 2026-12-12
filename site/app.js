@@ -25,7 +25,7 @@
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 0.9", cls: "bar-morrow" },
+    morrow: { name: "Morrow 1.0", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -819,14 +819,14 @@ nix run github:morrow-lang/morrow -- run -e '1 + 2'
 
 # Or install into your profile
 nix profile install github:morrow-lang/morrow`,
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.9.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.9.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.0.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.0.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-0.9.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v0.9.0 https://github.com/morrow-lang/morrow.git
+.\\morrow-1.0.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
+    cargo: `git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
 cd morrow && cargo build --release -p morrow-cli
 ./target/release/morrow run examples/hello.mr`
   };
@@ -1016,7 +1016,7 @@ cd morrow && cargo build --release -p morrow-cli
   function renderScenario(id) {
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
-    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 0.9", s.morrow);
+    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 1.0", s.morrow);
     vsTrade.innerHTML = `<strong>Honest trade-off:</strong> ${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsTry.textContent = s.playground.startsWith("/sandbox.html")

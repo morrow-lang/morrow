@@ -130,6 +130,11 @@ impl<'d> Diags<'d> {
         self.push(diag);
     }
 
+    /// Whether a diagnostic with `code` at `span` was already stored.
+    pub fn has(&self, code: &str, span: Span) -> bool {
+        self.out.iter().any(|d| d.code == code && d.span == span)
+    }
+
     /// Number of diagnostics stored so far.
     pub const fn len(&self) -> usize {
         self.out.len()
@@ -873,6 +878,19 @@ impl Globals<'_> {
         refine_of(self, module, ty)
     }
 
+    /// Report `E0413` when `ty` (written in `module`) names a refined alias in a position
+    /// where its predicate would not be enforced; `place` completes "cannot be ...".
+    pub fn reject_refined(
+        &self,
+        module: usize,
+        ty: &TypeExpr,
+        type_params: Option<&BTreeMap<String, TypeRef>>,
+        place: &str,
+        diags: &mut Diags<'_>,
+    ) -> bool {
+        reject_refined(self, module, ty, type_params, place, diags)
+    }
+
     /// Refinement chain of `idx`: the alias itself, then every refined alias it is declared
     /// over, innermost last.
     pub fn refine_chain(&self, idx: u32) -> Vec<u32> {
@@ -1207,6 +1225,95 @@ fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32
     None
 }
 
+/// Report `E0413` (once per span) when `ty` names a refined alias in a position where v1.0
+/// cannot enforce its predicate: a type argument of `List` / `Map` / `Option` / `Result`, an
+/// enum variant payload, a generic signature, a constant, a lambda or property-test
+/// parameter. Names bound as type parameters are never aliases. Returns whether it reported.
+fn reject_refined(
+    scope: &impl TypeScope,
+    module: usize,
+    ty: &TypeExpr,
+    type_params: Option<&BTreeMap<String, TypeRef>>,
+    place: &str,
+    diags: &mut Diags<'_>,
+) -> bool {
+    let written = match &ty.kind {
+        TypeExprKind::Named { module: None, name } => {
+            if type_params.is_some_and(|env| env.contains_key(name)) {
+                return false;
+            }
+            name.clone()
+        }
+        TypeExprKind::Named {
+            module: Some(q),
+            name,
+        } => format!("{q}.{name}"),
+        _ => return false,
+    };
+    let Some(idx) = refine_of(scope, module, ty) else {
+        return false;
+    };
+    if diags.has("E0413", ty.span) {
+        return true;
+    }
+    let declared = usize::try_from(idx)
+        .ok()
+        .and_then(|i| scope.aliases().decls.get(i))
+        .and_then(|(_, decl)| decl.refinement.as_ref())
+        .map(|r| r.span);
+    let mut diag = Diagnostic::error(
+        "E0413",
+        ty.span,
+        format!("refined type `{written}` cannot be {place} in v1.0"),
+    )
+    .with_label("its `where` predicate would not be checked here")
+    .with_note(
+        "refined types are enforced on function and `extern fn` parameters and results, record fields, and `let` bindings",
+    )
+    .with_hint(format!(
+        "use the base type here and check each value with `{written}.of(value)` where it is used, or wrap the value in a record with a `{written}` field"
+    ));
+    if let Some(span) = declared {
+        diag = diag.with_secondary_label(span, format!("refined type `{written}` declared here"));
+    }
+    diags.report(diag);
+    true
+}
+
+/// `E0413` for each type argument of `List` / `Map` / `Option` / `Result` in `ty` (one level;
+/// deeper levels are reached as the arguments resolve) that names a refined alias.
+fn reject_refined_args(
+    scope: &impl TypeScope,
+    module: usize,
+    ty: &TypeExpr,
+    type_params: Option<&BTreeMap<String, TypeRef>>,
+    diags: &mut Diags<'_>,
+) {
+    let (container, args): (&str, [Option<&TypeExpr>; 2]) = match &ty.kind {
+        TypeExprKind::List(inner) => ("List", [Some(inner), None]),
+        TypeExprKind::Option(inner) => ("Option", [Some(inner), None]),
+        TypeExprKind::Map(key, value) => ("Map", [Some(key), Some(value)]),
+        TypeExprKind::Result(ok, err) => ("Result", [Some(ok), Some(err)]),
+        TypeExprKind::Named { .. } => return,
+    };
+    let place = format!("nested inside `{container}<...>`");
+    for arg in args.into_iter().flatten() {
+        reject_refined(scope, module, arg, type_params, &place, diags);
+    }
+}
+
+/// Resolve an enum variant payload type, rejecting a refined alias (`E0413`).
+fn resolve_payload(
+    scope: &impl TypeScope,
+    module: usize,
+    ty: &TypeExpr,
+    diags: &mut Diags<'_>,
+) -> TypeRef {
+    let place = "used as an enum variant payload";
+    reject_refined(scope, module, ty, None, place, diags);
+    resolve_type_in(scope, module, ty, diags).unwrap_or(TypeRef::Unit)
+}
+
 fn type_candidates(scope: &impl TypeScope, module: usize) -> Vec<&str> {
     let mut out: Vec<&str> = alloc::vec!["Unit", "Bool", "Int", "Float", "String"];
     if let Some(ns) = scope.namespace(module) {
@@ -1252,6 +1359,7 @@ fn resolve_type_in_env(
     type_params: Option<&BTreeMap<String, TypeRef>>,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
+    reject_refined_args(scope, module, ty, type_params, diags);
     match &ty.kind {
         TypeExprKind::Named { module: None, name } => {
             if let Some(bound) = type_params.and_then(|env| env.get(name)) {
@@ -2018,10 +2126,13 @@ fn validate_generic_sig(
         .iter()
         .map(|name| (name.clone(), TypeRef::Int))
         .collect();
+    let place = "used in the signature of a generic function";
     for param in params {
+        reject_refined(globals, module, &param.ty, Some(&dummy), place, diags);
         let _ = globals.resolve_annotation_with_params(module, &param.ty, &dummy, diags);
     }
     if let Some(ret_ty) = ret {
+        reject_refined(globals, module, ret_ty, Some(&dummy), place, diags);
         let _ = globals.resolve_annotation_with_params(module, ret_ty, &dummy, diags);
     }
 }
@@ -2460,9 +2571,7 @@ fn resolve_type_def<'a>(
                 let payload = variant
                     .payload
                     .iter()
-                    .map(|ty| {
-                        resolve_type_in(scope, pending.module, ty, diags).unwrap_or(TypeRef::Unit)
-                    })
+                    .map(|ty| resolve_payload(scope, pending.module, ty, diags))
                     .collect();
                 variants.push(VariantDef {
                     name: variant.name.clone(),
@@ -2612,6 +2721,14 @@ fn resolve_const<'a>(
         return None;
     }
     if let Some(ann) = &decl.ty {
+        reject_refined(
+            globals,
+            module,
+            ann,
+            None,
+            "used as the type of a constant",
+            diags,
+        );
         let want = globals.resolve_annotation(module, ann, diags)?;
         if want != lit_ty {
             diags.error(

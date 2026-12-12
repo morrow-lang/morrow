@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Changelog | Morrow</title>
-  <meta name="description" content="Release history for Morrow: every milestone from the v0.2 bytecode VM to v0.9.0 capability contracts, the deterministic profiler, sealed checkpoints, MCP interface generation, and regression replay.">
+  <meta name="description" content="Release history for Morrow: every milestone from the v0.2 bytecode VM to the v1.0.0 compatibility promise, change impact analysis, Morrow Replay, refined types and contracts, and morrow init.">
   <meta property="og:title" content="Morrow Changelog">
   <meta property="og:description" content="What changed in every Morrow release, in plain language.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -29,7 +29,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.13.0 changelog">v0.13.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.0.0 changelog">v1.0.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -66,6 +66,7 @@
         </p>
         <nav class="cl-jump" aria-label="Jump to release">
           <span class="cl-jump-label">Jump to</span>
+          <a href="#v1.0.0">v1.0.0</a>
           <a href="#v0.13.0">v0.13.0</a>
           <a href="#v0.12.0">v0.12.0</a>
           <a href="#v0.11.0">v0.11.0</a>
@@ -87,12 +88,55 @@
       <div class="container">
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v0.13.0">
+          <article class="cl-entry is-latest" id="v1.0.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0" target="_blank" rel="noopener">v1.0.0</a>
+                <time datetime="2026-12-12">2026-12-12</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Morrow 1.0: a written compatibility promise and a sandbox ready for independent review</h2>
+              <p class="cl-summary">Morrow 1.0 writes down what the 1.x line will not break: the bytecode you ship, the C ABI your bindings link against, and the transcripts you record in production. It also publishes the threat model and evidence an outside security reviewer needs. The language and tools are the ones from v0.10 to v0.13: <code>morrow impact</code>, Morrow Replay, refined types and contracts, <code>compare</code> and <code>explore</code>, and <code>morrow init</code>.</p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge host">Stability</span>
+                  <ul>
+                    <li>Added <strong><code>spec/compatibility.md</code></strong>, the v1.0 compatibility promise. Every 1.x runtime keeps decoding <strong>MRBC v2 and v3</strong> bytecode, keeps the <strong>C ABI v1</strong> used by all 15 native bindings compatible, and keeps replaying <strong>v1 transcripts</strong> strictly. <a class="card-link" href="/docs.html#v1-stability">Read the guarantees &rarr;</a></li>
+                    <li>The shared conformance corpus in <code>conformance/</code> is frozen as the 1.0 baseline that every implementation and host binding must pass.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge lang">Specification</span>
+                  <ul>
+                    <li>The specification in <code>spec/</code> is updated for 1.0 and covers the language added in v0.12: refined types, host policies, <code>requires</code> and <code>ensures</code>, and <code>assume</code>.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge testing">Security</span>
+                  <ul>
+                    <li>Added <strong><code>docs/sandbox-audit.md</code></strong>, the preparation package for an independent sandbox audit: the threat model, the sandbox properties Morrow claims, and the tests, fuzzers, and soak runs behind each one. No third-party audit has been completed yet, and Morrow does not claim one.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Docs and skills</span>
+                  <ul>
+                    <li>The README leads with the 1.0 workflow: <code>morrow impact</code>, Morrow Replay, the compiler as teacher, counterexamples and exploration, <code>morrow init</code>, and the live demos.</li>
+                    <li>The offline AI agent skills from <code>morrow skills install</code> now teach refined types, host policies, contracts, <code>assume</code>, ordinal mocks, the <code>E0410</code> to <code>E0430</code> error codes, <code>morrow impact</code>, <code>compare</code>, <code>explore</code>, <code>morrow init</code>, and the 1.0 guarantees.</li>
+                    <li>The VS Code extension README documents the <code>morrow dap</code> launch configuration (<code>program</code>, <code>transcript</code>, <code>libs</code>) and the <strong>Morrow: Open Morrow Replay Timeline</strong> panel.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v0.13.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.13.0" target="_blank" rel="noopener">v0.13.0</a>
                 <time datetime="2026-12-12">2026-12-12</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.13.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
               </div>
             </div>
@@ -147,7 +191,7 @@
                   <span class="cl-badge lang">Language</span>
                   <ul>
                     <li>Added <strong>refined types</strong>: <code>type Percent = Int where self &gt;= 0 &amp;&amp; self &lt;= 100</code>, with an optional <code>else "message"</code> and a <code>Percent.of(x)</code> smart constructor that returns an <code>Option</code>. <code>E0410</code> reports a value that cannot satisfy the refinement.</li>
-                    <li>A refined <code>extern fn</code> parameter is a <strong>host policy</strong>. <code>E0412</code> reports a call that definitely violates it, including a record field that silently took its default, and offers a machine-applicable fix. The VM checks the policy again before the host sees the call. <a class="card-link" href="/docs.html#refined-types">Read about host policies &rarr;</a></li>
+                    <li>A refined <code>extern fn</code> parameter is a <strong>host policy</strong>. <code>E0412</code> reports a call that definitely violates it, including a record field that silently took its default, and offers a machine-applicable fix. Compiled scripts run the check before every host call, and hosts that accept untrusted <code>.mrb</code> bytecode should enforce privileged policies again at the host boundary. <a class="card-link" href="/docs.html#refined-types">Read about host policies &rarr;</a></li>
                     <li>Added <code>requires</code> and <code>ensures</code> clauses on functions (<code>E0420</code>, <code>E0421</code>), checked on every return path, and test-only <code>assume(cond)</code> (<code>E0430</code> outside a test).</li>
                     <li>No new opcodes and no new trap kinds: v0.9 programs compile to identical bytecode.</li>
                   </ul>
@@ -623,7 +667,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.13.0 &middot; MIT License &middot; 27.7 simulated years verified</div>
+      <div>Morrow v1.0.0 &middot; MIT License &middot; 27.7 simulated years verified</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

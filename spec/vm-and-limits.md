@@ -1,4 +1,4 @@
-# Morrow v0.9 VM Semantics, Determinism & Resource Limits
+# Morrow v1.0 VM Semantics, Determinism & Resource Limits
 
 ## 1. Deterministic Value Semantics
 
@@ -120,6 +120,7 @@ Traps are terminal and uncatchable. Every `Trap` carries:
 - `Step::Yielded`: soft fuel slice reached between instructions; run remains suspended and can be resumed or cancelled.
 - `Step::HostCall(PendingCall)`: an `extern fn` returned `HostReply::Pending`; the host supplies the answer asynchronously via `Vm::provide` or cancels the run via `Vm::cancel`.
 - **Slicing invariance:** Executing any program with any positive `slice_fuel` (down to `1`) and any mix of synchronous and deferred host replies yields bit-for-bit identical output, trap, `fuel_used`, and `mem_peak`.
+- **`Vm::call_site()`:** Returns `(func_idx, pc)` of the instruction the active run is executing, or `None` when the VM is idle. After `Step::HostCall` it names the `CallHost` that produced the pending call, so a host can map a deferred call back to its source location through the program's `DEBUG` section, and impact analysis can match calls across program versions. It charges no fuel and changes no state.
 
 ## 7. Execution Checkpoints (`MRCK` v1)
 
@@ -187,3 +188,25 @@ All integers are fixed-width little-endian. Minimum length is 56 bytes (empty me
 - **Authenticate before restore:** `open_sealed_checkpoint` / `restore_sealed` verifies exact length (no truncation or trailing bytes), rejects empty keys and non-zero flags, checks the HMAC-SHA256 tag in constant time over the entire envelope prefix, and checks any expected `workflow_id` before passing `payload` to `MRCK` restore. A failed check leaves the VM untouched.
 - **Sans-I/O timestamp:** `created_at_ms` is always supplied by the host; Morrow never reads a wall clock inside its core library or VM.
 - **Host responsibilities:** Hosts remain responsible for key generation, secret storage, key rotation, replay protection (for example single-use nonces or monotonic sequence tracking), and external side-effect deduplication.
+
+## 9. Schedule Stability
+
+- Fuel schedule version `1` (Section 4) and logical memory accounting version `1` (Section 3) are frozen for all of v1.x. Every v1.x VM charges the same fuel and the same logical bytes, in the same order, for the same image, arguments, limits, and host replies.
+- The `fuel_schedule_version` field in the `MRBC` and `MRCK` headers names the schedule. A future schedule would use a new version number, and a v1.x VM rejects images and checkpoints that name a schedule it does not implement.
+- Performance work must keep these numbers. For example, the VM's guarded fast paths (fused loops and scalar leaf calls) charge exactly what the plain interpreter would charge, and the deterministic simulation tests run both side by side and require identical results, fuel, and memory.
+- `Limits` values are inputs, not part of the schedule. A host may change its own fuel and memory budgets at any time.
+
+## 10. External Observation
+
+Debuggers, Morrow Replay, the profiler, and branch coverage all observe a run from outside the interpreter loop. The loop itself has no hooks, counters, or tracing branches, so a run that nobody observes pays nothing for these tools. Observed runs are exact because of slicing invariance (Section 6): stepping one instruction at a time gives the same value or trap, `fuel_used`, and `mem_peak` as a blocking call.
+
+| Tool | How it observes | What it reads |
+| --- | --- | --- |
+| `DebugSession` (`morrow::debug`, CLI `morrow debug`, DAP) | Re-executes one recorded run with `Vm::resume(.., 1)`, indexes every stop by `fuel_used`, and keeps periodic in-memory checkpoints for reverse steps. | `Vm::inspect` (frames and values), `Vm::position`, fuel and live memory. |
+| `ReplaySession` (`morrow::replay`, Morrow Replay) | Holds timelines built from `DebugSession`s. A fork re-executes from the nearest checkpoint and answers host calls from the parent recording or from the caller. It never calls a live host. | Same as `DebugSession`, plus `Vm::call_site()` for host-call matching. |
+| Profiler (`morrow::profile`, `morrow profile`) | Steps a direct call or a recorded transcript one instruction at a time and keeps a shadow call stack. | Fuel and live memory after every instruction, `Vm::position`. |
+| Branch coverage (`morrow::explore`, `morrow explore`) | Steps a pure export one instruction at a time and records which way each conditional jump went. | `Vm::position` plus the `DebugSidecar` `branches` table. |
+
+- `Vm::inspect` reads the VM through a shared reference: it charges no fuel, changes no reference counts, and allocates nothing in the run's arena. Its output is bounded by a node budget and a depth limit, so a hostile or huge heap cannot exhaust the observer.
+- `Vm::inspect` and postmortem trap capture are behind the `inspect` cargo feature of `morrow-vm` (off by default). Postmortem capture also has to be switched on per VM; when it is on, a trapping run records its state before unwinding, which costs work on the trap path only.
+- When an observed run diverges from its recording (for example a host call with different arguments), the tool stops and reports the divergence instead of inventing a reply.

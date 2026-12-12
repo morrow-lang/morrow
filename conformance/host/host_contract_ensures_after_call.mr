@@ -1,0 +1,13 @@
+//! lib: testhost=policy/testhost.mr
+//! host: testhost
+//! call: main(5)
+//! expect: trap AssertionFailed
+//! fuel: 25
+//! mem_peak: 112
+// An extern's `ensures` clause runs after the host replies. The host stub charges its fuel
+// first, and the reply then fails `result > 1000`.
+import testhost
+
+pub fn main(amount: Int) -> Int {
+    testhost.charge_fuel(amount)
+}

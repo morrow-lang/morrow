@@ -1,0 +1,33 @@
+//! lib: testhost=testhost.mr
+//! host: testhost
+//! call: main(4)
+//! expect: value 12
+// Property tests may call `assume(cond)` to discard generated inputs, and a `mock` lambda
+// may take one trailing `Int`: the 0-based ordinal of the call. Production builds omit
+// `test` blocks, so this case pins parsing, formatting, and that the tests change nothing.
+// Their runtime semantics are covered by the Rust test runner suites.
+import testhost
+
+fn half(x: Int) -> Int
+    requires x % 2 == 0 else "x must be even"
+{
+    x / 2
+}
+
+fn echo_twice(x: Int) -> Int {
+    testhost.echo_int(x) + testhost.echo_int(x)
+}
+
+pub fn main(x: Int) -> Int {
+    half(x) + echo_twice(x) + 2
+}
+
+test "halving an even number doubles back"(x: Int) {
+    assume(x % 2 == 0 && x < 1000000 && x > -1000000)
+    assert(half(x) * 2 == x)
+}
+
+test "each echo sees its call ordinal" {
+    mock testhost.echo_int = |x, call: Int| x + call
+    assert_eq(echo_twice(10), 21)
+}

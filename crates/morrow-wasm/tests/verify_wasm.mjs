@@ -270,4 +270,72 @@ const mcp = good({
 });
 assert.match(mcp.source, /pub extern fn post_reply\(/);
 
+// Morrow Replay: open a recording, list its calls, fork at a reply, answer the new
+// question, compare the timelines, and export the fork as a test that passes.
+const replaySources = {
+  main: "extern fn ask(n: Int) -> Int\n\npub fn main() -> Int {\n    let a = ask(1)\n    let b = ask(a)\n    a + b\n}\n",
+};
+const asked = good({ op: "compile", root, sources: replaySources });
+const recording = good({ op: "start", handle: asked.handle, export: "main", defer_all: true }).session;
+const firstAsk = good({ op: "step", session: recording });
+assert.equal(firstAsk.state, "host_call");
+assert.deepEqual(firstAsk.args_json, [1]);
+good({ op: "provide", session: recording, value_json: 2 });
+const secondAsk = good({ op: "step", session: recording });
+assert.equal(secondAsk.state, "host_call");
+assert.deepEqual(secondAsk.args_json, [2]);
+good({ op: "provide", session: recording, value_json: 3 });
+const recorded = good({ op: "step", session: recording });
+assert.equal(recorded.value_json, 5);
+const askTranscript = {
+  version: 1, program_sha256: asked.sha256, export: "main", args: [],
+  limits: { fuel: 1000000, memory_bytes: 16777216, call_depth: 256 },
+  calls: [
+    { extern: firstAsk.extern_name, args: [{ int: "1" }], host_fuel: 0, reply: { ok: { int: "2" } } },
+    { extern: secondAsk.extern_name, args: [{ int: "2" }], host_fuel: 0, reply: { ok: { int: "3" } } },
+  ],
+  outcome: { value: { int: "5" } },
+  stats: { fuel_used: recorded.fuel_used, mem_peak: recorded.mem_peak },
+};
+good({ op: "replay", handle: asked.handle, transcript_json: askTranscript });
+good({ op: "drop", handle: asked.handle });
+
+const debugOpened = good({ op: "debug_open", root, sources: replaySources, transcript_json: JSON.stringify(askTranscript) });
+const debug = debugOpened.debug;
+assert.equal(debugOpened.timeline_id, 0);
+assert.equal(debugOpened.host_calls, 2);
+const recordedCalls = good({ op: "debug_calls", session: debug });
+assert.equal(recordedCalls.total, 2);
+assert.deepEqual(recordedCalls.provenance, ["recorded", "recorded"]);
+assert.equal(recordedCalls.timelines.length, 1);
+assert.ok(recordedCalls.retained_checkpoint_bytes > 0);
+
+// Answer the first ask with 10 instead of 2. The second ask now has new arguments,
+// so the fork pauses there until it gets its own reply.
+const debugForked = good({ op: "debug_fork", session: debug, label: "bigger first answer", call_index: 0, reply_json: 10 });
+assert.equal(debugForked.timeline_id, 1);
+assert.equal(debugForked.status, "awaiting_reply");
+assert.equal(debugForked.pending.call_index, 1);
+bad({ op: "debug_compare", session: debug, timeline_a: 0, timeline_b: 1 }, /./);
+bad({ op: "debug_provide", session: debug, timeline_id: 1, reply_json: '"wrong"' }, /ask/);
+const debugProvided = good({ op: "debug_provide", session: debug, timeline_id: 1, reply_json: 1 });
+assert.equal(debugProvided.status, "complete");
+assert.equal(debugProvided.active_timeline, 1);
+
+const debugCompared = good({ op: "debug_compare", session: debug, timeline_a: 0, timeline_b: 1 });
+assert.equal(debugCompared.diff.divergence_call_index, 0);
+assert.equal(debugCompared.diff.outcome_changed, true);
+assert.deepEqual(debugCompared.diff.call_comparisons.map(({ status }) => status), ["reply_changed", "both_changed"]);
+
+const debugTest = good({ op: "debug_test", session: debug, timeline_id: 1, test_name: "bigger first answer" });
+assert.equal(debugTest.test_name, "bigger first answer");
+const forkTests = good({
+  op: "run_tests", root, sources: { main: `${replaySources.main}\n${debugTest.source}` },
+  fuel: 100000, memory: 1048576,
+});
+assert.equal(forkTests.failed, 0, JSON.stringify(forkTests));
+assert.equal(forkTests.passed, 1);
+good({ op: "debug_close", debug });
+bad({ op: "debug_calls", session: debug }, /unknown debug session/);
+
 console.log(`Verified all RPC operations, 5 exports, and 0 imports. WASM: ${wasm.length} bytes raw, ${gzipSync(wasm, { level: 9 }).length} bytes gzip.`);

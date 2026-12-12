@@ -1,6 +1,6 @@
 {
   "name": "@morrow-lang/morrow",
-  "version": "0.13.0",
+  "version": "1.0.0",
   "description": "Zero-dependency JavaScript and TypeScript bindings for Morrow over zero-import WebAssembly",
   "license": "MIT",
   "homepage": "https://morrow-lang.org",

@@ -42,8 +42,8 @@ pub record Quote {
     notes: List<String> = [],
 }
 
-/// Discount percentage of an active coupon, or `None` if the code is unknown or expired.
-pub extern fn coupon_percent(code: String) -> Option<Percent>
+/// Discount percentage (0..=100) of an active coupon, or `None` if the code is unknown or expired.
+pub extern fn coupon_percent(code: String) -> Option<Int>
 
 /// Record a pricing decision in the host's audit log.
 pub extern fn audit(message: String)

@@ -1,0 +1,10 @@
+//! expect: diagnostics E0430
+// `assume(cond)` discards a generated test case, so it is only valid inside `test` blocks.
+fn half(x: Int) -> Int {
+    assume(x % 2 == 0)
+    x / 2
+}
+
+pub fn main() -> Int {
+    half(4)
+}

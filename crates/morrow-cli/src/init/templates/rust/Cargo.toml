@@ -5,4 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-morrow = "{{morrow_version}}"
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v{{morrow_release}}" }

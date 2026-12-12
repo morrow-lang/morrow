@@ -1,0 +1,24 @@
+//! call: main([])
+//! expect: trap AssertionFailed
+// An `ensures` clause is checked against the `Err` that a `?` early return produces.
+fn head(xs: List<Int>) -> Result<Int, String> {
+    if xs.is_empty() {
+        Err("empty")
+    } else {
+        Ok(xs[0])
+    }
+}
+
+fn bumped(xs: List<Int>) -> Result<Int, String>
+    ensures result.is_ok() else "bumped must succeed"
+{
+    let v = head(xs)?
+    Ok(v + 1)
+}
+
+pub fn main(xs: List<Int>) -> Int {
+    match bumped(xs) {
+        Ok(v) => v,
+        Err(_) => -1,
+    }
+}

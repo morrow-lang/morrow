@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v0.9.0 documentation: compile-time capability contracts (pure and uses), impl methods and generics, the deterministic profiler with CI budgets, HMAC-sealed checkpoints, interfaces generated from MCP tools, regression replay, 26 stdlib modules, and embedding in 17 host ecosystems.">
+  <meta name="description" content="Morrow v1.0.0 documentation: compile-time capability contracts (pure and uses), impl methods and generics, the deterministic profiler with CI budgets, HMAC-sealed checkpoints, interfaces generated from MCP tools, regression replay, 26 stdlib modules, and embedding in 17 host ecosystems.">
   <meta property="og:title" content="Morrow Documentation">
-  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v0.9.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.0.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.13.0 changelog">v0.13.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.0.0 changelog">v1.0.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -184,6 +184,12 @@
               <li><a href="#helix">Helix</a></li>
             </ol>
           </li>
+          <li><a class="group" href="#stability">8. Stability and security</a>
+            <ol>
+              <li><a href="#v1-stability">v1.0 compatibility promise</a></li>
+              <li><a href="#sandbox-audit">Sandbox audit preparation</a></li>
+            </ol>
+          </li>
         </ol>
         <div class="no-results">No topic matches. Try a function name like <code>parse_json</code>.</div>
       </nav>
@@ -191,10 +197,10 @@
 
     <main class="docs-content">
       <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v0.9.0</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v1.0.0</div>
         <h1>Morrow documentation</h1>
         <p>Morrow is a small, statically typed language that runs inside your app or as standalone shell scripts. Embedded scripts can only call functions your app binds. Standalone scripts stay sandboxed until you pass explicit flags like <code>--allow-read</code>, and you can inspect every permission before running with <code>--plan</code>. This guide covers the language, the <code>morrow</code> CLI and REPL, all 26 standard library modules, and embedding in 17 host languages.</p>
-        <p>New in v0.9.0: <a href="#capability-contracts">capability contracts</a> that the compiler proves, <a href="#impl-methods"><code>impl</code> methods</a> and <a href="#generics">generic functions</a>, an exact <a href="#profile">profiler</a> with CI budgets, <a href="#sealed-checkpoints">sealed checkpoints</a>, <a href="#interface-gen">interfaces generated from MCP tools</a>, and <a href="#regression-replay">regression replay</a>. Watch the <a href="/#film">87-second launch film</a> or read the <a href="/changelog.html#v0.9.0">changelog</a>.</p>
+        <p>New in v1.0.0: a written <a href="#v1-stability">compatibility promise</a> for bytecode, the C ABI, and transcripts, and a <a href="#sandbox-audit">sandbox audit preparation package</a>. Since v0.10: <a href="#impact"><code>morrow impact</code></a>, <a href="#morrow-replay">Morrow Replay</a>, <a href="#refined-types">refined types, host policies, and contracts</a>, <a href="#compare-explore"><code>compare</code> and <code>explore</code></a>, and <a href="#morrow-init"><code>morrow init</code></a>. Read the <a href="/changelog.html#v1.0.0">changelog</a>.</p>
       </header>
 
       <!-- ============================================================ -->
@@ -203,7 +209,7 @@
         <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
 
         <h3 id="install">Install</h3>
-        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
+        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
         <pre data-lang="sh">
 # Homebrew (macOS and Linux, ARM64 and x86_64)
 brew install niklas-heer/tap/morrow
@@ -218,16 +224,16 @@ nix run github:morrow-lang/morrow -- --version
 nix profile install github:morrow-lang/morrow
 
 # Direct tarball (Linux x86_64)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-0.9.0-x86_64-unknown-linux-gnu/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.0.0-x86_64-unknown-linux-gnu/bin/morrow --version
 
 # Direct tarball (macOS Apple Silicon)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v0.9.0/morrow-0.9.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-0.9.0-aarch64-apple-darwin/bin/morrow --version
+curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.0.0-aarch64-apple-darwin/bin/morrow --version
 </pre>
         <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
         <pre data-lang="sh">
-git clone --branch v0.9.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -874,7 +880,7 @@ pub fn apply(cents: Int, raw: Int) -&gt; Int {
 }</pre>
         <ul>
           <li><code>Percent.of(x)</code> checks a value at runtime and returns <code>Option&lt;Percent&gt;</code>. Passing a plain <code>Int</code> where the compiler cannot prove the predicate is <code>E0410</code>.</li>
-          <li><strong>Host policies</strong> are refined types on <code>extern fn</code> parameters. The host relies on them, so a call that always breaks one is <code>E0412</code> with the policy's message. When an omitted record field default breaks the policy, the diagnostic names the default and offers a fix that adds the field. The runtime check before the host call stays in place, so hostile bytecode cannot skip it.</li>
+          <li><strong>Host policies</strong> are refined types on <code>extern fn</code> parameters. A call that always breaks one produces <code>E0412</code> with the policy's message; when an omitted record default causes the failure, the diagnostic names the default and offers a fix that adds the field. Compiled guest bytecode runs the check before every host call, and hosts that load untrusted precompiled <code>.mrb</code> files must enforce privileged policies again at the host dispatch boundary.</li>
           <li><code>requires</code> and <code>ensures</code> add function contracts. They run on entry and on every return path. A call that always breaks a precondition is <code>E0420</code>; a return that always breaks a postcondition is <code>E0421</code>.</li>
           <li><code>assume(cond)</code> discards a property-test case whose input does not meet a precondition. Outside a <code>test</code> block it is <code>E0430</code>.</li>
         </ul>
@@ -2055,13 +2061,13 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0" }
+morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0" }
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0", default-features = false, features = ["std-json"] }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v0.9.0", default-features = false }
+# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -2561,7 +2567,7 @@ try {
         <p>Allocate input in linear memory and write a UTF-8 JSON request. <code>morrow_call</code> returns a <code>BigInt</code> with the response pointer in the high 32 bits and its byte length in the low 32 bits. Refresh the memory view after calling and free both buffers with their original lengths.</p>
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 adds <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
-        <p>The browser bundle <code>morrow_wasm-0.13.0.wasm</code> is 2,401,716 bytes, or 722,363 bytes (about 705 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-1.0.0.wasm</code> is 2,420,557 bytes, or 729,017 bytes (about 712 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2590,7 +2596,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2605,7 +2611,7 @@ code --install-extension morrow-*.vsix
   "morrow.tests.runOnSave": true
 }
 </pre>
-        <p>The command palette has <strong>Morrow: Run Tests in Current File</strong> and <strong>Morrow: Restart Language Server</strong>.</p>
+        <p>The command palette has <strong>Morrow: Run Tests in Current File</strong>, <strong>Morrow: Restart Language Server</strong>, and <strong>Morrow: Open Morrow Replay Timeline</strong>. Press F5 on a <code>.mr</code> file to replay a recorded transcript in the <code>morrow</code> time-travel debugger (<code>morrow dap</code>). A launch configuration takes <code>program</code>, <code>transcript</code>, and optional <code>libs</code>. The Replay panel forks host calls, compares timelines, and saves either one as a test. <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/editors/vscode/README.md">VS Code extension guide &rarr;</a></p>
 
         <h3 id="zed">Zed</h3>
         <p>Run <strong>zed: install dev extension</strong> and select <code>editors/zed</code> (Zed compiles extensions with Rust from rustup). To use a specific binary:</p>
@@ -2654,12 +2660,37 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 </pre>
         <p>Then run <code>hx --grammar fetch</code> and <code>hx --grammar build</code>, and copy <code>highlights.scm</code> into <code>~/.config/helix/runtime/queries/morrow/</code>. Helix gives the first matching query pattern priority, so move the catch-all <code>(identifier) @variable</code> line to the end of the copied file. Check the setup with <code>hx --health morrow</code>.</p>
       </section>
+
+      <!-- ============================================================ -->
+      <section class="doc-section">
+        <h2 id="stability">8. Stability and security</h2>
+        <p>Morrow 1.0 states what you can rely on across 1.x releases and what an independent reviewer should check. Both documents live in the repository so they change only through reviewed commits.</p>
+
+        <h3 id="v1-stability">v1.0 compatibility promise</h3>
+        <p><a href="https://github.com/morrow-lang/morrow/blob/main/spec/compatibility.md"><code>spec/compatibility.md</code></a> lists the surfaces that every 1.x release keeps compatible:</p>
+        <div class="table-scroll">
+          <table class="ref">
+            <thead><tr><th>Surface</th><th>Guarantee</th><th>Why it matters</th></tr></thead>
+            <tbody>
+              <tr><td>Bytecode</td><td>1.x runtimes decode MRBC v2 and v3 <code>.mrb</code> files.</td><td>Plugins you compiled and shipped keep loading after a runtime upgrade.</td></tr>
+              <tr><td>C ABI v1</td><td><code>c/include/morrow.h</code> stays compatible.</td><td>All 15 native bindings keep linking without changes.</td></tr>
+              <tr><td>Transcripts</td><td>v1 transcripts keep replaying strictly.</td><td>Recorded production runs stay valid for <a href="#replay"><code>morrow replay</code></a>, <a href="#impact"><code>morrow impact</code></a>, and <a href="#regression-replay"><code>morrow test --replay</code></a>.</td></tr>
+              <tr><td>Conformance</td><td>The corpus in <code>conformance/</code> is the 1.0 baseline.</td><td>Every implementation and host binding must pass the same cases.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Read the file itself for the exact rules.</p>
+
+        <h3 id="sandbox-audit">Sandbox audit preparation</h3>
+        <p><a href="https://github.com/morrow-lang/morrow/blob/main/docs/sandbox-audit.md"><code>docs/sandbox-audit.md</code></a> is the package for an independent security review of the sandbox. It describes the threat model, the properties Morrow claims (no ambient I/O, exact fuel and memory limits, safe handling of corrupted bytecode, deterministic replay), and the tests, fuzzers, and simulation soak runs behind each claim.</p>
+        <p>No third-party audit has been completed yet, and Morrow does not claim one. Until it has, treat the document as a map of what has been tested internally and what an external reviewer should verify. <a class="card-link" href="/sandbox.html">Try to break the sandbox in your browser &rarr;</a></p>
+      </section>
     </main>
   </div>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.13.0 &middot; MIT License</div>
+      <div>Morrow v1.0.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

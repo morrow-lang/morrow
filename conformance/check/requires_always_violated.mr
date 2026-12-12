@@ -1,0 +1,11 @@
+//! expect: diagnostics E0420
+// A call whose arguments always break the callee's `requires` clause is a compile error.
+fn ratio(a: Int, b: Int) -> Int
+    requires b != 0 else "b must not be zero"
+{
+    a / b
+}
+
+pub fn main() -> Int {
+    ratio(10, 0)
+}

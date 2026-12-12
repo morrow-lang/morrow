@@ -1,0 +1,11 @@
+//! expect: diagnostics E0410
+// A literal that definitely violates a refined type's predicate is a compile error.
+type Percent = Int where self >= 0 && self <= 100
+
+fn scale(p: Percent) -> Int {
+    p * 2
+}
+
+pub fn main() -> Int {
+    scale(150)
+}

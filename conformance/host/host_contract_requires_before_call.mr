@@ -1,0 +1,13 @@
+//! lib: testhost=policy/testhost.mr
+//! host: testhost
+//! call: main(500)
+//! expect: trap AssertionFailed
+//! fuel: 10
+//! mem_peak: 112
+// An extern's `requires` clause runs before the host call. The trap fires before the host
+// stub can charge any fuel.
+import testhost
+
+pub fn main(amount: Int) -> Int {
+    testhost.charge_fuel(amount)
+}

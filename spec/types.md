@@ -1,4 +1,4 @@
-# Morrow v0.9 Type System
+# Morrow v1.0 Type System
 
 ## 1. Built-In & Nominal Types
 
@@ -16,6 +16,7 @@
 | `record Name` | Nominal product type with named fields in declaration order. |
 | `enum Name` | Nominal sum type with named variants and 0..N positional payload fields. |
 | `type Alias = T` | Transparent compile-time alias to `T` (creates no distinct nominal type). |
+| `type Name = T where pred` | Refined type: the values of `T` that satisfy `pred` (Section 8). Erased to `T` at runtime. |
 
 ### Type Graph Constraints
 
@@ -121,7 +122,98 @@ Inside `f"..."` strings:
 - `break` and `continue` are valid only inside `for` or `while`.
 - `return`, `break`, and `continue` have the bottom (diverging) type and unify with any branch type in `if` or `match`.
 
-## 8. Explicitly Deferred
+## 8. Refined Types, Contracts, and Subtyping
+
+### Erasure
+
+A refined type `type R = B where pred` is not a new runtime type. The compiler erases `R` to its base type `B` everywhere: in `MRBC` function, extern, and type tables, in `HostValue` conversion, in JSON encoding, and in bindgen output. The predicate survives only as ordinary compiled checks. Programs that use no refinements, contracts, or `assume` compile to byte-identical `MRBC` images as before refinements existed.
+
+### Subtyping
+
+Refinement subtyping is one-directional and needs no conversion code:
+
+- **Refined to base (free):** A value of `R` is accepted anywhere `B` is expected (`let n: Int = percent`, passing a `Percent` to `fn f(n: Int)`). No check runs.
+- **Base to refined (proven or checked):** A value of `B` is accepted where `R` is expected only when the compiler proves it satisfies `pred`. Otherwise the program must check it at runtime with `R.of(x)`, which returns `Option<R>`. Bind the result without an annotation (`let p = R.of(x)`) and match on it: `Option<R>` cannot be written as a type (see the next section).
+- A value of one refined type is accepted where a different refined type is expected only when the compiler proves the target predicate.
+
+### Where refined types may appear
+
+A refined type, or a plain alias of one (`type Level = Percent`), may be written as:
+
+- the type of a `fn`, `impl` method, `extern fn`, or `expect pub fn` parameter or result;
+- the type of a record field;
+- the annotation of a `let` binding.
+
+The compiler enforces the predicate in each of these places, statically or at runtime (see below). Anywhere else, v1.0 cannot check the predicate for every value, so writing a refined type there is `E0413`:
+
+- a type argument of `List`, `Map`, `Option`, or `Result`, at any depth (`List<Percent>`, `Option<Percent>`, `Map<String, Percent>`, `Result<Percent, E>`), including through a plain alias (`type Levels = List<Percent>` is rejected at the alias);
+- an enum variant payload;
+- a parameter or result of a generic function or generic `impl` method (`fn f<T>(p: Percent)`);
+- the type of a constant;
+- a lambda or `mock` parameter annotation;
+- a property test parameter (take the base type and discard inputs with `assume(...)`).
+
+A record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
+
+### Where the compiler proves refinements
+
+A static prover runs after typechecking and only adds diagnostics. It never removes or changes the runtime checks listed below, so fuel and memory accounting are the same whatever it proves. It walks each function body once in evaluation order and tracks:
+
+- integer intervals, exact strings, string length bounds, and known string prefixes;
+- record field values, including fields filled from declared defaults (with their source location);
+- possible enum, `Option`, and `Result` variants and their payloads. A variant learned only from a comparison or a pattern (`a != None`) has an unknown payload. Two values compare equal only when their payloads are known and equal, so two narrowed `Some(_)` values are never assumed equal, and `a != b` rules a variant out of `a` only when `b` is a payload-free variant (`None`, `Visibility::Public`);
+- which refined types a value already satisfies (refined parameters and results, record fields, annotated `let` bindings, and `Some(x)` from `R.of`).
+
+Immutable `let` values carry their facts forward. `if`, `match`, `&&`, and `||` narrow facts along each branch, an early `return` narrows the code after it, and joins keep only facts that hold on every incoming branch. Each operand of a `&&` / `||` chain is evaluated once, so the cost grows with the chain's length, not exponentially. Assignments, mutating methods, and loop bodies drop facts they may change. Side effects are kept where they happen: a `match` guard's assignments are visible to the arms after it (joined with the state before the guard), a `fold` initializer's assignments persist after the `fold`, and anything a combinator body may assign is unknown inside it and after it.
+
+Each function body has a budget of 200,000 abstract steps and each predicate evaluation a budget of 4,000. Evaluation stops as soon as a budget runs out. A predicate past its budget is unknown. A function past its budget is walked a second time without narrowing (linear in its size), so every obligation in it is still checked and anything not provable from literals, constants, and known refined types is reported; those `E0410` diagnostics carry a note to split the function. Anything the prover cannot model is unknown. The prover never reports a fact it cannot show.
+
+The compiler requires a proof (`E0410` otherwise, or `E0412` for a host policy) where a refined type is expected for:
+
+- arguments to `fn` and `impl` method parameters, and returned values;
+- annotated `let` bindings, at the binding and at every later assignment or mutation of the variable;
+- record fields at construction (including omitted fields that take a default) and in `Name(..base, f: v)` updates;
+- field assignments `r.f = v` and compound assignments `r.f += v` (and `-=`, `*=`, `/=`, `%=`): the new value must satisfy the refinement of field `f`. In addition, every record field on the path whose type is refined, such as `o.inner` in `o.inner.p = v` where `inner: Valid` and `type Valid = Raw where self.p > 0`, must still satisfy its refinement with the updated value. A path through a list or map index (`xs[i].inner.p = v`) makes the updated value unknown, so only a refinement provable without facts passes there.
+
+### Runtime checks
+
+Every check is ordinary bytecode: evaluate the predicate, `JumpIfTrue` past a `Trap AssertionFailed`. The compiler always emits these checks, even when it proved them:
+
+| Site | When the check runs |
+| --- | --- |
+| Refined parameter of a root `pub fn` export | Prologue of the export, before `requires` clauses. Hosts can pass any value of the base type. |
+| Refined `extern fn` parameter (host policy) | Right before `CallHost`, after the arguments are evaluated. |
+| Refined `extern fn` result | Right after the host replies. |
+| Refined record fields inside a root `pub fn` export argument | Prologue of the export, after the parameter's own refinement. Every refined field is checked at any depth: nested records, enum and `Option` / `Result` payloads, list elements, and map values. |
+| Refined record fields inside an `extern fn` argument or result | Arguments right before `CallHost` (after the parameter refinements), results right after the host replies (after the result refinement). |
+| Refined record fields inside a `parse_json()` result | Right after decoding. A violation does not trap: the result is ``Err("JSON value does not satisfy the refined fields of `T`")``. |
+| Refined record fields inside a generated property test input | At the start of the test. A failing input is discarded like a failed `assume(...)`. |
+| `requires` clause | On entry (after export refinement checks). On an `extern fn`, before `CallHost`. |
+| `ensures` clause | On every normal return: tail value, `return`, and `?`. On an `extern fn`, after the host replies. |
+| `R.of(x)` | At the call; produces `Some(x)` or `None` instead of trapping. |
+
+A function with `ensures` clauses routes every return path through one shared epilogue: the return value is stored once in a result slot, the clauses run, and the function ends in its only `Ret`. Functions without contracts keep their previous lowering.
+
+A failed check traps with `AssertionFailed`. The trap's innermost frame points at the clause (or the refinement's `where` clause), so diagnostics and stack traces show which rule failed.
+
+### Trust boundary
+
+The runtime checks live in the guest's compiled bytecode. The VM does not know about refinements or contracts. A program compiled by the reference compiler from source always contains them. A hand-crafted or modified `.mrb` image can leave them out and still pass bytecode verification. Hosts that load bytecode from an untrusted source must re-validate privileged inputs inside their own `extern fn` callbacks (see [compatibility.md](compatibility.md) and `docs/sandbox-audit.md`).
+
+### Contract and refinement diagnostics
+
+| Code | Meaning |
+| --- | --- |
+| `E0410` | A value where a refined type is expected definitely breaks its predicate (`value does not satisfy refined type ...`), or the compiler cannot prove it holds (`cannot prove value satisfies refined type ...`, with a `Type.of(value)` hint). |
+| `E0412` | A call always breaks a host policy: a refined `extern fn` parameter, or a refined type with `else "message"`. The message is the policy's `else` text. When an omitted record field default causes it, the diagnostic names the default and offers a machine-applicable fix that adds the required field. |
+| `E0413` | A refined type is written where v1.0 cannot enforce it (``refined type `R` cannot be nested inside `List<...>` in v1.0``, ``refined type `R` cannot be used as an enum variant payload in v1.0``, and so on; see "Where refined types may appear"). The hint suggests the base type plus `R.of(value)`, or a record with a field of the refined type. |
+| `E0420` | A call's arguments always break the callee's `requires` clause. The message is the clause's `else` text when present. |
+| `E0421` | A returned value always breaks the function's `ensures` clause. |
+| `E0430` | `assume(...)` appears outside a `test` body. |
+
+Predicates and clauses also use existing codes: a non-`Bool` predicate is `E0200`, and a predicate or clause that can reach an `extern fn` is `E0342`.
+
+## 9. Explicitly Deferred
 
 To keep the specification compact and portable across Rust, C, C++, Zig, Go, Python, Swift, C#, Java/Kotlin, Odin, Crystal, Ruby, Julia, D, Nim, Ada, and JS/TS WASM:
 

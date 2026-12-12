@@ -1,0 +1,60 @@
+//! call: main(150)
+//! expect: value [84, 100, -1, 200, -1, 71, 50, 4, 1]
+// Refined type aliases (`type T = Base where pred [else "msg"]`) erase to their base type.
+// The compiler proves values from literals, constants, `let` annotations, field defaults,
+// and branch narrowing. `T.of(x)` checks at runtime and returns `Some(x)` or `None`.
+// A refined value is accepted wherever its base type is expected.
+type Percent = Int where self >= 0 && self <= 100
+
+type NonEmpty = String where !self.is_empty() else "name must not be empty"
+
+const HALF = 50
+
+record Progress {
+    done: Percent,
+    label: NonEmpty = "task",
+}
+
+fn scale(p: Percent) -> Int {
+    p * 2
+}
+
+fn narrowed(x: Int) -> Int {
+    if x >= 0 && x <= 100 {
+        scale(x)
+    } else {
+        -1
+    }
+}
+
+fn of_or(x: Int, fallback: Int) -> Int {
+    match Percent.of(x) {
+        Some(p) => scale(p),
+        None => fallback,
+    }
+}
+
+fn widen(p: Percent) -> Int {
+    let n: Int = p
+    n + 1
+}
+
+pub fn main(x: Int) -> List<Int> {
+    let p: Percent = 70
+    let progress = Progress(done: HALF)
+    let empty_name = match NonEmpty.of("") {
+        Some(_) => 0,
+        None => 1,
+    }
+    [
+        scale(42),
+        scale(HALF),
+        narrowed(x),
+        of_or(100, -1),
+        of_or(x, -1),
+        widen(p),
+        progress.done,
+        progress.label.byte_len(),
+        empty_name,
+    ]
+}

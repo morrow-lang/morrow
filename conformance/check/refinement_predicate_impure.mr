@@ -1,0 +1,9 @@
+//! expect: diagnostics E0342
+// Refinement predicates must be pure: they cannot reach an `extern fn`.
+extern fn allowed(n: Int) -> Bool
+
+type Checked = Int where allowed(self)
+
+pub fn main() -> Int {
+    1
+}

@@ -90,8 +90,11 @@ enum Shape {
         fields: Vec<AVal>,
         site: Option<Site>,
     },
-    /// Possible variants (by index) with facts about their payloads.
-    Variant(BTreeMap<u8, Vec<AVal>>),
+    /// Possible variants (by index) with facts about their payloads: `Some(facts)` (one per
+    /// payload value; empty for a payload-free variant) or `None` when nothing is known about
+    /// the payload (a variant narrowed from an unknown value). An unknown payload never
+    /// compares equal to anything.
+    Variant(BTreeMap<u8, Option<Vec<AVal>>>),
 }
 
 /// Abstract value.
@@ -222,12 +225,12 @@ fn join(a: &AVal, b: &AVal) -> AVal {
         (Shape::Variant(m1), Shape::Variant(m2)) => {
             let mut out = m1.clone();
             for (idx, payload) in m2 {
-                let merged = match out.get(idx) {
-                    Some(prev) if prev.len() == payload.len() => {
-                        prev.iter().zip(payload).map(|(x, y)| join(x, y)).collect()
+                let merged = match (out.get(idx), payload) {
+                    (Some(Some(prev)), Some(next)) if prev.len() == next.len() => {
+                        Some(prev.iter().zip(next).map(|(x, y)| join(x, y)).collect())
                     }
-                    Some(prev) => prev.iter().map(|_| top()).collect(),
-                    None => payload.clone(),
+                    (Some(_), _) => None,
+                    (None, _) => payload.clone(),
                 };
                 out.insert(*idx, merged);
             }
@@ -508,6 +511,11 @@ struct Prover<'p, 'g, 'a> {
     func_name: String,
     contracts: Option<&'p HirContracts>,
     let_refines: BTreeMap<u32, (u32, Span)>,
+    /// Declared type of each `let` slot (assignment roots are always `let` bindings).
+    slot_tys: BTreeMap<u32, TypeRef>,
+    /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
+    /// still visited, and anything not provable from tags and constants is reported.
+    blind: bool,
     out: Vec<Diagnostic>,
 }
 
@@ -539,6 +547,8 @@ pub fn prove_program(
         func_name: String::new(),
         contracts: None,
         let_refines: BTreeMap::new(),
+        slot_tys: BTreeMap::new(),
+        blind: false,
         out: Vec::new(),
     };
     for func in funcs.iter().flatten() {
@@ -562,7 +572,28 @@ pub fn prove_program(
 
 impl<'p> Prover<'p, '_, '_> {
     fn run_fn(&mut self, func: &'p HirFn) {
+        let start = self.out.len();
+        self.blind = false;
+        self.walk_fn(func);
+        if self.steps > self.budget {
+            // The budget ran out, so later obligations may have been skipped: discard this
+            // function's diagnostics and walk it again without narrowing (linear time), so
+            // every obligation is still seen and reported conservatively.
+            self.out.truncate(start);
+            self.blind = true;
+            self.walk_fn(func);
+            self.blind = false;
+        }
+    }
+
+    fn walk_fn(&mut self, func: &'p HirFn) {
         self.env.clear();
+        self.slot_tys.clear();
+        for (i, ty) in func.sig.params.iter().enumerate() {
+            if let Ok(slot) = u32::try_from(i) {
+                self.slot_tys.insert(slot, ty.clone());
+            }
+        }
         self.dead = false;
         self.steps = 0;
         self.budget = FN_STEP_BUDGET;
@@ -655,12 +686,14 @@ impl<'p> Prover<'p, '_, '_> {
         for (slot, v) in binds {
             self.env.insert(*slot, v.clone());
         }
+        let saved_blind = core::mem::replace(&mut self.blind, false);
         let v = self.eval(cond, false);
         let t = if self.steps > self.budget {
             Tri::Unknown
         } else {
             tri(&v)
         };
+        self.blind = saved_blind;
         let blame = self.blame.take();
         self.env = saved_env;
         self.dead = saved_dead;
@@ -905,6 +938,12 @@ impl<'p> Prover<'p, '_, '_> {
             "check the value at runtime with `{name}.of(value)`, which returns `Option<{name}>`: `match {name}.of(value) {{ Some(v) => ..., None => ... }}`"
         ));
         diag = self.with_ctx(diag, ctx, &name, true);
+        if self.blind {
+            diag = diag.with_note(format!(
+                "`{}` is too large for the prover's step budget, so facts from earlier conditions were not used; split it into smaller functions",
+                self.func_name
+            ));
+        }
         self.out.push(diag);
     }
 
@@ -975,6 +1014,7 @@ impl<'p> Prover<'p, '_, '_> {
             HirStmtKind::Let { slot, value } => {
                 let mut v = self.eval(value, false);
                 if let Some(slot) = slot {
+                    self.slot_tys.insert(*slot, value.ty.clone());
                     if let Some((refine, ann)) = self.let_refines.get(slot).copied() {
                         self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
                         add_tag(&mut v, refine);
@@ -983,43 +1023,7 @@ impl<'p> Prover<'p, '_, '_> {
                 }
             }
             HirStmtKind::Assign { target, op, value } => {
-                let v = self.eval(value, false);
-                for step in &target.steps {
-                    match step {
-                        HirLValueStep::Field { .. } => {}
-                        HirLValueStep::ListIndex { index: e, .. }
-                        | HirLValueStep::MapIndex { key: e, .. } => {
-                            let _ = self.eval(e, false);
-                        }
-                    }
-                }
-                let root = target.root_slot;
-                let fields: Option<Vec<u32>> = target
-                    .steps
-                    .iter()
-                    .map(|s| match s {
-                        HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
-                        _ => None,
-                    })
-                    .collect();
-                let mut next = match (op, fields) {
-                    (morrow_syntax::AssignOp::Assign, Some(path)) if path.is_empty() => v,
-                    (morrow_syntax::AssignOp::Assign, Some(path)) => {
-                        let mut cur = self.env.get(&root).cloned().unwrap_or_else(top);
-                        cur.tags.clear();
-                        if set_path(&mut cur, &path, v) {
-                            cur
-                        } else {
-                            top()
-                        }
-                    }
-                    _ => top(),
-                };
-                if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
-                    self.check_refine(refine, &next, stmt.span, &Ctx::Let { ann });
-                    add_tag(&mut next, refine);
-                }
-                self.env.insert(root, next);
+                self.assign(target, *op, value, stmt.span);
             }
             HirStmtKind::ForList {
                 item_slot,
@@ -1116,6 +1120,136 @@ impl<'p> Prover<'p, '_, '_> {
         }
     }
 
+    /// `target op= value`: the new value must satisfy the refinement of the assigned field,
+    /// of every refined field (a refined record alias) on the path to it, and of the root's
+    /// `let` annotation.
+    fn assign(
+        &mut self,
+        target: &HirLValue,
+        op: morrow_syntax::AssignOp,
+        value: &HirExpr,
+        span: Span,
+    ) {
+        // Match `emit_place`: evaluate index/key expressions along the target path before the
+        // right-hand side. For a bare local compound assignment (`x += rhs`), `emit_place`
+        // loads `x` before evaluating `rhs`; for a stepped place (`r.f += rhs`), `emit_place`
+        // pre-evaluates operands whenever `rhs` may mutate the root, so reading `root` after
+        // evaluating operands matches both the hazard and non-hazard paths.
+        for step in &target.steps {
+            if let HirLValueStep::ListIndex { index: e, .. }
+            | HirLValueStep::MapIndex { key: e, .. } = step
+            {
+                let _ = self.eval(e, false);
+            }
+        }
+        let root = target.root_slot;
+        let pre_bare_root = if target.steps.is_empty() && compound_op(op).is_some() {
+            Some(self.env.get(&root).cloned().unwrap_or_else(top))
+        } else {
+            None
+        };
+        let rhs = self.eval(value, false);
+        let fields: Option<Vec<u32>> = target
+            .steps
+            .iter()
+            .map(|s| match s {
+                HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
+                _ => None,
+            })
+            .collect();
+        let new_leaf = match compound_op(op) {
+            None => rhs,
+            Some(bin) => {
+                // The current value of a bare local was loaded before `rhs`; for a stepped
+                // field path it is read after evaluating operands; through an index it is
+                // unknown.
+                let cur = pre_bare_root.unwrap_or_else(|| {
+                    fields.as_ref().map_or_else(top, |path| {
+                        let root_val = self.env.get(&root).cloned().unwrap_or_else(top);
+                        get_path(&root_val, path)
+                    })
+                });
+                match (&cur.shape, &rhs.shape) {
+                    (Shape::Int(l_lo, l_hi), Shape::Int(r_lo, r_hi)) => {
+                        int_arith(bin, (*l_lo, *l_hi), (*r_lo, *r_hi))
+                    }
+                    _ => top(),
+                }
+            }
+        };
+        let mut next = match &fields {
+            Some(path) if path.is_empty() => new_leaf.clone(),
+            Some(path) => {
+                let mut cur = self.env.get(&root).cloned().unwrap_or_else(top);
+                cur.tags.clear();
+                if set_path(&mut cur, path, new_leaf.clone()) {
+                    cur
+                } else {
+                    top()
+                }
+            }
+            None => top(),
+        };
+        self.env.insert(root, next.clone());
+        self.place_obligations(target, Some((&new_leaf, value.span)), span);
+        if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
+            self.check_refine(refine, &next, span, &Ctx::Let { ann });
+            add_tag(&mut next, refine);
+        }
+        self.env.insert(root, next);
+    }
+
+    /// Refinement obligations of the record fields along `target` after it changed. `leaf`
+    /// is the new value of the whole place (`None` when it was mutated in place, so
+    /// unknown); intermediate values are read back from the environment, which already
+    /// holds the updated root.
+    fn place_obligations(&mut self, target: &HirLValue, leaf: Option<(&AVal, Span)>, span: Span) {
+        let Some(mut ty) = self.slot_tys.get(&target.root_slot).cloned() else {
+            return;
+        };
+        let root = self.env.get(&target.root_slot).cloned().unwrap_or_else(top);
+        let mut path: Option<Vec<u32>> = Some(Vec::new());
+        let last = target.steps.len().saturating_sub(1);
+        for (k, step) in target.steps.iter().enumerate() {
+            let container = ty.clone();
+            match step {
+                HirLValueStep::Field {
+                    field_idx,
+                    field_ty,
+                    ..
+                } => {
+                    if let Some(p) = &mut path {
+                        p.push(*field_idx);
+                    }
+                    if let TypeRef::Record(id) = container
+                        && let Some(Some(refine)) = self
+                            .g
+                            .field_refines
+                            .get(&id)
+                            .and_then(|r| usize::try_from(*field_idx).ok().and_then(|i| r.get(i)))
+                            .copied()
+                    {
+                        let (v, at) = match (k == last, leaf) {
+                            (true, Some((v, at))) => (v.clone(), at),
+                            _ => (path.as_ref().map_or_else(top, |p| get_path(&root, p)), span),
+                        };
+                        let ctx = self.field_ctx(id, *field_idx);
+                        self.check_refine(refine, &v, at, &ctx);
+                    }
+                    ty = field_ty.clone();
+                }
+                HirLValueStep::ListIndex { elem_ty, .. } => {
+                    path = None;
+                    ty = elem_ty.clone();
+                }
+                HirLValueStep::MapIndex { val_ty, .. } => {
+                    path = None;
+                    ty = val_ty.clone();
+                }
+            }
+        }
+    }
+
     /// Walk a loop body once with everything it may change unknown; the state after the
     /// loop is the state before the body with those slots unknown.
     fn loop_body(&mut self, body: &HirBlock, cond: Option<&HirExpr>, vars: &[(u32, AVal)]) {
@@ -1150,6 +1284,11 @@ impl<'p> Prover<'p, '_, '_> {
             return top();
         }
         self.steps = self.steps.saturating_add(1);
+        if self.over_budget() {
+            // Out of steps: stop recursing. `run_fn` re-walks a checked function blindly,
+            // and a predicate evaluation reports `Unknown`, so nothing is claimed.
+            return top();
+        }
         let v = match &e.kind {
             HirExprKind::Unit | HirExprKind::Float(_) => top(),
             HirExprKind::Bool(b) => boolean(*b),
@@ -1209,7 +1348,7 @@ impl<'p> Prover<'p, '_, '_> {
             } => {
                 let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
                 let mut map = BTreeMap::new();
-                map.insert(*variant_idx, vals);
+                map.insert(*variant_idx, Some(vals));
                 of(Shape::Variant(map))
             }
             HirExprKind::Unary { op, expr } => {
@@ -1266,6 +1405,14 @@ impl<'p> Prover<'p, '_, '_> {
             }
             HirExprKind::CallBuiltin { builtin, args } => self.builtin(*builtin, args),
             HirExprKind::MutMethod { target, op } => {
+                // Match `emit_place`: evaluate target index/key steps before method arguments.
+                for step in &target.steps {
+                    if let HirLValueStep::ListIndex { index: i, .. }
+                    | HirLValueStep::MapIndex { key: i, .. } = step
+                    {
+                        let _ = self.eval(i, false);
+                    }
+                }
                 match &**op {
                     HirMutOp::ListPush(a) | HirMutOp::MapRemove { key: a } => {
                         let _ = self.eval(a, false);
@@ -1277,8 +1424,14 @@ impl<'p> Prover<'p, '_, '_> {
                         let _ = self.eval(b, false);
                     }
                 }
+                // Invalidate the mutated container in the environment BEFORE checking
+                // `place_obligations`, so refined fields and enclosing refined records are
+                // re-checked against the post-mutation unknown value rather than the stale
+                // pre-mutation tag.
                 let root = target.root_slot;
                 let mut next = top();
+                self.env.insert(root, next.clone());
+                self.place_obligations(target, None, e.span);
                 if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
                     self.check_refine(refine, &next, e.span, &Ctx::Let { ann });
                     add_tag(&mut next, refine);
@@ -1319,6 +1472,9 @@ impl<'p> Prover<'p, '_, '_> {
                 }
                 self.env = saved;
                 self.dead = false;
+                let mut changed = BTreeSet::new();
+                assigned_in_expr(e, &mut changed);
+                self.havoc(&changed);
                 top()
             }
             HirExprKind::ResultHof { res, kind } => {
@@ -1337,6 +1493,9 @@ impl<'p> Prover<'p, '_, '_> {
                 }
                 self.env = saved;
                 self.dead = false;
+                let mut changed = BTreeSet::new();
+                assigned_in_expr(e, &mut changed);
+                self.havoc(&changed);
                 top()
             }
             HirExprKind::JsonDecode { input: inner, .. }
@@ -1349,19 +1508,42 @@ impl<'p> Prover<'p, '_, '_> {
         if ret {
             self.ret_obligations(&v, e.span);
         }
-        if self.steps > self.budget { top() } else { v }
+        if self.over_budget() { top() } else { v }
+    }
+
+    /// Whether the step budget is spent (never in a blind re-walk, which is linear).
+    const fn over_budget(&self) -> bool {
+        !self.blind && self.steps > self.budget
     }
 
     fn list_hof(&mut self, kind: &HirListHofKind) {
+        // The initial accumulator runs exactly once, before the loop: its effects persist.
+        if let HirListHofKind::Fold { init, .. } = kind {
+            let _ = self.eval(init, false);
+        }
+        // The body runs any number of times: whatever it may change is unknown in it and
+        // after it.
+        let mut changed = BTreeSet::new();
+        match kind {
+            HirListHofKind::Fold { body, .. }
+            | HirListHofKind::Map { body, .. }
+            | HirListHofKind::Filter { body, .. }
+            | HirListHofKind::Any { body, .. }
+            | HirListHofKind::All { body, .. }
+            | HirListHofKind::Find { body, .. }
+            | HirListHofKind::FlatMap { body, .. }
+            | HirListHofKind::SortByKey { body, .. }
+            | HirListHofKind::GroupBy { body, .. } => assigned_in_expr(body, &mut changed),
+        }
+        self.havoc(&changed);
         let saved = self.env.clone();
         match kind {
             HirListHofKind::Fold {
-                init,
                 acc_slot,
                 item_slot,
                 body,
+                ..
             } => {
-                let _ = self.eval(init, false);
                 self.env.insert(*acc_slot, top());
                 self.env.insert(*item_slot, top());
                 let _ = self.eval(body, false);
@@ -1393,12 +1575,13 @@ impl<'p> Prover<'p, '_, '_> {
         };
         if !matches!(v.shape, Shape::Variant(_)) {
             let mut map = BTreeMap::new();
-            map.insert(0, Vec::new());
-            map.insert(1, alloc::vec![top()]);
+            map.insert(0, Some(Vec::new()));
+            map.insert(1, Some(alloc::vec![top()]));
             v.shape = Shape::Variant(map);
         }
         if let Shape::Variant(map) = &mut v.shape
-            && let Some(payload) = map.get_mut(&1).and_then(|p| p.get_mut(0))
+            && let Some(entry) = map.get_mut(&1)
+            && let Some(payload) = entry.get_or_insert_with(|| alloc::vec![top()]).get_mut(0)
         {
             add_tag(payload, refine);
         }
@@ -1666,8 +1849,11 @@ impl<'p> Prover<'p, '_, '_> {
         let (fail_possible, payload) = match &v.shape {
             Shape::Variant(map) => (
                 map.contains_key(&fail),
-                map.get(&success)
-                    .map(|p| p.first().cloned().unwrap_or_else(top)),
+                map.get(&success).map(|p| {
+                    p.as_ref()
+                        .and_then(|p| p.first().cloned())
+                        .unwrap_or_else(top)
+                }),
             ),
             _ => (true, Some(top())),
         };
@@ -1778,16 +1964,33 @@ impl<'p> Prover<'p, '_, '_> {
             return top();
         }
         let before = self.env.clone();
+        // State in which the next arm is tried: the state before the match, joined with the
+        // state after every earlier guard that ran and may have failed (a guard's side
+        // effects are visible to the arms after it).
+        let mut fall = before.clone();
         let mut outs = Vec::with_capacity(arms.len());
         for arm in arms {
-            self.env = before.clone();
+            self.env = fall.clone();
             self.dead = false;
-            if !self.bind_pattern(&arm.pattern, &s) {
+            // `emit_match` reads a local scrutinee slot directly on every arm rather than
+            // copying it to a temporary, so mutations inside an earlier failing guard are
+            // observed by subsequent patterns.
+            let arm_scrut = if let HirExprKind::Local(slot) = scrutinee.kind {
+                self.env.get(&slot).cloned().unwrap_or_else(top)
+            } else {
+                s.clone()
+            };
+            if !self.bind_pattern(&arm.pattern, &arm_scrut) {
                 continue;
             }
             self.narrow_by_pattern(scrutinee, &arm.pattern);
             if let Some(guard) = &arm.guard {
                 let g = self.eval(guard, false);
+                let mut effects = BTreeSet::new();
+                assigned_in_expr(guard, &mut effects);
+                if !effects.is_empty() && !self.dead && tri(&g) != Tri::True {
+                    fall = join_env(&fall, &self.env);
+                }
                 if tri(&g) == Tri::False || self.dead {
                     continue;
                 }
@@ -1841,7 +2044,7 @@ impl<'p> Prover<'p, '_, '_> {
                 let payload = match &v.shape {
                     Shape::Variant(map) => match map.get(variant_idx) {
                         None => return false,
-                        Some(p) => p.clone(),
+                        Some(p) => p.clone().unwrap_or_default(),
                     },
                     _ => Vec::new(),
                 };
@@ -1890,7 +2093,7 @@ impl<'p> Prover<'p, '_, '_> {
                     let mut map = match &v.shape {
                         Shape::Variant(map) => map.clone(),
                         _ => match count {
-                            Some(n) => (0..n).map(|i| (i, Vec::new())).collect(),
+                            Some(n) => (0..n).map(|i| (i, None)).collect(),
                             None => return,
                         },
                     };
@@ -2066,7 +2269,7 @@ impl<'p> Prover<'p, '_, '_> {
             Shape::Str(StrFacts { exact: Some(s), .. }) => Some(quote(s)),
             Shape::Variant(map) if map.len() == 1 => {
                 let (idx, payload) = map.iter().next()?;
-                if !payload.is_empty() {
+                if !payload.as_ref().is_some_and(Vec::is_empty) {
                     return None;
                 }
                 match ty {
@@ -2093,7 +2296,7 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Narrow the environment by `cond` evaluating to `truth`.
     fn assume(&mut self, cond: &HirExpr, truth: bool) {
-        if self.dead {
+        if self.dead || self.blind {
             return;
         }
         let mut changed = BTreeSet::new();
@@ -2101,25 +2304,59 @@ impl<'p> Prover<'p, '_, '_> {
         if !changed.is_empty() {
             return;
         }
-        let known = tri(&self.peek(cond));
-        if (known == Tri::True && !truth) || (known == Tri::False && truth) {
-            self.dead = true;
+        self.assume_pure(cond, truth);
+    }
+
+    /// [`Self::assume`] for a condition without side effects. Each leaf condition is
+    /// evaluated once: `&&` / `||` / `!` are split structurally instead of re-evaluating the
+    /// whole condition at every level, which made long chains exponential.
+    fn assume_pure(&mut self, cond: &HirExpr, truth: bool) {
+        if self.dead || self.over_budget() {
             return;
         }
         match &cond.kind {
             HirExprKind::Unary {
                 op: UnaryOp::Not,
                 expr,
-            } => self.assume(expr, !truth),
+            } => return self.assume_pure(expr, !truth),
+            HirExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } if truth => {
+                self.assume_pure(left, true);
+                self.assume_pure(right, true);
+                return;
+            }
+            HirExprKind::Binary {
+                op: BinOp::Or,
+                left,
+                right,
+            } if !truth => {
+                self.assume_pure(left, false);
+                self.assume_pure(right, false);
+                return;
+            }
+            // `a && b` false or `a || b` true: no single fact follows without a case split.
+            HirExprKind::Binary {
+                op: BinOp::And | BinOp::Or,
+                ..
+            } => return,
+            HirExprKind::Block(block) if block.stmts.is_empty() => {
+                if let Some(tail) = &block.tail {
+                    self.assume_pure(tail, truth);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let known = tri(&self.peek(cond));
+        if (known == Tri::True && !truth) || (known == Tri::False && truth) {
+            self.dead = true;
+            return;
+        }
+        match &cond.kind {
             HirExprKind::Binary { op, left, right } => match op {
-                BinOp::And if truth => {
-                    self.assume(left, true);
-                    self.assume(right, true);
-                }
-                BinOp::Or if !truth => {
-                    self.assume(left, false);
-                    self.assume(right, false);
-                }
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
                     let op = if truth { *op } else { negate(*op) };
                     self.assume_cmp(op, left, right);
@@ -2129,55 +2366,57 @@ impl<'p> Prover<'p, '_, '_> {
             HirExprKind::Local(_) | HirExprKind::FieldGet { .. } if cond.ty == TypeRef::Bool => {
                 self.update_place(cond, &mut |v| v.shape = Shape::Bool(truth));
             }
-            HirExprKind::CallBuiltin { builtin, args } => match (builtin, args.as_slice()) {
-                (BuiltinId::StringIsEmpty, [recv]) => {
-                    self.update_place(recv, &mut |v| {
-                        let f = match &v.shape {
-                            Shape::Str(f) => f.clone(),
-                            Shape::Top => StrFacts::default(),
-                            _ => return,
-                        };
-                        let narrowed = if truth {
-                            StrFacts {
-                                exact: Some(String::new()),
-                                min_len: 0,
-                                max_len: Some(0),
-                                prefix: String::new(),
-                            }
-                        } else {
-                            StrFacts {
-                                min_len: f.min_len.max(1),
-                                ..f
-                            }
-                        };
-                        v.shape = Shape::Str(narrowed);
-                    });
-                }
-                (BuiltinId::StringStartsWith, [recv, prefix]) if truth => {
-                    let p = self.peek(prefix);
-                    let Shape::Str(StrFacts { exact: Some(p), .. }) = p.shape else {
-                        return;
+            HirExprKind::CallBuiltin { builtin, args } => {
+                self.assume_builtin(*builtin, args, truth);
+            }
+            _ => {}
+        }
+    }
+
+    /// Narrow string facts by a `Bool` builtin call (`s.is_empty()`, `s.starts_with(p)`).
+    fn assume_builtin(&mut self, builtin: BuiltinId, args: &[HirExpr], truth: bool) {
+        match (builtin, args) {
+            (BuiltinId::StringIsEmpty, [recv]) => {
+                self.update_place(recv, &mut |v| {
+                    let f = match &v.shape {
+                        Shape::Str(f) => f.clone(),
+                        Shape::Top => StrFacts::default(),
+                        _ => return,
                     };
-                    self.update_place(recv, &mut |v| {
-                        let mut f = match &v.shape {
-                            Shape::Str(f) => f.clone(),
-                            Shape::Top => StrFacts::default(),
-                            _ => return,
-                        };
-                        if p.starts_with(f.prefix.as_str()) {
-                            f.prefix.clone_from(&p);
+                    let narrowed = if truth {
+                        StrFacts {
+                            exact: Some(String::new()),
+                            min_len: 0,
+                            max_len: Some(0),
+                            prefix: String::new(),
                         }
-                        let len = u64::try_from(p.len()).unwrap_or(u64::MAX);
-                        f.min_len = f.min_len.max(len);
-                        v.shape = Shape::Str(f);
-                    });
-                }
-                _ => {}
-            },
-            HirExprKind::Block(block) if block.stmts.is_empty() => {
-                if let Some(tail) = &block.tail {
-                    self.assume(tail, truth);
-                }
+                    } else {
+                        StrFacts {
+                            min_len: f.min_len.max(1),
+                            ..f
+                        }
+                    };
+                    v.shape = Shape::Str(narrowed);
+                });
+            }
+            (BuiltinId::StringStartsWith, [recv, prefix]) if truth => {
+                let p = self.peek(prefix);
+                let Shape::Str(StrFacts { exact: Some(p), .. }) = p.shape else {
+                    return;
+                };
+                self.update_place(recv, &mut |v| {
+                    let mut f = match &v.shape {
+                        Shape::Str(f) => f.clone(),
+                        Shape::Top => StrFacts::default(),
+                        _ => return,
+                    };
+                    if p.starts_with(f.prefix.as_str()) {
+                        f.prefix.clone_from(&p);
+                    }
+                    let len = u64::try_from(p.len()).unwrap_or(u64::MAX);
+                    f.min_len = f.min_len.max(len);
+                    v.shape = Shape::Str(f);
+                });
             }
             _ => {}
         }
@@ -2208,7 +2447,10 @@ impl<'p> Prover<'p, '_, '_> {
                     let Some((idx, payload)) = m.iter().next().filter(|_| m.len() == 1) else {
                         continue;
                     };
-                    if !payload.is_empty() {
+                    // Only a payload-free variant (`None`, `Visibility::Public`) is a single
+                    // value whose inequality rules the variant out; `Some(_)` with an unknown
+                    // payload is not.
+                    if !payload.as_ref().is_some_and(Vec::is_empty) {
                         continue;
                     }
                     let idx = *idx;
@@ -2217,7 +2459,7 @@ impl<'p> Prover<'p, '_, '_> {
                         let mut map = match &v.shape {
                             Shape::Variant(map) => map.clone(),
                             _ => match count {
-                                Some(n) => (0..n).map(|i| (i, Vec::new())).collect(),
+                                Some(n) => (0..n).map(|i| (i, None)).collect(),
                                 None => return,
                             },
                         };
@@ -2382,12 +2624,40 @@ fn set_path(v: &mut AVal, path: &[u32], value: AVal) -> bool {
     set_path(field, rest, value)
 }
 
+/// The value at field path `path` of `v` (unknown past anything that is not a known record).
+fn get_path(v: &AVal, path: &[u32]) -> AVal {
+    let Some((first, rest)) = path.split_first() else {
+        return v.clone();
+    };
+    match &v.shape {
+        Shape::Record { fields, .. } => usize::try_from(*first)
+            .ok()
+            .and_then(|i| fields.get(i))
+            .map_or_else(top, |f| get_path(f, rest)),
+        _ => top(),
+    }
+}
+
+/// The arithmetic operator of a compound assignment (`None` for plain `=`).
+const fn compound_op(op: morrow_syntax::AssignOp) -> Option<BinOp> {
+    match op {
+        morrow_syntax::AssignOp::Assign => None,
+        morrow_syntax::AssignOp::AddAssign => Some(BinOp::Add),
+        morrow_syntax::AssignOp::SubAssign => Some(BinOp::Sub),
+        morrow_syntax::AssignOp::MulAssign => Some(BinOp::Mul),
+        morrow_syntax::AssignOp::DivAssign => Some(BinOp::Div),
+        morrow_syntax::AssignOp::RemAssign => Some(BinOp::Rem),
+    }
+}
+
 fn is_constant(v: &AVal) -> bool {
     match &v.shape {
         Shape::Bool(_) => true,
         Shape::Int(lo, hi) => lo == hi,
         Shape::Str(f) => f.exact.is_some(),
-        Shape::Variant(m) => m.len() == 1 && m.values().all(Vec::is_empty),
+        Shape::Variant(m) => {
+            m.len() == 1 && m.values().all(|p| p.as_ref().is_some_and(Vec::is_empty))
+        }
         _ => false,
     }
 }
@@ -2448,18 +2718,33 @@ fn equal(l: &AVal, r: &AVal) -> Tri {
             if m1.keys().all(|k| !m2.contains_key(k)) {
                 return Tri::False;
             }
-            let single = |m: &BTreeMap<u8, Vec<AVal>>| {
+            let single = |m: &BTreeMap<u8, Option<Vec<AVal>>>| {
                 if m.len() == 1 {
-                    m.iter()
-                        .next()
-                        .filter(|(_, p)| p.is_empty())
-                        .map(|(k, _)| *k)
+                    m.iter().next().map(|(k, p)| (*k, p.clone()))
                 } else {
                     None
                 }
             };
-            match (single(m1), single(m2)) {
-                (Some(a), Some(b)) if a == b => Tri::True,
+            let (Some((lv, lp)), Some((rv, rp))) = (single(m1), single(m2)) else {
+                return Tri::Unknown;
+            };
+            if lv != rv {
+                return Tri::False;
+            }
+            // Same variant: equal exactly when every payload value is. An unknown payload
+            // (`None`) is never assumed equal.
+            match (lp, rp) {
+                (Some(lp), Some(rp)) if lp.len() == rp.len() => {
+                    let mut out = Tri::True;
+                    for (lx, rx) in lp.iter().zip(&rp) {
+                        match equal(lx, rx) {
+                            Tri::False => return Tri::False,
+                            Tri::Unknown => out = Tri::Unknown,
+                            Tri::True => {}
+                        }
+                    }
+                    out
+                }
                 _ => Tri::Unknown,
             }
         }

@@ -262,7 +262,7 @@ fn port_of_returns_some_or_none() {
         "\
 type Port = Int where self >= 1 && self <= 65535
 
-pub fn parse(x: Int) -> Option<Port> {
+pub fn parse(x: Int) -> Option<Int> {
     Port.of(x)
 }
 ",
@@ -975,4 +975,882 @@ extern fn post_note(note: InternalNote)   requires note.body.byte_len() > 0
     );
     // The canonical text still compiles.
     let _ = compile(&once);
+}
+
+// ============================================================================
+// v1.0 soundness regressions (council review)
+// ============================================================================
+
+const POSITIVE: &str = "\
+type Positive = Int where self > 0
+
+type Percent = Int where self >= 0 && self <= 100
+
+fn take(p: Positive) -> Int {
+    p
+}
+
+fn takes(p: Percent) -> Int {
+    p
+}
+";
+
+/// Compile `POSITIVE` followed by `body` and return the diagnostics (none when it compiles).
+fn diags_with(body: &str) -> Vec<Diagnostic> {
+    let text = format!("{POSITIVE}\n{body}");
+    try_compile_with(&[("main", &text)], true)
+        .err()
+        .unwrap_or_default()
+}
+
+#[track_caller]
+fn assert_code(body: &str, code: &str) -> Diagnostic {
+    let diags = diags_with(body);
+    diags
+        .iter()
+        .find(|d| d.code == code)
+        .cloned()
+        .unwrap_or_else(|| panic!("expected {code} for:\n{body}\ngot {diags:#?}"))
+}
+
+#[track_caller]
+fn assert_clean(body: &str) {
+    let diags = diags_with(body);
+    assert!(
+        diags.is_empty(),
+        "expected no diagnostics for:\n{body}\ngot {diags:#?}"
+    );
+}
+
+// ----- B1: narrowed variants with unknown payloads are not equal ----------------------------
+
+#[test]
+fn narrowed_some_values_with_unknown_payloads_are_not_equal() {
+    // Both are `Some(_)` after the guard, but nothing is known about the payloads, so
+    // `a == b` is not provably true and the `else` branch is reachable.
+    let diag = assert_code(
+        "\
+pub fn f(a: Option<Int>, b: Option<Int>) -> Int {
+    if a != None && b != None {
+        if a == b { 0 } else { takes(500) }
+    } else {
+        0
+    }
+}
+",
+        "E0410",
+    );
+    assert_eq!(
+        diag.message,
+        "value does not satisfy refined type `Percent`"
+    );
+}
+
+#[test]
+fn inequality_with_an_unknown_some_does_not_narrow_to_none() {
+    // `a != b` with `b` = `Some(_)` (payload unknown) says nothing about `a`'s variant.
+    assert_code(
+        "\
+pub fn g(a: Option<Int>, b: Option<Int>) -> Int {
+    if b != None && a != b {
+        match a {
+            Some(_) => takes(500),
+            None => 0,
+        }
+    } else {
+        0
+    }
+}
+",
+        "E0410",
+    );
+}
+
+#[test]
+fn known_payloads_still_compare() {
+    assert_clean(
+        "\
+pub fn h() -> Int {
+    let a = Some(3)
+    let b = Some(3)
+    if a == b { 0 } else { takes(500) }
+}
+
+pub fn k(a: Option<Int>) -> Int {
+    if a != None {
+        match a {
+            Some(n) => n,
+            None => takes(500),
+        }
+    } else {
+        0
+    }
+}
+",
+    );
+}
+
+// ----- B2: assignments to refined fields and refined records ---------------------------------
+
+const CFG: &str = "\
+record R {
+    p: Positive,
+}
+
+record Cfg {
+    p: Percent,
+}
+
+record Raw {
+    p: Int,
+}
+
+type Valid = Raw where self.p > 0
+
+record Outer {
+    inner: Valid,
+}
+
+fn any(x: Int) -> Int {
+    x
+}
+
+fn use_valid(v: Valid) -> Int {
+    v.p
+}
+";
+
+#[test]
+fn assigning_a_refined_field_is_checked() {
+    let diag = assert_code(
+        &format!(
+            "{CFG}
+pub fn f() -> Int {{
+    let mut r = R(p: 1)
+    r.p = 0
+    take(r.p)
+}}
+"
+        ),
+        "E0410",
+    );
+    assert_eq!(
+        diag.message,
+        "value does not satisfy refined type `Positive`"
+    );
+    assert!(
+        diag.notes.iter().any(|n| n.contains("R.p")) || diag.label.is_some(),
+        "{diag:#?}"
+    );
+}
+
+#[test]
+fn compound_assignment_to_a_refined_field_is_checked() {
+    assert_code(
+        &format!(
+            "{CFG}
+pub fn f() -> Int {{
+    let mut c = Cfg(p: 50)
+    c.p += 1000
+    takes(c.p)
+}}
+"
+        ),
+        "E0410",
+    );
+    // An unknown increment cannot be proven either.
+    assert_code(
+        &format!(
+            "{CFG}
+pub fn g(n: Int) -> Int {{
+    let mut c = Cfg(p: 50)
+    c.p += n
+    takes(c.p)
+}}
+"
+        ),
+        "E0410",
+    );
+}
+
+#[test]
+fn assigning_into_a_refined_record_field_rechecks_its_predicate() {
+    let diag = assert_code(
+        &format!(
+            "{CFG}
+pub fn f() -> Int {{
+    let mut o = Outer(inner: Raw(p: 5))
+    o.inner.p = any(-1)
+    use_valid(o.inner)
+}}
+"
+        ),
+        "E0410",
+    );
+    assert_eq!(
+        diag.message,
+        "cannot prove value satisfies refined type `Valid`"
+    );
+    // A definite violation is reported as such.
+    let diag = assert_code(
+        &format!(
+            "{CFG}
+pub fn g() -> Int {{
+    let mut o = Outer(inner: Raw(p: 5))
+    o.inner.p = -1
+    use_valid(o.inner)
+}}
+"
+        ),
+        "E0410",
+    );
+    assert_eq!(diag.message, "value does not satisfy refined type `Valid`");
+}
+
+#[test]
+fn assigning_into_a_host_policy_field_is_e0412() {
+    let text = format!(
+        "{TOOLS}
+pub record Batch {{
+    note: InternalNote,
+    count: Int,
+}}
+
+pub extern fn post_batch(batch: Batch) -> Bool
+
+pub fn send() -> Bool {{
+    let mut batch = Batch(
+        note: PostReplyInput(ticket_id: \"T-1\", body: \"b\", visibility: PostReplyInputVisibility::Internal),
+        count: 1,
+    )
+    batch.note.visibility = PostReplyInputVisibility::Public
+    post_batch(batch)
+}}
+"
+    );
+    let diags = errors_in(&[("main", &text)]);
+    let diag = diags
+        .iter()
+        .find(|d| d.code == "E0412" || d.code == "E0410")
+        .unwrap_or_else(|| panic!("{diags:#?}"));
+    assert_eq!(
+        diag.message, "an internal note could become public",
+        "{diag:#?}"
+    );
+}
+
+#[test]
+fn valid_field_updates_still_compile() {
+    assert_clean(&format!(
+        "{CFG}
+pub fn f(n: Int) -> Int {{
+    let mut c = Cfg(p: 50)
+    c.p = 70
+    c.p += 10
+    c.p -= 80
+    let mut o = Outer(inner: Raw(p: 5))
+    o.inner.p = 9
+    if n > 0 {{
+        o.inner.p = n
+    }}
+    takes(c.p) + use_valid(o.inner)
+}}
+"
+    ));
+}
+
+// ----- #3: effects of match guards and fold initializers ------------------------------------
+
+#[test]
+fn match_guard_effects_reach_later_arms() {
+    assert_code(
+        "\
+pub fn f() -> Int {
+    let mut x = 1
+    match true {
+        true if { x = 0; false } => 5,
+        _ => take(x),
+    }
+}
+",
+        "E0410",
+    );
+}
+
+#[test]
+fn fold_initializer_effects_persist() {
+    let diag = assert_code(
+        "\
+pub fn f(xs: List<Int>) -> Int {
+    let mut x = 1
+    let total = xs.fold({ x = 0; 0 }, |acc, i| acc + i)
+    take(x) + total
+}
+",
+        "E0410",
+    );
+    assert_eq!(
+        diag.message,
+        "value does not satisfy refined type `Positive`"
+    );
+}
+
+// ----- B4: the prover is linear in condition chains and respects its budget -----------------
+
+#[test]
+fn long_condition_chains_prove_quickly() {
+    let conds: Vec<String> = (0..25).map(|i| format!("x > {i}")).collect();
+    let body = format!(
+        "pub fn f(x: Int) -> Int {{\n    if {} {{ take(x) }} else {{ 0 }}\n}}\n",
+        conds.join(" && ")
+    );
+    let text = format!("{POSITIVE}\n{body}");
+    let start = std::time::Instant::now();
+    let program = compile(&text);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "25 conjuncts took {elapsed:?}"
+    );
+    assert_eq!(run(&program, "f", vec![V::Int(30)]), Ok(V::Int(30)));
+
+    // Alternating `&&` / `||` nesting used to re-evaluate both sides at every level too.
+    let mut cond = String::from("x > 0");
+    for i in 1..40 {
+        let op = if i % 2 == 0 { "&&" } else { "||" };
+        cond = format!("({cond}) {op} x > {i}");
+    }
+    let text =
+        format!("{POSITIVE}\npub fn g(x: Int) -> Int {{\n    if {cond} {{ 1 }} else {{ 0 }}\n}}\n");
+    let start = std::time::Instant::now();
+    let _ = compile(&text);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(200),
+        "alternating chain took {:?}",
+        start.elapsed()
+    );
+}
+
+// ----- B3 / B5: no refinement is silently dropped --------------------------------------------
+
+#[track_caller]
+fn assert_e0413(body: &str, written: &str, place: &str) {
+    let diags = diags_with(body);
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| d.code == "E0413").collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected one E0413 for:\n{body}\ngot {diags:#?}"
+    );
+    assert_eq!(
+        found[0].message,
+        format!("refined type `{written}` cannot be {place} in v1.0"),
+        "{body}"
+    );
+    assert!(
+        found[0]
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains(&format!("{written}.of(value)"))),
+        "{:#?}",
+        found[0]
+    );
+}
+
+#[test]
+fn refined_types_inside_containers_are_e0413() {
+    assert_e0413(
+        "extern fn send(xs: List<Positive>) -> Int\n",
+        "Positive",
+        "nested inside `List<...>`",
+    );
+    assert_e0413(
+        "extern fn set_level(level: Option<Percent>)\n",
+        "Percent",
+        "nested inside `Option<...>`",
+    );
+    assert_e0413(
+        "extern fn coupon(code: String) -> Option<Percent>\n",
+        "Percent",
+        "nested inside `Option<...>`",
+    );
+    assert_e0413(
+        "pub fn levels() -> Map<String, Percent> {\n    {}\n}\n",
+        "Percent",
+        "nested inside `Map<...>`",
+    );
+    assert_e0413(
+        "fn parse(x: Int) -> Result<Percent, String> {\n    Ok(x)\n}\n",
+        "Percent",
+        "nested inside `Result<...>`",
+    );
+    assert_e0413(
+        "record Levels {\n    all: List<Percent>,\n}\n",
+        "Percent",
+        "nested inside `List<...>`",
+    );
+    // A plain alias of a container of a refined type is reported once, at the alias.
+    assert_e0413(
+        "type Levels = List<Percent>\n\npub fn f(xs: Levels) -> Int {\n    xs.len()\n}\n\npub fn g(xs: Levels) -> Int {\n    xs.len()\n}\n",
+        "Percent",
+        "nested inside `List<...>`",
+    );
+    assert_e0413(
+        "pub fn f() -> Int {\n    let x: Option<Percent> = Percent.of(5)\n    0\n}\n",
+        "Percent",
+        "nested inside `Option<...>`",
+    );
+    // A plain alias of a refined type is still a refined type.
+    assert_e0413(
+        "type Level = Percent\n\nextern fn send(xs: List<Level>)\n",
+        "Level",
+        "nested inside `List<...>`",
+    );
+}
+
+#[test]
+fn refined_types_in_unenforced_positions_are_e0413() {
+    assert_e0413(
+        "enum Reading {\n    Level(Percent),\n    Off,\n}\n",
+        "Percent",
+        "used as an enum variant payload",
+    );
+    // Reported once at the declaration, not again at every instantiation.
+    assert_e0413(
+        "fn pick<T>(x: T, p: Percent) -> Int {\n    p\n}\n\npub fn f() -> Int {\n    pick(1, 5) + pick(\"a\", 6)\n}\n",
+        "Percent",
+        "used in the signature of a generic function",
+    );
+    assert_e0413(
+        "fn first<T>(xs: List<T>) -> Positive {\n    1\n}\n",
+        "Positive",
+        "used in the signature of a generic function",
+    );
+    assert_e0413(
+        "const HALF: Percent = 50\n",
+        "Percent",
+        "used as the type of a constant",
+    );
+    assert_e0413(
+        "pub fn f(xs: List<Int>) -> List<Int> {\n    xs.map(|x: Percent| x)\n}\n",
+        "Percent",
+        "used as a lambda or mock parameter type",
+    );
+    assert_e0413(
+        "test \"percent\"(p: Percent) {\n    assert(p >= 0)\n}\n",
+        "Percent",
+        "used as a property test parameter type",
+    );
+}
+
+#[test]
+fn refined_types_in_enforced_positions_still_compile() {
+    assert_clean(
+        "\
+record Gauge {
+    level: Percent,
+}
+
+type Level = Percent
+
+extern fn set(level: Level) -> Percent
+
+fn ident<T>(x: T) -> T {
+    x
+}
+
+pub fn f(x: Int) -> Int {
+    let checked = Percent.of(x)
+    let gauge = match checked {
+        Some(p) => Gauge(level: p),
+        None => Gauge(level: 0),
+    }
+    let level: Level = ident(gauge).level
+    takes(set(level))
+}
+",
+    );
+}
+
+const INGRESS: &str = "\
+type Percent = Int where self >= 0 && self <= 100
+
+record Line {
+    sku: String,
+    cents: Percent,
+}
+
+record Order {
+    lines: List<Line>,
+    best: Option<Line>,
+}
+
+fn takes(p: Percent) -> Int {
+    p
+}
+
+pub fn first(line: Line) -> Int {
+    takes(line.cents)
+}
+
+pub fn total(order: Order) -> Int {
+    order.lines.fold(0, |acc, l| acc + takes(l.cents))
+}
+
+extern fn load() -> Line
+
+pub fn loaded() -> Int {
+    takes(load().cents)
+}
+
+test \"lines are percentages\"(line: Line) {
+    assert(takes(line.cents) <= 100)
+}
+";
+
+/// `Line(sku: \"s\", cents: n)` as a host value (`Line` is the first user type).
+fn line(cents: i64) -> V {
+    V::Rec(2, vec![V::s("s"), V::Int(cents)])
+}
+
+#[test]
+fn host_arguments_with_refined_record_fields_are_checked_in_the_prologue() {
+    let program = compile(INGRESS);
+    assert_eq!(run(&program, "first", vec![line(50)]), Ok(V::Int(50)));
+    // `pub fn f(r: R)` receiving `{p: 0}`-style input: the nested field is checked.
+    assert!(trapped(&run(&program, "first", vec![line(500)])));
+    assert!(trapped(&run(&program, "first", vec![line(-1)])));
+
+    let order = |lines: Vec<V>, best: V| V::Rec(3, vec![V::List(lines), best]);
+    assert_eq!(
+        run(
+            &program,
+            "total",
+            vec![order(vec![line(10), line(20)], V::none())]
+        ),
+        Ok(V::Int(30))
+    );
+    // A refined field inside a list element or an `Option` payload is checked too.
+    assert!(trapped(&run(
+        &program,
+        "total",
+        vec![order(vec![line(10), line(500)], V::none())]
+    )));
+    assert!(trapped(&run(
+        &program,
+        "total",
+        vec![order(vec![line(10)], V::some(line(101)))]
+    )));
+}
+
+#[test]
+fn host_results_with_refined_record_fields_are_checked_after_the_call() {
+    let program = compile(INGRESS);
+    let mut ok = |_: &str, _: Vec<V>| -> Result<V, String> { Ok(line(12)) };
+    assert_eq!(
+        run_with(&program, "loaded", vec![], &mut ok),
+        Ok(V::Int(12))
+    );
+    let mut bad = |_: &str, _: Vec<V>| -> Result<V, String> { Ok(line(512)) };
+    assert!(trapped(&run_with(&program, "loaded", vec![], &mut bad)));
+}
+
+#[test]
+fn generated_test_inputs_with_refined_fields_are_discarded() {
+    let program = compile_with(&[("main", INGRESS)], true);
+    let test = test_fn(&program, "lines are percentages");
+    assert_eq!(program.funcs[test as usize].sig.ret, TypeRef::Bool);
+    let mut host = no_host;
+    let none = BTreeMap::new();
+    assert_eq!(
+        run_func(&program, test, vec![line(40)], &mut host, &none),
+        Ok(V::Bool(true))
+    );
+    assert_eq!(
+        run_func(&program, test, vec![line(4000)], &mut host, &none),
+        Ok(V::Bool(false))
+    );
+}
+
+#[test]
+fn host_policy_inside_a_record_argument_is_checked_statically_and_at_runtime() {
+    // Ids: PostReplyInput = 2, PostReplyInputVisibility = 3, Batch = 4.
+    let text = format!(
+        "{TOOLS}
+pub record Batch {{
+    note: InternalNote,
+    count: Int,
+}}
+
+pub extern fn post_batch(batch: Batch) -> Bool
+
+pub extern fn next_batch() -> Batch
+
+pub fn relay() -> Bool {{
+    post_batch(next_batch())
+}}
+
+pub fn forward(batch: Batch) -> Bool {{
+    post_batch(batch)
+}}
+"
+    );
+    let program = compile(&text);
+    let note = |visibility: u8| {
+        V::Rec(
+            2,
+            vec![
+                V::s("T-1"),
+                V::s("b"),
+                V::Var(3, visibility, vec![]),
+                V::Bool(false),
+            ],
+        )
+    };
+    let batch = |visibility: u8| V::Rec(4, vec![note(visibility), V::Int(1)]);
+
+    let mut posted = Vec::new();
+    let mut host = |name: &str, _args: Vec<V>| -> Result<V, String> {
+        posted.push(name.to_owned());
+        Ok(V::Bool(true))
+    };
+    assert_eq!(
+        run_with(&program, "forward", vec![batch(1)], &mut host),
+        Ok(V::Bool(true))
+    );
+    // A public note from the host traps in the prologue, before `post_batch` runs.
+    assert!(trapped(&run_with(
+        &program,
+        "forward",
+        vec![batch(0)],
+        &mut host
+    )));
+    assert_eq!(posted, vec!["post_batch"]);
+
+    // A public note returned by the host traps after `next_batch`, before `post_batch`.
+    let mut calls = Vec::new();
+    let mut host = |name: &str, _: Vec<V>| -> Result<V, String> {
+        calls.push(name.to_owned());
+        Ok(if name == "next_batch" {
+            batch(0)
+        } else {
+            V::Bool(true)
+        })
+    };
+    assert!(trapped(&run_with(&program, "relay", vec![], &mut host)));
+    assert_eq!(calls, vec!["next_batch"]);
+}
+
+#[test]
+fn parse_json_rejects_refined_field_violations() {
+    let text = "\
+type Percent = Int where self >= 0 && self <= 100
+
+record Cfg {
+    p: Percent,
+}
+
+fn takes(p: Percent) -> Int {
+    p
+}
+
+pub fn load(text: String) -> Result<Int, String> {
+    let c: Cfg = text.parse_json()?
+    Ok(takes(c.p))
+}
+";
+    let program = compile(text);
+    // `parse_json` checks the decoded value and returns this `Err` instead of `Ok` when a
+    // refined field fails; `crates/morrow` and the CLI run the JSON codec end to end.
+    assert!(
+        program
+            .strings
+            .iter()
+            .any(|s| s == "JSON value does not satisfy the refined fields of `Cfg`"),
+        "{:?}",
+        program.strings
+    );
+    // Without refined fields, `parse_json` lowers exactly as before.
+    let plain = compile(
+        &text
+            .replace("p: Percent,", "p: Int,")
+            .replace("takes(c.p)", "c.p"),
+    );
+    assert!(
+        !plain
+            .strings
+            .iter()
+            .any(|s| s.starts_with("JSON value does not satisfy"))
+    );
+}
+
+#[test]
+fn functions_past_the_step_budget_are_rechecked_without_narrowing() {
+    // About 234,000 abstract steps: past the 200,000-step function budget. (Only
+    // diagnostics are checked: emitting a 13,000-statement function is slow in debug builds.)
+    let filler: String = (0..13_000)
+        .map(|_| "        a = x + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1\n")
+        .collect();
+    let big = |tail: &str| {
+        format!(
+            "{POSITIVE}\npub fn big(x: Int) -> Int {{\n    if x > 0 {{\n        let mut a = 0\n{filler}        {tail} + a\n    }} else {{\n        0\n    }}\n}}\n"
+        )
+    };
+    let start = std::time::Instant::now();
+    // Obligations past the budget are still checked: a definite violation is reported.
+    let diags = errors_in(&[("main", &big("take(0)"))]);
+    let violation = diags.iter().find(|d| d.code == "E0410").unwrap();
+    assert_eq!(
+        violation.message,
+        "value does not satisfy refined type `Positive`"
+    );
+    // A literal still proves, but a fact that needs narrowing (`x > 0`) is not used past
+    // the budget, and the diagnostic says why.
+    let text = big("take(5) + take(x)");
+    let diags = errors_in(&[("main", &text)]);
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| d.code == "E0410").collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(cut(&text, found[0].span), "x");
+    assert!(
+        found[0].notes.iter().any(|n| n.contains("step budget")),
+        "{:#?}",
+        found[0]
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn match_guard_mutating_local_scrutinee_is_visible_to_later_patterns() {
+    let text = "
+type P = Int where self > 0
+fn take(p: P) -> Int { p }
+
+pub fn main() -> Int {
+    let mut x = 1
+    match x {
+        1 if {
+            x = 0
+            false
+        } => 5,
+        0 => take(0),
+        _ => 2,
+    }
+}
+";
+    let diags = errors_in(&[("main", text)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 when guard mutates scrutinee `x` to 0: {diags:#?}"
+    );
+}
+
+#[test]
+fn indexed_field_assignment_evaluates_index_before_rhs() {
+    let text = "
+type P = Int where self > 0
+record R { p: P }
+fn take(p: P) -> Int { p }
+
+pub fn main() -> Int {
+    let mut x = 1
+    let mut xs = [R(p: 1)]
+    xs[{
+        x = 0
+        0
+    }].p = x
+    take(xs[0].p)
+}
+";
+    let diags = errors_in(&[("main", text)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 when index mutates `x` to 0 before rhs read: {diags:#?}"
+    );
+}
+
+#[test]
+fn bare_local_compound_assignment_loads_lhs_before_rhs() {
+    let text = "
+type P = Int where self > 0
+fn take(p: P) -> Int { p }
+
+pub fn main() -> Int {
+    let mut x: P = 1
+    x += {
+        x = 5
+        -1
+    }
+    take(x)
+}
+";
+    let diags = errors_in(&[("main", text)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 for `x += {{ x = 5; -1 }}` (1 + -1 = 0): {diags:#?}"
+    );
+}
+
+#[test]
+fn mutating_methods_on_refined_collection_fields_are_checked() {
+    // Repro mm1: popping from a refined NonEmpty list field.
+    let mm1 = "
+type NonEmpty = List<Int> where self.len() > 0
+record R { xs: NonEmpty }
+fn mk(n: Int) -> NonEmpty { [n] }
+fn count(xs: NonEmpty) -> Int { xs.len() }
+
+pub fn main() -> Int {
+    let mut r = R(xs: mk(1))
+    let _ = r.xs.pop()
+    count(r.xs)
+}
+";
+    let diags = errors_in(&[("main", mm1)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 on `r.xs.pop()` for refined field `NonEmpty`: {diags:#?}"
+    );
+
+    // Repro mm3: inserting into a host-policy-refined map field emits E0412.
+    let mm3 = "
+type Allow = Map<String, Bool> where self.len() == 0 else \"allow map must stay empty\"
+record Req { allow: Allow }
+extern fn empty_allow() -> Allow
+fn inner(a: Allow) -> Int { a.len() }
+
+pub fn main() -> Int {
+    let mut req = Req(allow: empty_allow())
+    req.allow.insert(\"admin\", true)
+    inner(req.allow)
+}
+";
+    let diags = errors_in(&[("main", mm3)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 on `req.allow.insert(...)` for policy field `Allow`: {diags:#?}"
+    );
+
+    // Repro mm4: mutating a list field inside a refined enclosing record field.
+    let mm4 = "
+record Raw { xs: List<Int> }
+type Valid = Raw where self.xs.len() > 0
+record Outer { inner: Valid }
+fn mk_valid() -> Valid { Raw(xs: [1]) }
+fn take_valid(v: Valid) -> Int { v.xs.len() }
+
+pub fn main() -> Int {
+    let mut o = Outer(inner: mk_valid())
+    let _ = o.inner.xs.pop()
+    take_valid(o.inner)
+}
+";
+    let diags = errors_in(&[("main", mm4)]);
+    assert!(
+        diags.iter().any(|d| d.code == "E0410"),
+        "expected E0410 on `o.inner.xs.pop()` for refined enclosing record `Valid`: {diags:#?}"
+    );
 }

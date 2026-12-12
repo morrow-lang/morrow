@@ -1,4 +1,4 @@
-# Morrow v0.9 Language Grammar & Syntax
+# Morrow v1.0 Language Grammar & Syntax
 
 ## 1. Source Encoding & Lexical Structure
 
@@ -7,13 +7,15 @@
 - **Shebang:** A file may start with a shebang line: `#!` at byte offset 0 up to (not including) the first `\n` or end of file, for example `#!/usr/bin/env morrow`. It is trivia: it produces no token, and every later token keeps its exact byte offset so diagnostics point at the original file. `#!` anywhere else is lexical error `E0011` ("a shebang (`#!`) is only allowed on the first line"); `#!` inside a string literal is ordinary text.
 - **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`.
 - **Keywords:** `import`, `pub`, `const`, `type`, `record`, `enum`, `impl`, `self`, `fn`, `extern`, `let`, `mut`, `if`, `else`, `match`, `for`, `in`, `while`, `break`, `continue`, `return`, `true`, `false`.
-- **Contextual keywords:** `as` (in `import`), `expect` (before `pub` at item level), `test` (before a string literal at item level), `mock` (inside a `test` body), `pure` (directly before `fn`), and `uses` (directly before `[` on `fn`, `expect pub fn`, or `impl` method signatures). Outside those positions they remain ordinary identifiers.
+- **Contextual keywords:** `as` (in `import`), `expect` (before `pub` at item level), `test` (before a string literal at item level), `mock` (inside a `test` body), `pure` (directly before `fn`), `uses` (directly before `[` on `fn`, `expect pub fn`, or `impl` method signatures), `where` (after the type of a `type` alias), and `requires` / `ensures` (after the signature of a `fn`, `impl` method, `extern fn`, or `expect pub fn`). `where`, `requires`, and `ensures` act as keywords only in those positions and only when the next token is not `=`, `:`, `,`, `}`, `;`, a newline, or the end of the file. Outside those positions all of them remain ordinary identifiers, so `fn requires(where: Int) -> Int` is valid.
+- **Contextual names:** `result` names the return value inside an `ensures` clause, and `assume` is a prelude function that is valid only inside a `test` body (Section 3). Both are ordinary identifiers everywhere else.
 - **Reserved words (deferred):** `async`, `await`, `trait`, `comptime`, `defer`, `loop`, `struct`, `Self`.
 - **Statement termination:** Statements terminate at a newline or `;`. A newline is suppressed (does not terminate a statement) when:
   1. Inside `(...)` or `[...]`.
   2. Immediately following a binary operator, `|>`, `|`, `..`, `..=`, `,`, `=`, `->`, `=>`, `+=`, `-=`, `*=`, `/=`, `%=`, or `:`.
   3. Immediately preceding `.`, `|>`, or `else`.
   4. Between a function, `impl` method, or `expect pub fn` signature and its `uses [...]` clause, or before `{` of an item body.
+  5. Immediately preceding a `where` clause of a type alias, or a `requires` / `ensures` clause of a function signature.
 - **Blocks:** Curly braces `{ ... }` delimit blocks and declarations. Whitespace is otherwise insignificant, allowing one-line hooks (`pub fn ok(s: String) -> Bool { s.starts_with("g") }`) and lossless reformatting.
 
 ## 2. Literals
@@ -45,30 +47,36 @@ Item            = ImportDecl | ConstDecl | TypeAliasDecl | RecordDecl | EnumDecl
 ImportDecl      = "import" ModulePath ["as" IDENT | "{" IDENT ("," IDENT)* [","] "}"] ;
 ModulePath      = IDENT ("." IDENT)* ;
 ConstDecl       = ["pub"] "const" IDENT [":" TypeExpr] "=" ConstLiteral ;
-TypeAliasDecl   = ["pub"] "type" IDENT "=" TypeExpr ;
+TypeAliasDecl   = ["pub"] "type" IDENT "=" TypeExpr [Refinement] ;
+Refinement      = "where" Expr [ElseMessage] ;
 RecordDecl      = ["pub"] "record" IDENT "{" FieldDecl* "}" ;
 FieldDecl       = IDENT ":" TypeExpr ["=" DefaultExpr] [","] ;
 EnumDecl        = ["pub"] "enum" IDENT "{" VariantDecl* "}" ;
 VariantDecl     = IDENT ["(" TypeExpr ("," TypeExpr)* [","] ")"] [","] ;
 ImplDecl        = "impl" IDENT "{" MethodDecl* "}" ;
-MethodDecl      = ["pub"] ["pure"] "fn" IDENT [TypeParams] "(" MethodParamList ")" ["->" TypeExpr] [UsesClause] Block ;
+MethodDecl      = ["pub"] ["pure"] "fn" IDENT [TypeParams] "(" MethodParamList ")" ["->" TypeExpr] [UsesClause] ContractClause* Block ;
 MethodParamList = ["self" [","]] ParamList ;
-FnDecl          = ["pub"] ["pure"] "fn" IDENT [TypeParams] "(" ParamList ")" ["->" TypeExpr] [UsesClause] Block ;
-ExternFnDecl    = ["pub"] "extern" "fn" IDENT "(" ParamList ")" ["->" TypeExpr] ;
+FnDecl          = ["pub"] ["pure"] "fn" IDENT [TypeParams] "(" ParamList ")" ["->" TypeExpr] [UsesClause] ContractClause* Block ;
+ExternFnDecl    = ["pub"] "extern" "fn" IDENT "(" ParamList ")" ["->" TypeExpr] ContractClause* ;
 TestDecl        = "test" STRING ["(" ParamList ")"] "{" MockDecl* Stmt* [Expr] "}" ;
 MockDecl        = "mock" [IDENT "."] IDENT "=" Lambda ;
-ExpectFnDecl    = "expect" "pub" ["pure"] "fn" IDENT "(" ParamList ")" ["->" TypeExpr] [UsesClause] ;
+ExpectFnDecl    = "expect" "pub" ["pure"] "fn" IDENT "(" ParamList ")" ["->" TypeExpr] [UsesClause] ContractClause* ;
 ExpectConstDecl = "expect" "pub" "const" IDENT ["?"] ":" TypeExpr ;
 
 TypeParams      = "<" IDENT ("," IDENT)* [","] ">" ;
 UsesClause      = "uses" "[" CapPath ("," CapPath)* [","] "]" ;
 CapPath         = IDENT ("." IDENT)* ;
+ContractClause  = ("requires" | "ensures") Expr [ElseMessage] ;
+ElseMessage     = "else" STRING ;
 ParamList       = [Param ("," Param)* [","]] ;
 Param           = IDENT ":" TypeExpr ;
 ```
 
 - **Imports:** `import a.b` binds the last segment (`b`) for qualified access (`b.item`, `b.Enum::Variant`); `import a.b as x` binds `x` instead. Selective imports (`import a.b { Candidate, Kind, helper }`) bind only the listed non-extern items (types, constants, and plain functions) directly in the importing module without binding the module name. Selectively importing an `extern fn` is rejected (`E0106`) so host calls remain module-qualified at every call site. Import cycles are a compile error.
 - **Type aliases:** `[pub] type Name = TypeExpr` introduces a transparent alias resolved during compilation. Recursive aliases are rejected (`E0110`).
+- **Refined types (`where`):** `[pub] type Name = Base where pred [else "message"]` declares a refined type: the values of `Base` for which `pred` is `true`. Inside `pred`, `self` is the value being checked. `pred` must have type `Bool` (`E0200`) and must be pure: it cannot reach any `extern fn` (`E0342`). It may use literals, constants, operators, built-in methods, and pure functions. `ElseMessage` is a plain string literal used as the diagnostic headline. A refined type may refine another refined type; a value must then satisfy every predicate in the chain. Refinements erase to `Base` in bytecode (see [types.md](types.md) Section 8).
+  - **Smart constructor:** `Name.of(x)` (or `mod.Name.of(x)`) checks `pred` at runtime and returns `Option<Name>`: `Some(x)` when `x` satisfies it, otherwise `None`.
+  - **Formatting:** `morrow fmt` keeps the author's line breaks. A clause written on the alias line stays there (`type Percent = Int where self >= 0 && self <= 100`). A `where` or `else` written on its own line stays on its own line, indented by 4 spaces.
 - **Constants:** `ConstLiteral` permits `Unit`, `Bool`, `Int` (including ASCII byte literals and negated integers), `Float` (including negated), plain `String`, and `List<String>` string-list literals. Root `pub const` declarations are persisted in `MRBC v3` metadata.
 - **Record field defaults:** `DefaultExpr` is restricted to pure constructor and literal forms (`E0034` otherwise): `ConstLiteral` scalars, `None`, `Some(e)`, `Ok(e)`, `Err(e)`, enum variants (`Kind::Text`, `mod.Kind::Text`, `Step::Run(e)`), list literals (`[]`, `["a"]`), map literals (`[:]`, `["g": "git"]`), record constructors (`Plugins()`, `Plugins(allow_env: ["FOO"])`, `mod.Plugins()`), and references to `const` items in scope (`PORT`, `defaults.PORT`). Function calls, operators, lambdas, locals, indexing, `?`, conditionals, and blocks are rejected. Each default is typechecked once against its field type in the declaring module's scope, filled at every construction site, and compiled to ordinary construction code with no bytecode format change.
 - **Static `impl` blocks:** `impl TypeName { ... }` attaches methods and associated functions to a `record` or `enum` defined in the same module. Methods whose first parameter is plain `self` (no type annotation) are invoked via dot syntax (`val.method(args)`) and dispatch statically without vtables or dynamic lookup. Methods without `self` are associated functions invoked as `TypeName.func(args)` (or `mod.TypeName.func(args)`). `impl` methods may be `pub`, generic (`<T>`), and carry `pure` or `uses [...]` capability ceilings.
@@ -78,10 +86,20 @@ Param           = IDENT ":" TypeExpr ;
   - Each ceiling has one canonical spelling: `uses []` and combining `pure` with `uses [...]` are rejected (`E0340`, with a machine-applicable fix for `uses []`). Every name in `uses [...]` must resolve to an `extern fn` in scope (`E0341`).
   - Transitive calls to any disallowed extern fail at compile time (`E0342`) with a deterministic shortest call-chain diagnostic (ties broken alphabetically) and multi-span labels along every hop.
   - Capability ceilings govern reachable `extern fn` calls only; they do not imply termination or trap freedom.
+- **Function contracts (`requires` / `ensures`):** Zero or more `ContractClause`s follow the signature (after any `uses [...]`) of a `fn`, an `impl` method, an `extern fn`, or an `expect pub fn`. Each clause is a pure `Bool` predicate over the parameters (including `self` for methods). An `ensures` clause can also read `result`, the value being returned. An optional `else "message"` gives the clause a readable failure message.
+  - `requires` clauses run in source order when the function is entered, before its body.
+  - `ensures` clauses run in source order on every normal return: the body's tail value, an explicit `return`, and a `?` early return.
+  - On an `extern fn`, `requires` clauses run before the host call and `ensures` clauses run after the host replies. A failing `requires` therefore never reaches the host.
+  - An `expect pub fn` passes its clauses to the matching root `pub fn` export of an importing module, which checks them as if it had declared them itself.
+  - A failing clause traps with `AssertionFailed` (`12`); there is no new trap kind. The compiler also reports a call that always breaks a `requires` clause (`E0420`) and a returned value that always breaks an `ensures` clause (`E0421`). Clauses it cannot decide stay as runtime checks.
+  - **Formatting:** `morrow fmt` keeps clauses on the signature line when the source has no line break before any of them. Otherwise each clause goes on its own line indented by 4 spaces, and the body's `{` starts a new line.
+- **Host policies:** A host policy is a refined type used as an `extern fn` parameter type, or a refined type with an `else "message"`. The compiled program checks the predicate right before the host call and traps with `AssertionFailed` when it fails. A call that always breaks a host policy is a compile error (`E0412`) with the policy's message. When an omitted record field takes a declared default that breaks the policy, `E0412` names the default and offers a machine-applicable fix that adds the required field. A refined `extern fn` result type is checked right after the host replies. These checks are compiled into the guest program, so a host must still validate privileged inputs itself (see [compatibility.md](compatibility.md) and `docs/sandbox-audit.md`).
 - **Generic functions:** `fn name<T, U>(...)` declares compile-time monomorphized generic functions (and `impl` methods). Type arguments are inferred from call-site arguments; root module `pub fn` exports must remain concrete (`E0350`). Polymorphic recursion and unbounded specialization depth/count are rejected (`E0351`). Each specialization emits a concrete function in bytecode with a readable name (for example `take_top<Int>`) in stack traces.
 - **Interface contracts (`expect`):** `ExpectFnDecl` and `ExpectConstDecl` state the `pub fn` exports (including optional `pure` or `uses [...]` capability ceilings) and `pub const` values a guest module must provide (`?` marks an optional constant). Contract types resolve in the declaring module; an `expect pub const` type must be `Unit`, `Bool`, `Int`, `Float`, `String`, or `List<String>` (`E0034`), and contract names are unique per module and kind (`E0104`). When an `expect pub fn` carries a `pure` or `uses [...]` ceiling, the compiler verifies matching root exports at compile time (`E0342`), and the shared structural contract manifest hashes and enforces that ceiling against loaded `MRBC` bytecode reachability (`verify_contract_json` and `morrow bindgen`).
+- **`assume(cond)` in tests:** Inside a `test` body, `assume(cond: Bool)` discards the current case when `cond` is `false`: the test returns early and the runner counts the case as discarded, not failed. A property test therefore checks only inputs that meet its precondition. `assume` outside a `test` body is `E0430`. A test that calls `assume` compiles to a function that returns `Bool` (`false` for a discarded case); a test without it keeps its `Unit` return type.
+- **Mock call ordinals:** A `mock` lambda takes the same parameters as its `extern fn`, or exactly one more trailing `Int` parameter. With the extra parameter, the runner passes the 0-based ordinal of the call among this test execution's calls to that extern (nested calls made from mocks included). For example, `mock fetch = |key, call: Int| if call < 2 { Err("busy") } else { Ok(1) }` fails the first two calls. Any other parameter count is `E0202`.
 - **Embedded and property tests (`test`):** A `TestDecl` with parameters is a property test (`test "reverse is an involution"(xs: List<Int>) { ... }`). Parameters may have any value type and are bound like function parameters; mocks see only their extern's arguments. The test runner generates arguments outside the VM from a deterministic SplitMix64 draw tape seeded by `(seed, test name, case index)` (default seed `0x5EED0007`; `morrow test` runs 16 cases per property, `morrow test --fuzz` 256). Generated maps have sorted unique keys and floats are finite and canonical. Failing cases shrink deterministically by editing the draw tape while preserving trap kind and innermost location, and are recorded as replayable transcripts against the test runnable view.
-- **Return type and visibility:** Omitting `-> TypeExpr` on `fn`, `extern fn`, `expect pub fn`, or an `impl` method means `-> Unit`. Items are private to their module unless marked `pub`. Root module `pub fn` items are host-callable exports.
+- **Return type and visibility:** Omitting `-> TypeExpr` on `fn`, `extern fn`, `expect pub fn`, or an `impl` method means `-> Unit`. In that case any `requires` / `ensures` clauses follow the parameter list directly. Items are private to their module unless marked `pub`. Root module `pub fn` items are host-callable exports.
 - **Sans-I/O modules:** Modules are supplied in memory via `SourceSet`. Host interfaces are ordinary Morrow modules containing `pub record`, `pub enum`, `pub extern fn`, and optional `expect` declarations.
 
 ## 4. Types
@@ -127,7 +145,7 @@ ExprStmt       = Expr ;
 
 From highest to lowest precedence:
 
-1. Primary literals, `self`, grouped `(expr)`, `if`, `match`, blocks, identifiers, module-qualified items (`mod.item`, `Enum::Variant`, `mod.Enum::Variant`).
+1. Primary literals, `self`, grouped `(expr)`, `if`, `match`, blocks, identifiers, module-qualified items (`mod.item`, `Enum::Variant`, `mod.Enum::Variant`), and refined smart constructors (`Type.of(x)`, `mod.Type.of(x)`).
 2. Postfix: call `f(args...)`, field `x.f`, method `x.m(args...)`, index `x[i]`, propagate `x?`.
 3. Unary prefix: `-x`, `!x`.
 4. Multiplicative (left-assoc): `*`, `/`, `%`.
@@ -149,7 +167,7 @@ From highest to lowest precedence:
   - `[mod.]Enum::Variant` or `[mod.]Enum::Variant(pat, ...)` (nested sub-patterns allowed)
   - `[mod.]Record(field: pat, shorthand, ..)` (record patterns; `..` omits remaining fields)
   - `pat1 | pat2` (binding-free or-patterns)
-- Inline lambdas (`|x| expr`, `|acc, x| expr`, `|| expr`) and named function references (`double`, `mod.helper`, `Type.assoc`) are accepted in higher-order `List`, `Option`, and `Result` combinators. Inline lambdas are also used in `mock` declarations.
+- Inline lambdas (`|x| expr`, `|acc, x| expr`, `|| expr`) and named function references (`double`, `mod.helper`, `Type.assoc`) are accepted in higher-order `List`, `Option`, and `Result` combinators. Inline lambdas are also used in `mock` declarations, where they may take one extra trailing `Int` call ordinal (Section 3).
 
 ## 7. Canonical Formatting (`morrow fmt`)
 
@@ -159,6 +177,7 @@ From highest to lowest precedence:
 - One blank line between top-level items.
 - Trailing commas on multi-line argument, field, capability, import, and literal lists.
 - A leading shebang line is kept verbatim on line 1 (a CRLF ending becomes LF), followed by one blank line when the source had one.
+- `where`, `else "message"`, `requires`, and `ensures` clauses keep the author's line breaks (Section 3).
 - Formatting is strictly idempotent: `fmt(fmt(src)) == fmt(src)`.
 
 ## 8. Standalone Scripts (`morrow` CLI)

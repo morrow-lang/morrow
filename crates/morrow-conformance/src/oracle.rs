@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 
 use morrow_core::{HostValue, MapKey, SourceId, TrapKind};
 use morrow_syntax::ast::{
-    AssignOp, BinOp, Block, ConstLit, EnumDecl, Expr, ExprKind, FnDecl, Item, LValueStep, Module,
-    Pattern, PatternKind, RecordDecl, Stmt, StmtKind, StringPart, UnaryOp,
+    AssignOp, BinOp, Block, ConstLit, ContractKind, EnumDecl, Expr, ExprKind, FnDecl, Item,
+    LValueStep, Module, Pattern, PatternKind, RecordDecl, Stmt, StmtKind, StringPart, UnaryOp,
 };
 
 /// Final result of an oracle evaluation.
@@ -423,12 +423,51 @@ impl Interp<'_> {
             .map(|(p, v)| (p.name.clone(), v))
             .collect();
         self.frames.push(frame);
-        let out = self.eval_block(&decl.body);
+        let out = self.eval_fn_body(decl);
         self.frames.pop();
         self.depth = self.depth.saturating_sub(1);
-        match out {
-            Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
-            Err(other) => Err(other),
+        out
+    }
+
+    /// Body of `decl` with its parameters bound: every `requires` clause in source order,
+    /// the body, then every `ensures` clause with `result` bound to the returned value.
+    ///
+    /// A clause that evaluates to `false` traps with `AssertionFailed`, as the spec requires
+    /// for every normal return path (tail value, `return`, and `?`).
+    fn eval_fn_body(&mut self, decl: &FnDecl) -> R<Val> {
+        for clause in decl
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Requires)
+        {
+            self.check_clause(&clause.pred)?;
+        }
+        let value = match self.eval_block(&decl.body) {
+            Ok(v) | Err(Ctrl::Return(v)) => v,
+            Err(other) => return Err(other),
+        };
+        let mut ensures = decl
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Ensures)
+            .peekable();
+        if ensures.peek().is_some() {
+            let mark = self.mark()?;
+            self.bind("result", value.clone())?;
+            let checked = ensures.try_for_each(|clause| self.check_clause(&clause.pred));
+            self.restore(mark);
+            checked?;
+        }
+        Ok(value)
+    }
+
+    /// Evaluate a contract predicate; `false` traps with `AssertionFailed`.
+    fn check_clause(&mut self, pred: &Expr) -> R<()> {
+        let holds = self.eval(pred)?;
+        if bool_of(&holds)? {
+            Ok(())
+        } else {
+            trap(TrapKind::AssertionFailed)
         }
     }
 
@@ -1608,6 +1647,55 @@ mod tests {
             run(src),
             OracleResult::Value(HostValue::List(vec![HostValue::Int(1), HostValue::Int(2)]))
         );
+    }
+
+    #[test]
+    fn contracts_trap_on_every_return_path() {
+        let src = "fn pick(xs: List<Int>, early: Bool) -> Result<Int, Int>
+    requires !xs.is_empty()
+    ensures result != Ok(0)
+{
+    if early {
+        return Ok(xs[0])
+    }
+    let v = Err(xs[0])?
+    Ok(v)
+}
+
+pub fn ok() -> Result<Int, Int> {
+    pick([1], true)
+}
+
+pub fn empty() -> Result<Int, Int> {
+    let xs: List<Int> = []
+    pick(xs, true)
+}
+
+pub fn early() -> Result<Int, Int> {
+    pick([0], true)
+}
+
+pub fn via_try() -> Result<Int, Int> {
+    pick([0], false)
+}
+";
+        let call = |func: &str| eval_source(src, func, &[]);
+        let ok_one = HostValue::Variant {
+            type_name: String::from("Result"),
+            variant_name: String::from("Ok"),
+            fields: vec![HostValue::Int(1)],
+        };
+        assert_eq!(call("ok"), OracleResult::Value(ok_one));
+        let failed = OracleResult::Trap(TrapKind::AssertionFailed);
+        assert_eq!(call("empty"), failed);
+        assert_eq!(call("early"), failed);
+        // `?` returns `Err(0)`, which satisfies `result != Ok(0)`.
+        let err_zero = HostValue::Variant {
+            type_name: String::from("Result"),
+            variant_name: String::from("Err"),
+            fields: vec![HostValue::Int(0)],
+        };
+        assert_eq!(call("via_try"), OracleResult::Value(err_zero));
     }
 
     #[test]

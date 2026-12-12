@@ -1,0 +1,22 @@
+//! expect: diagnostics E0412
+// A refined `extern fn` parameter is a host policy. Omitting `visibility` fills the declared
+// default `Visibility::Public`, which always breaks the policy.
+enum Visibility {
+    Public,
+    Internal,
+}
+
+record Note {
+    body: String,
+    visibility: Visibility = Visibility::Public,
+}
+
+type InternalNote = Note
+    where self.visibility == Visibility::Internal
+    else "an internal note could become public"
+
+extern fn post_note(note: InternalNote) -> Bool
+
+pub fn main() -> Bool {
+    post_note(Note(body: "Escalated to tier 2"))
+}

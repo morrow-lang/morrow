@@ -1,4 +1,4 @@
-# Morrow v0.9 Bytecode Format & ISA
+# Morrow v1.0 Bytecode Format & ISA
 
 ## 1. Instruction Encoding
 
@@ -171,7 +171,8 @@ Little-endian binary layout:
 
 ## 5. Canonical Lowering & Load-Time Verification
 
-- **Deterministic lowering:** Fuel and peak logical memory are observable, so lowering is fixed and canonical. Static `impl` methods, record field puns, irrefutable `let` destructuring, ASCII byte literals, selective imports, named combinator function references, and monomorphized generic functions all lower to the existing instruction set with no new opcodes.
+- **Deterministic lowering:** Fuel and peak logical memory are observable, so lowering is fixed and canonical. Static `impl` methods, record field puns, irrefutable `let` destructuring, ASCII byte literals, selective imports, named combinator function references, monomorphized generic functions, refined types, `requires` / `ensures` contracts, and `assume` all lower to the existing instruction set with no new opcodes and no new trap kinds.
+- **Contract and refinement checks:** Each runtime check (listed in [types.md](types.md) Section 8) lowers to `<predicate>; JumpIfTrue ok; Trap 12 (AssertionFailed); ok:`, with the debug location set to the clause's source span. A function with `ensures` clauses stores every return value (tail, `return`, `?`) into one result slot with `Store`, jumps to a shared epilogue that runs the clauses, then `Take`s the slot and ends in the function's only `Ret`. A checked extern call evaluates its arguments into temporaries, runs the refinement and `requires` checks, emits `CallHost`, then runs the result refinement and `ensures` checks. `R.of(x)` evaluates the predicate over a temporary and produces `Some(x)` or `None` with ordinary branches. A test that calls `assume(cond)` lowers each call to `if !cond { return false }` and returns `true` after its last statement. Functions and tests without these features lower exactly as before, so their `MRBC` bytes do not change.
 - **COW local mutation:** `xs.push(v)` lowers to `Take xs; <v>; ListPush; Store xs`. Nested `a.b[i] = v` uses `Take a; FieldTake b; <i>; <v>; ListSet; FieldSet b; Store a`.
 - **Loops:** `for x in list` evaluates `list` into a hidden local snapshot, loops `idx = 0..len` via `Load snap; Load idx; ListGet`. `for k, v in map` uses `MapEntryAt`. `for i in lo..hi` evaluates `lo` and `hi` once.
 - **Verification on load (`decode` / `validate`):**
@@ -179,3 +180,25 @@ Little-endian binary layout:
   2. Checks every UTF-8 string, finite normalized float constant, and table index bound.
   3. Verifies every function's jump targets, fallthrough termination (`Ret` or `Trap`), builtin table version compatibility, and abstract stack-height consistency at every PC and control-flow join (zero underflow, never exceeds `max_stack`).
   4. Only validated images produce a `Program`.
+- **What verification does not check:** The verifier knows nothing about refinements, contracts, or capability ceilings in the source. It guarantees memory safety, stack discipline, and bounded execution, not that a program contains the checks its source declared. See [compatibility.md](compatibility.md) for the host's side of that boundary.
+
+## 6. v1.0 Compatibility Freeze
+
+- **Frozen formats:** `MRBC` format versions `2` and `3`, fuel schedule version `1`, and builtin table versions `2` and `3` are frozen for all of v1.x. v1.0 adds no opcodes, no builtins, no sections, no header flags, and no trap kinds.
+- **Decoding guarantee:** Every v1.x `decode` accepts every image that the v1.0 `decode` accepts, and every v1.x VM runs it with the same value or trap, `fuel_used`, and `mem_peak` as the v1.0 VM.
+- **Lowest-version encoding stays:** `encode` keeps writing the lowest version that can represent the program, so `encode(decode(bytes)) == bytes` holds for every valid image.
+- **Future formats:** A later format (for example `MRBC` v4) would carry a new `format_version` in the header. v1.x decoders reject it with `DecodeError` instead of guessing.
+- **Reproducibility scope:** The guarantee covers a given image. The same source compiled by two different compiler releases may produce different bytes and different fuel counts, because canonical lowering may improve between releases. Hosts that pin fuel or memory budgets should ship and pin the `.mrb` image, not the source. The full contract is in [compatibility.md](compatibility.md).
+
+## 7. Debug Sidecar (`DebugSidecar`)
+
+`compile_with_debug_sidecar` returns a `Program` plus a `DebugSidecar`. The sidecar travels beside the program and is never stored inside the `MRBC` image, so the image bytes and their SHA-256 digest are identical with or without it. Collecting provenance never changes emitted code. The sidecar records `program_sha256` (lowercase hex SHA-256 of the encoded image it describes) and four tables:
+
+| Table | One entry per | Fields |
+| --- | --- | --- |
+| `funcs` | Function, indexed by function index | Named local slots: `slot`, `name`, and the source byte range `[scope_start, scope_end)` where the name is in scope. Unnamed slots are compiler temporaries. |
+| `constructions` | Emitted `MakeRecord` instruction | `func_idx`, `pc`, `type_id`, `defaulted_fields` (field indices filled from declared defaults because the constructor omitted them), `source_idx`, and the constructor's byte `span`. |
+| `defaults` | Declared record field default | `type_id`, `field_idx`, `source_idx`, the default expression's byte `span`, and its constant `default_value` when it can be computed without the VM. |
+| `branches` | Conditional jump (`JumpIfFalse` / `JumpIfTrue`) | `func_idx`, `pc`, `kind` (`if`, `match_arm`, `while`, `and`, `or`, or `synthetic` for compiler-internal jumps), `source_idx`, and the branch's byte `span`. |
+
+`source_idx` indexes `Program::debug_sources`. Debuggers use `funcs` to name locals, impact analysis uses `constructions` and `defaults` to prove that a changed field came from an omitted default, and coverage tools use `branches` to map jumps back to source. The sidecar is an in-memory Rust structure with no serialized wire format; consumers match it to a program by `program_sha256`.

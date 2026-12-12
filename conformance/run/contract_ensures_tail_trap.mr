@@ -1,0 +1,12 @@
+//! call: main(3)
+//! expect: trap AssertionFailed
+// An `ensures` clause is checked against the body's tail value.
+fn non_negative(x: Int) -> Int
+    ensures result >= 0
+{
+    x - 10
+}
+
+pub fn main(x: Int) -> Int {
+    non_negative(x)
+}

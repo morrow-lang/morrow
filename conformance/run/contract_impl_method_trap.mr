@@ -1,0 +1,18 @@
+//! call: main(10, 40)
+//! expect: trap AssertionFailed
+// A failed `requires` clause on an `impl` method traps on entry to the method.
+record Account {
+    balance: Int,
+}
+
+impl Account {
+    fn withdraw(self, amount: Int) -> Account
+        requires amount > 0 && amount <= self.balance else "insufficient balance"
+    {
+        Account(balance: self.balance - amount)
+    }
+}
+
+pub fn main(balance: Int, amount: Int) -> Int {
+    Account(balance: balance).withdraw(amount).balance
+}

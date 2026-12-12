@@ -208,6 +208,11 @@ fn directory_and_name_defaults() {
     );
     let go_mod = fs::read_to_string(dir.join("Shop/go.mod")).unwrap();
     assert!(go_mod.starts_with("module shop\n"), "{go_mod}");
+    let go_require = format!(
+        "require github.com/morrow-lang/morrow/go v{}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(go_mod.contains(&go_require), "{go_mod}");
     assert!(
         fs::read_to_string(dir.join("Shop/main.go"))
             .unwrap()
@@ -452,8 +457,8 @@ fn generated_rust_hosts_compile_and_pass_their_tests() {
         let manifest = project.join("Cargo.toml");
         let text = fs::read_to_string(&manifest).unwrap();
         let version = format!(
-            "morrow = \"{}\"",
-            env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0
+            "morrow = {{ git = \"https://github.com/morrow-lang/morrow\", tag = \"v{}\" }}",
+            env!("CARGO_PKG_VERSION")
         );
         assert!(text.contains(&version), "{text}");
         let patched = text.replace(

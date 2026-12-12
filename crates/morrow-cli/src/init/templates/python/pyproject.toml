@@ -2,4 +2,6 @@
 name = "{{package}}"
 version = "0.1.0"
 requires-python = ">=3.10"
+# `morrow` is not on PyPI yet: install it from a Morrow checkout first with
+# `pip install /path/to/morrow/python` (see README.md).
 dependencies = ["morrow>={{morrow_version}}"]

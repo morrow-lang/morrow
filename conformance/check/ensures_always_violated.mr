@@ -1,0 +1,14 @@
+//! expect: diagnostics E0421
+// A return value that always breaks the function's `ensures` clause is a compile error.
+fn clamp(x: Int) -> Int
+    ensures result >= 0
+{
+    if x < 0 {
+        return -1
+    }
+    x
+}
+
+pub fn main(x: Int) -> Int {
+    clamp(x)
+}

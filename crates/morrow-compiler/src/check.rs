@@ -932,11 +932,32 @@ fn check_tests(
         fcx.table = table;
         fcx.in_test = true;
         fcx.scopes.push(BTreeMap::new());
+        let first_slot = fcx.next_slot;
         fcx.bind_params(&test.params, &params);
-        let body = fcx.block_against(&test.body, &TypeRef::Unit);
+        // Generated inputs are not built by Morrow code: discard (like a failed `assume`)
+        // any whose refined record fields do not hold.
+        let mut input_guards = Vec::new();
+        for (i, (param, ty)) in test.params.iter().zip(&params).enumerate() {
+            let Some(slot) = u32::try_from(i).ok().map(|i| first_slot.saturating_add(i)) else {
+                continue;
+            };
+            if let Some(clause) = fcx.refined_fields_clause(slot, ty, param.span) {
+                input_guards.push(discard_unless(clause.cond, param.span));
+            }
+        }
+        let body_has_guards = !input_guards.is_empty();
+        let body = fcx
+            .block_against(&test.body, &TypeRef::Unit)
+            .map(|(mut block, div)| {
+                if !input_guards.is_empty() {
+                    input_guards.append(&mut block.stmts);
+                    block.stmts = input_guards;
+                }
+                (block, div)
+            });
         fcx.scopes.pop();
         let local_count = fcx.next_slot;
-        let saw_assume = fcx.saw_assume;
+        let saw_assume = fcx.saw_assume || body_has_guards;
         let contracts = fcx.take_body_facts(HirContracts::default());
         let Some((body, _)) = body else {
             continue;
@@ -996,6 +1017,16 @@ fn test_param_types(
     let mut out = Vec::with_capacity(params.len());
     let mut ok = true;
     for param in params {
+        // Generated inputs are drawn from the base type; state the condition with `assume`.
+        if g.reject_refined(
+            module,
+            &param.ty,
+            None,
+            "used as a property test parameter type",
+            d,
+        ) {
+            ok = false;
+        }
         match g.resolve_annotation(module, &param.ty, d) {
             Some(ty) => out.push(ty),
             None => ok = false,
@@ -1554,6 +1585,16 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut slots = Vec::with_capacity(params.len());
         for ((name, ann, span), want) in params.iter().zip(tys) {
             if let Some(ann) = ann {
+                let g = self.g;
+                if g.reject_refined(
+                    self.module,
+                    ann,
+                    self.type_params.as_ref(),
+                    "used as a lambda or mock parameter type",
+                    self.d,
+                ) {
+                    ok = false;
+                }
                 match self.resolve_ann(ann) {
                     Some(found) if found == *want => {}
                     Some(found) => {
@@ -1706,7 +1747,8 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         } else {
             self.bind_params(params, &sig.params);
         }
-        let contracts = self.fn_contracts(src, is_export, sig, first_slot);
+        let param_spans: Vec<Span> = params.iter().map(|p| p.span).collect();
+        let contracts = self.fn_contracts(src, is_export, sig, first_slot, (&param_spans, span));
         self.ret_span = ret_ty_span;
         let ret = sig.ret.clone();
         let start = self.d.len();
@@ -3464,7 +3506,13 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 let checked = g.extern_refines.get(i).is_some_and(|r| !r.is_empty())
                     || g.extern_decls
                         .get(i)
-                        .is_some_and(|decl| !decl.contracts.is_empty());
+                        .is_some_and(|decl| !decl.contracts.is_empty())
+                    || ext
+                        .sig
+                        .params
+                        .iter()
+                        .chain(core::iter::once(&ext.sig.ret))
+                        .any(|t| carries_refined_fields(g, t));
                 if checked {
                     return self.lower_checked_extern(idx, args, &ext.sig, span, div);
                 }
@@ -5606,15 +5654,71 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             return None;
         }
         let ty = TypeRef::Result(bx(target.clone()), bx(TypeRef::String));
-        Some(Ck::new(
-            HirExprKind::JsonDecode {
-                target_ty: target,
+        let decode = HirExpr {
+            kind: HirExprKind::JsonDecode {
+                target_ty: target.clone(),
                 input: bx(recv.e),
             },
-            ty,
+            ty: ty.clone(),
             span,
-            recv.div,
-        ))
+        };
+        if !carries_refined_fields(self.g, &target) {
+            return Some(Ck::new(decode.kind, ty, span, recv.div));
+        }
+        // Decoded data never went through a construction: reject it (as an `Err`) unless
+        // every refined record field inside it holds.
+        let slot = self.fresh_slot();
+        let Some(clause) = self.refined_fields_clause(slot, &ty, span) else {
+            return Some(Ck::new(decode.kind, ty, span, recv.div));
+        };
+        let message = format!(
+            "JSON value does not satisfy the refined fields of `{}`",
+            self.display(&target)
+        );
+        let rejected = HirExpr {
+            kind: HirExprKind::VariantInit {
+                type_id: RESULT_TYPE_ID,
+                variant_idx: 1,
+                args: alloc::vec![HirExpr {
+                    kind: HirExprKind::String(message),
+                    ty: TypeRef::String,
+                    span,
+                }],
+            },
+            ty: ty.clone(),
+            span,
+        };
+        let pick = HirExpr {
+            kind: HirExprKind::If {
+                cond: bx(clause.cond),
+                then_block: HirBlock {
+                    stmts: Vec::new(),
+                    tail: Some(bx(HirExpr {
+                        kind: HirExprKind::Local(slot),
+                        ty: ty.clone(),
+                        span,
+                    })),
+                    ty: ty.clone(),
+                    span,
+                },
+                else_expr: Some(bx(rejected)),
+            },
+            ty: ty.clone(),
+            span,
+        };
+        let block = HirBlock {
+            stmts: alloc::vec![HirStmt {
+                kind: HirStmtKind::Let {
+                    slot: Some(slot),
+                    value: decode,
+                },
+                span,
+            }],
+            tail: Some(bx(pick)),
+            ty: ty.clone(),
+            span,
+        };
+        Some(Ck::new(HirExprKind::Block(block), ty, span, recv.div))
     }
 
     /// `value.to_json()` and `value.digest()`.
@@ -7740,7 +7844,385 @@ fn assume_test_body(mut body: HirBlock) -> HirBlock {
     body
 }
 
+/// Maximum type nesting followed by [`carries_refined_fields`] (types are never recursive,
+/// `E0110`, and their depth is limited, `E0111`; this only bounds the walk).
+const MAX_REFINED_WALK: u32 = 256;
+
+/// Whether a value of `ty` contains, at any depth, a record field whose type is refined.
+///
+/// Values built in Morrow satisfy every field refinement (constructions, updates, and field
+/// assignments are proven), so only values that enter from outside need a runtime check:
+/// export parameters, `extern fn` results (and, defensively, arguments), and `parse_json`.
+pub(crate) fn carries_refined_fields(g: &Globals<'_>, ty: &TypeRef) -> bool {
+    carries_refined_at(g, ty, 0)
+}
+
+fn carries_refined_at(g: &Globals<'_>, ty: &TypeRef, depth: u32) -> bool {
+    if depth > MAX_REFINED_WALK {
+        return false;
+    }
+    let next = depth.saturating_add(1);
+    match ty {
+        TypeRef::Record(id) => {
+            g.field_refines.contains_key(id)
+                || matches!(
+                    g.table.get(*id),
+                    Some(TypeDef::Record { fields, .. })
+                        if fields.iter().any(|f| carries_refined_at(g, &f.ty, next))
+                )
+        }
+        TypeRef::Enum(id) => matches!(
+            g.table.get(*id),
+            Some(TypeDef::Enum { variants, .. })
+                if variants
+                    .iter()
+                    .any(|v| v.payload.iter().any(|t| carries_refined_at(g, t, next)))
+        ),
+        TypeRef::List(t) | TypeRef::Option(t) | TypeRef::Map(_, t) => {
+            carries_refined_at(g, t, next)
+        }
+        TypeRef::Result(a, b) => carries_refined_at(g, a, next) || carries_refined_at(g, b, next),
+        _ => false,
+    }
+}
+
+/// `left && right`.
+fn and_expr(left: HirExpr, right: HirExpr, span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Binary {
+            op: BinOp::And,
+            left: bx(left),
+            right: bx(right),
+        },
+        ty: TypeRef::Bool,
+        span,
+    }
+}
+
+/// The conjunction of `conds`, or `None` when there are none.
+fn and_all(conds: Vec<HirExpr>, span: Span) -> Option<HirExpr> {
+    conds
+        .into_iter()
+        .reduce(|acc, cond| and_expr(acc, cond, span))
+}
+
+/// `if !cond { return false }`: discard a property-test run whose input fails `cond`.
+fn discard_unless(cond: HirExpr, span: Span) -> HirStmt {
+    let not = HirExpr {
+        kind: HirExprKind::Unary {
+            op: UnaryOp::Not,
+            expr: bx(cond),
+        },
+        ty: TypeRef::Bool,
+        span,
+    };
+    let discard = HirBlock {
+        stmts: alloc::vec![HirStmt {
+            kind: HirStmtKind::Return(Some(HirExpr {
+                kind: HirExprKind::Bool(false),
+                ty: TypeRef::Bool,
+                span,
+            })),
+            span,
+        }],
+        tail: None,
+        ty: TypeRef::Unit,
+        span,
+    };
+    HirStmt {
+        kind: HirStmtKind::Expr(HirExpr {
+            kind: HirExprKind::If {
+                cond: bx(not),
+                then_block: discard,
+                else_expr: None,
+            },
+            ty: TypeRef::Unit,
+            span,
+        }),
+        span,
+    }
+}
+
 impl Fcx<'_, '_, '_, '_> {
+    /// A `Bool` expression that is `true` exactly when every refined record field inside
+    /// `value` satisfies its refinement, walking records, enum payloads, `Option`, `Result`,
+    /// `List` elements, and `Map` values. `None` when the type holds no refined field.
+    fn refined_fields_check(&mut self, value: HirExpr, depth: u32) -> Option<HirExpr> {
+        let g = self.g;
+        if depth > MAX_REFINED_WALK || !carries_refined_fields(g, &value.ty) {
+            return None;
+        }
+        let span = value.span;
+        let ty = value.ty.clone();
+        let next = depth.saturating_add(1);
+        match &ty {
+            TypeRef::Record(id) => self.record_fields_check(value, *id, next),
+            TypeRef::Enum(id) => {
+                let Some(TypeDef::Enum { variants, .. }) = g.table.get(*id) else {
+                    return None;
+                };
+                let cases: Vec<(u8, Vec<TypeRef>)> = variants
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| u8::try_from(i).ok().map(|i| (i, v.payload.clone())))
+                    .collect();
+                self.variant_fields_check(value, *id, &cases, next)
+            }
+            TypeRef::Option(t) => self.variant_fields_check(
+                value,
+                OPTION_TYPE_ID,
+                &[(1, alloc::vec![(**t).clone()])],
+                next,
+            ),
+            TypeRef::Result(ok, err) => self.variant_fields_check(
+                value,
+                RESULT_TYPE_ID,
+                &[
+                    (0, alloc::vec![(**ok).clone()]),
+                    (1, alloc::vec![(**err).clone()]),
+                ],
+                next,
+            ),
+            TypeRef::List(elem) => self.list_fields_check(value, elem, next),
+            TypeRef::Map(_, val) => {
+                let values = HirExpr {
+                    kind: HirExprKind::CallBuiltin {
+                        builtin: BuiltinId::MapValues,
+                        args: alloc::vec![value],
+                    },
+                    ty: TypeRef::List(val.clone()),
+                    span,
+                };
+                self.list_fields_check(values, val, next)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::refined_fields_check`] for a record value: each refined field's predicate,
+    /// then the refined fields nested inside each field.
+    fn record_fields_check(&mut self, value: HirExpr, id: TypeId, next: u32) -> Option<HirExpr> {
+        let g = self.g;
+        let span = value.span;
+        let ty = value.ty.clone();
+        let local = |slot: u32, ty: TypeRef| HirExpr {
+            kind: HirExprKind::Local(slot),
+            ty,
+            span,
+        };
+        let Some(TypeDef::Record { fields, .. }) = g.table.get(id) else {
+            return None;
+        };
+        let refines = g.field_refines.get(&id).cloned().unwrap_or_default();
+        let slot = self.fresh_slot();
+        let mut stmts = alloc::vec![HirStmt {
+            kind: HirStmtKind::Let {
+                slot: Some(slot),
+                value,
+            },
+            span,
+        }];
+        let mut conds = Vec::new();
+        for (i, field) in fields.iter().enumerate() {
+            let refine = refines.get(i).copied().flatten();
+            let Ok(idx) = u32::try_from(i) else {
+                continue;
+            };
+            if refine.is_none() && !carries_refined_fields(g, &field.ty) {
+                continue;
+            }
+            let field_slot = self.fresh_slot();
+            stmts.push(HirStmt {
+                kind: HirStmtKind::Let {
+                    slot: Some(field_slot),
+                    value: HirExpr {
+                        kind: HirExprKind::FieldGet {
+                            target: bx(local(slot, ty.clone())),
+                            field_idx: idx,
+                        },
+                        ty: field.ty.clone(),
+                        span,
+                    },
+                },
+                span,
+            });
+            if let Some(refine) = refine {
+                conds.extend(
+                    self.refine_checks(refine, field_slot, &field.ty)
+                        .into_iter()
+                        .map(|c| c.cond),
+                );
+            }
+            if let Some(nested) =
+                self.refined_fields_check(local(field_slot, field.ty.clone()), next)
+            {
+                conds.push(nested);
+            }
+        }
+        let cond = and_all(conds, span)?;
+        Some(HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                stmts,
+                tail: Some(bx(cond)),
+                ty: TypeRef::Bool,
+                span,
+            }),
+            ty: TypeRef::Bool,
+            span,
+        })
+    }
+
+    /// `list.all(|item| <refined fields of item hold>)`.
+    fn list_fields_check(&mut self, list: HirExpr, elem: &TypeRef, depth: u32) -> Option<HirExpr> {
+        let span = list.span;
+        let item = self.fresh_slot();
+        let body = self.refined_fields_check(
+            HirExpr {
+                kind: HirExprKind::Local(item),
+                ty: elem.clone(),
+                span,
+            },
+            depth,
+        )?;
+        Some(HirExpr {
+            kind: HirExprKind::ListHof {
+                list: bx(list),
+                kind: HirListHofKind::All {
+                    item_slot: item,
+                    body: bx(body),
+                },
+            },
+            ty: TypeRef::Bool,
+            span,
+        })
+    }
+
+    /// `match value { Variant(p, ...) => <refined fields of p hold>, ..., _ => true }`.
+    fn variant_fields_check(
+        &mut self,
+        value: HirExpr,
+        type_id: TypeId,
+        cases: &[(u8, Vec<TypeRef>)],
+        depth: u32,
+    ) -> Option<HirExpr> {
+        let g = self.g;
+        let span = value.span;
+        let ty = value.ty.clone();
+        let mut arms = Vec::new();
+        for (variant_idx, payload) in cases {
+            if !payload.iter().any(|t| carries_refined_fields(g, t)) {
+                continue;
+            }
+            let mut args = Vec::with_capacity(payload.len());
+            let mut conds = Vec::new();
+            for pty in payload {
+                if !carries_refined_fields(g, pty) {
+                    args.push(HirPattern {
+                        kind: HirPatternKind::Wildcard,
+                        ty: pty.clone(),
+                        span,
+                    });
+                    continue;
+                }
+                let slot = self.fresh_slot();
+                args.push(HirPattern {
+                    kind: HirPatternKind::Binding(slot),
+                    ty: pty.clone(),
+                    span,
+                });
+                if let Some(cond) = self.refined_fields_check(
+                    HirExpr {
+                        kind: HirExprKind::Local(slot),
+                        ty: pty.clone(),
+                        span,
+                    },
+                    depth,
+                ) {
+                    conds.push(cond);
+                }
+            }
+            let Some(body) = and_all(conds, span) else {
+                continue;
+            };
+            arms.push(HirMatchArm {
+                pattern: HirPattern {
+                    kind: HirPatternKind::Variant {
+                        type_id,
+                        variant_idx: *variant_idx,
+                        args,
+                    },
+                    ty: ty.clone(),
+                    span,
+                },
+                guard: None,
+                body,
+                span,
+            });
+        }
+        if arms.is_empty() {
+            return None;
+        }
+        arms.push(HirMatchArm {
+            pattern: HirPattern {
+                kind: HirPatternKind::Wildcard,
+                ty,
+                span,
+            },
+            guard: None,
+            body: HirExpr {
+                kind: HirExprKind::Bool(true),
+                ty: TypeRef::Bool,
+                span,
+            },
+            span,
+        });
+        Some(HirExpr {
+            kind: HirExprKind::Match {
+                scrutinee: bx(value),
+                arms,
+            },
+            ty: TypeRef::Bool,
+            span,
+        })
+    }
+
+    /// Runtime check that the refined record fields inside the value in `slot` hold.
+    fn refined_fields_clause(&mut self, slot: u32, ty: &TypeRef, span: Span) -> Option<HirClause> {
+        let cond = self.refined_fields_check(
+            HirExpr {
+                kind: HirExprKind::Local(slot),
+                ty: ty.clone(),
+                span,
+            },
+            0,
+        )?;
+        Some(HirClause {
+            cond,
+            span,
+            message: None,
+            text: format!("refined fields of `{}`", self.display(ty)),
+        })
+    }
+
+    /// Assertions for a value crossing the host boundary in `slot`: its own refinement (if
+    /// any), then the refined record fields inside it.
+    fn boundary_checks(
+        &mut self,
+        refine: Option<u32>,
+        slot: u32,
+        ty: &TypeRef,
+        span: Span,
+    ) -> Vec<HirStmt> {
+        let mut out: Vec<HirStmt> = refine
+            .map(|r| self.refine_checks(r, slot, ty))
+            .unwrap_or_default()
+            .into_iter()
+            .map(assert_stmt)
+            .collect();
+        out.extend(self.refined_fields_clause(slot, ty, span).map(assert_stmt));
+        out
+    }
+
     /// Check `requires` clauses against the current scope and `ensures` clauses with
     /// `result` bound to a fresh slot of type `ret`.
     fn contract_clauses(&mut self, clauses: &[ContractClause], ret: &TypeRef) -> ClauseParts {
@@ -7799,6 +8281,7 @@ impl Fcx<'_, '_, '_, '_> {
         is_export: bool,
         sig: &FnSig,
         first_slot: u32,
+        (param_spans, fn_span): (&[Span], Span),
     ) -> Option<HirContracts> {
         let mut out = HirContracts::default();
         if let Some(refine) = src.refine {
@@ -7807,14 +8290,20 @@ impl Fcx<'_, '_, '_, '_> {
         }
         let param_slot = |i: usize| u32::try_from(i).ok().map(|i| first_slot.saturating_add(i));
         if is_export {
-            for (i, refine) in out.param_refines.clone().into_iter().enumerate() {
-                let (Some(refine), Some(ty), Some(slot)) =
-                    (refine, sig.params.get(i), param_slot(i))
-                else {
+            // Host-supplied arguments: each refined parameter, then every refined record
+            // field inside each argument.
+            for (i, ty) in sig.params.iter().enumerate() {
+                let Some(slot) = param_slot(i) else {
                     continue;
                 };
-                let checks = self.refine_checks(refine, slot, ty);
-                out.prologue.extend(checks);
+                if let Some(Some(refine)) = out.param_refines.get(i).copied() {
+                    let checks = self.refine_checks(refine, slot, ty);
+                    out.prologue.extend(checks);
+                }
+                let at = param_spans.get(i).copied().unwrap_or(fn_span);
+                if let Some(clause) = self.refined_fields_clause(slot, ty, at) {
+                    out.prologue.push(clause);
+                }
             }
         }
         let parts = self.contract_clauses(src.clauses, &sig.ret);
@@ -8005,10 +8494,8 @@ impl Fcx<'_, '_, '_, '_> {
             if let Some(param) = decl.and_then(|d| d.params.get(k)) {
                 binds.push((param.name.clone(), slot, arg_ty.clone()));
             }
-            if let Some(Some(r)) = refine.params.get(k) {
-                let checks = self.refine_checks(*r, slot, &arg_ty);
-                stmts.extend(checks.into_iter().map(assert_stmt));
-            }
+            let r = refine.params.get(k).copied().flatten();
+            stmts.extend(self.boundary_checks(r, slot, &arg_ty, arg_span));
         }
         let clauses: &[ContractClause] = match (decl, clauses_ok) {
             (Some(decl), true) => &decl.contracts,
@@ -8039,10 +8526,7 @@ impl Fcx<'_, '_, '_, '_> {
             },
             span,
         });
-        if let Some(r) = refine.ret {
-            let checks = self.refine_checks(r, result, &sig.ret);
-            stmts.extend(checks.into_iter().map(assert_stmt));
-        }
+        stmts.extend(self.boundary_checks(refine.ret, result, &sig.ret, span));
         binds.push((String::from("result"), result, sig.ret.clone()));
         for clause in clauses.iter().filter(|c| c.kind == ContractKind::Ensures) {
             if let Some(cond) = self.inline_check(module, &binds, &clause.pred) {

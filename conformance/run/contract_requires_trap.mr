@@ -1,0 +1,14 @@
+//! call: main(0)
+//! expect: trap AssertionFailed
+//! fuel: 15
+//! mem_peak: 176
+// A `requires` clause that fails on entry traps with `AssertionFailed` before the body runs.
+fn checked_div(a: Int, b: Int) -> Int
+    requires b != 0 else "b must not be zero"
+{
+    a / b
+}
+
+pub fn main(b: Int) -> Int {
+    checked_div(10, b)
+}

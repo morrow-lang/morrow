@@ -1,0 +1,11 @@
+//! call: main(101)
+//! expect: trap AssertionFailed
+//! fuel: 15
+//! mem_peak: 80
+// A host can pass any value of the base type, so a refined parameter of an exported
+// function is checked in the callee's prologue and traps when the predicate fails.
+type Percent = Int where self >= 0 && self <= 100
+
+pub fn main(p: Percent) -> Int {
+    p * 2
+}

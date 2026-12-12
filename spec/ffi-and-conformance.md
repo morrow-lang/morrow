@@ -1,4 +1,4 @@
-# Morrow v0.9 Host API, C99 ABI & Conformance
+# Morrow v1.0 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
@@ -44,6 +44,19 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
   - Calling `morrow_vm_call` re-entrantly on the active VM returns `MORROW_ERR_REENTRANT`.
 - **Panic safety:** All FFI entry points guard against NULL pointers, validate UTF-8 and finite floats, and catch Rust unwinds returning `MORROW_ERR_INTERNAL`.
 
+### C ABI v1 compatibility guarantee
+
+`MORROW_ABI_VERSION` stays `1` for all of v1.x. Within ABI v1, changes are additive only:
+
+- **Symbols:** Every exported `morrow_*` function keeps its name, parameter list, return type, and calling convention. New functions may be added. No function is removed or renamed.
+- **Struct layouts:** Public structs in `morrow.h` (`morrow_str`, `morrow_bytes`, `morrow_limits`, and `morrow_stats`) keep their field order, field types, size, and alignment. New data goes into new structs or new functions, never into existing structs.
+- **Status codes:** `morrow_status` values `0` through `12` and `255` keep their numbers and meanings. New codes may be added with new numbers. Hosts should treat an unknown non-zero code as an error.
+- **Enum values:** `TrapKind` codes `1` through `12` and step kinds keep their numbers. v1.0 adds no trap kinds; refinement and contract failures use `AssertionFailed` (`12`).
+- **Ownership:** Which side owns, borrows, or frees each handle, buffer, and string stays as documented in `morrow.h` and in this section.
+- **JSON outputs:** C functions that return JSON follow the versioned report rules in [compatibility.md](compatibility.md).
+
+A host built against any v1.x `morrow.h` links and runs against any later v1.x library. A host that calls a function added in v1.y needs a library of version v1.y or later. An ABI-breaking change would require `MORROW_ABI_VERSION = 2`.
+
 ## 3. Shared Conformance Suite (`conformance/`)
 
 Every conformance case is a `.mr` file (or directory with `main.mr` + library `.mr` modules) annotated with `//!` header directives:
@@ -60,31 +73,46 @@ pub fn main() -> Int {
 ```
 
 Supported directives:
-- `//! lib: <name>=<relative_path>` — additional module loaded into `SourceSet`.
-- `//! call: <fn_name>(<arg1>, ...)` — entry point and typed arguments (omit for check-only tests).
-- `//! limits: fuel=<N> memory=<N> depth=<N>` — execution limits (defaults: `fuel=100000 memory=1048576 depth=64`).
+- `//! lib: <name>=<relative_path>`: additional module loaded into `SourceSet`.
+- `//! call: <fn_name>(<arg1>, ...)`: entry point and typed arguments (omit for check-only tests).
+- `//! limits: fuel=<N> memory=<N> depth=<N>`: execution limits (defaults: `fuel=100000 memory=1048576 depth=64`).
 - `//! expect: value <canonical>` | `trap <TrapKind>` | `diagnostics <CODE>[,<CODE>...]` | `ok`
-- `//! fuel: <N>` or `*` — exact fuel assertion (optional).
-- `//! mem_peak: <N>` or `*` — exact peak logical bytes assertion (optional).
-- `//! host: testhost` — bind standard deterministic conformance host stubs (`echo_int`, `echo_str`, `fail_with`, `charge_fuel`, `bad_type`).
+- `//! fuel: <N>` or `*`: exact fuel assertion (optional).
+- `//! mem_peak: <N>` or `*`: exact peak logical bytes assertion (optional).
+- `//! host: testhost`: bind standard deterministic conformance host stubs (`echo_int`, `echo_str`, `fail_with`, `charge_fuel`, `bad_type`).
 
 Layout:
-- `conformance/check/` — syntax, resolution, type, exhaustiveness, mutability, and `?` diagnostics.
-- `conformance/run/` — expressions, records, enums, `match`, loops, `?`, strings, lists, maps, floats, and traps.
-- `conformance/limits/` — exact `fuel`, `mem_peak`, and `call_depth` boundary cases.
-- `conformance/host/` — `extern fn` host callbacks, host fuel charging, host errors, and host type mismatches.
+- `conformance/check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, byte-literal, refinement, host policy, and function contract diagnostics.
+- `conformance/run/`: expressions, records, enums, `match`, loops, `?`, strings, lists, maps, floats, traps, refined types with `Type.of`, and `requires` / `ensures` contracts on every return path.
+- `conformance/limits/`: exact `fuel`, `mem_peak`, and `call_depth` boundary cases.
+- `conformance/host/`: `extern fn` host callbacks, host fuel charging, host errors, host type mismatches, capability ceilings, host policies, and extern contracts checked before and after the host call.
+
+### Corpus coverage
+
+The v1.0 corpus has 157 cases: 51 `check/`, 80 `run/`, 13 `limits/`, and 13 `host/`. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
+
+| Area | Cases |
+| --- | --- |
+| Refined types, `Type.of` (`Some` and `None`), refined fields and defaults | `run/refined_types.mr`, `run/refined_export_param_trap.mr` |
+| `requires` / `ensures` on tail values, `return`, and `?` | `run/contracts_requires_ensures.mr`, `run/contract_requires_trap.mr`, `run/contract_ensures_tail_trap.mr`, `run/contract_ensures_return_trap.mr`, `run/contract_ensures_try_trap.mr` |
+| Contracts on `impl` methods | `run/contracts_impl_methods.mr`, `run/contract_impl_method_trap.mr` |
+| Host policies and extern contracts (with exact fuel goldens that pin check-before-call ordering) | `host/host_policy_ok.mr`, `host/host_contract_requires_before_call.mr`, `host/host_contract_ensures_after_call.mr` |
+| `assume` and mock call ordinals (syntax and formatting only) | `host/test_assume_and_mock_ordinal_omitted.mr` |
+| `E0410`, `E0412`, `E0420`, `E0421`, `E0430`, impure predicates (`E0342`), contextual keywords | `check/refined_type_violation.mr`, `check/refined_type_unproven.mr`, `check/host_policy_omitted_default.mr`, `check/requires_always_violated.mr`, `check/ensures_always_violated.mr`, `check/assume_outside_test.mr`, `check/refinement_predicate_impure.mr`, `check/contracts_contextual_keywords.mr` |
+
+The corpus compiles production builds, which omit `test` blocks. Runtime behavior of `assume` and mock call ordinals is therefore covered by the Rust test-runner suites (`crates/morrow/tests/mock_ordinal.rs` and `crates/morrow-compiler/tests/v012_contracts.rs`), not by the shared corpus. Ports that implement a test runner should add equivalent checks.
 
 ## 4. Deterministic Simulation Testing (DST)
 
 `crates/morrow-conformance` runs seeded simulation workloads using a deterministic xorshift64 PRNG:
 
 1. **Type-directed AST generation + formatter idempotency:** Generates random well-typed Morrow programs, formats them (`fmt(src) == fmt(fmt(src))`), compiles, and executes them.
-2. **Differential AST reference oracle:** An independent naive tree-walking evaluator (no bytecode, no RC, deep clones) evaluates the same AST and asserts identical output values and trap kinds (`IntegerOverflow`, `DivisionByZero`, `FloatNotFinite`, `IndexOutOfBounds`, `KeyNotFound`).
+2. **Differential AST reference oracle:** An independent naive tree-walking evaluator (no bytecode, no RC, deep clones) evaluates the same AST and asserts identical output values and trap kinds (`IntegerOverflow`, `DivisionByZero`, `FloatNotFinite`, `IndexOutOfBounds`, `KeyNotFound`, and `AssertionFailed` from `requires` / `ensures` clauses). The oracle checks contracts from the AST alone, so it cross-checks the compiler's contract lowering. It skips cases with type aliases (including refined types), imports, or `impl` blocks.
 3. **Exact boundary fault injection:** For every successful run with `(F, M)`:
    - Re-running with `fuel = F` succeeds with identical output.
    - Re-running with `fuel = F - 1` (when `F > 0`) traps with `OutOfFuel`.
    - Re-running with `memory = M` succeeds with identical output.
    - Re-running with `memory = M - 1` (when `M > 0`) traps with `OutOfMemory`.
 4. **Arena leak check:** Every run (success or trap) asserts `live_objects == 0` and `live_bytes == 0`.
-5. **Bytecode fuzzing:** Deterministic bit-flips and truncations of valid `.mrb` images must return `DecodeError`, `Outcome`, or `Trap` — never panic, never hang, and never exceed memory limits.
+5. **Bytecode fuzzing:** Deterministic bit-flips and truncations of valid `.mrb` images must return `DecodeError`, `Outcome`, or `Trap`: never panic, never hang, and never exceed memory limits.
 6. **Rust vs C99 ABI parity:** Generated and corpus programs executed through both the Rust facade and the `morrow.h` C ABI must yield identical canonical output, traps, `fuel_used`, and `mem_peak`.

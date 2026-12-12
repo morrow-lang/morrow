@@ -1,0 +1,15 @@
+//! call: main([-3, 1])
+//! expect: trap AssertionFailed
+// An `ensures` clause is checked against the value of an explicit `return`.
+fn first_or_zero(xs: List<Int>) -> Int
+    ensures result >= 0 else "result must be non-negative"
+{
+    if xs.len() > 0 {
+        return xs[0]
+    }
+    0
+}
+
+pub fn main(xs: List<Int>) -> Int {
+    first_or_zero(xs)
+}

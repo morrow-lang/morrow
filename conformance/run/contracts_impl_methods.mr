@@ -1,0 +1,19 @@
+//! call: main(10, 4)
+//! expect: value 6
+// `impl` methods carry `requires` and `ensures` clauses; `self` is in scope in both.
+record Account {
+    balance: Int,
+}
+
+impl Account {
+    fn withdraw(self, amount: Int) -> Account
+        requires amount > 0 && amount <= self.balance else "insufficient balance"
+        ensures result.balance >= 0
+    {
+        Account(balance: self.balance - amount)
+    }
+}
+
+pub fn main(balance: Int, amount: Int) -> Int {
+    Account(balance: balance).withdraw(amount).balance
+}

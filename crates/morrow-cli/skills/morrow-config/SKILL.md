@@ -25,9 +25,12 @@ morrow config schema deploy.mr --of input                           # JSON Schem
 
 - **Use typed records with defaults, field puns, `impl` helpers, and `..base` overrides** to avoid copy-pasted environment blocks and catch typos at `morrow check`. Annotate config entry points with `pub pure fn` to enforce zero host calls at compile time.
 - **Generate starter schemas from existing JSON Schema:** run `morrow interface from-json-schema schema.json --out types.mr` (`--check` in CI) to turn an existing Draft 2020-12 JSON Schema into typed Morrow records and enums.
+- **Encode value rules as refined types (v1.0):** `pub type Port = Int where self >= 1 && self <= 65535 else "a port is between 1 and 65535"` on a record field turns a bad literal such as `Listener(port: 0)` into a compile error (`E0412` with your message; `E0410` when the value cannot be proven). Convert computed or `--arg` values with `Port.of(x)`, which returns `Option<Port>`. The generated JSON Schema keeps the base type (`integer`) and does not encode the predicate, so keep runtime validation for files edited by hand.
+- **Add `requires` / `ensures` to helpers** that derive values (`ensures result >= 1`). They always run, and a failure stops `morrow config eval` with an `AssertionFailed` trap at the broken clause instead of rendering a bad file.
 - **Return `Result<Config, String>`** when validating invariants (port ranges, non-overlapping CIDRs, valid durations/sizes). `morrow config eval` unwraps `Ok(v)` and fails cleanly with the `Err(msg)` string.
 - **Parse units and network specs with `std.*`:** `std.duration.parse("30s")`, `std.size.parse("512MiB")`, `std.net.parse_cidr("10.0.0.0/8")`, `std.url.parse(...)`, `std.cron.parse(...)`.
 - **Remember TOML/KDL root rules:** TOML and KDL require a record or map at the root. TOML omits `None` record fields and rejects `None` inside lists.
+- **Check config changes before rendering:** `morrow config diff old.mr new.mr` shows the semantic diff of the output, and `morrow compare --fn render old.mr new.mr` searches for inputs where two versions of a parameterized pure export disagree.
 - **Embed tests in the same file** so `morrow test deploy.mr` verifies every environment profile before CI renders anything.
 
 ## Verified config example
@@ -76,5 +79,32 @@ test "default deployment validates" {
     }
     assert_eq(svc.replicas, 4)
     assert_eq(svc.timeout_ms, 15000)
+}
+```
+
+## Verified refined-type config example
+
+```morrow
+pub type Port = Int where self >= 1 && self <= 65535 else "a port is between 1 and 65535"
+
+pub record Listener {
+    host: String = "0.0.0.0",
+    port: Port,
+}
+
+pure fn listener(port: Int) -> Result<Listener, String> {
+    let Some(p) = Port.of(port) else {
+        return Err(f"invalid port {port}")
+    }
+    Ok(Listener(port: p))
+}
+
+pub pure fn main() -> Result<Listener, String> {
+    listener(8080)
+}
+
+test "ports are checked" {
+    assert_eq(main(), Ok(Listener(port: 8080)))
+    assert_eq(listener(70000), Err("invalid port 70000"))
 }
 ```

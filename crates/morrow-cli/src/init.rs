@@ -378,6 +378,7 @@ fn add_host_app(plan: &mut InitPlan, host: InitHost, files: &TemplateFiles, name
         text.replace("{{name}}", name)
             .replace("{{package}}", &package)
             .replace("{{morrow_version}}", &morrow_version())
+            .replace("{{morrow_release}}", env!("CARGO_PKG_VERSION"))
     };
     match host {
         InitHost::Rust => {
@@ -425,7 +426,7 @@ const fn run_command(host: InitHost) -> &'static str {
     match host {
         InitHost::Rust => "cargo run",
         InitHost::Go => "go run .",
-        InitHost::TypeScript => "npm install && npm start",
+        InitHost::TypeScript => "npm start",
         InitHost::Python => "python3 main.py",
     }
 }
@@ -703,8 +704,14 @@ const fn host_docs(host: InitHost) -> HostDocs {
             setup: "The host runs on Node.js 23.6 or newer, which runs TypeScript directly. \
                     `@morrow-lang/morrow` runs Morrow in WebAssembly; set `MORROW_WASM` if \
                     `morrow.wasm` is not in the package root.\n\n\
+                    `@morrow-lang/morrow` is not on the npm registry yet, so a plain \
+                    `npm install` fails. Build the package in a Morrow checkout and install it \
+                    from there:\n\n\
                     ```sh\n\
-                    npm install\n\
+                    cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm\n\
+                    cp target/wasm32-unknown-unknown/size/morrow_wasm.wasm js/morrow.wasm\n\
+                    # then, in this project:\n\
+                    npm install /path/to/morrow/js\n\
                     ```\n",
             run: "npm start",
             watch: "npm start -- --watch",
@@ -718,10 +725,11 @@ const fn host_docs(host: InitHost) -> HostDocs {
         InitHost::Python => HostDocs {
             title: "Python",
             app: "`pyproject.toml`, `main.py`",
-            setup: "The `morrow` package loads the Morrow C library. Build it in a Morrow \
-                    checkout with `cargo build --release -p morrow-ffi`, then:\n\n\
+            setup: "The `morrow` package loads the Morrow C library. It is not on PyPI yet, \
+                    so install it from a Morrow checkout. Build the library there with \
+                    `cargo build --release -p morrow-ffi`, then:\n\n\
                     ```sh\n\
-                    pip install morrow\n\
+                    pip install /path/to/morrow/python\n\
                     export MORROW_LIB=/path/to/morrow/target/release/libmorrow_ffi.so\n\
                     ```\n",
             run: "python3 main.py",

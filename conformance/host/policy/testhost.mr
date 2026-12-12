@@ -1,0 +1,11 @@
+// Variant of the `testhost` interface with host policies and extern contracts. The
+// conformance host binds the same stubs by qualified name; only the declared signatures and
+// clauses differ.
+pub type Positive = Int where self > 0 else "echo_int needs a positive value"
+
+pub extern fn echo_int(x: Positive) -> Int
+    ensures result == x
+
+pub extern fn charge_fuel(amount: Int) -> Int
+    requires amount < 100 else "charge_fuel amount must stay below 100"
+    ensures result > 1000 else "charge_fuel result must exceed 1000"

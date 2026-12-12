@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "morrow"
-version = "0.13.0"
+version = "1.0.0"
 description = "Python bindings for Morrow, a small deterministic sandboxed embeddable language"
 readme = "README.md"
 license = "MIT"

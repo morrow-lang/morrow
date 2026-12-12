@@ -1,0 +1,48 @@
+//! call: main([4, 7, 9])
+//! expect: value [3, 7, 5, 5, -1]
+// `requires` clauses run on entry. `ensures` clauses run on every normal return: the tail
+// value, an explicit `return`, and a `?` early return, with the value bound as `result`.
+// Clauses that hold change nothing.
+fn checked_div(a: Int, b: Int) -> Int
+    requires b != 0 else "b must not be zero"
+{
+    a / b
+}
+
+fn second_or_first(xs: List<Int>) -> Int
+    requires !xs.is_empty()
+    ensures result >= 0 else "result must be non-negative"
+{
+    if xs.len() > 1 {
+        return xs[1]
+    }
+    xs[0]
+}
+
+fn head(xs: List<Int>) -> Result<Int, String> {
+    if xs.is_empty() {
+        Err("empty")
+    } else {
+        Ok(xs[0])
+    }
+}
+
+fn bumped_head(xs: List<Int>) -> Result<Int, String>
+    ensures result != Err("")
+{
+    let v = head(xs)?
+    Ok(v + 1)
+}
+
+pub fn main(xs: List<Int>) -> List<Int> {
+    let empty: List<Int> = []
+    let bumped = match bumped_head(xs) {
+        Ok(v) => v,
+        Err(_) => 0,
+    }
+    let missing = match bumped_head(empty) {
+        Ok(v) => v,
+        Err(_) => -1,
+    }
+    [checked_div(9, 3), second_or_first(xs), second_or_first([5]), bumped, missing]
+}

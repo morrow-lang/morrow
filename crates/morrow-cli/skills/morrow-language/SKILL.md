@@ -1,6 +1,6 @@
 ---
 name: morrow-language
-description: Write, test, format, profile, and debug Morrow (.mr) scripts, plugins, and capability-gated CLI tools using the morrow compiler, test runner, REPL, and 26 pure std.* modules.
+description: Write, test, format, profile, and debug Morrow (.mr) scripts, plugins, and capability-gated CLI tools. Covers refined types, host policies, requires/ensures contracts, property tests with assume, morrow impact, compare, explore, Morrow Replay, and 26 pure std.* modules.
 morrow-skill: "1"
 ---
 
@@ -16,7 +16,7 @@ Run these commands after editing any `.mr` file:
 morrow check --json file.mr                     # diagnostics, spans, and machine-applicable fixes
 morrow fix --dry-run --json file.mr             # preview safe automatic fixes (e.g. adding `mut`, `uses []` -> `pure fn`)
 morrow fix file.mr                              # apply safe fixes in place
-morrow explain E0342                            # broken and fixed example for any error code
+morrow explain E0412                            # broken and fixed example for any error code
 morrow fmt --write file.mr                      # canonical formatting
 morrow test --json file.mr                      # run embedded tests (and 16 default fuzz cases for parameterized tests)
 morrow test --fuzz --seed 42 file.mr            # deterministic shrinking property fuzzing (256 cases)
@@ -25,6 +25,11 @@ morrow reach --json file.mr                     # inspect host functions reachab
 morrow reach --diff old.mr new.mr --fail-on=added  # fail CI if an update adds new host capabilities
 morrow profile file.mr                          # deterministic fuel, allocation, and peak-memory profile
 morrow replay --diff old.json new.json          # diff two transcripts (or `morrow replay --diff file.mr trace.json`)
+morrow impact --against traces/ --baseline reach.json file.mr  # replay recorded runs against a change, grouped by field
+morrow impact --against traces/ --save-test g1 --out file.mr file.mr  # turn one change group into a regression test
+morrow compare old.mr new.mr                    # shrunk counterexample where two versions of a pure export disagree
+morrow explore --symbolic file.mr               # branch coverage with witnesses; bounded proofs of unreachable edges
+morrow replay --fork 0 --reply @r.json --compare file.mr trace.json  # what-if: answer host call #0 differently
 morrow interface from-mcp tools.json --expect run --out tools.mr  # generate typed host interface from MCP tools/list
 morrow interface from-json-schema schema.json --out types.mr      # generate records/enums from JSON Schema (--check for drift)
 morrow repl                                     # test expressions interactively (:type, :fuel, :load)
@@ -45,6 +50,11 @@ Pass `--lib name=path/to/iface.mr` (repeatable) if no `morrow.toml` sits in or a
 - **Monomorphized generic functions:** Declare `fn take_top<T>(xs: List<T>, n: Int) -> List<T>`. Type parameters are inferred at call sites and specialized at compile time; root `pub fn` exports must stay concrete (`E0350`).
 - **Errors as values:** Return `Option<T>` or `Result<T, E>`. Propagate with `?`, unwrap early with `let Some(x) = ... else { return ... }`, and chain with `.context("step")`.
 - **Lambdas and named function refs:** Inline closures (`|x| x + 1`) and named function references (`xs.filter(is_even).map(Rule.score)`) work inside collection combinators. Inline closures also work in `mock` bindings. They cannot capture mutable locals or escape as standalone function values.
+- **Refined types (`where`, `else`, `Type.of`):** `type Percent = Int where self >= 0 && self <= 100 else "a percent is between 0 and 100"` adds a pure predicate to a base type. The compiler proves the predicate where it can (literals, and values guarded by an earlier `if` or `return`). `Percent.of(x)` checks at runtime and returns `Option<Percent>`. Passing a value the compiler cannot prove is `E0410`; fix it with a guard or `Percent.of`.
+- **Host policies:** a refined type on an `extern fn` parameter is a host policy (`pub extern fn charge(cents: Amount)`). A call that always breaks it is `E0412` with the policy's `else` message. When an omitted record field default breaks the policy, `E0412` names the default and carries a machine-applicable fix (`morrow fix`). The compiled code also re-checks the policy at runtime right before every host call.
+- **Function contracts (`requires` / `ensures`):** write them between the signature and the body (`requires b != 0 else "b must not be zero"`, `ensures result >= 0`). `result` names the return value. They always run, on entry and on every return path. A call that always breaks a precondition is `E0420`; a return that always breaks a postcondition is `E0421`. A runtime failure traps with `AssertionFailed` at the broken clause; the `else` message appears in compile-time diagnostics.
+- **Property tests with `assume(cond)`:** a `test "name"(x: Int, ...)` with typed parameters runs on generated inputs and shrinks failures. `assume(cond)` discards inputs that miss a precondition. Outside a `test` block it is `E0430`; use `requires` or an early return instead.
+- **Ordinal mock lambdas:** a `mock` may take one extra trailing `Int`, the 0-based ordinal of this call among the test's calls to that extern: `mock charge = |cents, call| if call == 0 { Ok("ch_1") } else { Err("declined") }`. Generated tests from `morrow impact --save-test` and `morrow replay --save-test` use this for repeated calls.
 - **No recursive user types:** Built-in generics (`List`, `Map`, `Option`, `Result`) plus flat records and enums avoid cycles, so the VM runs with reference counting and zero GC pauses.
 
 ## Verified module example
@@ -111,6 +121,81 @@ test "v0.9 ergonomics, byte ranges, and unique counts" {
     assert_eq(out.get("server_error"), Some(1))
 }
 ```
+
+## Verified v1.0 example: refined types, host policy, contracts, and property tests
+
+```morrow
+type Percent = Int where self >= 0 && self <= 100 else "a percent is between 0 and 100"
+
+/// Host policy: the host never receives a zero or negative charge.
+type Amount = Int where self > 0 else "a charge must be positive"
+
+pub record Order {
+    cents: Int,
+    loyalty_years: Int = 0,
+}
+
+pub extern fn charge(cents: Amount) -> Result<String, String>
+
+pure fn discount_for(order: Order) -> Percent {
+    if order.loyalty_years >= 5 { 15 } else { 5 }
+}
+
+pure fn apply(cents: Int, p: Percent) -> Int
+    requires cents >= 0 else "cents must not be negative"
+    ensures result >= 0 && result <= cents
+{
+    cents - cents * p / 100
+}
+
+pub fn checkout(order: Order) -> Result<String, String> uses [charge] {
+    if order.cents < 0 {
+        return Err("negative order")
+    }
+    let total = apply(order.cents, discount_for(order))
+    if total <= 0 {
+        return Err("nothing to charge")
+    }
+    charge(total)
+}
+
+test "Percent.of checks a value at runtime" {
+    assert_eq(Percent.of(42), Some(42))
+    assert_eq(Percent.of(101), None)
+}
+
+test "a discount never raises the price"(cents: Int, years: Int) {
+    assume(cents >= 0 && cents <= 1_000_000)
+    let p = discount_for(Order(cents, loyalty_years: years))
+    assert(apply(cents, p) <= cents)
+}
+
+test "the second charge is declined" {
+    mock charge = |cents, call| if call == 0 { Ok("ch_1") } else { Err("declined") }
+    assert_eq(checkout(Order(cents: 1000)), Ok("ch_1"))
+    assert_eq(checkout(Order(cents: 1000)), Err("declined"))
+}
+```
+
+## v1.0 error codes
+
+| Code | Meaning | Usual fix |
+| --- | --- | --- |
+| `E0410` | Value not proven to satisfy a refined type | Guard with `if`/`return`, or use `Type.of(x)` and handle `None` |
+| `E0412` | Call definitely breaks a host policy (often an omitted default) | Apply the machine-applicable fix: set the field explicitly |
+| `E0420` | Call definitely breaks a `requires` precondition | Change the arguments, or guard the call |
+| `E0421` | Return definitely breaks an `ensures` postcondition | Fix the returned value, or correct the contract |
+| `E0430` | `assume(cond)` outside a `test` block | Use `requires` or check and return early |
+
+Run `morrow explain <code>` for a broken and fixed example of each.
+
+## Checking a change before it ships
+
+- **`morrow impact --against traces/ [--baseline old.mr|reach.json] new.mr`** replays recorded runs with their recorded host replies and groups changes by kind, call site, and field path. It traces a changed field that came from an omitted default back to its constructor. `--baseline` adds a permission diff; without it permissions are unknown. `--inspect g1` shows one group, `--save-test g1` writes a regression test, and `--fail-on behavior|permissions|any|none` gates CI.
+- **`morrow compare old.mr new.mr [--fn f] [--domain json]`** runs both versions of a pure export and shrinks the first disagreement. With a finite `--domain` that fits `--cases`, inputs are enumerated smallest first. `--save-test` pins the old result.
+- **`morrow explore file.mr [--exhaustive] [--symbolic]`** reports each branch edge as reached (with the simplest input), proven unreachable, or uncovered.
+- **Status vocabulary:** reports use exactly `counterexample`, `searched`, `exhaustive_within_domain`, `proven`, and `inconclusive`. Never describe a `searched` result or an uncovered edge as a proof.
+- **Morrow Replay:** `morrow replay --fork <call> --reply <json|@file>` (or `--reply-error`) re-runs a recorded transcript with one host reply changed, offline. `--provide` answers calls the recording cannot, `--compare` shows both timelines, `--out` saves a transcript, and `--save-test` writes a `test` block. The same actions exist in `morrow replay --debug`, `morrow dap`, and the VS Code Morrow Replay panel.
 
 ## Bundled pure standard library (26 modules)
 

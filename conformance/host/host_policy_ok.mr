@@ -1,0 +1,20 @@
+//! lib: testhost=policy/testhost.mr
+//! host: testhost
+//! call: main(5)
+//! expect: value [5, -1]
+//! fuel: 80
+//! mem_peak: 272
+// A refined `extern fn` parameter is a host policy. `Positive.of(n)` checks it at runtime;
+// the call also checks the extern's `ensures` clause after the host replies.
+import testhost
+
+fn echo(n: Int) -> Int {
+    match testhost.Positive.of(n) {
+        Some(p) => testhost.echo_int(p),
+        None => -1,
+    }
+}
+
+pub fn main(n: Int) -> List<Int> {
+    [echo(n), echo(0)]
+}
