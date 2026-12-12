@@ -243,3 +243,7 @@
   .apps-tab { font-size: .82rem; padding-inline: 7px; }
   .apps-live { display: none; }
 }
+
+.film-text { flex-basis: 100%; margin-top: 1rem; max-width: 68ch; line-height: 1.65; }
+.film-text summary { cursor: pointer; color: var(--amber); }
+.film-text p { margin-top: .8rem; }

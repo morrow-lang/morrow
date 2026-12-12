@@ -20,6 +20,7 @@ const TYPES = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".mp4": "video/mp4",
+  ".vtt": "text/vtt; charset=utf-8",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",

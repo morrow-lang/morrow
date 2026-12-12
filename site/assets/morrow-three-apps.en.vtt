@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:00.433 --> 00:00:02.033
+Morrow is a programming language
+
+00:00:02.067 --> 00:00:03.333
+you embed in your app.
+
+00:00:03.467 --> 00:00:04.500
+One language.
+
+00:00:04.633 --> 00:00:06.367
+Three very different apps.
+
+00:00:07.533 --> 00:00:09.400
+In this game, six creatures
+
+00:00:09.467 --> 00:00:10.800
+are looking for food.
+
+00:00:10.833 --> 00:00:12.367
+After a hundred ticks,
+
+00:00:12.467 --> 00:00:13.733
+only two survive.
+
+00:00:13.867 --> 00:00:15.367
+Let's change one rule.
+
+00:00:15.533 --> 00:00:17.467
+If it's crowded, wander off.
+
+00:00:17.600 --> 00:00:19.233
+Run the same world again,
+
+00:00:19.367 --> 00:00:20.567
+and five survive.
+
+00:00:22.167 --> 00:00:23.967
+Now we're in a code editor.
+
+00:00:24.133 --> 00:00:26.800
+This little Morrow function powers autocomplete.
+
+00:00:27.033 --> 00:00:28.333
+Type two letters.
+
+00:00:28.433 --> 00:00:29.833
+Three suggestions.
+
+00:00:29.967 --> 00:00:32.067
+One more letter, and we're down to one.
+
+00:00:34.167 --> 00:00:36.400
+Here's a tool for an AI assistant.
+
+00:00:36.567 --> 00:00:37.800
+It can read a ticket
+
+00:00:37.800 --> 00:00:38.967
+and draft a reply.
+
+00:00:39.200 --> 00:00:41.033
+But what if it tries to send it?
+
+00:00:41.133 --> 00:00:42.467
+Morrow catches that call
+
+00:00:42.467 --> 00:00:44.167
+before the code ever runs.
+
+00:00:46.267 --> 00:00:48.633
+With Morrow, you choose what scripts can do.
+
+00:00:48.833 --> 00:00:50.833
+Try all three examples
+
+00:00:50.867 --> 00:00:53.200
+at morrow-lang.org.

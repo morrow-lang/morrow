@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://morrow-lang.org/#game">Try it live</a> ·
+  <a href="https://morrow-lang.org/#film">Watch the film (55s)</a> ·
   <a href="#install">Install</a> ·
   <a href="#embedding">Embed in your app</a> ·
   <a href="https://morrow-lang.org/docs.html">Documentation</a> ·

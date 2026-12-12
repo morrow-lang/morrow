@@ -308,6 +308,29 @@ test("#game, #editor and #tool open the matching hero tab", async () => {
   }
 });
 
+test("the narrated film plays with English captions and a transcript", async (t) => {
+  const page = await open("/", 320);
+  try {
+    await page.click(".film-text summary");
+    assert.match(await page.text(".film-text"), /five survive/);
+    await assertNoOverflow(page, "film transcript");
+    const video = "document.querySelector('#film-video')";
+    if (!await page.evaluate(`${video}.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"')`)) {
+      t.skip("Browser lacks H.264 and AAC playback");
+      return;
+    }
+    await page.evaluate(`${video}.muted = true; ${video}.querySelector("track").track.mode = "showing"`);
+    await page.click("#watch-film");
+    await page.waitFor(`${video}.currentTime > 0 && ${video}.videoWidth === 1920`);
+    await page.waitFor(`${video}.querySelector("track").track.cues?.length === 26`);
+    assert.equal(await page.evaluate(`Math.round(${video}.duration)`), 55);
+    assert.equal(await page.evaluate(`${video}.controls && document.querySelector('#film-play').hidden`), true);
+    await assertClean(page, "film playback");
+  } finally {
+    await page.close();
+  }
+});
+
 test("links to a specific workbench example select the requested tab", async () => {
   const page = await open("/#orders");
   await page.waitFor(homeSettled("prod-rule"), 30000);
