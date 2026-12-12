@@ -507,3 +507,103 @@ fn generated_rust_hosts_compile_and_pass_their_tests() {
         assert_exit(&replay, 0);
     }
 }
+
+/// The rules README's suggested edit must be one that `compare` and `impact` both detect, with
+/// the outcomes the README describes.
+#[test]
+fn rules_readme_example_edit_is_caught_by_compare_and_impact() {
+    let dir = scratch("rules-readme-example");
+    let project = scaffold(&dir, "rust", "rules", "rules");
+    let readme = fs::read_to_string(project.join("README.md")).unwrap();
+    assert!(readme.contains("set SHIPPING_CENTS to 595"), "{readme}");
+    assert!(readme.contains("`2 changed behavior`"), "{readme}");
+
+    let rules = fs::read_to_string(project.join("plugins/sample.mr")).unwrap();
+    let next = rules.replace("const SHIPPING_CENTS = 495", "const SHIPPING_CENTS = 595");
+    assert_ne!(next, rules);
+    fs::write(project.join("plugins/next.mr"), next).unwrap();
+
+    let out = morrow_in(
+        &project,
+        &[
+            "compare",
+            "--fn",
+            "quote",
+            "plugins/sample.mr",
+            "plugins/next.mr",
+        ],
+    );
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("shipping: 495, total: 495"), "{text}");
+    assert!(text.contains("shipping: 595, total: 595"), "{text}");
+
+    let out = morrow_in(
+        &project,
+        &[
+            "impact",
+            "--against",
+            "traces/",
+            "--baseline",
+            "permissions.reach.json",
+            "plugins/next.mr",
+        ],
+    );
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("2 changed behavior"), "{text}");
+    assert!(text.contains("0 additional permissions required"), "{text}");
+    assert!(text.contains("host.audit arg0 changed"), "{text}");
+    assert!(text.contains("+ result.shipping: 595"), "{text}");
+    assert!(text.contains("+ result.total: 2495"), "{text}");
+    assert!(
+        text.contains("uncertain: follows an earlier changed call"),
+        "{text}"
+    );
+}
+
+/// The agent README's suggested reply-text edit fails the sample test and shows up in impact,
+/// as the README says.
+#[test]
+fn agent_readme_example_edit_is_caught_by_test_and_impact() {
+    let dir = scratch("agent-readme-example");
+    let project = scaffold(&dir, "rust", "agent", "agent");
+    let readme = fs::read_to_string(project.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Changing the reply text fails `morrow test`"),
+        "{readme}"
+    );
+    let sample = project.join("plugins/sample.mr");
+    let agent = fs::read_to_string(&sample).unwrap();
+    let changed = agent.replace("body: \"Hi! \" + update", "body: \"Hello! \" + update");
+    assert_ne!(changed, agent);
+    fs::write(project.join("plugins/next.mr"), changed).unwrap();
+
+    let out = morrow_in(&project, &["test", "plugins/next.mr"]);
+    assert_exit(&out, 1);
+    let out = morrow_in(
+        &project,
+        &[
+            "impact",
+            "--against",
+            "traces/",
+            "--baseline",
+            "permissions.reach.json",
+            "plugins/next.mr",
+        ],
+    );
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("1 changed behavior"), "{text}");
+    assert!(text.contains("host.post_reply body changed"), "{text}");
+    let debug = morrow_in(
+        &project,
+        &[
+            "replay",
+            "--debug",
+            "plugins/sample.mr",
+            "traces/urgent.json",
+        ],
+    );
+    assert_exit(&debug, 0);
+}

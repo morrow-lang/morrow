@@ -771,32 +771,42 @@ const fn template_docs(template: InitTemplate) -> TemplateDocs {
                    plugin, which declares its guarantees as `requires` and `ensures` contracts",
             export: "price",
             traces: "`traces/sample.json` and `traces/order-1002.json` are historical orders",
-            workflow: "Change a rule, for example the Gold discount in `tier_percent`, in a copy \
-                       of the rules, then compare the two versions and replay the historical \
-                       orders:\n\n\
+            workflow: "Raise shipping from 495 to 595 cents in a copy of the rules.\n\n\
                        ```sh\n\
                        cp plugins/sample.mr plugins/next.mr\n\
-                       # edit plugins/next.mr\n\
+                       # In plugins/next.mr, set SHIPPING_CENTS to 595.\n\
                        morrow compare --fn quote plugins/sample.mr plugins/next.mr\n\
                        morrow impact --against traces/ --baseline permissions.reach.json plugins/next.mr\n\
                        ```\n\n\
-                       `morrow compare` searches for the smallest order on which the pure `quote` \
-                       rule disagrees between the versions. `morrow impact` replays every \
-                       recorded order against the new rules and groups the quotes that changed. \
-                       Record more real orders into `traces/` to widen the safety net.\n",
+                       Both commands exit with 1 when they find this change. `morrow compare` \
+                       finds an empty order that now costs 595 cents instead of 495. If the \
+                       search finds no difference, it exits with 0. Other inputs may still \
+                       produce different results.\n\n\
+                       Both sample orders pay shipping, so `morrow impact` reports \
+                       `2 changed behavior` on a fresh project. Running the host adds a \
+                       recording. Look for changes to `host.audit`, `shipping` and `total`. \
+                       After a call's arguments change, Morrow reuses the recorded reply \
+                       and marks later differences as uncertain.\n\n\
+                       Add `--inspect g1` to see an example or `--save-test g1` to print a \
+                       test that checks the original behavior.\n",
         },
         InitTemplate::Agent => TemplateDocs {
             what: "an AI support agent: the agent script reads tickets and answers them through \
                    tools the host exposes, behind the explicit `InternalNote` host policy",
             export: "triage",
             traces: "`traces/sample.json` is a normal ticket and `traces/urgent.json` an urgent one",
-            workflow: "Edit the agent, for example the reply text, then replay the recorded \
-                       tickets against it before it runs again:\n\n\
+            workflow: "Edit a copy so the debugger can replay the original program.\n\n\
                        ```sh\n\
-                       morrow test plugins/sample.mr\n\
-                       morrow impact --against traces/ --baseline permissions.reach.json plugins/sample.mr\n\
+                       cp plugins/sample.mr plugins/next.mr\n\
+                       # In plugins/next.mr, change Hi! to Hello! in the reply, leaving the test alone.\n\
+                       morrow test plugins/next.mr\n\
+                       morrow impact --against traces/ --baseline permissions.reach.json plugins/next.mr\n\
                        morrow replay --debug plugins/sample.mr traces/urgent.json\n\
                        ```\n\n\
+                       Changing the reply text fails `morrow test` because the sample test \
+                       checks the exact greeting. `morrow impact` reports the changed \
+                       `host.post_reply` body for the normal ticket and exits with 1. \
+                       Update the test if you want to keep the new greeting.\n\n\
                        Try deleting `visibility: host.Visibility::Internal` from the urgent \
                        branch: `morrow check` rejects the script, because the `InternalNote` \
                        policy proves an escalation could become public. `morrow reach` shows the \
