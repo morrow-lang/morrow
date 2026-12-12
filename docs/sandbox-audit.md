@@ -95,7 +95,7 @@ At runtime every instruction charges fuel before it works, every allocation char
 
 **Open:**
 
-- The soak report was produced by v0.9.0. It predates refinements, contracts, the v0.13 changes, and DST workload 4. It must be re-run on the release candidate.
+- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. Adding dedicated DST workload coverage for v0.12 refinements/contracts and v0.11 Replay forks remains open for the audit phase.
 - Mutation fuzzing is random, not coverage-guided.
 
 ### 3. Hostile host values and typed JSON
@@ -221,6 +221,6 @@ A failing DST seed is reproducible on its own: `MORROW_DST_SEED_START=<seed> MOR
 ## Before the audit starts
 
 - Tag a release candidate and freeze `spec/`, `conformance/`, and the C ABI for the audit's duration.
-- Re-run `mise run soak-20y` on that tag and commit the new `conformance/soak_report.json`. The committed report is from v0.9.0.
+- The 520,000-seed soak report (`conformance/soak_report.json`) was refreshed on v1.0.0 (`0` failures); re-run `mise run soak-20y` on any frozen audit candidate tag after further compiler or VM changes.
 - Publish the tag, the commands above, and their output to the auditor.
 - After the audit, link the auditor's report from this document. Until then, Morrow must not claim a completed third-party audit.

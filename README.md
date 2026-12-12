@@ -475,7 +475,7 @@ Instead of checking only fixed examples, the simulator uses a seeded generator. 
 
 ### Three simulation workloads (27.7 simulated years, 0 failures)
 
-Measured on Morrow v0.9.0 across **520,000 contiguous seeds** (`0..520,000`, 789.8 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
+Measured on Morrow v1.0.0 across **520,000 contiguous seeds** (`0..520,000`, 780.0 s on 16 threads, [`conformance/soak_report.json`](conformance/soak_report.json)):
 
 1. **Differential oracle and boundary fault injection.** Generates a valid program and checks formatter round-trips and bytecode encoding. It compares both the raw VM and the pre-decoded fast path against an independent AST interpreter, including trap messages and call chains. Each program then re-runs at `fuel - 1` and `memory - 1` to prove limits fire at the exact instruction or byte. (**519,993** oracle matches, **1,153,004** fault injections, **0 failures.**)
 2. **Hostile bytecode fuzzing.** Mutates valid `.mrb` images with bit flips, truncations, header tweaks, random words, and structural edits. The decoder must reject broken images, and any decoded image must run without panicking, hanging, or leaking memory. (**520,000** corrupted images, **409,001** rejected at decode, **110,999** decoded with **119,509** exports run safely, **0 failures.**)

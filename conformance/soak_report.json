@@ -1,9 +1,9 @@
 {
-  "version": "0.9.0",
+  "version": "1.0.0",
   "seed_start": 0,
   "seeds_per_workload": 520000,
   "threads": 16,
-  "elapsed_seconds": 789.77,
+  "elapsed_seconds": 779.98,
   "total_failures": 0,
   "first_failure": null,
   "total_distinct_vm_runs": 10112513,
