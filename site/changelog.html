@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Changelog | Morrow</title>
-  <meta name="description" content="Release history for Morrow: every milestone from the v0.2 bytecode VM to the v1.0.0 compatibility promise, change impact analysis, Morrow Replay, refined types and contracts, and morrow init.">
-  <meta property="og:title" content="Morrow Changelog">
-  <meta property="og:description" content="What changed in every Morrow release, in plain language.">
+  <title>Release history | Morrow</title>
+  <meta name="description" content="See what each version adds, which changes affect your app and what Morrow 1.x promises to keep working.">
+  <meta property="og:title" content="Release history | Morrow">
+  <meta property="og:description" content="See what each version adds, which changes affect your app and what Morrow 1.x promises to keep working.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:video" content="https://www.youtube-nocookie.com/embed/xMgkaCNFiqE">
   <meta property="og:video:secure_url" content="https://www.youtube-nocookie.com/embed/xMgkaCNFiqE">
@@ -20,8 +20,10 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
 </head>
-<body>
+<body class="inside changelog-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -53,39 +55,41 @@
   </header>
   <script src="/nav.js"></script>
 
-  <main>
-    <section class="page-hero">
+  <main id="content" tabindex="-1">
+    <section class="vista">
       <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          Release history &middot; Plain-language changelog
-        </div>
-        <h1>What changed <span class="hero-accent">in every release.</span></h1>
-        <p class="hero-lead">
-          Every major step from the first 32-bit bytecode VM to 17 host languages, 26 pure standard library modules, and 27.7 simulated years of soak testing. Full tag archives and checksums live on <a class="card-link" href="https://github.com/morrow-lang/morrow/releases" target="_blank" rel="noopener">GitHub Releases</a>.
-        </p>
-        <nav class="cl-jump" aria-label="Jump to release">
-          <span class="cl-jump-label">Jump to</span>
-          <a href="#v1.0.0">v1.0.0</a>
-          <a href="#v0.13.0">v0.13.0</a>
-          <a href="#v0.12.0">v0.12.0</a>
-          <a href="#v0.11.0">v0.11.0</a>
-          <a href="#v0.10.0">v0.10.0</a>
-          <a href="#v0.9.0">v0.9.0</a>
-          <a href="#v0.8.0">v0.8.0</a>
-          <a href="#v0.7.0">v0.7.0</a>
-          <a href="#v0.6.0">v0.6.0</a>
-          <a href="#v0.5.0">v0.5.0</a>
-          <a href="#v0.4.0">v0.4.0</a>
-          <a href="#v0.3.1">v0.3.1</a>
-          <a href="#v0.3.0">v0.3.0</a>
-          <a href="#v0.2.0">v0.2.0</a>
-        </nav>
+        <span class="kicker">Changelog</span>
+        <h1>Release <em>history</em></h1>
+        <p>See what each version adds, which changes affect your app and what Morrow 1.x promises to keep working.</p>
       </div>
     </section>
 
-    <section class="section section-tight">
-      <div class="container">
+    <div class="container archive">
+      <div class="section-tools" id="releases">
+        <details class="release-picker">
+          <summary>Browse all releases</summary>
+          <nav aria-label="Jump to release">
+              <a href="#v1.0.0"><code>v1.0.0</code> Compatibility</a>
+              <a href="#v0.13.0"><code>v0.13.0</code> Project templates</a>
+              <a href="#v0.12.0"><code>v0.12.0</code> Contracts</a>
+              <a href="#v0.11.0"><code>v0.11.0</code> Replay</a>
+              <a href="#v0.10.0"><code>v0.10.0</code> Impact</a>
+              <a href="#v0.9.0"><code>v0.9.0</code> Permissions</a>
+              <a href="#v0.8.0"><code>v0.8.0</code> Checkpoints</a>
+              <a href="#v0.7.0"><code>v0.7.0</code> Host bindings</a>
+              <a href="#v0.6.0"><code>v0.6.0</code> Scripts</a>
+              <a href="#v0.5.0"><code>v0.5.0</code> Records</a>
+              <a href="#v0.4.0"><code>v0.4.0</code> Configuration</a>
+              <a href="#v0.3.1"><code>v0.3.1</code> Regular expressions</a>
+              <a href="#v0.3.0"><code>v0.3.0</code> Editor tools</a>
+              <a href="#v0.2.0"><code>v0.2.0</code> First release</a>
+          </nav>
+        </details>
+        <nav aria-label="Release resources">
+          <a href="/docs.html#v1-stability">Compatibility</a>
+          <a href="https://github.com/morrow-lang/morrow/releases">Downloads ↗</a>
+        </nav>
+      </div>
         <div class="timeline">
 
           <article class="cl-entry is-latest" id="v1.0.0">
@@ -95,11 +99,13 @@
                 <time datetime="2026-12-12">2026-12-12</time>
                 <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Morrow 1.0: a written compatibility promise and a sandbox ready for independent review</h2>
-              <p class="cl-summary">Morrow 1.0 writes down what the 1.x line will not break: the bytecode you ship, the C ABI your bindings link against, and the transcripts you record in production. It also publishes the threat model and evidence an outside security reviewer needs. The language and tools are the ones from v0.10 to v0.13: <code>morrow impact</code>, Morrow Replay, refined types and contracts, <code>compare</code> and <code>explore</code>, and <code>morrow init</code>.</p>
+              <h2>What stays compatible in Morrow 1.x</h2>
+              <p class="cl-summary">You can upgrade the runtime within 1.x and keep using your compiled scripts, native bindings and recorded runs. The release also documents the sandbox boundaries for independent review.</p>
+              <p class="release-links"><a href="/#film">Watch the 1.0 film ↗</a> <a href="/docs.html#quickstart">Get started →</a></p>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge host">Stability</span>
@@ -138,10 +144,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.13.0" target="_blank" rel="noopener">v0.13.0</a>
                 <time datetime="2026-12-12">2026-12-12</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.13.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>An interactive home page, Morrow Replay in the playground, shareable demo links, and <code>morrow init</code></h2>
+              <h2>Start a project with <code>morrow init</code></h2>
               <p class="cl-summary">The home page now shows what Morrow is for: three live demos run the real compiler and VM next to an editable script. The playground opens on Morrow Replay. <code>morrow init</code> scaffolds a working, permission-checked host project in one command.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -181,10 +188,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.12.0" target="_blank" rel="noopener">v0.12.0</a>
                 <time datetime="2026-12-12">2026-12-12</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.12.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Refined types, host policies, function contracts, <code>assume</code>, <code>compare</code>, and <code>explore</code></h2>
+              <h2>Check contracts and find inputs that break them</h2>
               <p class="cl-summary">Types can carry a <code>where</code> predicate, extern parameters can carry host policies, and functions can declare <code>requires</code> and <code>ensures</code>. A static prover reports definite violations at compile time, and the same checks always run at runtime. Two new commands search for behavior differences and uncovered branches.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -213,10 +221,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.11.0" target="_blank" rel="noopener">v0.11.0</a>
                 <time datetime="2026-12-12">2026-12-12</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.11.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Morrow Replay: forkable timelines and side-by-side comparison</h2>
+              <h2>Compare two paths through a recorded run</h2>
               <p class="cl-summary">A recorded run can now be forked at any host call with a different reply, entirely offline. Morrow Replay compares the timelines and exports either one as a transcript or a regression test.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -243,10 +252,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.10.0" target="_blank" rel="noopener">v0.10.0</a>
                 <time datetime="2026-12-11">2026-12-11</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.10.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Behavioral impact analysis, field-level diffs, and generated regression tests</h2>
+              <h2>See which recorded runs change after an edit</h2>
               <p class="cl-summary">Before a change ships, <code>morrow impact</code> replays recorded production runs against it offline and reports exactly which outputs and host calls change, field by field.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -273,10 +283,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0" target="_blank" rel="noopener">v0.9.0</a>
                 <time datetime="2026-12-10">2026-12-10</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.9.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Capability contracts, methods and generics, a deterministic profiler, sealed checkpoints, MCP interfaces, and regression replay</h2>
+              <h2>Declare permissions and profile scripts</h2>
               <p class="cl-summary">Functions can now declare which host functions they may reach, and the compiler proves it. The language gains <code>impl</code> methods, generic functions, and smaller conveniences. The tooling gains an exact profiler with CI budgets, tamper-evident checkpoints, offline interface generation from MCP tool lists, and replay of production traces against new code. The bytecode, checkpoint, fuel, and memory formats stay compatible.</p>
               <figure class="film cl-film">
                 <div class="film-frame">
@@ -380,10 +391,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0" target="_blank" rel="noopener">v0.8.0</a>
                 <time datetime="2026-12-09">2026-12-09</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.8.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Checkpoints, time-travel debugging, shrinking fuzzing, permission diffs, and 7-language bindgen</h2>
+              <h2>Pause a script and resume from a checkpoint</h2>
               <p class="cl-summary">Portable freeze-to-bytes execution checkpoints, reverse-stepping debugger and DAP server, built-in shrinking property fuzzing, static capability diffs in CI, typed host bindgen across 7 languages, and an interactive sandbox attack lab.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -423,10 +435,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0" target="_blank" rel="noopener">v0.7.0</a>
                 <time datetime="2026-12-08">2026-12-08</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.7.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Faster VM, 26 stdlib modules, 17 host languages, REPL, AI skills, and 20.6-year soak</h2>
+              <h2>Embed Morrow in 17 host languages</h2>
               <p class="cl-summary">Major performance, ergonomics, standard library, CLI tooling, and host ecosystem release while keeping the bytecode wire format backwards-compatible.</p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -486,10 +499,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.6.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Standalone scripts, C#, Java 22+ FFM, JS/TS WASM, and C ABI replay</h2>
+              <h2>Run scripts from the command line</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge tooling">Tooling</span>
@@ -514,10 +528,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.5.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Record defaults and single-file plugin contracts</h2>
+              <h2>Give record fields default values</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge lang">Language</span>
@@ -542,10 +557,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.4.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Config language tooling, 16 stdlib modules, and browser WASM</h2>
+              <h2>Generate configuration files in the browser</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge tooling">Tooling</span>
@@ -576,10 +592,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.1" target="_blank" rel="noopener">v0.3.1</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.1" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Benchmarks, bindgen polish, and std.regex</h2>
+              <h2>Measure performance and match regular expressions</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge perf">Performance</span>
@@ -609,10 +626,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.3.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>MRBC v3 bytecode, built-in LSP, and editor integrations</h2>
+              <h2>Get compiler feedback in your editor</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge lang">Language</span>
@@ -638,10 +656,11 @@
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a>
                 <time datetime="2026-12-07">2026-12-07</time>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v0.2.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
             </div>
             <div class="cl-body">
-              <h2>Core VM, stepped slices, replay, and first 7 host bindings</h2>
+              <h2>Run and replay a script inside your app</h2>
               <div class="cl-groups">
                 <div class="cl-group">
                   <span class="cl-badge lang">Language</span>
@@ -661,13 +680,12 @@
           </article>
 
         </div>
-      </div>
-    </section>
+    </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License &middot; 27.7 simulated years verified</div>
+      <div>Morrow v1.0.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

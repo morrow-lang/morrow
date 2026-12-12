@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Morrow Documentation | Language, Stdlib, CLI, and Embedding</title>
-  <meta name="description" content="Morrow v1.0.0 documentation: compile-time capability contracts (pure and uses), impl methods and generics, the deterministic profiler with CI budgets, HMAC-sealed checkpoints, interfaces generated from MCP tools, regression replay, 26 stdlib modules, and embedding in 17 host ecosystems.">
-  <meta property="og:title" content="Morrow Documentation">
+  <title>Morrow handbook | Language, libraries and embedding</title>
+  <meta name="description" content="Install Morrow, write your first script and embed it in an app. Look up language features, command-line tools, libraries and host APIs.">
+  <meta property="og:title" content="Morrow handbook | Language, libraries and embedding">
   <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.0.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
@@ -15,8 +15,10 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
 </head>
-<body>
+<body class="inside docs-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -51,7 +53,7 @@
   <div class="container docs-layout">
     <aside class="docs-sidebar" aria-label="Documentation contents">
       <div class="docs-search">
-        <input id="docs-filter" type="search" placeholder="Filter topics" aria-label="Filter documentation topics" autocomplete="off" spellcheck="false">
+        <input id="docs-filter" type="search" placeholder="Find a topic" aria-label="Filter documentation topics" autocomplete="off" spellcheck="false">
         <kbd>/</kbd>
       </div>
       <div class="docs-search-meta" id="docs-filter-meta" aria-live="polite"></div>
@@ -195,50 +197,63 @@
       </nav>
     </aside>
 
-    <main class="docs-content">
-      <header>
-        <div class="eyebrow"><span class="eyebrow-dot"></span>Documentation &middot; v1.0.0</div>
-        <h1>Morrow documentation</h1>
-        <p>Morrow runs statically typed scripts inside your app or from the command line. To start, <a href="#first-script">write a script</a> or <a href="#morrow-init">generate a plugin host</a>.</p>
-        <p>Before you load a plugin, <a href="#capability-contracts">check what it can call</a>. To review an edit, <a href="#impact">replay recorded runs</a> or <a href="#compare-explore">search for an input that changes the result</a>.</p>
+    <main id="content" tabindex="-1" class="docs-content">
+      <header class="handbook">
+        <span class="kicker">Documentation · v1.0.0</span>
+        <h1>Morrow <em>handbook</em></h1>
+        <p>Write a typed script, give it access to your app and test what happens when you change it.</p>
+        <a href="/playground.html#tour">Run autocomplete →</a>
       </header>
+      <nav class="reading-paths" aria-label="Start with a task">
+        <a href="#first-script"><small>Write</small>Your first script</a>
+        <a href="#embedding"><small>Embed</small>Choose a host</a>
+        <a href="#capability-contracts"><small>Restrict</small>Set permissions</a>
+        <a href="#impact"><small>Replay</small>Check an edit</a>
+      </nav>
 
-      <!-- ============================================================ -->
       <section class="doc-section">
         <h2 id="quickstart">1. Quickstart</h2>
-        <p>The <code>morrow</code> binary contains the compiler, standard library, formatter, test runner, and language server. Nothing else is needed to write and test scripts.</p>
-
-        <h3 id="install">Install</h3>
-        <p>Install Morrow with Homebrew, Arch Linux / Omarchy, or Nix, or download a prebuilt archive from <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">GitHub Releases</a>. Each package includes the <code>morrow</code> CLI, C and C++ headers, the FFI library, and the standard library sources.</p>
-        <pre data-lang="sh">
-# Homebrew (macOS and Linux, ARM64 and x86_64)
-brew install niklas-heer/tap/morrow
-
-# Arch Linux and Omarchy (add the signed [nheer] repository once)
-curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh | bash
-omarchy pkg add morrow        # Omarchy
-sudo pacman -Syu nheer/morrow # Arch Linux
-
-# Nix (try without installing, or install to your profile)
-nix run github:morrow-lang/morrow -- --version
-nix profile install github:morrow-lang/morrow
-
-# Direct tarball (Linux x86_64)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.0.0-x86_64-unknown-linux-gnu/bin/morrow --version
-
-# Direct tarball (macOS Apple Silicon)
-curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.0.0-aarch64-apple-darwin/bin/morrow --version
-</pre>
-        <p>To build from source you need Rust 1.97 or newer. The workspace has no third-party dependencies.</p>
-        <pre data-lang="sh">
+        <p>The <code>morrow</code> command includes the compiler, standard library, formatter, test runner and language server.</p>
+        <h3 id="install">Install Morrow</h3>
+        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
+        <div class="install-options">
+          <details name="platform" open>
+            <summary>Homebrew · macOS and Linux</summary>
+            <pre data-lang="sh" data-title="Terminal">brew install niklas-heer/tap/morrow</pre>
+          </details>
+          <details name="platform">
+            <summary>Arch Linux and Omarchy</summary>
+            <pre data-lang="sh" data-title="Repository setup"># Add the signed [nheer] repository once
+curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh | bash</pre>
+            <pre data-lang="sh" data-title="Omarchy">omarchy pkg add morrow        # Omarchy</pre>
+            <pre data-lang="sh" data-title="Arch Linux">sudo pacman -Syu nheer/morrow # Arch Linux</pre>
+          </details>
+          <details name="platform">
+            <summary>Nix</summary>
+            <pre data-lang="sh" data-title="Try without installing">nix run github:morrow-lang/morrow -- --version</pre>
+            <pre data-lang="sh" data-title="Install to your profile">nix profile install github:morrow-lang/morrow</pre>
+          </details>
+          <details name="platform">
+            <summary>Linux · x86_64 archive</summary>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.0.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
+          </details>
+          <details name="platform">
+            <summary>macOS · Apple Silicon archive</summary>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.0.0-aarch64-apple-darwin/bin/morrow --version</pre>
+          </details>
+          <details name="platform">
+            <summary>Build from source</summary>
+            <p>Building from source requires Rust 1.97 or newer.</p>
+            <pre data-lang="sh">
 git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
 </pre>
-
+          </details>
+        </div>
         <h3 id="morrow-init">Start a project: morrow init</h3>
         <p><code>morrow init</code> writes a working host application that embeds Morrow plugins. Pick the host language and one of three templates.</p>
         <pre data-lang="text" data-title="terminal">
@@ -1930,7 +1945,7 @@ $ morrow replay --fork 0 --reply @approved.json --save-test refund_test.mr refun
         <p>The browser build exposes the same engine as <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code>. <a class="card-link" href="/playground.html#replay">Fork a refund decision in the playground &rarr;</a></p>
 
         <h3 id="impact">Change impact: morrow impact</h3>
-        <p>Which orders would cost more if you changed a discount? <code>morrow impact</code> runs the edited script against recorded inputs and groups the differences by field. It never calls a live service.</p>
+        <p>Which prefixes would return different suggestions after an edit? <code>morrow impact</code> runs the edited script against recorded inputs and groups the differences by field. It never calls a live service.</p>
         <p><a href="https://github.com/morrow-lang/morrow#quickstart">Replay the autocomplete example locally</a>.</p>
         <pre data-lang="text" data-title="terminal">
 $ morrow impact --against traces/ --baseline rule_v1.mr rule.mr

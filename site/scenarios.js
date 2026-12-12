@@ -3,34 +3,46 @@
 
   const REAL_SCENARIOS = [
     {
+      id: "games",
+      category: "Game",
+      title: "Where can creatures spawn?",
+      lead: "Three tile IDs land in different zones. Give the sanctuary a spawn budget and see which tile changes.",
+      runLabel: "Run simulation",
+      playgroundLink: "/#game",
+      playgroundLabel: "Try Tiny World",
+      edit: { label: "Allow two spawns", before: "spawn_budget: 0", after: "spawn_budget: 2" },
+      mode: "call",
+      exportName: "simulate_zone",
+      args: [],
+      source: `pub record TileReport {
+    zone: String,
+    hazard_level: Int,
+    spawn_budget: Int,
+}
+
+fn classify_tile(tile_id: Int) -> TileReport {
+    match tile_id {
+        0x0000..=0x0FFF => TileReport(zone: "overworld", hazard_level: 1, spawn_budget: 4),
+        0x1000..=0x1FFF => TileReport(zone: "dungeon", hazard_level: 3, spawn_budget: 12),
+        0x2000..=0x2FFF => TileReport(zone: "sanctuary", hazard_level: 0, spawn_budget: 0),
+        _ => TileReport(zone: "void", hazard_level: 5, spawn_budget: 1),
+    }
+}
+
+pub fn simulate_zone() -> List<TileReport> {
+    [0x0042, 0x1A0F, 0x2001].map(|id| classify_tile(id))
+}
+`,
+    },
+    {
       id: "plugins",
-      category: "CLI & Editor Plugins",
-      tagClass: "tag-amber",
-      title: "Fast plugins you can cancel mid-keystroke",
-      lead: "Shells, editors, and CLIs run user plugins while people type. A plugin needs to start in microseconds, stay predictable, and stop immediately when the next key arrives.",
-      metrics: [
-        { val: "18.67 us", label: "cold plugin call (beats Lua 5.5)" },
-        { val: "12.56 us", label: "p95 latency (no GC pauses)" },
-        { val: "280 KiB", label: "added to your binary (VM only)" },
-      ],
-      alternatives: {
-        title: "Where Lua, Rhai, and Wasmtime hurt",
-        points: [
-          "Lua needs custom C hooks and a custom allocator to cap work. Its garbage collector also pushes tail latency above Morrow (12.88 us vs 12.56 us p95), even though Lua wins the median.",
-          "Rhai takes 186 us for a cold call (10x slower) and adds 1,585 KiB to your binary. It can abort a script, but cannot pause and resume it.",
-          "Wasmtime adds megabytes to your binary and asks every plugin author to install a full guest compiler.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "A new sandbox starts in 0.02 us. Loading, linking, and calling a plugin finishes in 18.67 us, beating Lua 5.5 (24.22 us) and LuaJIT (37.84 us).",
-          "Run scripts in small instruction slices (200 fuel at a time) so a new keystroke cancels work cleanly. Slicing adds only 0.24 us.",
-          "Authors write unit tests right inside the plugin file and mock host functions without building your app.",
-        ],
-      },
-      playgroundLink: "/playground.html#checkpoint",
-      runLabel: "Run plugin tests + capability audit in WASM",
+      category: "Editor",
+      title: "Rank Git branch suggestions",
+      lead: "The editor supplies branch names. Two tests check their order and the prefix filter. Lower the rank of main to see which test catches it.",
+      runLabel: "Run tests",
+      playgroundLink: "/playground.html#tour",
+      playgroundLabel: "Try autocomplete",
+      edit: { label: "Lower the rank of main", before: "{ 1000 }", after: "{ 0 }" },
       mode: "tests_and_audit",
       libs: {
         host: `pub record Context {
@@ -78,34 +90,24 @@ test "prefix glob skips unrelated branches" {
 `,
     },
     {
+      id: "agents",
+      category: "AI assistant",
+      title: "Keep urgent replies internal",
+      lead: "An assistant can read tickets and post replies. Follow the tool calls, then see replay catch a change to the reply. The tools use simulated data.",
+      runLabel: "Run and replay",
+      playgroundLink: "/#tool",
+      playgroundLabel: "Try the permission check",
+      mode: "agent_pipeline",
+    },
+    {
       id: "saas",
-      category: "Multi-Tenant SaaS & Webhooks",
-      tagClass: "tag-cyan",
-      title: "Customer rules per request without containers or V8",
-      lead: "Webhook filters, billing rules, and fraud checks run untrusted customer code thousands of times a second. You need hard isolation without container cold starts or heavy memory per tenant.",
-      metrics: [
-        { val: "0.02 us", label: "fresh sandbox per request" },
-        { val: "Always on", label: "exact instruction and memory caps" },
-        { val: "1 JSON file", label: "replays any customer bug offline" },
-      ],
-      alternatives: {
-        title: "Where containers, V8 isolates, and Python hurt",
-        points: [
-          "Containers and microVMs add tens of milliseconds per cold start and require extra cluster plumbing for every webhook.",
-          "V8 isolates use megabytes per tenant and need careful stripping to keep clocks, locales, and heaps from leaking state.",
-          "Python sandboxes cannot safely limit CPU instructions or memory inside your main server process.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "Create a fresh sandbox for each HTTP request in 0.02 us. Hard instruction and memory caps stay active on every run.",
-          "Exhaustive match checks with integer ranges (200..300, 400..500, 500..=599) catch unhandled status codes before a rule goes live.",
-          "Record any live run to JSON and replay it on a developer laptop to reproduce the exact value, error, and instruction count.",
-        ],
-      },
-      playgroundLink: "/playground.html#diagnostics",
-      runLabel: "Run webhook classifier in WASM",
+      category: "Webhooks",
+      title: "Which requests should retry?",
+      lead: "Classify four HTTP responses. Try a later attempt and compare the wait times for a rate limit and a server error.",
+      runLabel: "Classify responses",
+      playgroundLink: "/docs.html#control-flow",
+      playgroundLabel: "Learn about match",
+      edit: { label: "Try attempt three", before: "classify_status(code, 2)", after: "classify_status(code, 3)" },
       mode: "call",
       exportName: "classify_batch",
       args: [],
@@ -138,33 +140,13 @@ pub fn classify_batch() -> List<Decision> {
     },
     {
       id: "config",
-      category: "Typed Config & Infrastructure",
-      tagClass: "tag-green",
-      title: "Configs that catch typos, check units, and hash cleanly",
-      lead: "Deployment configs outgrow static YAML quickly. Instead of string templates that break during rollout, write typed config logic that exports YAML, TOML, KDL, or JSON with one stable hash.",
-      metrics: [
-        { val: "1.87 us", label: "JSON parse + SHA-256 hash" },
-        { val: "4 formats", label: "JSON, YAML, TOML, KDL output" },
-        { val: "Pure", label: "proven zero file or network access" },
-      ],
-      alternatives: {
-        title: "Where YAML, Helm, and Lua configs hurt",
-        points: [
-          "Helm and Jinja splice text with no type checks. One bad indent or quoted number breaks a production deploy.",
-          "Lua tables accept misspelled field names and vague numbers like timeout = 30 without saying seconds or milliseconds.",
-          "Custom scripts rarely include semantic diffs, JSON Schema export, or format-independent drift checks.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "Typed records with defaults and ..base overrides keep environment configs short and reject misspelled fields before CI runs.",
-          "Built-in std.duration, std.size, and std.net parse units and check CIDR ranges with zero file or network access.",
-          "morrow config eval --stamp writes a canonical SHA-256 hash that stays identical across YAML, TOML, KDL, and JSON.",
-        ],
-      },
-      playgroundLink: "/config.html#config-studio",
-      runLabel: "Materialize YAML + SHA-256 in WASM",
+      category: "Config",
+      title: "Can this service receive traffic?",
+      lead: "The script checks whether an address belongs to the allowed network. Move it outside the range and check ingress_allowed in the generated YAML.",
+      runLabel: "Generate YAML",
+      playgroundLink: "/config.html",
+      playgroundLabel: "Open config studio",
+      edit: { label: "Move outside the network", before: "10.24.8.14", after: "10.25.8.14" },
       mode: "config_eval",
       format: "yaml",
       source: `import std.duration
@@ -194,120 +176,14 @@ pub fn main() -> Result<Service, String> {
 `,
     },
     {
-      id: "games",
-      category: "Game Modding & Deterministic Sim",
-      tagClass: "tag-amber",
-      title: "Game mods with frame budgets and zero GC stutter",
-      lead: "Games and lockstep simulations break when a garbage collector pauses mid-frame, a float turns into NaN, or a map iterates in random order across platforms.",
-      metrics: [
-        { val: "0 pauses", label: "reference counted, no tracing GC" },
-        { val: "Finite", label: "no NaN, -0.0 normalized to 0.0" },
-        { val: "C++/C#/Zig", label: "works with Unity NativeAOT & Godot" },
-      ],
-      alternatives: {
-        title: "Where Lua and dynamic C# modding hurt",
-        points: [
-          "Tracing garbage collectors trigger random frame drops unless every mod author avoids allocations.",
-          "Dynamic C# mod loaders break under Unity IL2CPP or NativeAOT and cannot safely isolate untrusted user code.",
-          "Unordered hash maps and platform float differences quietly desync multiplayer replays and killcams.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "Reference counting with copy-on-write removes GC pause spikes. Stepped slices cap how many instructions a mod runs per frame.",
-          "Sorted maps, checked integer math, finite floats, and hex IDs (0x1000..=0x1FFF) produce identical ticks on x86_64, ARM64, and WASM.",
-          "One C99 ABI powers C++20 (-fno-exceptions -fno-rtti), C# (.NET 8, Godot, Unity NativeAOT), and Zig, all with built-in replay.",
-        ],
-      },
-      playgroundLink: "/playground.html#replay",
-      runLabel: "Run deterministic tile simulation in WASM",
-      mode: "call",
-      exportName: "simulate_zone",
-      args: [],
-      source: `pub record TileReport {
-    zone: String,
-    hazard_level: Int,
-    spawn_budget: Int,
-}
-
-fn classify_tile(tile_id: Int) -> TileReport {
-    match tile_id {
-        0x0000..=0x0FFF => TileReport(zone: "overworld", hazard_level: 1, spawn_budget: 4),
-        0x1000..=0x1FFF => TileReport(zone: "dungeon", hazard_level: 3, spawn_budget: 12),
-        0x2000..=0x2FFF => TileReport(zone: "sanctuary", hazard_level: 0, spawn_budget: 0),
-        _ => TileReport(zone: "void", hazard_level: 5, spawn_budget: 1),
-    }
-}
-
-pub fn simulate_zone() -> List<TileReport> {
-    [0x0042, 0x1A0F, 0x2001].map(|id| classify_tile(id))
-}
-`,
-    },
-    {
-      id: "agents",
-      category: "AI Agents & Tool Sandboxing",
-      tagClass: "tag-cyan",
-      title: "Agent scripts that cannot call tools they did not declare",
-      lead: "Handing an AI agent raw bash or Python gives it your files, secrets, and network. With Morrow, the agent writes a script against typed tools generated from your MCP server, and the compiler rejects any tool call outside the script's uses [...] contract.",
-      metrics: [
-        { val: "uses [...]", label: "tool contract checked at compile time" },
-        { val: "from-mcp", label: "typed externs from tools/list" },
-        { val: "--replay", label: "recorded runs become regression tests" },
-      ],
-      alternatives: {
-        title: "Where shell, Python exec, and containers hurt",
-        points: [
-          "Shell and Python start with full OS access. Scanning generated code for dangerous calls is easy to bypass.",
-          "Even inside a container, you only learn which tools a script calls after it starts running.",
-          "When a model rewrites a script, nothing tells you that its tool calls changed until production does.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "morrow interface from-mcp turns an MCP tools/list result into typed records, enums, and extern functions, so a wrong field name is a compile error.",
-          "uses [tools.read_ticket, tools.post_reply] is part of the function signature. One extra call to tools.delete_database fails with E0342 and the full call chain.",
-          "morrow test --replay reruns a recorded transcript against the new script and names the first tool call whose arguments changed.",
-        ],
-      },
-      playgroundLink: "/playground.html#v09",
-      playgroundLabel: "Try the v0.9 tour",
-      runLabel: "Generate, check, test, record, and replay in WASM",
-      mode: "agent_pipeline",
-      libs: { tools: "// Generated in your browser by interface_from_mcp when you press Run." },
-      source: null,
-    },
-    {
       id: "polyglot",
-      category: "Polyglot Rules (Backend + Mobile + Web)",
-      tagClass: "tag-green",
-      title: "Write business rules once, run them in 17 languages",
-      lead: "Teams often rewrite pricing, validation, and permission rules in Go or Java on the backend, Swift on iOS, Kotlin on Android, and TypeScript in the browser. Those copies drift immediately.",
-      metrics: [
-        { val: "17 hosts", label: "Rust, C/C++, Zig, Go, Py, Swift, C#, JVM, JS + 7 more" },
-        { val: "0 imports", label: "same engine runs in the browser" },
-        { val: "Replay", label: "works across every native binding" },
-      ],
-      alternatives: {
-        title: "Where per-platform rewrites hurt",
-        points: [
-          "Maintaining four copies of the same rule creates subtle mismatches between browser previews and server validation.",
-          "C callback pointers clash with Go's cgo rules, Python's GIL, Swift's strict concurrency, and JVM virtual threads.",
-          "Debugging a mobile-only issue on a Linux backend is painful without a shared recording format.",
-        ],
-      },
-      morrowWins: {
-        title: "How Morrow solves this",
-        points: [
-          "Compile one typed .mr file to compact .mrb bytecode and run it identically across 17 host languages with matching SHA-256 digests.",
-          "Deferred host calls pause the VM and return control to your host loop, so Go goroutines, Python asyncio, Swift actors, and Java virtual threads all work cleanly.",
-          "Every native binding includes the same JSON recorder, so a run recorded on one device replays bit-for-bit on another.",
-        ],
-      },
-      playgroundLink: "/playground.html#config",
-      runLabel: "Run portable pricing rule + digest in WASM",
+      category: "Shared rules",
+      title: "Use one rule across apps",
+      lead: "A desktop client and a server can run the same pricing function. Change the seat count and compare the total and the fingerprint of the input.",
+      runLabel: "Calculate total",
+      playgroundLink: "/docs.html#embedding",
+      playgroundLabel: "Choose a host language",
+      edit: { label: "Use 50 seats", before: "\"seats\":25", after: "\"seats\":50" },
       mode: "call",
       exportName: "quote_order",
       args: [],
@@ -410,7 +286,7 @@ pub fn quote_order() -> Result<Quote, String> {
         if (!res.ok) throw new Error(res.error || "failed to initialize WASM");
         const pill = document.getElementById("sc-wasm-status");
         if (pill) {
-          pill.innerHTML = `<span class="ws-pill ok"><span class="ws-dot"></span>Morrow ${escHtml(res.version)} WASM ready (${Math.round(Number(res.wasmBytes) / 1024)} KiB, ${Number(res.importsCount)} imports)</span>`;
+          pill.innerHTML = `<span class="ws-pill ok"><span class="ws-dot"></span>Morrow ${escHtml(res.version)} · Running locally</span>`;
         }
         return res;
       });
@@ -448,7 +324,7 @@ pub fn quote_order() -> Result<Quote, String> {
       const fmt = sc.format || "yaml";
       const body = res[fmt] || res.yaml || res.json_pretty || "";
       return {
-        stats: `pure export | format=${fmt} | sha256=${(res.sha256 || "").slice(0, 16)}... | fuel=${res.fuel_used} | mem=${res.mem_peak} B`,
+        stats: `SHA-256 · ${res.sha256}\n${res.fuel_used} instructions · ${res.mem_peak} B peak memory`,
         body,
       };
     }
@@ -456,6 +332,7 @@ pub fn quote_order() -> Result<Quote, String> {
     if (sc.mode === "tests_and_audit") {
       const comp = await rpc("compile", { root: "main", sources });
       if (!comp.ok) throw new Error(comp.rendered || comp.error || "compile failed");
+      await rpc("drop", { handle: comp.handle });
       const mayCall = (comp.schema && comp.schema.exports || []).map((ex) => {
         const list = ex.may_call && ex.may_call.length ? ex.may_call.join(", ") : "pure";
         return `  ${ex.name}: ${list}`;
@@ -470,7 +347,8 @@ pub fn quote_order() -> Result<Quote, String> {
         return `  test "${t.name}" ... ${badge} (${t.fuel_used} fuel, ${t.mem_peak} B)`;
       }).join("\n");
       return {
-        stats: `bytecode=${comp.bytecode_bytes} B | ${tests.passed}/${total} tests passed | sha256=${(comp.sha256 || "").slice(0, 16)}...`,
+        failed: tests.failed > 0,
+        stats: `${tests.passed}/${total} tests passed · ${comp.bytecode_bytes} B bytecode`,
         body: `Static capability audit (morrow reach):\n${mayCall}\n\nEmbedded tests (morrow test):\n${lines}`,
       };
     }
@@ -492,141 +370,160 @@ pub fn quote_order() -> Result<Quote, String> {
       if (!step.ok || step.state !== "done") {
         throw new Error(step.rendered || step.error || `unexpected state: ${step.state}`);
       }
-      const auditBlock = sc.mode === "audit_and_call"
-        ? "Static capability audit (morrow reach):\n" +
-          (comp.schema && comp.schema.exports || []).map((ex) => {
-            const list = ex.may_call && ex.may_call.length ? ex.may_call.join(", ") : "pure";
-            return `  ${ex.name}: ${list}`;
-          }).join("\n") + "\n\nLive result (" + sc.exportName + "):\n"
-        : "";
+      const value = step.value_json;
+      const records = Array.isArray(value) ? value : value.fields;
+      const type = comp.schema.types.find(t => t.name === records[0].$record);
+      const rows = records.map(record => Object.fromEntries(type.fields.map((field, i) => [field.name, record.fields[i]])));
       return {
-        stats: `bytecode=${comp.bytecode_bytes} B | fuel_used=${step.fuel_used} | mem_peak=${step.mem_peak} B | sha256=${(comp.sha256 || "").slice(0, 16)}...`,
-        body: auditBlock + (step.value_canonical || JSON.stringify(step.value_json, null, 2)),
+        stats: `${step.fuel_used} instructions · ${step.mem_peak} B peak memory · ${comp.bytecode_bytes} B bytecode`,
+        body: JSON.stringify(rows.length === 1 ? rows[0] : rows, null, 2),
+        rows,
       };
     } finally {
       await rpc("drop", { handle });
     }
   }
 
-  function renderAll() {
-    const nav = document.getElementById("sc-jump-pills");
-    const root = document.getElementById("sc-list");
-    if (!root) return;
+  const nav = document.getElementById("sc-jump-pills");
+  const root = document.getElementById("sc-list");
+  const runAll = document.getElementById("sc-run-all");
+  const summary = document.getElementById("sc-summary");
 
-    if (nav) {
-      nav.innerHTML = REAL_SCENARIOS.map((sc, i) => `
-        <a class="vs-pill" href="#${sc.id}"><span>${i + 1}</span>${escHtml(sc.category)}</a>
-      `).join("");
-    }
+  nav.innerHTML = REAL_SCENARIOS.map((sc, i) => `
+    <a href="#${sc.id}"><span>0${i + 1}</span>${escHtml(sc.category)}</a>
+  `).join("");
 
-    root.innerHTML = REAL_SCENARIOS.map((sc, i) => `
-      <article class="scenario-card" id="${sc.id}">
-        <div class="scenario-head">
-          <div>
-            <span class="card-tag ${sc.tagClass}">0${i + 1} / ${escHtml(sc.category)}</span>
-            <h2>${escHtml(sc.title)}</h2>
-            <p class="scenario-lead">${escHtml(sc.lead)}</p>
-          </div>
-          <div class="scenario-metrics">
-            ${sc.metrics.map((m) => `
-              <div class="metric-box">
-                <div class="metric-val"><span>${escHtml(m.val)}</span></div>
-                <div class="metric-label">${escHtml(m.label)}</div>
-              </div>
-            `).join("")}
-          </div>
-        </div>
-
-        <div class="scenario-compare">
-          <div class="sc-col sc-col-alt">
-            <h3>${escHtml(sc.alternatives.title)}</h3>
-            <ul>
-              ${sc.alternatives.points.map((p) => `<li>${escHtml(p)}</li>`).join("")}
-            </ul>
-          </div>
-          <div class="sc-col sc-col-win">
-            <h3>${escHtml(sc.morrowWins.title)}</h3>
-            <ul>
-              ${sc.morrowWins.points.map((p) => `<li>${escHtml(p)}</li>`).join("")}
-            </ul>
-          </div>
-        </div>
-
-        <div class="code-window scenario-code">
+  root.innerHTML = REAL_SCENARIOS.map((sc) => `
+    <article id="${sc.id}" hidden>
+      <div class="example-intro">
+        <h2>${escHtml(sc.title)}</h2>
+        <p>${escHtml(sc.lead)}</p>
+      </div>
+      <div class="example-panes">
+        <div class="code-window">
           <div class="window-bar">
-            <div class="tabs">
-              <span class="tab-btn active">${escHtml(sc.id)}.mr</span>
-              ${sc.libs ? `<span class="tab-btn">+ host interface</span>` : ""}
-            </div>
-            <div class="scenario-code-actions">
-              <button class="btn btn-primary btn-sm" type="button" data-run-scenario="${sc.id}">${escHtml(sc.runLabel)} &rarr;</button>
-              <a class="copy-btn" href="${escHtml(sc.playgroundLink)}">${escHtml(sc.playgroundLabel || "Open Playground")}</a>
-            </div>
+            <span class="pg-file">${sc.id}.mr</span>
+            ${sc.edit ? `<button class="copy-btn" type="button" data-edit aria-pressed="false">${escHtml(sc.edit.label)}</button>` : ""}
           </div>
-          <pre class="code-body" id="sc-code-${sc.id}">${sc.source ? highlightMorrow(sc.source.trim()) : "Loading the script..."}</pre>
-          <div class="terminal-out" id="sc-out-${sc.id}">
-            <span class="terminal-label" id="sc-stats-${sc.id}">Ready to execute locally in zero-import WASM</span>
-            <pre style="margin:0;font:inherit;white-space:pre-wrap" id="sc-body-${sc.id}">Click "${escHtml(sc.runLabel)}" to compile and run this exact snippet in your browser.</pre>
+          <pre class="code-body" id="sc-code-${sc.id}" tabindex="0">${sc.source ? highlightMorrow(sc.source.trim()) : "Loading the script…"}</pre>
+          ${sc.libs ? `<details class="pg-libs"><summary>Host interface</summary><pre class="code-body">${highlightMorrow(sc.libs.host.trim())}</pre></details>` : ""}
+        </div>
+        <div class="code-window">
+          <div class="window-bar">
+            <span class="pg-file">Result</span>
+            <button class="btn btn-primary btn-sm" type="button" data-run-scenario="${sc.id}">${escHtml(sc.runLabel)} →</button>
+          </div>
+          <div class="example-output" id="sc-out-${sc.id}" role="status">
+            <div class="example-body" id="sc-body-${sc.id}">Run the example to see its output here.</div>
+            <div class="example-stats" id="sc-stats-${sc.id}"></div>
           </div>
         </div>
-      </article>
-    `).join("");
+      </div>
+      <a class="card-link" href="${sc.playgroundLink}">${escHtml(sc.playgroundLabel)} →</a>
+    </article>
+  `).join("");
 
-    root.querySelectorAll("[data-run-scenario]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const id = btn.dataset.runScenario;
-        const sc = REAL_SCENARIOS.find((x) => x.id === id);
-        if (!sc) return;
-        const statsEl = document.getElementById(`sc-stats-${id}`);
-        const bodyEl = document.getElementById(`sc-body-${id}`);
-        btn.disabled = true;
-        const oldText = btn.textContent;
-        btn.textContent = "Running in WASM...";
-        statsEl.textContent = "Compiling and executing in WebAssembly worker...";
-        try {
-          const out = await runScenarioInWasm(sc);
-          statsEl.textContent = out.stats;
-          bodyEl.textContent = out.body;
-        } catch (err) {
-          statsEl.textContent = "Error";
-          bodyEl.textContent = String(err && err.message ? err.message : err);
-        } finally {
-          btn.disabled = false;
-          btn.textContent = oldText;
-        }
-      });
-    });
-
-    const runAllBtn = document.getElementById("sc-run-all");
-    if (runAllBtn) {
-      runAllBtn.addEventListener("click", async () => {
-        runAllBtn.disabled = true;
-        runAllBtn.textContent = "Running all 6 scenarios...";
-        for (const sc of REAL_SCENARIOS) {
-          const statsEl = document.getElementById(`sc-stats-${sc.id}`);
-          const bodyEl = document.getElementById(`sc-body-${sc.id}`);
-          try {
-            const out = await runScenarioInWasm(sc);
-            statsEl.textContent = out.stats;
-            bodyEl.textContent = out.body;
-          } catch (err) {
-            statsEl.textContent = "Error";
-            bodyEl.textContent = String(err && err.message ? err.message : err);
-          }
-        }
-        runAllBtn.disabled = false;
-        runAllBtn.textContent = "Run All 6 Live in WASM";
-      });
+  function selectExample() {
+    const active = REAL_SCENARIOS.find(sc => "#" + sc.id === location.hash) || REAL_SCENARIOS[0];
+    for (const sc of REAL_SCENARIOS) {
+      document.getElementById(sc.id).hidden = sc !== active;
+      const link = nav.querySelector(`[href="#${sc.id}"]`);
+      if (sc === active) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
     }
+  }
+  // Update the shareable address without scrolling the example picker off screen.
+  nav.addEventListener("click", event => {
+    const link = event.target.closest("a");
+    if (!link || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    selectExample();
+  });
+  window.addEventListener("hashchange", selectExample);
+  selectExample();
+  if (!location.hash) runSelection([REAL_SCENARIOS[0]]);
 
-    loadAgentModule().then((agent) => {
-      const pre = document.getElementById("sc-code-agents");
-      if (pre) pre.innerHTML = highlightMorrow(agent.AGENT_SOURCE.trim());
-    }).catch(() => {});
-
-    // Warm up the WASM worker in the background on page load.
-    ensureWasm().catch(() => {});
+  // The tile names and budgets come from simulate_zone, including after an edit.
+  function showTiles(body, rows) {
+    body.replaceChildren();
+    for (const tile of rows) {
+      const row = document.createElement("div");
+      row.className = "tile-row";
+      const zone = document.createElement("strong");
+      zone.textContent = tile.zone;
+      const count = document.createElement("span");
+      count.textContent = `${tile.spawn_budget} spawns`;
+      const meter = document.createElement("meter");
+      meter.max = Math.max(12, ...rows.map(r => r.spawn_budget));
+      meter.value = tile.spawn_budget;
+      meter.setAttribute("aria-label", `${tile.zone} spawn budget`);
+      const level = document.createElement("small");
+      level.textContent = `Hazard level ${tile.hazard_level}`;
+      row.append(zone, count, level, meter);
+      body.append(row);
+    }
   }
 
-  renderAll();
+  async function run(sc) {
+    const article = document.getElementById(sc.id);
+    const stats = document.getElementById("sc-stats-" + sc.id);
+    const body = document.getElementById("sc-body-" + sc.id);
+    const link = nav.querySelector(`[href="#${sc.id}"]`);
+    const changed = article.querySelector('[data-edit][aria-pressed="true"]');
+    const source = changed ? sc.source.replace(sc.edit.before, sc.edit.after) : sc.source;
+    body.textContent = "Running…";
+    stats.textContent = "";
+    try {
+      const out = await runScenarioInWasm({ ...sc, source });
+      if (sc.id === "games") showTiles(body, out.rows);
+      else body.textContent = out.body;
+      stats.textContent = out.stats;
+      link.dataset.result = out.failed ? "failed" : "passed";
+    } catch (err) {
+      stats.textContent = "Error";
+      body.textContent = err.message || String(err);
+      link.dataset.result = "failed";
+    }
+    return link.dataset.result === "passed";
+  }
+
+  async function runSelection(selection) {
+    const buttons = [runAll, ...root.querySelectorAll("button")];
+    buttons.forEach(btn => { btn.disabled = true; });
+    summary.textContent = "";
+    let passed = 0;
+    try {
+      for (const sc of selection) {
+        if (await run(sc)) passed++;
+      }
+      if (selection.length > 1) summary.textContent = `${passed} of ${selection.length} passed`;
+    } finally {
+      buttons.forEach(btn => { btn.disabled = false; });
+    }
+  }
+
+  for (const sc of REAL_SCENARIOS) {
+    const article = document.getElementById(sc.id);
+    article.querySelector("[data-run-scenario]").addEventListener("click", () => runSelection([sc]));
+    const edit = article.querySelector("[data-edit]");
+    if (!edit) continue;
+    edit.addEventListener("click", () => {
+      const changed = edit.getAttribute("aria-pressed") !== "true";
+      edit.setAttribute("aria-pressed", String(changed));
+      edit.textContent = changed ? "Undo change" : sc.edit.label;
+      const pre = article.querySelector(".code-body");
+      const source = changed ? sc.source.replace(sc.edit.before, sc.edit.after) : sc.source;
+      const needle = changed ? sc.edit.after : sc.edit.before;
+      pre.innerHTML = highlightMorrow(source.trim());
+      const line = source.trim().split("\n").findIndex(row => row.includes(needle));
+      pre.scrollTop = (line - 3) * parseFloat(getComputedStyle(pre).lineHeight);
+      runSelection([sc]);
+    });
+  }
+  runAll.addEventListener("click", () => runSelection(REAL_SCENARIOS));
+  loadAgentModule().then(agent => {
+    document.getElementById("sc-code-agents").innerHTML = highlightMorrow(agent.AGENT_SOURCE.trim());
+  }).catch(() => { document.getElementById("sc-code-agents").textContent = "Could not load the agent script."; });
+  ensureWasm().catch(() => { document.getElementById("sc-wasm-status").textContent = "Could not load Morrow."; });
 })();

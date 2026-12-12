@@ -866,10 +866,108 @@ test("profiler: identical fuel on every profile, a clickable flame graph, and a 
   await page.close();
 });
 
-test("v0.9 tour: each program runs, and its breaking edit shows the diagnostic", async () => {
+test("the playground opens on the homepage completer and runs an edited prefix", async () => {
+  const page = await open("/playground.html", 320);
+  await page.waitFor(labSettled.v09);
+  assert.equal(await page.text("#pg-file"), "complete.mr");
+  for (const [prefix, words] of [["ma", ["map", "match", "max"]], ["mat", ["match"]]]) {
+    await page.fill("#tr-prefix", prefix);
+    await page.click("#tr-run");
+    await page.waitFor("document.querySelector('#tr-out').dataset.state === 'done'");
+    assert.deepEqual(JSON.parse((await page.text("#tr-out")).split("\n")[0].slice(5)), words);
+  }
+  await page.click("#pg-reset");
+  assert.equal(await page.evaluate("document.querySelector('#tr-prefix').value"), "ma");
+  const custom = "pub fn complete(prefix: String) -> String { prefix }";
+  await page.fill("#pg-input", custom);
+  await page.click("#tr-break");
+  assert.equal(await page.evaluate("document.querySelector('#pg-input').value"), custom);
+  await page.click("#diagnostics-tab");
+  await page.waitFor(labSettled.diagnostics);
+  await page.click("#v09-tab");
+  await page.waitFor(labSettled.v09);
+  assert.equal(await page.evaluate("document.querySelector('#pg-input').value"), custom);
+  await assertNoOverflow(page, "completion lab");
+  await assertClean(page, "completion lab");
+  await page.close();
+});
+
+test("handbook: platform commands are separate and Enter opens a matching topic on mobile", async () => {
+  const page = await open("/docs.html", 390);
+  await page.click(".install-options details:nth-child(3) summary");
+  assert.equal(await page.evaluate("document.querySelectorAll('.install-options details[open]').length"), 1);
+  assert.match(await page.text(".install-options details[open] .code-block pre"), /^nix run/);
+  assert.equal(await page.evaluate(`[...document.querySelectorAll('#docs-nav a')]
+    .filter(a => !document.getElementById(a.hash.slice(1))).length`), 0);
+  await page.fill("#docs-filter", "Rust");
+  await page.evaluate(`document.querySelector("#docs-filter").dispatchEvent(new KeyboardEvent("keydown", {key: "Enter"}))`);
+  await page.waitFor("location.hash === '#rust'");
+  assert.equal(await page.evaluate("document.querySelector('#docs-nav').offsetHeight"), 0);
+  await assertClean(page, "handbook");
+  await page.close();
+});
+
+test("release picker links to each version and closes on selection", async () => {
+  const page = await open("/changelog.html", 320);
+  await page.click(".release-picker summary");
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.release-picker a')].map(a => a.hash.slice(1))"),
+    await page.evaluate("[...document.querySelectorAll('.cl-entry')].map(a => a.id)"));
+  await assertNoOverflow(page, "release picker");
+  await page.click(".release-picker a[href='#v0.11.0']");
+  await page.waitFor("location.hash === '#v0.11.0' && !document.querySelector('.release-picker').open");
+  await assertClean(page, "release picker");
+  await page.close();
+});
+
+test("config studio: compare a production edit, diagnose a typo and reset", async () => {
+  const page = await open("/config.html", 375);
+  await page.waitFor("!document.querySelector('#studio-save').disabled");
+  const source = await page.evaluate("document.querySelector('#studio-source').value");
+  await page.click("#studio-save");
+  await page.fill("#studio-source", source.replace("replicas: 4", "replicas: 6"));
+  await page.waitFor("document.querySelector('#studio-output').textContent.includes('replicas')");
+  assert.match(await page.text("#studio-output"), /production.*replicas.*4.*6/s);
+  await page.click("#studio-typo");
+  await page.waitFor("document.querySelector('#studio-status').textContent.includes('failed')");
+  await page.click("#studio-reset");
+  await page.click('[data-studio-format="yaml"]');
+  await page.waitFor("document.querySelector('#studio-output').textContent.includes('replicas: 4')");
+  await assertNoOverflow(page, "studio");
+  await assertClean(page, "studio");
+  await page.close();
+});
+
+test("scenarios: run all six and undo each rule change without losing the other results", async () => {
+  const page = await open("/scenarios.html", 320);
+  await page.waitFor("document.querySelector('#sc-body-games meter')");
+  await page.click("#sc-run-all");
+  await page.waitFor("document.querySelector('#sc-summary').textContent !== ''");
+  assert.equal(await page.text("#sc-summary"), "6 of 6 passed");
+  const cases = { games: "sanctuary2 spawns", plugins: "FAIL", config: "ingress_allowed: false", saas: "15000", polyglot: '"discount_pct": 25' };
+  for (const [id, change] of Object.entries(cases)) {
+    await page.click(`.example-picker a[href="#${id}"]`);
+    assert.equal(await page.evaluate("document.querySelector('#sc-list article:not([hidden])').id"), id);
+    const original = await page.text(`#sc-body-${id}`);
+    assert.ok(!original.includes(change), original);
+    await page.click(`#${id} [data-edit]`);
+    await page.waitFor("!document.querySelector('#sc-run-all').disabled");
+    const result = await page.text(`#sc-body-${id}`);
+    assert.ok(result.includes(change), `${id}: ${result}`);
+    await assertNoOverflow(page, id);
+    await page.click(`#${id} [data-edit]`);
+    await page.waitFor("!document.querySelector('#sc-run-all').disabled");
+    assert.equal(await page.text(`#sc-body-${id}`), original);
+  }
+  await page.evaluate("history.back()");
+  await page.waitFor("!document.querySelector('#saas').hidden");
+  await assertClean(page, "scenarios");
+  await page.close();
+});
+
+test("language tour: each program runs, and its breaking edit shows the diagnostic", async () => {
   const page = await open("/playground.html#v09");
   await page.waitFor(labSettled.v09, 15000, "the first check");
-  const expected = { contracts: ["E0342", "48"], impl: ["E0200", "141"], bytes: ["E0016", "1235"] };
+  const expected = { complete: ["E0200", "117"], contracts: ["E0342", "48"], impl: ["E0200", "141"], bytes: ["E0016", "1235"] };
   for (const [id, [code, fuel]] of Object.entries(expected)) {
     await page.click(`[data-tour="${id}"]`);
     await page.waitFor("document.querySelector('#tr-state').textContent.trim() === 'Ready'", 10000, `${id} check`);
@@ -881,7 +979,7 @@ test("v0.9 tour: each program runs, and its breaking edit shows the diagnostic",
     await page.click("#tr-break");
     await page.waitFor("document.querySelector('#tr-state').textContent.trim() === 'Ready'", 10000, `${id} fixed`);
   }
-  await assertClean(page, "v0.9 tour");
+  await assertClean(page, "language tour");
   await page.close();
 });
 
@@ -993,6 +1091,7 @@ test("sandbox: all six attacks trap or are rejected with exact, repeatable count
 
   // Each attack has its own picture of the wall it hit.
   assert.equal(await page.text("#sb-progress"), "6 / 6 attacks contained");
+  assert.equal(await page.evaluate("document.querySelector('#challenge-progress').value"), 6);
   const view = async (id) => {
     const runs = await sandboxRuns(page);
     await page.click(`[data-attack="${id}"]`);

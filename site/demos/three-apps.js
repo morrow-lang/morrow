@@ -8,12 +8,15 @@
 //
 // The functions above `startThreeApps` touch no DOM, so Node checks run the same code.
 
+import { EDITOR_SOURCE } from "./complete.js";
 import { $, $$, h, put, tok } from "../labs/dom.js";
 import { plainToTagged } from "../labs/host-values.js";
 import { highlightLine } from "../labs/syntax.js";
 import {
   DEFAULT_SEED, GRID_H, GRID_W, TW_RULE, aliveCount, applyActions, compileRule, createWorld, decide, toggleCrowdEdit,
 } from "./tiny-world.js";
+
+export { EDITOR_SOURCE };
 
 const LIMITS = { fuel: 20000, memory: 1048576, depth: 64 };
 
@@ -63,12 +66,6 @@ export function gameExcerpt(rule) {
 // ---------------------------------------------------------------------------------------
 // Editor plugin
 // ---------------------------------------------------------------------------------------
-
-export const EDITOR_SOURCE = `pub fn complete(prefix: String) -> List<String> {
-    ["map", "match", "max", "print"]
-        .filter(|word| word.starts_with(prefix))
-}
-`;
 
 export async function compileCompleter(call) {
   const built = await call("compile", { root: "main", sources: { main: EDITOR_SOURCE } });

@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Morrow Playground: the real compiler and VM in your browser</title>
-  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 1.0 compiler and VM run in a zero-import WebAssembly worker: Morrow Replay forkable timelines, typed diagnostics with quick fixes, config rendering, checkpoint handoff between workers, capability diffs, and embedded tests.">
-  <meta property="og:title" content="Morrow Playground">
-  <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
+  <title>Morrow Playground | Run and debug scripts</title>
+  <meta name="description" content="Edit a script and run it in your browser. In the language tour, the Morrow compiler checks each change as you type.">
+  <meta property="og:title" content="Morrow Playground | Run and debug scripts">
+  <meta property="og:description" content="Edit a script and run it in your browser. In the language tour, the Morrow compiler checks each change as you type.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/playground.html">
   <meta property="og:type" content="website">
@@ -15,8 +15,10 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
 </head>
-<body>
+<body class="inside playground-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -48,57 +50,41 @@
   </header>
   <script src="/nav.js"></script>
 
-  <main>
-    <section class="page-hero pg-hero">
+  <main id="content" tabindex="-1">
+    <section class="vista">
       <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          Live WASM sandbox
-        </div>
-        <h1>Step through a script. <span class="hero-accent">Change its history.</span></h1>
-        <p class="hero-lead">
-          Try a recorded run in Morrow Replay or write your own script. The Morrow 1.0 compiler and virtual machine run locally in your browser.
-        </p>
-
-        <div class="wasm-bar" aria-live="polite">
-          <div class="ws-pills" id="wasm-status">
-            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
-          </div>
-          <div class="ws-bench">
-            <button class="btn btn-primary btn-sm" id="wasm-bench" type="button" disabled>Benchmark 1,000 Sandboxes</button>
-            <span class="ws-bench-out" id="wasm-bench-out">Creates 1,000 fresh VMs and runs a function in each.</span>
-          </div>
-        </div>
-        <p class="pg-hero-note">Rather attack it than debug it? <a class="card-link" href="/sandbox.html">Try to Break the Sandbox &rarr;</a></p>
+        <span class="kicker">Eight interactive labs</span>
+        <h1>Morrow <em>Playground</em></h1>
+        <p>Edit a script and run it in your browser. In the language tour, the Morrow compiler checks each change as you type.</p>
       </div>
     </section>
 
     <section class="pg-section">
       <div class="container">
         <div class="lab-tabs" role="tablist" aria-label="Playground labs">
-          <button class="lab-tab lab-tab-star active" id="replay-tab" data-lab="replay" role="tab" aria-selected="true" type="button">
-            <span class="num">01</span><strong>Morrow Replay</strong><span class="desc">rewind, fork, compare</span>
+          <button class="lab-tab active" id="v09-tab" data-lab="v09" role="tab" aria-selected="true" type="button">
+            <span class="num">01</span><strong>Language tour</strong><span class="desc">Run your first function</span>
           </button>
           <button class="lab-tab" id="diagnostics-tab" data-lab="diagnostics" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">02</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
+            <span class="num">02</span><strong>Diagnostics</strong><span class="desc">Fix a broken plugin</span>
           </button>
-          <button class="lab-tab" id="v09-tab" data-lab="v09" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">03</span><strong>Language Tour</strong><span class="desc">pure, uses, impl, b'x'</span>
+          <button class="lab-tab" id="replay-tab" data-lab="replay" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">03</span><strong>Morrow Replay</strong><span class="desc">Change a recorded reply</span>
           </button>
           <button class="lab-tab" id="profiler-tab" data-lab="profiler" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">04</span><strong>Profiler</strong><span class="desc">flame graph &amp; --diff</span>
+            <span class="num">04</span><strong>Profiler</strong><span class="desc">Find expensive calls</span>
           </button>
           <button class="lab-tab" id="config-tab" data-lab="config" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">05</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
+            <span class="num">05</span><strong>Config studio</strong><span class="desc">Compare two configs</span>
           </button>
           <button class="lab-tab" id="checkpoint-tab" data-lab="checkpoint" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">06</span><strong>Checkpoint Handoff</strong><span class="desc">sealed MRSE, A to B</span>
+            <span class="num">06</span><strong>Checkpoints</strong><span class="desc">Move a paused run</span>
           </button>
           <button class="lab-tab" id="capabilities-tab" data-lab="capabilities" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">07</span><strong>Capability Audit</strong><span class="desc">reach diff &amp; host pause</span>
+            <span class="num">07</span><strong>Permissions</strong><span class="desc">Inspect host access</span>
           </button>
           <button class="lab-tab" id="tests-tab" data-lab="tests" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">08</span><strong>Tests + Mocks</strong><span class="desc">embedded runner</span>
+            <span class="num">08</span><strong>Tests and mocks</strong><span class="desc">Simulate host calls</span>
           </button>
         </div>
 
@@ -129,10 +115,10 @@
           </div>
 
           <div class="pg-side">
-            <!-- 01 Morrow Replay -->
-            <div class="code-window pg-panel" data-lab-panel="replay">
+            <!-- Morrow Replay -->
+            <div class="code-window pg-panel" data-lab-panel="replay" hidden>
               <div class="window-bar">
-                <span class="pg-panel-title">Morrow Replay: <code>debug_open</code> / <code>debug_fork</code> / <code>debug_compare</code></span>
+                <span class="pg-panel-title">Morrow Replay</span>
                 <span class="pg-badge" id="tt-state">Idle</span>
               </div>
               <div class="pg-panel-body">
@@ -239,14 +225,15 @@
               </div>
             </div>
 
-            <!-- Language v0.9 tour -->
-            <div class="code-window pg-panel" data-lab-panel="v09" hidden>
+            <!-- Language tour -->
+            <div class="code-window pg-panel" data-lab-panel="v09">
               <div class="window-bar">
-                <span class="pg-panel-title">Language Tour, checked live</span>
+                <span class="pg-panel-title">Language tour</span>
                 <span class="pg-badge" id="tr-state">Waiting for WASM</span>
               </div>
               <div class="pg-panel-body">
-                <div class="tabs tr-pick" id="tr-pick" role="group" aria-label="v0.9 example"></div>
+                <div class="tabs tr-pick" id="tr-pick" role="group" aria-label="Language examples"></div>
+                <label class="tr-prefix" id="tr-input" hidden>Prefix <input id="tr-prefix" value="ma" autocomplete="off" spellcheck="false" maxlength="32"></label>
                 <div class="pg-summary" id="tr-summary"><span class="pg-badge">Waiting for WASM</span></div>
                 <div class="pg-actions">
                   <button class="btn btn-primary btn-sm" id="tr-run" type="button">Run</button>
@@ -523,13 +510,22 @@ fn complete(ctx) {
           </div>
           <p class="vs-note"><strong>Fair trade-off:</strong> Lua and Rhai accept loose tables and maps, which is quick for glue code you own end to end. Morrow asks you to declare host types up front, and in return every plugin is checked against them before it runs.</p>
         </div>
+        <div class="wasm-bar" aria-live="polite">
+          <div class="ws-pills" id="wasm-status">
+            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
+          </div>
+          <div class="ws-bench">
+            <button class="btn btn-primary btn-sm" id="wasm-bench" type="button" disabled>Benchmark 1,000 sandboxes</button>
+            <span class="ws-bench-out" id="wasm-bench-out">Creates 1,000 fresh VMs and runs a function in each.</span>
+          </div>
+        </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div>Morrow v1.0.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

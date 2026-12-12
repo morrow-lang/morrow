@@ -319,6 +319,7 @@ function renderProgress() {
     $(".sb-tab-dot", button).title = done ? "Contained" : "Not run yet";
     $(".sb-tab-note", button).textContent = done ? " (contained)" : "";
   });
+  $("#challenge-progress").value = contained.size;
   progressEl.dataset.contained = String(contained.size);
   progressEl.textContent = `${contained.size} / ${ATTACKS.length} attacks contained`;
 }

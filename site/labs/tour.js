@@ -1,7 +1,4 @@
-// Lab: Language v0.9. Three small programs for the v0.9 syntax: capability contracts,
-// `impl` methods with field puns and generics, and byte literals with format specs.
-// Each one is checked live, runs in the VM with fixed host replies, and has one edit that
-// breaks it on purpose so the diagnostic is one click away.
+// Language tour. Each program runs in the VM and has one deliberate error to try.
 
 import { $, $$, badge, code, h, put, tok, withCode } from "./dom.js";
 import { debounce, fmtInt } from "./format.js";
@@ -55,7 +52,25 @@ export function createTourLab(ctx) {
     stateEl.className = `pg-badge ${kind || ""}`.trim();
   }
 
+  const prefix = $("#tr-prefix");
+  function example() {
+    return current.id === "complete" ? { ...current, args: [prefix.value] } : current;
+  }
+
+  function clearOutput() {
+    put(out);
+    out.dataset.state = "";
+    outLabel.textContent = "Output";
+  }
+
+  prefix.addEventListener("input", () => {
+    if (out.dataset.state !== "rejected") clearOutput();
+    syncPicker();
+  });
+
   function syncPicker() {
+    $("#tr-input").hidden = current.id !== "complete";
+    $("#pg-libs").hidden = current.id !== "contracts";
     $$("[data-tour]").forEach((btn) => {
       const on = btn.dataset.tour === current.id;
       btn.classList.toggle("active", on);
@@ -63,7 +78,7 @@ export function createTourLab(ctx) {
     });
     $("#pg-file").textContent = current.file;
     put($("#pg-blurb"), withCode(current.blurb));
-    btnRun.textContent = `Run ${current.export}(${current.args.map((a) => JSON.stringify(a)).join(", ")})`;
+    btnRun.textContent = `Run ${current.export}(${example().args.map((a) => JSON.stringify(a)).join(", ")})`;
     const broken = editor.value.includes(current.breakTo);
     btnBreak.textContent = broken ? "Undo the breaking edit" : `Break it: ${current.breakLabel}`;
     btnBreak.classList.toggle("btn-danger", !broken);
@@ -76,9 +91,7 @@ export function createTourLab(ctx) {
     current = TOUR.find((entry) => entry.id === id) || TOUR[0];
     editor.clearMarks();
     editor.set(drafts[current.id]);
-    put(out);
-    out.dataset.state = "";
-    outLabel.textContent = "Output";
+    clearOutput();
     syncPicker();
     check();
   }
@@ -121,9 +134,10 @@ export function createTourLab(ctx) {
   async function run() {
     const mine = ++seq;
     btnRun.disabled = true;
-    const { built, calls, final } = await runTour(rpc, ctx.sources(), current);
+    const entry = example();
+    const { built, calls, final } = await runTour(rpc, ctx.sources(), entry);
     btnRun.disabled = false;
-    if (mine !== seq || !ctx.isActive()) return;
+    if (mine !== seq || !ctx.isActive() || (entry.id === "complete" && entry.args[0] !== prefix.value)) return;
     if (!built.ok) {
       outLabel.textContent = "Refused before load";
       out.dataset.state = "rejected";
@@ -147,7 +161,11 @@ export function createTourLab(ctx) {
 
   function toggleBreak() {
     const next = toggleTourBreak(current, editor.value);
-    editor.set(next === null ? current.source : next);
+    if (next === null) {
+      ctx.flash("Reset to try this edit", "err");
+      return;
+    }
+    editor.set(next);
     if (editor.onChange) editor.onChange();
   }
 
@@ -163,10 +181,13 @@ export function createTourLab(ctx) {
       check();
     },
     onChange() {
+      ++seq;
+      clearOutput();
       syncPicker();
       recheck();
     },
     reset() {
+      if (current.id === "complete") prefix.value = current.args[0];
       drafts[current.id] = current.source;
       editor.set(current.source);
       put(out);

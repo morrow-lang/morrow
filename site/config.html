@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Morrow for Configuration | Typed, Testable, Hashable Configs</title>
-  <meta name="description" content="Write and test typed Morrow configs. Export JSON, YAML, TOML, KDL, or JSON Schema and compare changes with a semantic diff.">
-  <meta property="og:title" content="Morrow for Configuration">
-  <meta property="og:description" content="Typed configs you can test, diff, and hash before deploy.">
+  <title>Typed configuration | Morrow</title>
+  <meta name="description" content="Write settings in Morrow, check them as you type and see exactly which values will change before you deploy.">
+  <meta property="og:title" content="Typed configuration | Morrow">
+  <meta property="og:description" content="Write settings in Morrow, check them as you type and see exactly which values will change before you deploy.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/config.html">
   <meta property="og:type" content="website">
@@ -15,6 +15,7 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
   <style>
     #config-studio .studio-actions,
     #config-studio .studio-formats,
@@ -46,7 +47,8 @@
     }
   </style>
 </head>
-<body>
+<body class="inside config-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -78,62 +80,39 @@
   </header>
   <script src="/nav.js"></script>
 
-  <main>
-    <section class="page-hero">
+  <main id="content" tabindex="-1">
+    <section class="vista">
       <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          Morrow as a configuration language
-        </div>
-        <h1>See what changes <span class="hero-accent">before you deploy.</span></h1>
-        <p class="hero-lead">
-          Define settings, defaults and tests in one file. Compare environments, then export the result as JSON, YAML, TOML or KDL with <code>morrow config eval</code>.
-        </p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="#config-studio">Try the Config Studio</a>
-          <a class="btn btn-secondary" href="/docs.html#quickstart">Install and run</a>
-          <a class="btn btn-secondary" href="#showcase">See four config examples</a>
-        </div>
-        <div class="hero-metrics four">
-          <div class="metric-box">
-            <div class="metric-val"><span>0</span> I/O</div>
-            <div class="metric-label">A config cannot read files, env, or the network unless the host passes data in</div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-val"><span>0</span> runtime typos</div>
-            <div class="metric-label">Missing fields, typos, and wrong types fail at <code>morrow check</code>, before anything runs</div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-val"><span>64</span> hex</div>
-            <div class="metric-label"><code>.digest()</code> returns a canonical SHA-256 of any value, ready for cache keys</div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-val"><span>0</span> new tools</div>
-            <div class="metric-label">Tests, formatter, config export, and LSP ship inside the one <code>morrow</code> binary</div>
-          </div>
-        </div>
+        <span class="kicker">Config studio</span>
+        <h1>Typed <em>configuration</em></h1>
+        <p>Write settings in Morrow, check them as you type and see exactly which values will change before you deploy.</p>
       </div>
     </section>
 
-    <section class="section" id="config-studio" aria-labelledby="studio-heading">
+    <section id="config-studio" aria-labelledby="studio-heading">
       <div class="container">
-        <div class="section-header">
-          <h2 id="studio-heading">Live Browser Config Studio</h2>
-          <p>Edit a Morrow config and see what its <code>main</code> export produces. The compiler and sandbox run in a WebAssembly worker with zero imports.</p>
+        <div class="section-tools">
+          <h2 id="studio-heading">Try a change</h2>
+          <nav aria-label="Configuration guide">
+            <a href="#showcase">Examples</a>
+            <a href="#compare">Compare formats</a>
+            <a href="#pipeline">CLI commands</a>
+          </nav>
         </div>
-        <p id="studio-fallback" class="callout">The live editor needs JavaScript and WebAssembly. See the <a href="#showcase">copyable configs</a> and <a href="#pipeline">CLI commands</a> to materialize the same formats locally.</p>
+        <p id="studio-fallback" class="callout">The live editor needs JavaScript and WebAssembly. See the <a href="#showcase">copyable configs</a> and <a href="#pipeline">CLI commands</a> to generate the same files locally.</p>
         <div id="studio-controls" hidden>
           <div class="studio-actions">
             <label for="studio-preset">Preset</label>
             <select id="studio-preset">
-              <option value="service">Multi-Env Service (duration, size, net)</option>
-              <option value="matrix">GitHub Actions CI Matrix</option>
-              <option value="routing">App &amp; Plugin Routing (pub const)</option>
+              <option value="service">Staging and production</option>
+              <option value="matrix">GitHub Actions matrix</option>
+              <option value="routing">Plugin routing</option>
             </select>
             <button type="button" class="btn btn-secondary" id="studio-reset">Reset</button>
-            <button type="button" class="btn btn-secondary" id="studio-save" disabled>Save Baseline &amp; Diff</button>
-            <button type="button" class="btn btn-secondary" id="studio-typo">Inject Typo</button>
+            <button type="button" class="btn btn-secondary" id="studio-save" disabled>Save baseline</button>
+            <button type="button" class="btn btn-secondary" id="studio-typo">Add a typo</button>
           </div>
+          <p id="studio-hint" class="guide-note"></p>
           <div class="two-col studio-panes">
             <div class="code-window">
               <div class="window-bar"><label for="studio-source">Morrow source</label></div>
@@ -146,7 +125,7 @@
                 <button type="button" class="tab-btn" data-studio-format="kdl" aria-pressed="false">KDL</button>
                 <button type="button" class="tab-btn" data-studio-format="json_pretty" aria-pressed="false">JSON</button>
                 <button type="button" class="tab-btn" data-studio-format="json_schema" aria-pressed="false">JSON Schema</button>
-                <button type="button" class="tab-btn" data-studio-format="diff" aria-pressed="false">Semantic Diff</button>
+                <button type="button" class="tab-btn" data-studio-format="diff" aria-pressed="false">Diff</button>
               </div>
               <pre id="studio-output" class="studio-output" tabindex="0" aria-label="Config output and diagnostics"></pre>
             </div>
@@ -164,7 +143,7 @@
     <section class="section" id="showcase">
       <div class="container">
         <div class="section-header">
-          <h2>Four configs, end to end</h2>
+          <h2>Four complete examples</h2>
           <p>Copy an example and run the commands below it to reproduce the output. The plugin example uses the repository's <code>examples/zdeck.mr</code> host interface.</p>
         </div>
 
@@ -567,7 +546,7 @@ test result: ok. 2 passed; 0 failed</pre>
     <section class="section" id="compare">
       <div class="container">
         <div class="section-header">
-          <h2>Morrow next to YAML, TOML, JSON, KDL, CUE, Starlark, and Pkl</h2>
+          <h2>Which format fits your project?</h2>
           <p>Plain data formats are the right choice when a config is a handful of values nobody computes. Reach for a config language when values derive from each other, need validation, or must be identical on every machine.</p>
         </div>
         <div class="table-wrap">

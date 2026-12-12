@@ -86,7 +86,8 @@
       if (!link) return;
       const id = link.getAttribute("href").slice(1);
       const heading = document.getElementById(id);
-      let text = link.textContent;
+      const label = link.textContent.toLowerCase();
+      let text = label;
       if (heading) {
         // Collect the heading's text plus everything up to the next heading of the same or higher level.
         const level = Number(heading.tagName.slice(1));
@@ -99,7 +100,7 @@
           node = node.nextElementSibling;
         }
       }
-      entries.push({ li, link, text: text.toLowerCase(), isGroup: link.classList.contains("group") });
+      entries.push({ li, link, label, text: text.toLowerCase(), isGroup: link.classList.contains("group") });
     });
 
     const noResults = nav.querySelector(".no-results");
@@ -126,17 +127,22 @@
         const selfMatch = terms.every((t) => e.text.includes(t));
         e.li.classList.toggle("hidden", !visibleChild && !selfMatch);
       });
-      meta.textContent = hits === 1 ? "1 matching topic (Enter to open)" : `${hits} matching topics${hits ? " (Enter to open first)" : ""}`;
+      meta.textContent = hits === 1 ? "1 matching topic (Enter to open)" : `${hits} matching topics${hits ? " (Enter to open best match)" : ""}`;
       if (noResults) noResults.classList.toggle("show", hits === 0);
     }
 
     input.addEventListener("input", apply);
     input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
-        const first = nav.querySelector("ol ol li:not(.hidden) > a");
+        // An exact title like Rust should win over an earlier mention in Install.
+        const query = input.value.toLowerCase().trim();
+        const matches = entries.filter(e => !e.isGroup && !e.li.classList.contains("hidden"));
+        const first = (matches.find(e => e.label === query)
+          || matches.find(e => e.label.includes(query)) || matches[0])?.link;
         if (first) {
           ev.preventDefault();
-          location.hash = first.getAttribute("href");
+          input.blur();
+          first.click();
         }
       } else if (ev.key === "Escape") {
         input.value = "";
@@ -178,11 +184,11 @@
           const link = links.get(item.target.id);
           if (!link || link === current) return;
           if (current) current.classList.remove("current");
-          link.classList.add("current");
           current = link;
           const group = link.closest("ol ol") && link.closest("ol ol").parentElement.querySelector(":scope > a.group");
           nav.querySelectorAll("a.group.current").forEach((g) => g.classList.remove("current"));
           if (group) group.classList.add("current");
+          link.classList.add("current");
           keepVisible(link);
         });
       },
@@ -220,6 +226,19 @@
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape" && sidebar.classList.contains("open")) setOpen(false);
+    });
+  }
+
+  const picker = document.querySelector(".release-picker");
+  if (picker) {
+    document.addEventListener("click", event => {
+      if (!picker.contains(event.target) || event.target.closest("a")) picker.open = false;
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && picker.open) {
+        picker.open = false;
+        picker.querySelector("summary").focus();
+      }
     });
   }
 

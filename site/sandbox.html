@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Try to Break the Morrow Sandbox: six real attacks in your browser</title>
-  <meta name="description" content="Six real attacks against the Morrow VM, running in a Web Worker on your machine: an infinite loop, a memory bomb, a stack overflow, poisoned numbers, an out-of-bounds read, and a capability escape. Edit any attack and move the limits.">
-  <meta property="og:title" content="Try to Break the Morrow Sandbox">
-  <meta property="og:description" content="Six real attacks against the Morrow VM in your browser. Each one ends in a clean trap or a static rejection.">
+  <title>Sandbox challenge | Morrow</title>
+  <meta name="description" content="Run six scripts against limits you control. Start with an endless loop and watch Morrow stop it when the instruction budget runs out.">
+  <meta property="og:title" content="Sandbox challenge | Morrow">
+  <meta property="og:description" content="Run six scripts against limits you control. Start with an endless loop and watch Morrow stop it when the instruction budget runs out.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/sandbox.html">
   <meta property="og:type" content="website">
@@ -15,8 +15,10 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
 </head>
-<body>
+<body class="inside sandbox-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -48,34 +50,22 @@
   </header>
   <script src="/nav.js"></script>
 
-  <main>
-    <section class="page-hero pg-hero">
+  <main id="content" tabindex="-1">
+    <section class="vista">
       <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          Sandbox challenge
-        </div>
-        <h1>Try to break <span class="hero-accent">the sandbox.</span></h1>
-        <p class="hero-lead">
-          Run six programs that challenge the limits of the virtual machine. Change the code or adjust the instruction, memory and call depth limits to see where each run stops.
-        </p>
-
-        <div class="wasm-bar" aria-live="polite">
-          <div class="ws-pills" id="sb-wasm-status">
-            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
-          </div>
-          <div class="fps" title="Measured with requestAnimationFrame on the page's main thread. The VM runs in a separate worker.">
-            <div class="fps-track" aria-hidden="true"><span class="fps-dot" id="sb-fps-dot"></span></div>
-            <span class="fps-text">Main thread: <strong id="sb-fps-now">60</strong> fps &middot; worst frame in last run: <strong id="sb-fps-worst">no run yet</strong></span>
-          </div>
-        </div>
+        <span class="kicker">Six experiments</span>
+        <h1>Sandbox <em>challenge</em></h1>
+        <p>Run six scripts against limits you control. Start with an endless loop and watch Morrow stop it when the instruction budget runs out.</p>
       </div>
     </section>
 
     <section class="pg-section">
       <div class="container">
         <div class="lab-tabs sb-tabs" id="sb-attacks" role="tablist" aria-label="Attack presets"></div>
-        <p class="sb-progress" id="sb-progress" data-contained="0" aria-live="polite">0 / 6 attacks contained</p>
+        <div class="sb-track">
+          <progress id="challenge-progress" max="6" value="0" aria-label="Challenges contained"></progress>
+          <p class="sb-progress" id="sb-progress" data-contained="0" aria-live="polite">0 / 6 attacks contained</p>
+        </div>
 
         <p class="pg-blurb" id="sb-blurb"></p>
 
@@ -110,13 +100,13 @@
               </div>
               <div class="pg-panel-body">
                 <div class="st-controls">
-                  <label>Fuel limit <input type="number" id="sb-fuel" min="1" max="50000000" step="1000"></label>
+                  <label>Fuel (instructions) <input type="number" id="sb-fuel" min="1" max="50000000" step="1000"></label>
                   <label>Memory cap (bytes) <input type="number" id="sb-memory" min="64" max="67108864" step="1024"></label>
                   <label>Call depth <input type="number" id="sb-depth" min="1" max="256" step="1"></label>
                 </div>
                 <div class="sb-grants" id="sb-grants" role="group" aria-label="Capabilities this host grants"></div>
                 <div class="pg-actions">
-                  <button class="btn btn-primary btn-sm" id="sb-run" type="button" disabled>Run Attack</button>
+                  <button class="btn btn-primary btn-sm" id="sb-run" type="button" disabled>Run script</button>
                   <button class="btn btn-secondary btn-sm" id="sb-stop" type="button" disabled>Stop</button>
                   <button class="btn btn-secondary btn-sm" id="sb-share" type="button">Share Challenge</button>
                 </div>
@@ -190,7 +180,16 @@
         </div>
 
         <div class="callout sb-note">
-          <strong>What this page can and cannot show:</strong> the traps, counters, and static rejections come from the same compiler and VM that ship to native hosts, compiled to a WebAssembly module with zero imports. The page plays the host, so <code>host.log</code> and <code>host.net_fetch</code> are simulated in JavaScript. If you find a script that hangs the worker, leaks a value, or changes its result between runs, that is a real bug: <a class="card-link" href="https://github.com/morrow-lang/morrow/issues" target="_blank" rel="noopener">open an issue &rarr;</a>
+          <strong>What runs here?</strong> Your browser runs the Morrow compiler and virtual machine through WebAssembly. The page simulates <code>host.log</code> and <code>host.net_fetch</code>. If a script hangs the worker, leaks a value or gives different results on identical runs, <a class="card-link" href="https://github.com/morrow-lang/morrow/issues" target="_blank" rel="noopener">report a bug</a>.
+        </div>
+        <div class="wasm-bar">
+          <div class="ws-pills" id="sb-wasm-status" role="status">
+            <span class="ws-pill"><span class="ws-dot"></span>Loading WASM runtime...</span>
+          </div>
+          <div class="fps" title="Measured with requestAnimationFrame on the page's main thread. The VM runs in a separate worker.">
+            <div class="fps-track" aria-hidden="true"><span class="fps-dot" id="sb-fps-dot"></span></div>
+            <span class="fps-text">Page speed: <strong id="sb-fps-now">60</strong> fps &middot; worst frame in last run: <strong id="sb-fps-worst">no run yet</strong></span>
+          </div>
         </div>
       </div>
     </section>
@@ -198,7 +197,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div>Morrow v1.0.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

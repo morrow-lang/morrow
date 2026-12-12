@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Six Real-World Scenarios | Morrow</title>
-  <meta name="description" content="See how Morrow solves real product problems across CLI plugins, customer webhook rules, typed configs, game mods, AI agent sandboxes, and cross-platform apps. Run every example live in your browser.">
-  <meta property="og:title" content="Six Real-World Scenarios | Morrow">
-  <meta property="og:description" content="Live browser demos showing how Morrow fits plugins, customer rules, configs, game mods, AI agents, and multi-language apps.">
+  <title>Morrow in practice | Six runnable examples</title>
+  <meta name="description" content="See how a game, an editor and other apps use Morrow. Pick a script, change a rule and compare the results.">
+  <meta property="og:title" content="Morrow in practice | Six runnable examples">
+  <meta property="og:description" content="See how a game, an editor and other apps use Morrow. Pick a script, change a rule and compare the results.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/scenarios.html">
   <meta property="og:type" content="website">
@@ -15,8 +15,10 @@
   <link rel="icon" type="image/svg+xml" href="/assets/morrow-logo-dark.svg">
   <link rel="preload" href="/assets/fonts/inter-v21-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/inside.css">
 </head>
-<body>
+<body class="inside scenarios-page">
+  <a class="skip-main" href="#content">Skip to content</a>
   <header class="nav">
     <div class="container nav-inner">
       <div class="nav-brand">
@@ -48,51 +50,30 @@
   </header>
   <script src="/nav.js"></script>
 
-  <main>
-    <section class="page-hero">
+  <main id="content" tabindex="-1">
+    <section class="vista">
       <div class="container">
-        <div class="eyebrow">
-          <span class="eyebrow-dot"></span>
-          Six production scenarios &middot; Live in your browser
-        </div>
-        <h1>What would you <span class="hero-accent">let a plugin do?</span></h1>
-        <p class="hero-lead">
-          Choose an example to see how a host app gives a script access to specific functions. Run it locally, inspect the result and change the code.
-        </p>
-
-        <div class="wasm-bar" aria-live="polite">
-          <div class="ws-pills" id="sc-wasm-status">
-            <span class="ws-pill"><span class="ws-dot"></span>Loading Morrow WebAssembly engine...</span>
-          </div>
-          <div class="ws-bench">
-            <button class="btn btn-primary btn-sm" id="sc-run-all" type="button">Run All 6 in Browser</button>
-            <a class="btn btn-secondary btn-sm" href="/#film">Watch Launch Film</a>
-            <a class="btn btn-secondary btn-sm" href="/#benchmarks">See Benchmarks</a>
-          </div>
-        </div>
-
-        <nav class="vs-pills" id="sc-jump-pills" aria-label="Jump to scenario"></nav>
+        <span class="kicker">Six runnable examples</span>
+        <h1>Morrow <em>in practice</em></h1>
+        <p>See how a game, an editor and other apps use Morrow. Pick a script, change a rule and compare the results.</p>
       </div>
     </section>
 
-    <section class="section section-tight">
-      <div class="container">
-        <div class="scenarios-stack" id="sc-list"></div>
+    <div class="container examples">
+      <nav class="example-picker" id="sc-jump-pills" aria-label="Choose an example"></nav>
+      <noscript>These examples need JavaScript. <a class="card-link" href="/docs.html#first-script">Run a script locally</a>.</noscript>
+      <div id="sc-list"></div>
+      <div class="wasm-bar">
+        <div class="ws-pills" id="sc-wasm-status" role="status">Loading Morrow…</div>
+        <span id="sc-summary" role="status"></span>
+        <button class="btn btn-secondary btn-sm" id="sc-run-all" type="button">Run all six</button>
       </div>
-    </section>
-
-    <section class="section">
-      <div class="container">
-        <div class="callout">
-          <strong>When to pick something else:</strong> Use LuaJIT when your scripts run heavy numeric loops. Use WebAssembly when plugin authors need to write in Rust, C, or Go. Pick Morrow when you want instant sandbox startup (0.02 &mu;s), a tiny runtime (280 KiB), static permission checks, zero garbage-collector pauses, and exact offline replay across 17 host languages. <a class="card-link" href="/playground.html">Open the Playground &rarr;</a> <a class="card-link" href="/sandbox.html">Try to Break the Sandbox &rarr;</a>
-        </div>
-      </div>
-    </section>
+    </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License &middot; 157 conformance cases &middot; 27.7 simulated years verified</div>
+      <div>Morrow v1.0.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

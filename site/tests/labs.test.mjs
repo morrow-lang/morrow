@@ -274,7 +274,7 @@ test("hero AI tool: draft reads the ticket, and post_reply fails with E0342", as
 test("every demo script parses", async () => {
   const dir = new URL("../demos/", import.meta.url);
   const files = (await readdir(dir)).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["ai-agent.js", "prod-rule.js", "three-apps.js", "tiny-world.js"]);
+  assert.deepEqual(files.sort(), ["ai-agent.js", "complete.js", "prod-rule.js", "three-apps.js", "tiny-world.js"]);
   for (const f of files) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(f, dir))]);
 });
 
@@ -741,9 +741,10 @@ test("prod rule: impact replays 60 orders, names affected customers, and the gen
   assert.equal(await testAgainst(call, gold, made.source, made.test_name), "fail");
 });
 
-test("v0.9 tour: each program runs, and each breaking edit gives its diagnostic", async () => {
+test("language tour: each program runs, and each breaking edit gives its diagnostic", async () => {
   const { call } = await loadRuntime();
   const expected = {
+    complete: { value: '["map", "match", "max"]', fuel: 117, codes: ["E0200"] },
     contracts: { value: '"kb-75: 11610 cents"', fuel: 48, codes: ["E0342"] },
     impl: { value: '"Point(x: -2, y: 7) is 9 steps away, heading east"', fuel: 141, codes: ["E0200"] },
     bytes: { fuel: 1235, codes: ["E0016"] },

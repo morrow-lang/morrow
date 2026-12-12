@@ -47,6 +47,7 @@
   const presets = {
     service: {
       field: "replicas",
+      hint: "Save a baseline, then change production from 4 replicas to 6. Only production should change.",
       source: `import std.duration
 import std.size
 import std.net
@@ -91,6 +92,7 @@ test "production overrides staging defaults" {
     },
     matrix: {
       field: "include",
+      hint: "Save a baseline, then replace macos-latest with windows-latest. Check which job changes.",
       source: `record Build {
     runner: String,
     toolchain: String = "stable",
@@ -120,6 +122,7 @@ test "the nightly build is experimental" {
     },
     routing: {
       field: "plugins",
+      hint: "Save a baseline, then change PRIORITY from 50 to 30. Check the git-tools entry.",
       source: `pub const COMMANDS: List<String> = ["git", "gh"]
 pub const PRIORITY: Int = 50
 
@@ -220,7 +223,7 @@ test "git-tools claims git before the fallback" {
       output.textContent = diff
         ? diff.rendered || errorText(diff)
         : baseline === undefined
-          ? "Select Save Baseline & Diff, then edit the source to compare values."
+          ? "Choose Save baseline, then change a value in the editor."
           : "Comparing with the saved baseline…";
     } else if (format === "json_schema") {
       output.textContent = typeof result.json_schema === "string"
@@ -284,6 +287,7 @@ test "git-tools claims git before the fallback" {
   }
 
   function reset() {
+    studio.querySelector("#studio-hint").textContent = presets[preset.value].hint;
     editor.value = presets[preset.value].source;
     sourceChanged(0);
   }

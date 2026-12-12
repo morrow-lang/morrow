@@ -3,6 +3,8 @@
 // Pure data with no DOM access, so Node can import it and run every preset against the
 // bundled WASM module.
 
+import { EDITOR_SOURCE } from "../demos/complete.js";
+
 const ZDECK_BREAK = `/// Host interface for zdeck, a shell completion engine.
 pub record Context {
     words: List<String>,
@@ -125,12 +127,25 @@ fn count_tags(tickets: List<String>) -> List<Count> {
 }
 `;
 
-// The v0.9 language tour. Each entry is a complete program with its export, arguments,
+// The language tour. Each entry is a complete program with its export, arguments,
 // fixed host replies, and one edit that breaks it on purpose.
 export const TOUR = [
   {
+    id: "complete",
+    label: "Autocomplete",
+    file: "complete.mr",
+    blurb: 'Run `complete("ma")` to see three suggestions. Change the prefix to `mat` and run again. Which word still matches?',
+    export: "complete",
+    args: ["ma"],
+    replies: {},
+    breakLabel: "Return the wrong type",
+    breakFrom: "-> List<String>",
+    breakTo: "-> Int",
+    source: EDITOR_SOURCE,
+  },
+  {
     id: "contracts",
-    label: "pure fn + uses [...]",
+    label: "Permissions",
     file: "checkout.mr",
     blurb: "Capability contracts: `pure fn` can never reach a host function, and `uses [...]` lists the only ones a function may reach. The compiler checks both through every call before anything runs.",
     export: "checkout",
@@ -160,7 +175,7 @@ pub fn checkout(sku: String, loyal: Bool) -> String uses [
   },
   {
     id: "impl",
-    label: "impl + field puns + generics",
+    label: "Methods",
     file: "points.mr",
     blurb: "Static `impl` blocks add methods (`p.steps()`) and associated functions (`Point.origin()`) with no vtables. `Point(x, y)` is a field pun for `Point(x: x, y: y)`. Generic functions compile once per type they are used with.",
     export: "main",
@@ -209,7 +224,7 @@ pub pure fn main() -> String {
   },
   {
     id: "bytes",
-    label: "b'x' bytes + {:?} formats",
+    label: "Bytes",
     file: "bytes.mr",
     blurb: "Byte literals like `b'0'` are plain `Int` values you can match on, ranges included. F-strings take width, alignment, precision, and hex specs, and `{x:?}` prints any value in a stable debug form.",
     export: "main",
@@ -335,7 +350,7 @@ pub fn main() -> Result<Deployment, String> {
   replay: {
     title: "Morrow Replay",
     file: "refund.mr",
-    blurb: "Record one run, then scrub every instruction with its call stack and locals. Click any host call to answer it differently: Replay forks a new timeline offline, asks for (or simulates) the replies the recording cannot give, compares both timelines side by side, and turns either one into a permanent regression test.",
+    blurb: "Step through the recording. Pick a host call and change its reply to see how the two runs diverge. Replay works offline.",
     root: "main",
     libs: { approvals: HOST_APPROVALS },
     // Links made before Replay replaced Time Travel carry scripts that `import host`.
@@ -379,7 +394,7 @@ pub fn handle_refund(order_id: String, cents: Int) -> String uses [
   checkpoint: {
     title: "Checkpoint Handoff",
     file: "batch.mr",
-    blurb: "Pause a run in Worker A, freeze it into MRCK v1 bytes, seal them in an MRSE v1 HMAC-SHA256 envelope, and terminate that worker for real. A brand-new Worker B checks the seal, thaws the bytes, and finishes with the same value, fuel, and peak memory as an uninterrupted run.",
+    blurb: "Pause a script in one worker and save its state. A second worker checks the signature and continues where the first left off.",
     root: "main",
     libs: { host: HOST_SHOP },
     export: "main",
@@ -442,7 +457,7 @@ pub fn score(branch: String) -> Int {
 `,
   },
   v09: {
-    title: "Language v0.9",
+    title: "Language tour",
     file: TOUR[0].file,
     blurb: TOUR[0].blurb,
     root: "main",
@@ -452,7 +467,7 @@ pub fn score(branch: String) -> Int {
   profiler: {
     title: "Profiler",
     file: "tags.mr",
-    blurb: "A deterministic profiler, not a sampler: every instruction's fuel and every allocated byte is charged to its function, line, and call stack. Run it twice and the profile is byte for byte the same. Then diff it against a faster version, the way `morrow profile --diff` gates CI.",
+    blurb: "Select a function in the flame graph to see how much work it did. Compare two versions to see where you saved instructions.",
     root: "main",
     libs: {},
     export: "main",
@@ -522,7 +537,7 @@ test "host is never asked for other commands" {
   },
 };
 
-export const LAB_ORDER = ["replay", "diagnostics", "v09", "profiler", "config", "checkpoint", "capabilities", "tests"];
+export const LAB_ORDER = ["v09", "diagnostics", "replay", "profiler", "config", "checkpoint", "capabilities", "tests"];
 
 // Old lab links keep working.
 export const LAB_ALIASES = { "break-it": "diagnostics", "time-travel": "replay", stepper: "replay", profile: "profiler", tour: "v09" };
