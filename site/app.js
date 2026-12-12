@@ -280,7 +280,7 @@ blocking call     12.36 us p50 (12.56 us p95, lower than Lua 5.5's 12.88 us)
     {
       id: "replay",
       title: "Production Bug Replay",
-      playground: "/playground.html#time-travel",
+      playground: "/playground.html#replay",
       lua: {
         badge: "Build it yourself", tone: "bad",
         code: `for k, v in pairs(config) do  -- order unspecified

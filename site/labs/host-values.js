@@ -262,3 +262,104 @@ export function recordedToText(value) {
   }
   return JSON.stringify(value);
 }
+
+// Turn a recorder-form value back into the plain JSON a visitor types, using the
+// schema's record field names. The inverse of plainToTagged plus taggedToRecorded.
+export function recordedToPlain(value, schema) {
+  const types = new Map(((schema && schema.types) || []).map((t) => [t.name, t]));
+  function convert(v) {
+    if (v === null || typeof v !== "object") return v;
+    if ("unit" in v) return null;
+    if ("bool" in v) return v.bool;
+    if ("int" in v) {
+      const n = Number(v.int);
+      return Number.isSafeInteger(n) ? n : String(v.int);
+    }
+    if ("float" in v) return v.float;
+    if ("string" in v) return v.string;
+    if ("list" in v) return v.list.map(convert);
+    if ("map" in v) return Object.fromEntries(v.map.map(([k, val]) => [String(convert(k)), convert(val)]));
+    if ("record" in v) {
+      const def = types.get(v.record.type);
+      const names = def && def.kind === "record" ? def.fields.map((f) => f.name) : [];
+      return Object.fromEntries(v.record.fields.map((field, i) => [names[i] || `field${i}`, convert(field)]));
+    }
+    if ("variant" in v) {
+      const { type, name, fields } = v.variant;
+      if (type === "Option") return name === "None" ? null : convert(fields[0]);
+      if (type === "Result") return { [name]: convert(fields[0]) };
+      if (!fields.length) return name;
+      return { [name]: fields.length === 1 ? convert(fields[0]) : fields.map(convert) };
+    }
+    return null;
+  }
+  return convert(value);
+}
+
+// A harmless plain reply of `typeText`: zero, empty, false-free defaults, the first enum
+// variant, and `Ok` for a Result. Used to simulate a host call nobody recorded.
+export function defaultPlain(typeText, schema) {
+  const types = new Map(((schema && schema.types) || []).map((t) => [t.name, t]));
+  function make(ty, depth) {
+    if (depth > 8) return null;
+    switch (ty.name) {
+      case "Unit": return null;
+      case "Bool": return true;
+      case "Int": return 0;
+      case "Float": return 0;
+      case "String": return "";
+      case "List": return [];
+      case "Map": return {};
+      case "Option": return null;
+      case "Result": return { Ok: make(ty.args[0], depth + 1) };
+      default: {
+        const def = types.get(ty.name);
+        if (def && def.kind === "record") {
+          return Object.fromEntries(def.fields.map((f) => [f.name, make(parseType(f.type), depth + 1)]));
+        }
+        if (def && def.kind === "enum" && def.variants.length) {
+          const first = def.variants[0];
+          const payload = (first.payload || []).map((p) => make(parseType(p), depth + 1));
+          if (!payload.length) return first.name;
+          return { [first.name]: payload.length === 1 ? payload[0] : payload };
+        }
+        return null;
+      }
+    }
+  }
+  return make(parseType(typeText), 0);
+}
+
+// Enum-typed fields of a record reply (or of the record inside `Ok`), each with its
+// variant names: [{ path: ["decision"], variants: ["Approved", ...] }]. A bare enum
+// reply has the empty path.
+export function enumChoices(typeText, schema) {
+  const types = new Map(((schema && schema.types) || []).map((t) => [t.name, t]));
+  const variantsOf = (ty) => {
+    const def = types.get(ty.name);
+    return def && def.kind === "enum" && def.variants.every((v) => !(v.payload || []).length)
+      ? def.variants.map((v) => v.name)
+      : null;
+  };
+  let ty = parseType(typeText);
+  const prefix = [];
+  if (ty.name === "Result") {
+    ty = ty.args[0];
+    prefix.push("Ok");
+  }
+  const bare = variantsOf(ty);
+  if (bare) return [{ path: prefix, variants: bare }];
+  const def = types.get(ty.name);
+  if (!def || def.kind !== "record") return [];
+  return def.fields
+    .map((f) => ({ path: [...prefix, f.name], variants: variantsOf(parseType(f.type)) }))
+    .filter((choice) => choice.variants);
+}
+
+// A copy of plain JSON `value` with the value at `path` replaced.
+export function setPath(value, path, next) {
+  if (!path.length) return next;
+  const copy = Array.isArray(value) ? [...value] : { ...(value || {}) };
+  copy[path[0]] = setPath(copy[path[0]], path.slice(1), next);
+  return copy;
+}

@@ -83,7 +83,7 @@ run = [
 [tasks."test-site"]
 description = "Check site scripts, lab logic on the bundled WASM, and every page in headless Chrome (requires Node 22+ and Chrome)"
 run = [
-  "for f in site/*.js site/labs/*.js site/tests/*.mjs; do node --check \"$f\" || exit 1; done",
+  "for f in site/*.js site/labs/*.js site/demos/*.js site/tests/*.mjs; do node --check \"$f\" || exit 1; done",
   "node --test site/tests/labs.test.mjs",
   "node --test site/tests/browser.test.mjs",
 ]

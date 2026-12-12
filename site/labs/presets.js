@@ -50,6 +50,28 @@ const HOST_SHOP = `/// Host interface for a small shop backend.
 pub extern fn price_cents(sku: String) -> Int
 `;
 
+const HOST_APPROVALS = `/// Host interface for a refund desk.
+pub enum Decision {
+    Approved,
+    Rejected,
+    Escalate,
+}
+
+pub record Review {
+    decision: Decision,
+    reason: String,
+}
+
+/// Ask the risk service about one refund.
+pub extern fn risk_review(order_id: String, cents: Int) -> Review
+
+/// Pay the refund out. Returns the receipt id.
+pub extern fn issue_refund(order_id: String, cents: Int) -> String
+
+/// Email the customer. Returns false when the mail bounced.
+pub extern fn notify_customer(order_id: String, message: String) -> Bool
+`;
+
 const HOST_TOUR = `/// Host interface for a small shop backend.
 pub extern fn price_cents(sku: String) -> Int
 pub extern fn audit(line: String)
@@ -310,42 +332,47 @@ pub fn main() -> Result<Deployment, String> {
 }
 `,
   },
-  "time-travel": {
-    title: "Time Travel Debugger",
-    file: "order.mr",
-    blurb: "Record one run, then drag the scrubber across every instruction. Each stop shows the source line, the call stack, named locals, memory, fuel, and the host calls made so far. Edit the script or the host replies and the recording updates.",
+  replay: {
+    title: "Morrow Replay",
+    file: "refund.mr",
+    blurb: "Record one run, then scrub every instruction with its call stack and locals. Click any host call to answer it differently: Replay forks a new timeline offline, asks for (or simulates) the replies the recording cannot give, compares both timelines side by side, and turns either one into a permanent regression test.",
     root: "main",
-    libs: { host: HOST_SHOP },
-    export: "main",
-    args: '[["kb-75", "mouse-2", "hub-usb4"], 3]',
-    replies: '{"host.price_cents": [12900, 5900, 7900]}',
+    libs: { approvals: HOST_APPROVALS },
+    // Links made before Replay replaced Time Travel carry scripts that `import host`.
+    hiddenLibs: { host: HOST_SHOP },
+    export: "handle_refund",
+    args: '["O-981", 7450]',
+    replies: '{"approvals.risk_review": [{"decision": "Rejected", "reason": "over the 50 EUR auto-approve limit"}], "approvals.notify_customer": [true]}',
+    // What a fork answers for calls the recording never made, unless the visitor edits it.
+    simulate: {
+      "approvals.risk_review": { decision: "Approved", reason: "approved by a human reviewer" },
+      "approvals.issue_refund": "RF-2201",
+      "approvals.notify_customer": true,
+    },
     fuel: 20000,
-    source: `import host
+    source: `import approvals
 
-/// Price one order line. Three or more of a kind get 10% off.
-fn line_total(sku: String, qty: Int) -> Int {
-    let cents = host.price_cents(sku)
-    let subtotal = cents * qty
-    if qty >= 3 {
-        subtotal - subtotal / 10
+/// Decide one refund request. The risk service has the final word.
+pub fn handle_refund(order_id: String, cents: Int) -> String uses [
+    approvals.risk_review,
+    approvals.issue_refund,
+    approvals.notify_customer,
+] {
+    let review = approvals.risk_review(order_id, cents)
+    let note = match review.decision {
+        approvals.Decision::Approved => {
+            let receipt = approvals.issue_refund(order_id, cents)
+            f"refunded {cents} cents, receipt {receipt}"
+        },
+        approvals.Decision::Rejected => f"declined: {review.reason}",
+        approvals.Decision::Escalate => "sent to a human for review",
+    }
+    let sent = approvals.notify_customer(order_id, note)
+    if sent {
+        f"{order_id}: {note}"
     } else {
-        subtotal
+        f"{order_id}: {note} (email bounced)"
     }
-}
-
-pub fn main(skus: List<String>, qty: Int) -> String {
-    let mut total = 0
-    let mut priciest = ""
-    let mut top = 0
-    for sku in skus {
-        let line = line_total(sku, qty)
-        if line > top {
-            top = line
-            priciest = sku
-        }
-        total += line
-    }
-    f"total {total} cents, priciest line: {priciest}"
 }
 `,
   },
@@ -495,10 +522,10 @@ test "host is never asked for other commands" {
   },
 };
 
-export const LAB_ORDER = ["diagnostics", "v09", "profiler", "config", "time-travel", "checkpoint", "capabilities", "tests"];
+export const LAB_ORDER = ["replay", "diagnostics", "v09", "profiler", "config", "checkpoint", "capabilities", "tests"];
 
 // Old lab links keep working.
-export const LAB_ALIASES = { "break-it": "diagnostics", stepper: "time-travel", profile: "profiler", tour: "v09" };
+export const LAB_ALIASES = { "break-it": "diagnostics", "time-travel": "replay", stepper: "replay", profile: "profiler", tour: "v09" };
 
 export { CAP_NET_LINE, CAP_PURE_LINE };
 
@@ -515,7 +542,8 @@ export function tweakConfig(source, field, value) {
   return re.test(source) ? source.replace(re, `$1${value}`) : null;
 }
 
-// All modules of a preset, with `source` as the root module.
+// All modules of a preset, with `source` as the root module. `hiddenLibs` compile too but
+// stay out of the read-only interface panel.
 export function sourcesFor(preset, source) {
-  return { ...preset.libs, [preset.root]: source };
+  return { ...preset.hiddenLibs, ...preset.libs, [preset.root]: source };
 }

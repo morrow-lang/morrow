@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.13.0 changelog">v0.13.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -61,6 +61,7 @@
           <li><a class="group" href="#quickstart">1. Quickstart</a>
             <ol>
               <li><a href="#install">Install</a></li>
+              <li><a href="#morrow-init">morrow init</a></li>
               <li><a href="#first-script">First script</a></li>
               <li><a href="#manifest">morrow.toml</a></li>
               <li><a href="#cli">CLI reference</a></li>
@@ -88,6 +89,7 @@
               <li><a href="#lambdas">Lambdas and pipelines</a></li>
               <li><a href="#modules">Modules and aliases</a></li>
               <li><a href="#capability-contracts">Capability contracts</a></li>
+              <li><a href="#refined-types">Refined types and contracts</a></li>
               <li><a href="#consts">Constants</a></li>
               <li><a href="#tests">Tests and mocks</a></li>
               <li><a href="#builtins">Built-in methods</a></li>
@@ -141,6 +143,9 @@
               <li><a href="#sealed-checkpoints">Sealed checkpoints</a></li>
               <li><a href="#replay">Record and replay</a></li>
               <li><a href="#regression-replay">Regression replay</a></li>
+              <li><a href="#morrow-replay">Morrow Replay</a></li>
+              <li><a href="#impact">morrow impact</a></li>
+              <li><a href="#compare-explore">compare and explore</a></li>
             </ol>
           </li>
           <li><a class="group" href="#embedding">6. Embedding</a>
@@ -227,6 +232,19 @@ cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
 </pre>
+
+        <h3 id="morrow-init">Start a project: morrow init</h3>
+        <p><code>morrow init</code> writes a working host application that embeds Morrow plugins. Pick the host language and one of three templates.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow init --host rust --template plugin my-plugin
+$ morrow init --host go --template rules --dry-run
+$ morrow init --host typescript --template agent --json</pre>
+        <ul>
+          <li><code>--host</code>: <code>rust</code>, <code>go</code>, <code>typescript</code> (<code>ts</code>), or <code>python</code> (<code>py</code>).</li>
+          <li><code>--template</code>: <code>plugin</code> (a typed extension with refined types, the default), <code>rules</code> (deterministic pricing rules with contracts), or <code>agent</code> (an AI agent script behind an explicit host policy).</li>
+          <li>Every project has <code>morrow.toml</code>, the typed host interface <code>interfaces/host.mr</code>, bindings generated from it, a sample plugin with tests, a host app with a transactional live reloader that records a replayable transcript, the permission baseline <code>permissions.reach.json</code>, sample transcripts in <code>traces/</code>, and a README with the next commands.</li>
+          <li>Existing files are never overwritten without <code>--force</code>. <code>--dry-run</code> prints the plan, and <code>--json</code> prints it for tools.</li>
+        </ul>
 
         <h3 id="first-script">First script</h3>
         <p>A Morrow file is a module: a list of imports, constants, types, functions, and tests. Nothing runs when a module loads. The host (or <code>morrow run</code>) calls a <code>pub fn</code> by name.</p>
@@ -838,6 +856,41 @@ error: could not check `triage` due to 1 error
 expect pub fn triage(id: String) -&gt; Result&lt;String, String&gt; uses [tickets.read_ticket, tickets.post_reply]
 </pre>
         <p>The compiler then checks the guest's export against it. The shared contract verifier (<code>morrow::verify_contract</code>, generated bindings, the C ABI, and WebAssembly) checks it again on loaded bytecode, so a plugin compiled somewhere else cannot widen its reach. Contracts limit host calls only. They do not promise that a function finishes or never traps; fuel and memory <a href="#limits">limits</a> cover that.</p>
+
+        <h3 id="refined-types">Refined types, host policies, and contracts</h3>
+        <p>A refined type is a base type plus a pure predicate. The compiler proves the predicate where it can and checks it at runtime where it cannot, so a refined value is always valid. Refined values work anywhere their base type does.</p>
+        <pre data-lang="morrow" data-title="percent.mr">
+type Percent = Int where self &gt;= 0 &amp;&amp; self &lt;= 100 else "a percent is between 0 and 100"
+
+fn discount(cents: Int, p: Percent) -&gt; Int {
+    cents * p / 100
+}
+
+pub fn apply(cents: Int, raw: Int) -&gt; Int {
+    match Percent.of(raw) {
+        Some(p) =&gt; cents - discount(cents, p),
+        None =&gt; cents,
+    }
+}</pre>
+        <ul>
+          <li><code>Percent.of(x)</code> checks a value at runtime and returns <code>Option&lt;Percent&gt;</code>. Passing a plain <code>Int</code> where the compiler cannot prove the predicate is <code>E0410</code>.</li>
+          <li><strong>Host policies</strong> are refined types on <code>extern fn</code> parameters. The host relies on them, so a call that always breaks one is <code>E0412</code> with the policy's message. When an omitted record field default breaks the policy, the diagnostic names the default and offers a fix that adds the field. The runtime check before the host call stays in place, so hostile bytecode cannot skip it.</li>
+          <li><code>requires</code> and <code>ensures</code> add function contracts. They run on entry and on every return path. A call that always breaks a precondition is <code>E0420</code>; a return that always breaks a postcondition is <code>E0421</code>.</li>
+          <li><code>assume(cond)</code> discards a property-test case whose input does not meet a precondition. Outside a <code>test</code> block it is <code>E0430</code>.</li>
+        </ul>
+        <pre data-lang="morrow" data-title="host policy">
+type InternalNote = PostReplyInput where self.visibility == PostReplyInputVisibility::Internal
+    else "an internal note could become public"
+
+pub extern fn post_internal_note(input: InternalNote) -&gt; Result&lt;PostReplyOutput, String&gt;
+
+fn ratio(a: Int, b: Int) -&gt; Int
+    requires b != 0 else "b must not be zero"
+    ensures result * b + a % b == a
+{
+    a / b
+}</pre>
+        <p>Contracts add no opcodes and no trap kinds; programs without them compile to the same bytes as before. <a class="card-link" href="/#workbench">Trigger E0412 and apply the fix on the homepage &rarr;</a></p>
 
         <h3 id="consts">Constants and pub const metadata</h3>
         <p><code>const NAME = literal</code> declares a module constant. The type can be written or inferred. Values must be literals.</p>
@@ -1810,7 +1863,7 @@ replay ok: `main` reproduced "Hello, 4 worlds with 112 moons! (gas giant=95, ice
 {"version":1,"program_sha256":"fcc1dc9b79d58d8391854561452f99fbb208049fc800c22e77db1a1ccd8d006c","export":"main","args":[],"limits":{"fuel":100000,"memory_bytes":1048576,"call_depth":64},"calls":[],"outcome":{"value":{"string":"Hello, 4 worlds with 112 moons! (gas giant=95, ice giant=16, rocky=1)"}},"stats":{"fuel_used":486,"mem_peak":1226}}
 </pre>
         <p>Rust hosts record calls with <code>morrow::record_run</code> (or <code>record_run_on</code>) and verify them with <code>replay_transcript</code>. All 15 native C ABI bindings (C99, C++20, Zig, Go, Python, Swift, C#, Java 22+ FFM, Odin, Crystal, Ruby, Julia, D, Nim, and Ada) expose the C ABI v1 flight recorder (<code>morrow_vm_set_recording</code>, <code>morrow_vm_take_transcript_json</code>, and <code>morrow_replay_json</code>). Attach the transcript to a bug report and the bug reproduces on any machine.</p>
-        <p><code>morrow replay --debug</code> steps through a recorded run forwards and backwards (step, back, break, reverse-continue), and <code>morrow dap</code> serves the same session to editors over the Debug Adapter Protocol. <a class="card-link" href="/playground.html#time-travel">Scrub a recorded run in the browser &rarr;</a></p>
+        <p><code>morrow replay --debug</code> steps through a recorded run forwards and backwards (step, back, break, reverse-continue), and <code>morrow dap</code> serves the same session to editors over the Debug Adapter Protocol. <a class="card-link" href="/playground.html#replay">Scrub a recorded run in the browser &rarr;</a></p>
 
         <h3 id="regression-replay">Regression replay: morrow test --replay</h3>
         <p>Strict replay needs the exact program that made the recording. Regression replay answers a different question: if last week's production traffic hit the new version of a script, what would change? <code>morrow test --replay</code> runs recorded transcripts against the current code and reports, for each trace, whether the output changed, whether the host calls still line up, and how fuel and memory moved.</p>
@@ -1854,6 +1907,62 @@ diff result: ok
 
       <!-- ============================================================ -->
       <section class="doc-section">
+        <h3 id="morrow-replay">Morrow Replay: fork and compare a recorded run</h3>
+        <p>Morrow Replay answers "what if the host had said something else?" without calling a live host. Take a recorded transcript, change the reply of one host call, and run the rest of the program from there. Later calls with the same extern and arguments reuse the recorded reply. A call the recording cannot answer waits for you to provide a reply.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow replay --fork 0 --reply '{"record":{"decision":{"enum":"Approved"},"reason":{"string":"ok"}}}' \
+    --provide '{"string":"RF-2201"}' --compare refund.mr run.json
+$ morrow replay --fork 0 --reply-error "risk service down" --out fork.json refund.mr run.json
+$ morrow replay --fork 0 --reply @approved.json --save-test refund_test.mr refund.mr run.json</pre>
+        <ul>
+          <li><code>--fork &lt;call&gt;</code> picks the 0-based host call to change. <code>--reply</code> takes tagged transcript JSON or <code>@file</code>; <code>--reply-error</code> makes the call fail.</li>
+          <li><code>--provide</code> and <code>--provide-error</code> answer calls the recording cannot, in order. The command exits 1 when the fork still waits for a reply.</li>
+          <li><code>--compare</code> shows both runs side by side: the common prefix, the first divergent host call, the outcome change, and fuel and memory. <code>--out</code> saves the fork as a v1 transcript, and <code>--save-test</code> writes a mocked <code>test</code> block that reproduces it.</li>
+          <li>Inside <code>morrow replay --debug</code>, the DAP server, and the VS Code extension, the same actions are <code>calls</code>, <code>fork</code>, <code>provide</code>, <code>timelines</code>, <code>switch</code>, <code>compare</code>, and <code>save-test</code>.</li>
+        </ul>
+        <p>The browser build exposes the same engine as <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code>. <a class="card-link" href="/playground.html#replay">Fork a refund decision in the playground &rarr;</a></p>
+
+        <h3 id="impact">Change impact: morrow impact</h3>
+        <p><code>morrow impact</code> replays recorded production runs against a changed script, offline, and groups what changed. It is the question to ask before you ship a rule change: which real runs would behave differently, and how?</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow impact --against traces/ --baseline rule_v1.mr rule.mr
+$ morrow impact --against traces/ --inspect g1 rule.mr
+$ morrow impact --against traces/ --save-test g1 --out rule_test.mr rule.mr
+$ morrow impact --against traces/ --fail-on behavior --json rule.mr</pre>
+        <ul>
+          <li>Each run is answered with its recorded host replies. Arguments of matching calls are compared field by field. A call to a different extern, or an extra call, cannot be answered, so that run counts as incomplete.</li>
+          <li>Changes are grouped by kind, call site, and field path (for example <code>percent: 10 -&gt; 12</code> in 12 runs), each with example runs. <code>--inspect g1</code> prints one group's representative run, and <code>--save-test g1</code> turns it into a regression test.</li>
+          <li><code>--baseline</code> takes the program the runs were recorded with, or a <code>morrow reach --json</code> snapshot. It adds a permission diff; without it, permissions are reported as unknown, never guessed.</li>
+          <li><code>--fail-on behavior|permissions|any|none</code> gates CI (default <code>any</code>). <code>--json</code> prints the morrow-impact v1 report.</li>
+        </ul>
+        <p>The browser build runs the same report through the <code>impact</code> and <code>generate_test</code> RPCs. <a class="card-link" href="/#workbench">Replay 60 orders against a pricing edit on the homepage &rarr;</a></p>
+
+        <h3 id="compare-explore">Find differences: morrow compare and morrow explore</h3>
+        <p><code>morrow compare</code> runs the same inputs through an export of two program versions and reports the first input where they disagree. <code>morrow explore</code> reports, for each branch edge of an export, whether some input reaches it.</p>
+        <pre data-lang="text" data-title="terminal">
+$ morrow compare old.mr new.mr
+Comparing `shipping` in old.mr (old) and new.mr (new).
+
+Found a minimized disagreeing input after 8 executions.
+
+  cents = 5000
+
+  old: returned 0
+  new: returned 495
+$ morrow explore new.mr
+Exploring `shipping` in new.mr (9 executions).
+
+Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
+
+  location  kind  true          false
+  new.mr:2  if    cents = 5001  cents = 0</pre>
+        <ul>
+          <li>Without <code>--domain</code>, inputs start with boundary values (0, 1, -1, and every integer constant in either program, plus or minus one), then seeded random cases. <code>--cases</code> and <code>--seed</code> control the search.</li>
+          <li><code>--domain '[{"int":[0,10000]}]'</code> gives a finite input domain. A domain that fits <code>--cases</code> is enumerated smallest first, so <code>compare</code> reports the smallest disagreeing input and <code>explore --exhaustive</code> covers every input.</li>
+          <li><code>explore --symbolic</code> runs a bounded interval explorer over <code>Int</code> and <code>Bool</code> parameters to prove edges unreachable. An uncovered edge only means the bounded search did not reach it.</li>
+          <li><code>compare --save-test</code> appends a test that pins the old result on the disagreeing input. Both commands accept <code>--json</code>. No disagreement after a bounded search is not a proof of equivalence.</li>
+        </ul>
+
         <h2 id="embedding">6. Host embedding</h2>
         <p>The Rust crate <code>morrow</code> is the reference API. Every other language goes through one C99 ABI (<code>c/include/morrow.h</code>, ABI version 1) with idiomatic wrappers on top. All bindings support blocking calls, stepped runs, and deferred host calls.</p>
 
@@ -2452,7 +2561,7 @@ try {
         <p>Allocate input in linear memory and write a UTF-8 JSON request. <code>morrow_call</code> returns a <code>BigInt</code> with the response pointer in the high 32 bits and its byte length in the low 32 bits. Refresh the memory view after calling and free both buffers with their original lengths.</p>
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 adds <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
-        <p>The browser bundle <code>morrow_wasm-0.9.0.wasm</code> is 2,014,020 bytes, or 605,958 bytes (about 592 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-0.13.0.wasm</code> is 2,401,716 bytes, or 722,363 bytes (about 705 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2550,7 +2659,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.9.0 &middot; MIT License</div>
+      <div>Morrow v0.13.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

@@ -1,0 +1,104 @@
+/// Sample pricing rules: tier discounts, coupons, and free shipping.
+///
+/// Every rule is a pure function with a contract. The host replays recorded orders against
+/// a changed rule set with `morrow impact` before it ships.
+
+import host
+
+/// Orders at or above this subtotal ship free.
+const FREE_SHIPPING_CENTS = 5000
+
+const SHIPPING_CENTS = 495
+
+/// Lines with a non-positive quantity count as zero.
+pure fn line_total(line: host.Line) -> Int
+    ensures result >= 0
+{
+    if line.quantity > 0 { line.quantity * line.unit_cents } else { 0 }
+}
+
+pure fn subtotal(order: host.Order) -> Int {
+    order.lines.fold(0, |sum, line| sum + line_total(line))
+}
+
+/// Loyalty discount in percent.
+pure fn tier_percent(tier: host.Tier) -> Int {
+    match tier {
+        host.Tier::Standard => 0,
+        host.Tier::Gold => 5,
+        host.Tier::Platinum => 10,
+    }
+}
+
+pure fn percent_of(cents: Int, percent: Int) -> Int
+    requires cents >= 0 && percent >= 0 && percent <= 100
+    ensures result >= 0 && result <= cents
+{
+    cents * percent / 100
+}
+
+pure fn shipping(order: host.Order, after_discount: Int) -> Int {
+    if after_discount >= FREE_SHIPPING_CENTS || order.tier == host.Tier::Platinum {
+        0
+    } else {
+        SHIPPING_CENTS
+    }
+}
+
+/// The pricing rule itself. It makes no host calls, so `morrow compare` can diff two
+/// versions of it on generated orders. Loyalty and coupon discounts never stack.
+pub pure fn quote(order: host.Order, coupon_percent: Int) -> host.Quote
+    requires coupon_percent >= 0 && coupon_percent <= 100
+    ensures result.total >= 0
+{
+    let loyalty = tier_percent(order.tier)
+    let percent = if coupon_percent > loyalty { coupon_percent } else { loyalty }
+    let sub = subtotal(order)
+    let discount = percent_of(sub, percent)
+    let ship = shipping(order, sub - discount)
+    let notes = if ship == 0 { ["free shipping"] } else { [] }
+    host.Quote(subtotal: sub, discount, shipping: ship, total: sub - discount + ship, notes)
+}
+
+/// Entry point the host calls for every order.
+pub fn price(order: host.Order) -> host.Quote uses [host.coupon_percent, host.audit] {
+    let coupon = match order.coupon {
+        Some(code) => host.coupon_percent(code).unwrap_or(0),
+        None => 0,
+    }
+    let priced = quote(order, coupon)
+    host.audit(f"{order.id}: total {priced.total}, discount {priced.discount}")
+    priced
+}
+
+pure fn order(tier: host.Tier, unit_cents: host.Cents, coupon: Option<String>) -> host.Order {
+    let line = host.Line(sku: "MUG-01", quantity: 2, unit_cents)
+    host.Order(id: "O-1", tier, country: "DE", lines: [line], coupon)
+}
+
+test "standard orders pay shipping" {
+    mock host.audit = |message| ()
+    let quote = price(order(host.Tier::Standard, 1000, None))
+    assert_eq(quote.total, 2495)
+}
+
+test "gold customers get five percent off" {
+    mock host.audit = |message| ()
+    let quote = price(order(host.Tier::Gold, 3000, None))
+    assert_eq(quote.discount, 300)
+    assert_eq(quote.total, 5700)
+    assert_eq(quote.notes, ["free shipping"])
+}
+
+test "a better coupon wins over the tier discount" {
+    mock host.coupon_percent = |code| if code == "SPRING20" { Some(20) } else { None }
+    mock host.audit = |message| ()
+    let quote = price(order(host.Tier::Gold, 1000, Some("SPRING20")))
+    assert_eq(quote.discount, 400)
+}
+
+test "the discount never exceeds the subtotal"(cents: Int, percent: Int) {
+    assume(cents >= 0)
+    assume(percent >= 0 && percent <= 100)
+    assert(percent_of(cents, percent) <= cents)
+}

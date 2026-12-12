@@ -1,20 +1,54 @@
-// Lab 03, Time Travel Debugger: record one run, then scrub across every instruction.
+// Lab 01, Morrow Replay: record one run, scrub across every instruction, then fork it.
 //
 // A pure export is opened directly with `debug_open`. An export that reaches host
 // functions is first recorded through the stepped VM with the visitor's replies, and the
 // resulting transcript is opened instead. Either way the session replays offline.
+//
+// Every host call of the active timeline is listed (`debug_calls`). Clicking one forks a
+// new timeline with a different reply (`debug_fork`); calls the recording cannot answer
+// pause the fork until the visitor or the simulator supplies them (`debug_provide`).
+// Finished timelines compare side by side (`debug_compare`) and export as a regression
+// test (`debug_test`).
 
 import { $, badge, code, h, put, svg, tok } from "./dom.js";
 import { clampInt, copyText, debounce, fmtInt } from "./format.js";
-import { ReplyBook, recordedToText } from "./host-values.js";
+import { ReplyBook, defaultPlain, enumChoices, recordedToPlain, recordedToText, setPath } from "./host-values.js";
 import { recordRun, typedArgs } from "./stepped-run.js";
-import { encodeShare, shareInt, shareText, shareUrl } from "./share.js";
+import { encodeDemoShare, shareInt, shareText, shareUrl } from "./share.js";
 import { renderedNodes } from "./syntax.js";
 
 const MAX_FUEL = 200000;
 const SPARK_W = 600;
 const SPARK_H = 56;
 const RUN_LIMITS = { memory: 1048576, depth: 64 };
+const MAX_AUTOFILL = 32;
+const MAX_REPLY_CHARS = 4096;
+
+// Pick the simulated reply for a call the recording cannot answer: the preset's table,
+// then the visitor's reply list, then a harmless default of the extern's return type.
+export function simulatedReply(preset, schema, externName) {
+  if (preset.simulate && Object.prototype.hasOwnProperty.call(preset.simulate, externName)) {
+    return preset.simulate[externName];
+  }
+  const ext = ((schema && schema.externs) || []).find((x) => x.name === externName);
+  return ext ? defaultPlain(ext.return, schema) : null;
+}
+
+// One line per field change: `decision: Decision::Rejected -> Decision::Approved`.
+export function diffLines(diff) {
+  if (!diff || !diff.changes) return [];
+  return diff.changes.map((c) => `${c.path}: ${c.before_display ?? "-"} -> ${c.after_display ?? "-"}`);
+}
+
+const STATUS_TEXT = {
+  same: "same call, same reply",
+  reply_changed: "reply changed",
+  args_changed: "arguments changed",
+  both_changed: "arguments and reply changed",
+  extern_changed: "a different host function was called",
+  only_in_a: "only in the first timeline",
+  only_in_b: "only in the second timeline",
+};
 
 export function createTimeTravelLab(ctx) {
   const { editor, rpc, preset } = ctx;
@@ -39,6 +73,21 @@ export function createTimeTravelLab(ctx) {
   const errorEl = $("#tt-error");
   const shareBtn = $("#tt-share");
   const stepButtons = ["#tt-back-line", "#tt-back", "#tt-forward", "#tt-next-line"].map((sel) => $(sel));
+  const timelinesEl = $("#rp-timelines");
+  const rpCallsEl = $("#rp-calls");
+  const rpCallsTitle = $("#rp-calls-title");
+  const forkBox = $("#rp-fork");
+  const forkHead = $("#rp-fork-head");
+  const forkQuick = $("#rp-quick");
+  const forkReply = $("#rp-reply");
+  const forkBtn = $("#rp-fork-btn");
+  const pendingBox = $("#rp-pending");
+  const pendingHead = $("#rp-pending-head");
+  const pendingReply = $("#rp-provide-reply");
+  const compareEl = $("#rp-compare");
+  const testFrom = $("#rp-test-from");
+  const testBtn = $("#rp-test");
+  const testOut = $("#rp-test-out");
 
   let debug = null;
   let run = null; // { lastStep, totalFuel, hostCalls, fuelLimit, memScale }
@@ -49,6 +98,12 @@ export function createTimeTravelLab(ctx) {
   let seeking = false;
   let seq = 0;
   let cursor = null;
+  let schema = null;
+  let timelines = [];
+  let activeTimeline = 0;
+  let forkCall = null; // the debug_calls entry being answered differently
+  let paused = null; // { timeline, pending } while a fork waits for a reply
+  let lastFork = null; // { call_index, reply } of the newest finished fork, for share links
 
   argsInput.value = preset.args;
   repliesInput.value = preset.replies;
@@ -62,10 +117,29 @@ export function createTimeTravelLab(ctx) {
   function setEnabled(on) {
     range.disabled = !on;
     shareBtn.disabled = !on;
+    testBtn.disabled = !on;
     for (const button of stepButtons) button.disabled = !on;
   }
 
+  function resetReplay() {
+    timelines = [];
+    activeTimeline = 0;
+    forkCall = null;
+    paused = null;
+    lastFork = null;
+    forkBox.hidden = true;
+    pendingBox.hidden = true;
+    testOut.hidden = true;
+    put(timelinesEl);
+    put(rpCallsEl);
+    put(testFrom);
+    put(compareEl, h("p", { class: "pg-meta" }, "Click any host call above to answer it differently. The fork and the recording then appear here side by side."));
+    delete compareEl.dataset.divergenceCall;
+    delete compareEl.dataset.outcomeChanged;
+  }
+
   async function closeSession() {
+    resetReplay();
     if (debug === null) return;
     const id = debug;
     debug = null;
@@ -118,7 +192,7 @@ export function createTimeTravelLab(ctx) {
       return;
     }
     editor.markErrors([]);
-    const schema = built.schema;
+    schema = built.schema;
     if (!schema.exports.length) {
       rpc("drop", { handle: built.handle });
       fail("No export", "Add a `pub fn` to debug.");
@@ -180,6 +254,272 @@ export function createTimeTravelLab(ctx) {
     const res = await rpc("debug_seek", { debug, fuel: Math.min(target, run.totalFuel) });
     if (stale()) return;
     render(res.ok ? res.stop : opened.stop);
+    await refreshCalls();
+  }
+
+  // Load the scrubber for the active timeline after a fork, provide, or switch.
+  async function loadActive(info, seekFuel) {
+    const timeline = await rpc("debug_timeline", { debug, max_points: SPARK_W });
+    if (!timeline.ok || !run) return;
+    run = {
+      ...run,
+      lastStep: Math.max(0, (info.total_steps || 1) - 1),
+      totalFuel: info.total_fuel,
+      hostCalls: info.calls,
+      memScale: Math.max(1, ...timeline.points.map((p) => p.mem_live)),
+    };
+    drawSpark(timeline.points);
+    range.max = String(run.lastStep);
+    previousLocals = new Map();
+    const target = seekFuel === undefined ? run.totalFuel : Math.min(seekFuel, run.totalFuel);
+    const res = await rpc("debug_seek", { debug, fuel: target });
+    if (res.ok) render(res.stop);
+  }
+
+  // ---------------------------------------------------------------------------------
+  // Replay: host calls, forks, comparison, and regression tests
+  // ---------------------------------------------------------------------------------
+
+  function plainReply(call) {
+    if (call.error !== undefined && call.reply === undefined) return null;
+    return recordedToPlain(call.reply, schema);
+  }
+
+  function timelineLabel(t) {
+    return t.id === 0 ? "recorded" : `fork #${t.id}: ${t.label}`;
+  }
+
+  async function refreshCalls() {
+    if (debug === null) return;
+    const res = await rpc("debug_calls", { session: debug });
+    if (!res.ok) return;
+    timelines = res.timelines || [];
+    activeTimeline = res.active_timeline;
+    const active = timelines.find((t) => t.id === activeTimeline);
+    rpCallsTitle.textContent = `Every host call in ${active ? timelineLabel(active) : "this run"}: ${res.total} (debug_calls)`;
+    put(rpCallsEl, res.calls.length
+      ? res.calls.map((call, i) => {
+        const provenance = (res.provenance || [])[i] || "recorded";
+        const button = h("button", { type: "button", class: "rp-call", dataset: { index: String(call.call_index), extern: call.extern } },
+          h("span", { class: "rp-call-sig" }, tok("dim", `#${call.call_index} `),
+            code(`${call.extern}(${call.args.map(recordedToText).join(", ")})`)),
+          h("span", { class: "rp-call-reply" },
+            call.error !== undefined && call.reply === undefined
+              ? tok("err", `HostError: ${call.error}`)
+              : ["-> ", code(recordedToText(call.reply))]),
+          h("span", { class: `rp-prov rp-prov-${provenance}` }, provenance),
+          h("span", { class: "rp-call-edit" }, "Change reply"));
+        button.addEventListener("click", () => openFork(call));
+        return h("li", null, button);
+      })
+      : h("li", { class: "tt-empty" }, "this run made no host calls: fork it with new arguments in the form above"));
+    put(timelinesEl, timelines.map((t) => {
+      const chip = h("button", {
+        type: "button",
+        class: `rp-timeline${t.id === activeTimeline ? " active" : ""}${t.status === "awaiting_reply" ? " paused" : ""}`,
+        "aria-pressed": String(t.id === activeTimeline),
+        dataset: { timeline: String(t.id), status: t.status },
+        disabled: t.status !== "complete",
+      }, timelineLabel(t), t.status === "awaiting_reply" ? " (waiting for a reply)" : "");
+      chip.addEventListener("click", () => switchTo(t.id));
+      return chip;
+    }));
+    const finished = timelines.filter((t) => t.status === "complete");
+    put(testFrom, finished.map((t) => h("option", { value: String(t.id) }, timelineLabel(t))));
+    testFrom.value = String(activeTimeline);
+  }
+
+  function openFork(call) {
+    forkCall = call;
+    const ext = (schema.externs || []).find((x) => x.name === call.extern);
+    const current = plainReply(call);
+    put(forkHead, "Answer host call ", code(`#${call.call_index} ${call.extern}`), " differently. Replay re-runs everything before it unchanged and everything after it for real.");
+    forkReply.value = JSON.stringify(current);
+    const choices = ext ? enumChoices(ext.return, schema) : [];
+    put(forkQuick, choices.flatMap((choice) => choice.variants.map((variant) => {
+      const label = choice.path.filter((p) => p !== "Ok").concat(variant).join(": ");
+      const button = h("button", { type: "button", class: "btn btn-secondary btn-sm", dataset: { variant } }, label);
+      button.addEventListener("click", () => {
+        let value;
+        try {
+          value = JSON.parse(forkReply.value);
+        } catch {
+          value = current;
+        }
+        forkReply.value = JSON.stringify(setPath(value, choice.path, variant));
+        fork(variant);
+      });
+      return button;
+    })));
+    forkBox.hidden = false;
+    forkReply.focus({ preventScroll: true });
+  }
+
+  function replyText(text) {
+    const trimmed = String(text).trim();
+    if (trimmed.length > MAX_REPLY_CHARS) throw new Error(`a reply may be at most ${MAX_REPLY_CHARS} characters`);
+    JSON.parse(trimmed);
+    return trimmed;
+  }
+
+  async function fork(hint) {
+    if (debug === null || !forkCall) return;
+    let reply;
+    try {
+      reply = replyText(forkReply.value);
+    } catch (err) {
+      ctx.flash(`Reply is not valid JSON: ${err.message}`, "err");
+      return;
+    }
+    const what = typeof hint === "string" ? hint : reply.length > 24 ? "edited reply" : reply;
+    const label = `${forkCall.extern.split(".").pop()} #${forkCall.call_index} -> ${what}`;
+    setState("Forking", "warn");
+    const res = await rpc("debug_fork", { session: debug, call_index: forkCall.call_index, label, reply_json: reply });
+    if (!res.ok) {
+      setState("Fork refused", "err");
+      ctx.flash(res.error || "debug_fork failed", "err");
+      return;
+    }
+    lastFork = { call_index: forkCall.call_index, reply };
+    forkBox.hidden = true;
+    await landed(res);
+  }
+
+  // A fork or provide returned: either the timeline finished or it waits for a reply.
+  async function landed(res) {
+    if (res.status === "awaiting_reply") {
+      paused = { timeline: res.timeline_id, pending: res.pending };
+      const p = res.pending;
+      put(pendingHead, tok("warn", "The fork took a new path. "), "Host call ", code(`#${p.call_index} ${p.extern}(${(p.args_display || []).join(", ")})`),
+        " never happened in the recording, so nothing can answer it. Supply a reply, or let the simulator fill in every remaining call.");
+      pendingReply.value = JSON.stringify(simulatedReply(preset, schema, p.extern));
+      pendingBox.hidden = false;
+      setState(`Fork waits on ${p.extern}`, "warn");
+      await refreshCalls();
+      return;
+    }
+    paused = null;
+    pendingBox.hidden = true;
+    await loadActive(res);
+    await refreshCalls();
+    await compareWithParent(res.timeline_id);
+  }
+
+  async function provide(text) {
+    if (!paused) return null;
+    let reply;
+    try {
+      reply = replyText(text);
+    } catch (err) {
+      ctx.flash(`Reply is not valid JSON: ${err.message}`, "err");
+      return null;
+    }
+    const res = await rpc("debug_provide", { session: debug, timeline_id: paused.timeline, reply_json: reply });
+    if (!res.ok) {
+      ctx.flash(res.error || "debug_provide failed", "err");
+      return null;
+    }
+    return res;
+  }
+
+  async function provideOnce() {
+    const res = await provide(pendingReply.value);
+    if (res) await landed(res);
+  }
+
+  async function autofill() {
+    for (let i = 0; i < MAX_AUTOFILL && paused; i++) {
+      const res = await provide(JSON.stringify(simulatedReply(preset, schema, paused.pending.extern)));
+      if (!res) return;
+      if (res.status !== "awaiting_reply") {
+        await landed(res);
+        return;
+      }
+      paused = { timeline: res.timeline_id, pending: res.pending };
+    }
+    if (paused) await landed({ status: "awaiting_reply", timeline_id: paused.timeline, pending: paused.pending });
+  }
+
+  async function switchTo(id) {
+    if (debug === null || id === activeTimeline) return;
+    const res = await rpc("debug_switch", { session: debug, timeline_id: id });
+    if (!res.ok) {
+      ctx.flash(res.error || "debug_switch failed", "err");
+      return;
+    }
+    await loadActive(res);
+    await refreshCalls();
+  }
+
+  function side(title, outcome, fuel, simulated, mem, steps, kind) {
+    return h("div", { class: `rp-side ${kind}` },
+      h("h4", null, title),
+      h("div", { class: "rp-outcome" }, outcome),
+      h("dl", null,
+        h("dt", null, "fuel"), h("dd", null, fmtInt(fuel), simulated ? tok("dim", " (host fuel simulated)") : ""),
+        h("dt", null, "memory peak"), h("dd", null, `${fmtInt(mem)} B`),
+        h("dt", null, "steps"), h("dd", null, fmtInt(steps))));
+  }
+
+  async function compareWithParent(id) {
+    const t = timelines.find((x) => x.id === id);
+    const parent = t && t.parent !== null ? t.parent : 0;
+    if (id === parent) return;
+    const res = await rpc("debug_compare", { session: debug, timeline_a: parent, timeline_b: id });
+    if (!res.ok) {
+      put(compareEl, tok("err", res.error || "debug_compare failed"));
+      return;
+    }
+    const d = res.diff;
+    const a = timelines.find((x) => x.id === parent);
+    compareEl.dataset.divergenceCall = d.divergence_call_index === null ? "" : String(d.divergence_call_index);
+    compareEl.dataset.outcomeChanged = String(d.outcome_changed);
+    put(compareEl,
+      h("p", { class: "rp-diverge" },
+        d.divergence_call_index === null
+          ? ["The timelines share ", h("strong", null, fmtInt(d.common_prefix_steps)), " steps and then differ in the export's arguments."]
+          : ["Both timelines share the first ", h("strong", null, fmtInt(d.common_prefix_steps)), " steps, then diverge at step ",
+            h("strong", null, fmtInt(d.divergence_step_b)), ", host call ", h("strong", null, `#${d.divergence_call_index}`), "."],
+        " ", d.outcome_changed ? tok("err", "The outcome changed.") : tok("ok", "The outcome is the same.")),
+      h("div", { class: "rp-sides" },
+        side(a ? timelineLabel(a) : "recorded", d.outcome_a, d.fuel_a, false, d.mem_peak_a, d.steps_a, "a"),
+        side(t ? timelineLabel(t) : `timeline ${id}`, d.outcome_b, d.fuel_b, d.fuel_simulated, d.mem_peak_b, d.steps_b, "b")),
+      h("ol", { class: "rp-cmp-calls" }, (d.call_comparisons || []).map((c) => h("li", { dataset: { status: c.status } },
+        h("span", { class: `rp-cmp-status ${c.status}` }, STATUS_TEXT[c.status] || c.status),
+        " ", tok("dim", `#${c.call_index} `),
+        code(c.extern_a && c.extern_b && c.extern_a !== c.extern_b ? `${c.extern_a} -> ${c.extern_b}` : (c.extern_a || c.extern_b)),
+        [...diffLines(c.arg_diff).map((line) => h("div", { class: "rp-field" }, tok("dim", "arg "), line)),
+          ...diffLines(c.reply_diff).map((line) => h("div", { class: "rp-field" }, tok("dim", "reply "), line))]))),
+      d.outcome_diff && d.outcome_diff.changes && d.outcome_diff.changes.length
+        ? h("div", { class: "rp-outdiff" }, h("strong", null, "Outcome: "), diffLines(d.outcome_diff).map((line) => h("div", { class: "rp-field" }, line)))
+        : null);
+  }
+
+  async function createTest() {
+    if (debug === null) return;
+    const id = Number(testFrom.value || activeTimeline);
+    const t = timelines.find((x) => x.id === id);
+    const name = id === 0 ? "recorded run stays the same" : `what if: ${t ? t.label : `timeline ${id}`}`;
+    testBtn.disabled = true;
+    const res = await rpc("debug_test", { session: debug, timeline_id: id, test_name: name });
+    testBtn.disabled = false;
+    testOut.hidden = false;
+    if (!res.ok) {
+      testOut.dataset.passed = "false";
+      put(testOut, tok("err", res.error || "debug_test failed"));
+      return;
+    }
+    const checked = await rpc("run_tests", { root: preset.root, sources: { ...ctx.sources(), [preset.root]: `${editor.value.trimEnd()}\n\n${res.source}` } });
+    const ran = checked.ok && (checked.tests || []).find((x) => x.name === res.test_name);
+    testOut.dataset.passed = String(Boolean(ran && ran.ok));
+    testOut.dataset.timeline = String(id);
+    put(testOut,
+      tok("dim", `// debug_test: a permanent regression test for ${t ? timelineLabel(t) : `timeline ${id}`}.\n`),
+      tok("dim", "// Paste it under the script: the mocks replay every host reply of that timeline.\n"),
+      res.source,
+      "\n", ran
+        ? (ran.ok ? tok("ok", `// morrow test: "${res.test_name}" passes (${fmtInt(ran.fuel_used)} fuel)`) : tok("err", `// morrow test: "${res.test_name}" fails against the current script`))
+        : tok("err", `// morrow test could not run it: ${checked.rendered || checked.error || "no result"}`));
   }
 
   function drawSpark(points) {
@@ -296,15 +636,17 @@ export function createTimeTravelLab(ctx) {
   }
 
   function sharePayload() {
-    return {
-      lab: "time-travel",
-      source: editor.value,
+    const inputs = {
       export: exportSel.value,
       args: argsInput.value,
       replies: repliesInput.value,
       fuel: run ? run.fuelLimit : clampInt(fuelInput.value, preset.fuel, 1, MAX_FUEL),
-      at: stop ? stop.fuel_used : 0,
     };
+    if (lastFork && activeTimeline !== 0) {
+      inputs.fork_call = lastFork.call_index;
+      inputs.fork_reply = lastFork.reply;
+    }
+    return { demo: "replay", source: editor.value, inputs, seed: 0, tick: stop ? stop.fuel_used : 0 };
   }
 
   range.addEventListener("input", () => seekSoon(Number(range.value)));
@@ -314,7 +656,11 @@ export function createTimeTravelLab(ctx) {
   $("#tt-next-line").addEventListener("click", () => step("over"));
   $("#tt-run").addEventListener("click", () => record());
   shareBtn.addEventListener("click", async () => {
-    const hash = encodeShare(sharePayload());
+    const hash = encodeDemoShare(sharePayload());
+    if (!hash) {
+      ctx.flash("This script is too large for a share link", "err");
+      return;
+    }
     history.replaceState(null, "", hash);
     const copied = await copyText(shareBtn, shareUrl(hash));
     ctx.flash(copied ? "Link copied: it opens at this exact instruction" : "Link is in the address bar", "ok");
@@ -322,8 +668,14 @@ export function createTimeTravelLab(ctx) {
   const rerecord = debounce(() => record(stop ? stop.fuel_used : undefined), 350);
   for (const input of [argsInput, repliesInput, fuelInput]) input.addEventListener("input", rerecord);
   exportSel.addEventListener("change", () => record());
+  forkBtn.addEventListener("click", () => fork());
+  $("#rp-fork-cancel").addEventListener("click", () => { forkBox.hidden = true; forkCall = null; });
+  $("#rp-provide").addEventListener("click", provideOnce);
+  $("#rp-autofill").addEventListener("click", autofill);
+  testBtn.addEventListener("click", createTest);
 
   setEnabled(false);
+  resetReplay();
 
   return {
     enter() { record(stop ? stop.fuel_used : undefined); },
@@ -339,8 +691,10 @@ export function createTimeTravelLab(ctx) {
       fuelInput.value = String(preset.fuel);
       stop = null;
     },
-    // Load a share link: fill the form as plain text, record, and seek to its fuel step.
-    openShare(link) {
+    // Load a share link: fill the form as plain text, record, re-apply its fork, and seek
+    // to its fuel step. `link` is a v1 lab link or a v2 demo link turned into the same
+    // fields by the playground.
+    async openShare(link) {
       editor.set(shareText(link.source, 65536, preset.source));
       argsInput.value = shareText(link.args, 4096, preset.args);
       repliesInput.value = shareText(link.replies, 8192, preset.replies);
@@ -348,7 +702,22 @@ export function createTimeTravelLab(ctx) {
       const wantedExport = shareText(link.export, 128, preset.export);
       put(exportSel, h("option", { value: wantedExport }, wantedExport));
       stop = null;
-      return record(shareInt(link.at, 0, MAX_FUEL, 0));
+      const at = shareInt(link.at, 0, MAX_FUEL, 0);
+      const forkAt = shareInt(link.fork_call, 0, 4096, -1);
+      const forkWith = shareText(link.fork_reply, MAX_REPLY_CHARS, null);
+      await record(forkAt >= 0 && forkWith !== null ? undefined : at);
+      if (forkAt < 0 || forkWith === null || debug === null) return;
+      const calls = await rpc("debug_calls", { session: debug, timeline_id: 0 });
+      const target = calls.ok && calls.calls.find((c) => c.call_index === forkAt);
+      if (!target) return;
+      forkCall = target;
+      forkReply.value = forkWith;
+      await fork();
+      if (paused) await autofill();
+      if (debug !== null && run) {
+        const res = await rpc("debug_seek", { debug, fuel: Math.min(at, run.totalFuel) });
+        if (res.ok) render(res.stop);
+      }
     },
   };
 }

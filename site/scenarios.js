@@ -220,7 +220,7 @@ pub fn main() -> Result<Service, String> {
           "One C99 ABI powers C++20 (-fno-exceptions -fno-rtti), C# (.NET 8, Godot, Unity NativeAOT), and Zig, all with built-in replay.",
         ],
       },
-      playgroundLink: "/playground.html#time-travel",
+      playgroundLink: "/playground.html#replay",
       runLabel: "Run deterministic tile simulation in WASM",
       mode: "call",
       exportName: "simulate_zone",

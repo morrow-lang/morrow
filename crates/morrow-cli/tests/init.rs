@@ -1,0 +1,504 @@
+//! End-to-end tests of `morrow init` on the real binary: the file plan, `--dry-run`, `--json`,
+//! overwrite protection, every `(host, template)` scaffold, the CLI workflow each README
+//! promises, and a `cargo test` of the generated Rust hosts against this workspace's `morrow`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const HOSTS: [(&str, &str); 4] = [
+    ("rust", "src/bindings.rs"),
+    ("go", "bindings/bindings.go"),
+    ("typescript", "src/bindings.ts"),
+    ("python", "src/bindings.py"),
+];
+const TEMPLATES: [&str; 3] = ["plugin", "rules", "agent"];
+
+fn scratch(test: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("morrow-cli-init")
+        .join(test);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn morrow_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_morrow"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("spawn morrow binary")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+#[track_caller]
+fn assert_exit(out: &Output, code: i32) {
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "stdout:\n{}\nstderr:\n{}",
+        stdout(out),
+        stderr(out)
+    );
+}
+
+/// Scaffold `(host, template)` into `<parent>/<name>` and return the project directory.
+fn scaffold(parent: &Path, host: &str, template: &str, name: &str) -> PathBuf {
+    let out = morrow_in(
+        parent,
+        &["init", "--host", host, "--template", template, name],
+    );
+    assert_exit(&out, 0);
+    parent.join(name)
+}
+
+/// Every file under `dir`, relative and sorted.
+fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path.strip_prefix(root).unwrap();
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn dry_run_lists_the_plan_and_writes_nothing() {
+    let dir = scratch("dry_run");
+    let out = morrow_in(&dir, &["init", "--host", "rust", "--dry-run", "demo"]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    assert!(
+        text.starts_with("Would create the rust plugin project `demo` in demo:\n"),
+        "{text}"
+    );
+    for path in [
+        "morrow.toml",
+        "interfaces/host.mr",
+        "plugins/sample.mr",
+        "src/bindings.rs",
+        "src/main.rs",
+        "Cargo.toml",
+        "permissions.reach.json",
+        "traces/sample.json",
+        "README.md",
+    ] {
+        assert!(text.contains(&format!("\n  {path}\n")), "{path}: {text}");
+    }
+    assert!(text.contains("Nothing was written (--dry-run)."), "{text}");
+    assert!(!dir.join("demo").exists());
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+}
+
+#[test]
+fn json_reports_the_plan() {
+    let dir = scratch("json");
+    let out = morrow_in(
+        &dir,
+        &[
+            "init",
+            "--host",
+            "ts",
+            "--template",
+            "agent",
+            "--name",
+            "bot",
+            "--json",
+        ],
+    );
+    assert_exit(&out, 0);
+    let json = stdout(&out);
+    assert!(
+        json.starts_with(
+            "{\"ok\":true,\"host\":\"typescript\",\"template\":\"agent\",\"name\":\"bot\",\
+             \"dir\":\"bot\",\"dry_run\":false,\"files\":[{\"path\":\"morrow.toml\",\"bytes\":"
+        ),
+        "{json}"
+    );
+    assert!(json.ends_with("}]}\n"), "{json}");
+    let written = files_under(&dir.join("bot"));
+    for path in &written {
+        let size = fs::metadata(dir.join("bot").join(path)).unwrap().len();
+        assert!(
+            json.contains(&format!("{{\"path\":\"{path}\",\"bytes\":{size}}}")),
+            "{path} ({size} bytes) missing from {json}"
+        );
+    }
+    assert_eq!(json.matches("\"path\":").count(), written.len(), "{json}");
+
+    let out = morrow_in(
+        &dir,
+        &["init", "--host", "py", "--dry-run", "--json", "dry"],
+    );
+    assert_exit(&out, 0);
+    let json = stdout(&out);
+    assert!(json.contains("\"host\":\"python\""), "{json}");
+    assert!(json.contains("\"dry_run\":true"), "{json}");
+    assert!(json.contains("{\"path\":\"src/bindings.py\""), "{json}");
+    assert!(!dir.join("dry").exists());
+}
+
+#[test]
+fn refuses_to_overwrite_without_force() {
+    let dir = scratch("force");
+    let project = scaffold(&dir, "go", "plugin", "app");
+    let manifest = project.join("morrow.toml");
+    fs::write(&manifest, "# edited by hand\n").unwrap();
+
+    for extra in [&[][..], &["--dry-run"][..], &["--json"][..]] {
+        let mut args = vec!["init", "--host", "go", "app"];
+        args.extend_from_slice(extra);
+        let out = morrow_in(&dir, &args);
+        assert_exit(&out, 1);
+        let report = format!("{}{}", stdout(&out), stderr(&out));
+        assert!(report.contains("already contains"), "{report}");
+        assert!(report.contains("`morrow.toml`"), "{report}");
+        assert!(report.contains("--force"), "{report}");
+    }
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "# edited by hand\n");
+
+    let out = morrow_in(&dir, &["init", "--host", "go", "--force", "app"]);
+    assert_exit(&out, 0);
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("host = \"interfaces/host.mr\""),
+    );
+}
+
+#[test]
+fn directory_and_name_defaults() {
+    let dir = scratch("defaults");
+    // No directory and no name: the current directory, named `morrow-plugin`.
+    let here = dir.join("here");
+    fs::create_dir_all(&here).unwrap();
+    assert_exit(&morrow_in(&here, &["init", "--host", "rust"]), 0);
+    let cargo = fs::read_to_string(here.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("name = \"morrow-plugin\""), "{cargo}");
+
+    // `--name` alone writes into `./<name>`.
+    assert_exit(
+        &morrow_in(&dir, &["init", "--host", "go", "--name", "Shop"]),
+        0,
+    );
+    let go_mod = fs::read_to_string(dir.join("Shop/go.mod")).unwrap();
+    assert!(go_mod.starts_with("module shop\n"), "{go_mod}");
+    assert!(
+        fs::read_to_string(dir.join("Shop/main.go"))
+            .unwrap()
+            .contains("\"shop/bindings\""),
+    );
+
+    // A directory alone names the project after it.
+    assert_exit(
+        &morrow_in(&dir, &["init", "--host", "ts", "nested/my-app"]),
+        0,
+    );
+    let package = fs::read_to_string(dir.join("nested/my-app/package.json")).unwrap();
+    assert!(package.contains("\"name\": \"my-app\""), "{package}");
+
+    // Usage errors exit 2.
+    for args in [
+        &["init"][..],
+        &["init", "--host", "cobol"],
+        &["init", "--host", "rust", "--template", "game"],
+        &["init", "--host", "rust", "--name", "9lives"],
+        &["init", "--host", "rust", "a", "b"],
+    ] {
+        let out = morrow_in(&dir, args);
+        assert_exit(&out, 2);
+        assert!(stderr(&out).contains("morrow init"), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn every_host_and_template_scaffolds_a_complete_project() {
+    let dir = scratch("matrix");
+    for (host, bindings) in HOSTS {
+        for template in TEMPLATES {
+            let name = format!("{host}-{template}");
+            let project = scaffold(&dir, host, template, &name);
+            let files = files_under(&project);
+            let app: &[&str] = match host {
+                "rust" => &["Cargo.toml", "src/main.rs"],
+                "go" => &["go.mod", "main.go"],
+                "typescript" => &["package.json", "tsconfig.json", "src/index.ts"],
+                _ => &["pyproject.toml", "main.py"],
+            };
+            for path in [
+                "morrow.toml",
+                "interfaces/host.mr",
+                "plugins/sample.mr",
+                bindings,
+                "permissions.reach.json",
+                "traces/sample.json",
+                "README.md",
+                ".gitignore",
+            ]
+            .iter()
+            .chain(app)
+            {
+                assert!(
+                    files.contains(&(*path).to_owned()),
+                    "{name}: no {path} in {files:?}"
+                );
+            }
+            for file in &files {
+                let text = fs::read_to_string(project.join(file)).unwrap();
+                assert!(!text.contains("@@HOST"), "{name}/{file}: unfilled marker");
+                assert!(!text.contains("{{name}}"), "{name}/{file}: unfilled name");
+                assert!(
+                    !text.contains("{{package}}"),
+                    "{name}/{file}: unfilled package"
+                );
+            }
+
+            // The bindings are exactly what `morrow bindgen` writes for the interface.
+            let lang = if host == "typescript" { "ts" } else { host };
+            let mut args = vec!["bindgen", "--lang", lang];
+            if host == "go" {
+                args.extend(["--package", "bindings"]);
+            }
+            args.extend([
+                "--interface",
+                "host=interfaces/host.mr",
+                "--check",
+                bindings,
+            ]);
+            assert_exit(&morrow_in(&project, &args), 0);
+
+            // The baseline is what `morrow reach --json` reports for the sample plugin.
+            let reach = morrow_in(&project, &["reach", "--json", "plugins/sample.mr"]);
+            assert_exit(&reach, 0);
+            assert_eq!(
+                stdout(&reach),
+                fs::read_to_string(project.join("permissions.reach.json")).unwrap(),
+                "{name}"
+            );
+
+            // The Morrow sources are canonically formatted.
+            for file in ["interfaces/host.mr", "plugins/sample.mr"] {
+                assert_exit(&morrow_in(&project, &["fmt", "--check", file]), 0);
+            }
+        }
+    }
+}
+
+/// The traces each template records, besides `traces/sample.json`.
+fn traces_of(template: &str) -> &'static [&'static str] {
+    match template {
+        "plugin" => &["sample.json"],
+        "rules" => &["sample.json", "order-1002.json"],
+        _ => &["sample.json", "urgent.json"],
+    }
+}
+
+#[test]
+fn every_template_passes_the_readme_workflow() {
+    let dir = scratch("workflow");
+    for template in TEMPLATES {
+        let project = scaffold(&dir, "python", template, template);
+        let run = |args: &[&str]| {
+            let out = morrow_in(&project, args);
+            assert_exit(&out, 0);
+            stdout(&out)
+        };
+
+        let check = run(&["check", "plugins/sample.mr"]);
+        assert_eq!(check, "ok: sample (2 modules)\n", "{template}");
+
+        let test = run(&["test", "plugins/sample.mr"]);
+        assert!(
+            test.ends_with("test result: ok. 4 passed; 0 failed\n"),
+            "{template}: {test}"
+        );
+
+        let reach = run(&["reach", "plugins/sample.mr"]);
+        let expected = match template {
+            "plugin" => "complete: host.env, host.git_branches\n",
+            "rules" => "quote: (no host functions)\nprice: host.audit, host.coupon_percent\n",
+            _ => "triage: host.latest_order, host.post_note, host.post_reply, host.read_ticket\n",
+        };
+        assert_eq!(reach, expected, "{template}");
+
+        let traces = traces_of(template);
+        let mut expected: Vec<String> = traces.iter().map(|t| (*t).to_owned()).collect();
+        expected.sort();
+        assert_eq!(files_under(&project.join("traces")), expected, "{template}");
+        for trace in traces {
+            let path = format!("traces/{trace}");
+            let replay = run(&["replay", "plugins/sample.mr", &path]);
+            assert!(
+                replay.starts_with("replay ok: "),
+                "{template} {trace}: {replay}"
+            );
+            let json = run(&["replay", "--json", "plugins/sample.mr", &path]);
+            assert!(json.contains("\"ok\":true"), "{template} {trace}: {json}");
+        }
+
+        // `--debug` with the flag after the operands, as the task's README form spells it.
+        let out = Command::new(env!("CARGO_BIN_EXE_morrow"))
+            .args([
+                "replay",
+                "plugins/sample.mr",
+                "traces/sample.json",
+                "--debug",
+            ])
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        assert!(
+            stdout(&out).starts_with("morrow debugger: replaying"),
+            "{template}: {}",
+            stdout(&out)
+        );
+
+        let impact = run(&[
+            "impact",
+            "--against",
+            "traces/",
+            "--baseline",
+            "permissions.reach.json",
+            "--fail-on",
+            "any",
+            "plugins/sample.mr",
+        ]);
+        let count = traces.len();
+        let noun = if count == 1 {
+            "execution"
+        } else {
+            "executions"
+        };
+        assert_eq!(
+            impact,
+            format!(
+                "  {count} recorded {noun} replayed offline\n  0 changed behavior\n  \
+                 0 additional permissions required\n"
+            ),
+            "{template}"
+        );
+    }
+}
+
+#[test]
+fn impact_catches_a_changed_plugin() {
+    let dir = scratch("impact");
+    let project = scaffold(&dir, "rust", "rules", "rules");
+    let sample = project.join("plugins/sample.mr");
+    let rules = fs::read_to_string(&sample).unwrap();
+    let changed = rules.replace("host.Tier::Platinum => 10,", "host.Tier::Platinum => 15,");
+    let changed = changed.replace("host.Tier::Gold => 5,", "host.Tier::Gold => 25,");
+    assert_ne!(changed, rules);
+    fs::write(&sample, changed).unwrap();
+    let out = morrow_in(
+        &project,
+        &[
+            "impact",
+            "--against",
+            "traces/",
+            "--baseline",
+            "permissions.reach.json",
+            "plugins/sample.mr",
+        ],
+    );
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("1 changed behavior"), "{text}");
+    assert!(text.contains("0 additional permissions required"), "{text}");
+}
+
+/// `cargo test` of every generated Rust host, linked against this workspace's `morrow` crate
+/// so it builds offline.
+#[test]
+fn generated_rust_hosts_compile_and_pass_their_tests() {
+    let dir = scratch("cargo");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let morrow_crate = workspace.join("crates/morrow");
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("morrow-cli-init-cargo-target");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| String::from("cargo"));
+    for template in TEMPLATES {
+        let project = scaffold(&dir, "rust", template, &format!("rust-{template}"));
+        let manifest = project.join("Cargo.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let version = format!(
+            "morrow = \"{}\"",
+            env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0
+        );
+        assert!(text.contains(&version), "{text}");
+        let patched = text.replace(
+            &version,
+            &format!(
+                "morrow = {{ path = {:?} }}",
+                morrow_crate.display().to_string()
+            ),
+        );
+        // The scratch directory sits inside this workspace; keep the project out of it.
+        fs::write(&manifest, format!("{patched}\n[workspace]\n")).unwrap();
+
+        let out = Command::new(&cargo)
+            .args(["test", "--offline", "--quiet"])
+            .current_dir(&project)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env_remove("RUSTFLAGS")
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        let text = stdout(&out);
+        assert!(text.contains("test result: ok."), "{template}: {text}");
+        assert!(
+            !stderr(&out).contains("warning:"),
+            "{template}: {}",
+            stderr(&out)
+        );
+
+        let out = Command::new(&cargo)
+            .args(["run", "--offline", "--quiet"])
+            .current_dir(&project)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env_remove("RUSTFLAGS")
+            .output()
+            .unwrap();
+        assert_exit(&out, 0);
+        assert!(
+            stdout(&out).contains("loaded plugins/sample.mr as generation 1"),
+            "{template}: {}",
+            stdout(&out)
+        );
+        let replay = morrow_in(
+            &project,
+            &["replay", "plugins/sample.mr", "traces/latest.json"],
+        );
+        assert_exit(&replay, 0);
+    }
+}

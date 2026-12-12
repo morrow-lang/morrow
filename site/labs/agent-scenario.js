@@ -36,7 +36,16 @@ export const AGENT_TOOLS = {
       description: "Post a reply on a ticket.",
       inputSchema: {
         type: "object",
-        properties: { ticket_id: { type: "string" }, body: { type: "string" } },
+        properties: {
+          ticket_id: { type: "string" },
+          body: { type: "string" },
+          visibility: {
+            type: "string",
+            enum: ["public", "internal"],
+            default: "public",
+            description: "`internal` notes are hidden from the customer.",
+          },
+        },
         required: ["ticket_id", "body"],
       },
       outputSchema: {
@@ -67,27 +76,39 @@ pure fn opener(priority: tools.ReadTicketOutputPriority) -> String {
     }
 }
 
+/// Urgent tickets become internal notes: the customer never sees them.
+pure fn visibility(priority: tools.ReadTicketOutputPriority) -> tools.PostReplyInputVisibility {
+    match priority {
+        tools.ReadTicketOutputPriority::Urgent => tools.PostReplyInputVisibility::Internal,
+        tools.ReadTicketOutputPriority::Normal => tools.PostReplyInputVisibility::Public,
+    }
+}
+
 /// The contract: triage may call these two tools and nothing else.
 pub fn triage(task: String) -> Result<String, String> uses [
     tools.read_ticket,
     tools.post_reply,
 ] {
     let ticket = tools.read_ticket(task)?
-    let body = f"{opener(ticket.priority)}: {ticket.subject}"
-    let posted = tools.post_reply(body, ticket.id)?
+    let reply = tools.PostReplyInput(
+        ticket_id: ticket.id,
+        body: f"{opener(ticket.priority)}: {ticket.subject}",
+        visibility: visibility(ticket.priority),
+    )
+    let posted = tools.post_reply(reply)?
     Ok(f"{ticket.id}: posted {posted.reply_id}")
 }
 
-test "urgent tickets are escalated" {
+test "urgent tickets are escalated in an internal note" {
     mock tools.read_ticket = |id| Ok(tools.ReadTicketOutput(
         id,
         priority: tools.ReadTicketOutputPriority::Urgent,
         subject: "Login is down",
     ))
-    mock tools.post_reply = |body, id| if body.starts_with("Escalated") {
+    mock tools.post_reply = |input| if input.visibility == tools.PostReplyInputVisibility::Internal && input.body.starts_with("Escalated") {
         Ok(tools.PostReplyOutput(reply_id: "R-7"))
     } else {
-        Err(body)
+        Err(input.body)
     }
     assert_eq(triage("T-1042"), Ok("T-1042: posted R-7"))
 }

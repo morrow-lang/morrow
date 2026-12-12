@@ -1,0 +1,55 @@
+/// Host interface for a pricing rules engine.
+///
+/// The host passes every order to the rules plugin's `price` export and charges the
+/// returned quote. Rules are deterministic: the same order and host replies always give the
+/// same quote, so recorded orders replay exactly against a changed rule set.
+
+/// Customer loyalty tier.
+pub enum Tier {
+    Standard,
+    Gold,
+    Platinum,
+}
+
+/// An amount of money in cents.
+pub type Cents = Int where self >= 0 else "an amount is never negative"
+
+/// A discount percentage.
+pub type Percent = Int where self >= 0 && self <= 100 else "a percentage is between 0 and 100"
+
+/// One order line.
+pub record Line {
+    sku: String,
+    quantity: Int,
+    unit_cents: Cents,
+}
+
+/// An order to price.
+pub record Order {
+    id: String,
+    tier: Tier,
+    country: String,
+    lines: List<Line>,
+    coupon: Option<String> = None,
+}
+
+/// The priced order, in cents. The host charges `total`.
+pub record Quote {
+    subtotal: Int,
+    discount: Int,
+    shipping: Int,
+    total: Int,
+    notes: List<String> = [],
+}
+
+/// Discount percentage of an active coupon, or `None` if the code is unknown or expired.
+pub extern fn coupon_percent(code: String) -> Option<Percent>
+
+/// Record a pricing decision in the host's audit log.
+pub extern fn audit(message: String)
+
+/// Price one order.
+expect pub fn price(order: Order) -> Quote
+    requires !order.lines.is_empty() else "an order has at least one line"
+    ensures result.total >= 0 && result.total == result.subtotal - result.discount + result.shipping
+    else "the total must add up and never be negative"

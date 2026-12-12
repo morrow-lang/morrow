@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Morrow Playground: the real compiler and VM in your browser</title>
-  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 0.9 compiler and VM run in a zero-import WebAssembly worker: typed diagnostics with quick fixes, config rendering, a time-travel debugger, checkpoint handoff between workers, capability diffs, and embedded tests.">
+  <meta name="description" content="Break, rewind, and audit Morrow scripts live. The real Morrow 0.13 compiler and VM run in a zero-import WebAssembly worker: Morrow Replay forkable timelines, typed diagnostics with quick fixes, config rendering, checkpoint handoff between workers, capability diffs, and embedded tests.">
   <meta property="og:title" content="Morrow Playground">
   <meta property="og:description" content="The real Morrow compiler and sandboxed VM, running in your browser with zero host imports.">
   <meta property="og:image" content="https://morrow-lang.org/assets/social-preview.png">
@@ -24,7 +24,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.9.0 changelog">v0.9.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v0.13.0 changelog">v0.13.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html" class="active" aria-current="page">Playground</a>
@@ -55,9 +55,9 @@
           <span class="eyebrow-dot"></span>
           Live WASM sandbox
         </div>
-        <h1>Break it, rewind it, audit it. <span class="hero-accent">Right in your browser.</span></h1>
+        <h1>Rewind it, fork it, prove it. <span class="hero-accent">Right in your browser.</span></h1>
         <p class="hero-lead">
-          This page runs the real Morrow 0.9 compiler, standard library, profiler, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
+          This page runs the real Morrow 0.13 compiler, standard library, profiler, and virtual machine inside a browser Web Worker. The WebAssembly module imports zero browser APIs, so it cannot touch the network, files, or clock. Every result runs locally on your machine.
         </p>
 
         <div class="wasm-bar" aria-live="polite">
@@ -76,20 +76,20 @@
     <section class="pg-section">
       <div class="container">
         <div class="lab-tabs" role="tablist" aria-label="Playground labs">
-          <button class="lab-tab active" id="diagnostics-tab" data-lab="diagnostics" role="tab" aria-selected="true" type="button">
-            <span class="num">01</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
+          <button class="lab-tab lab-tab-star active" id="replay-tab" data-lab="replay" role="tab" aria-selected="true" type="button">
+            <span class="num">01</span><strong>Morrow Replay</strong><span class="desc">rewind, fork, compare</span>
+          </button>
+          <button class="lab-tab" id="diagnostics-tab" data-lab="diagnostics" role="tab" aria-selected="false" tabindex="-1" type="button">
+            <span class="num">02</span><strong>Compiler Diagnostics</strong><span class="desc">vs Lua &amp; Rhai</span>
           </button>
           <button class="lab-tab" id="v09-tab" data-lab="v09" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">02</span><strong>Language v0.9</strong><span class="desc">pure, uses, impl, b'x'</span>
+            <span class="num">03</span><strong>Language v0.9</strong><span class="desc">pure, uses, impl, b'x'</span>
           </button>
           <button class="lab-tab" id="profiler-tab" data-lab="profiler" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">03</span><strong>Profiler</strong><span class="desc">flame graph &amp; --diff</span>
+            <span class="num">04</span><strong>Profiler</strong><span class="desc">flame graph &amp; --diff</span>
           </button>
           <button class="lab-tab" id="config-tab" data-lab="config" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">04</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
-          </button>
-          <button class="lab-tab" id="time-travel-tab" data-lab="time-travel" role="tab" aria-selected="false" tabindex="-1" type="button">
-            <span class="num">05</span><strong>Time Travel</strong><span class="desc">scrub every instruction</span>
+            <span class="num">05</span><strong>Config Studio</strong><span class="desc">YAML, TOML, KDL, diff</span>
           </button>
           <button class="lab-tab" id="checkpoint-tab" data-lab="checkpoint" role="tab" aria-selected="false" tabindex="-1" type="button">
             <span class="num">06</span><strong>Checkpoint Handoff</strong><span class="desc">sealed MRSE, A to B</span>
@@ -129,8 +129,102 @@
           </div>
 
           <div class="pg-side">
-            <!-- 01 Compiler Diagnostics -->
-            <div class="code-window pg-panel" data-lab-panel="diagnostics">
+            <!-- 01 Morrow Replay -->
+            <div class="code-window pg-panel" data-lab-panel="replay">
+              <div class="window-bar">
+                <span class="pg-panel-title">Morrow Replay: <code>debug_open</code> / <code>debug_fork</code> / <code>debug_compare</code></span>
+                <span class="pg-badge" id="tt-state">Idle</span>
+              </div>
+              <div class="pg-panel-body">
+                <div class="cap-run-row">
+                  <label>Export <select id="tt-export"></select></label>
+                  <label class="grow">Args (JSON) <input type="text" id="tt-args" spellcheck="false" autocomplete="off"></label>
+                  <label>Fuel limit <input type="number" id="tt-fuel" min="1" max="200000" step="1000"></label>
+                </div>
+                <label class="lab-field">Host replies (JSON: each extern maps to a list of replies, one per call)
+                  <textarea id="tt-replies" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                </label>
+                <div class="pg-actions">
+                  <button class="btn btn-primary btn-sm" id="tt-run" type="button">Record Run</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-share" type="button" disabled>Copy share link</button>
+                </div>
+              </div>
+              <div class="pg-panel-body">
+                <svg class="tt-spark" id="tt-spark" viewBox="0 0 600 56" preserveAspectRatio="none" role="img" aria-label="Live memory (filled) and call depth (line) across the recording"></svg>
+                <input class="tt-range" type="range" id="tt-range" min="0" max="0" value="0" step="1" aria-label="Timeline scrubber: one stop per executed instruction" disabled>
+                <div class="meter-head tt-pos"><span id="tt-pos">step 0 / 0</span><span id="tt-result"></span></div>
+                <div class="pg-actions tt-steps">
+                  <button class="btn btn-secondary btn-sm" id="tt-back-line" type="button" disabled>Back Line</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-back" type="button" disabled>Step Back</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-forward" type="button" disabled>Step Forward</button>
+                  <button class="btn btn-secondary btn-sm" id="tt-next-line" type="button" disabled>Next Line</button>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Fuel</span><span id="tt-fuel-text">0 fuel</span></div>
+                  <div class="meter-track"><div class="meter-fill fuel" id="tt-fuel-bar"></div></div>
+                </div>
+                <div class="meter">
+                  <div class="meter-head"><span>Memory</span><span id="tt-mem-text">0 B live</span></div>
+                  <div class="meter-track"><div class="meter-fill mem" id="tt-mem-bar"></div></div>
+                </div>
+              </div>
+              <div class="pg-panel-body tt-inspect">
+                <div>
+                  <h3 class="lab-h">Call stack</h3>
+                  <ol class="tt-frames" id="tt-frames"></ol>
+                </div>
+                <div>
+                  <h3 class="lab-h" id="tt-locals-title">Locals</h3>
+                  <dl class="tt-locals" id="tt-locals"></dl>
+                </div>
+              </div>
+              <div class="pg-panel-body">
+                <h3 class="lab-h" id="tt-calls-title">Host calls so far</h3>
+                <ol class="tt-calls" id="tt-calls"></ol>
+              </div>
+              <div class="pg-panel-body rp-body">
+                <h3 class="lab-h">Timelines</h3>
+                <div class="rp-timelines" id="rp-timelines" role="group" aria-label="Timelines: click a finished one to scrub it"></div>
+                <h3 class="lab-h" id="rp-calls-title">Every host call (debug_calls)</h3>
+                <ol class="rp-calls" id="rp-calls"></ol>
+                <div class="rp-fork" id="rp-fork" hidden>
+                  <p class="rp-fork-head" id="rp-fork-head"></p>
+                  <div class="pg-actions rp-quick" id="rp-quick"></div>
+                  <label class="lab-field">New reply (JSON, typed by the extern's return type)
+                    <textarea id="rp-reply" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                  </label>
+                  <div class="pg-actions">
+                    <button class="btn btn-primary btn-sm" id="rp-fork-btn" type="button">Fork timeline</button>
+                    <button class="btn btn-secondary btn-sm" id="rp-fork-cancel" type="button">Cancel</button>
+                  </div>
+                </div>
+                <div class="rp-pending" id="rp-pending" hidden>
+                  <p id="rp-pending-head"></p>
+                  <label class="lab-field">Reply for this call (JSON)
+                    <textarea id="rp-provide-reply" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                  </label>
+                  <div class="pg-actions">
+                    <button class="btn btn-primary btn-sm" id="rp-provide" type="button">Provide reply</button>
+                    <button class="btn btn-secondary btn-sm" id="rp-autofill" type="button">Simulate the rest</button>
+                  </div>
+                </div>
+              </div>
+              <div class="pg-panel-body rp-body">
+                <h3 class="lab-h">Side by side (debug_compare)</h3>
+                <div class="rp-compare" id="rp-compare" aria-live="polite"></div>
+              </div>
+              <div class="pg-panel-body rp-body">
+                <div class="pg-actions rp-test-row">
+                  <label>From <select id="rp-test-from" aria-label="Timeline to turn into a test"></select></label>
+                  <button class="btn btn-primary btn-sm" id="rp-test" type="button" disabled>Create regression test</button>
+                </div>
+                <pre class="pg-pre rp-test-out" id="rp-test-out" hidden></pre>
+              </div>
+              <pre class="pg-pre is-error" id="tt-error" hidden></pre>
+            </div>
+
+            <!-- 02 Compiler Diagnostics -->
+            <div class="code-window pg-panel" data-lab-panel="diagnostics" hidden>
               <div class="window-bar">
                 <span class="pg-panel-title">Live <code>morrow check</code> as you type</span>
                 <button class="btn btn-primary btn-sm" id="bi-fix" type="button" disabled>Apply Quick Fix</button>
@@ -242,62 +336,6 @@
                 <span class="terminal-label">config_diff baseline current</span>
                 <pre id="cfg-diff"></pre>
               </div>
-            </div>
-
-            <!-- 03 Time Travel Debugger -->
-            <div class="code-window pg-panel" data-lab-panel="time-travel" hidden>
-              <div class="window-bar">
-                <span class="pg-panel-title">Time travel: <code>debug_open</code> / <code>debug_seek</code></span>
-                <span class="pg-badge" id="tt-state">Idle</span>
-              </div>
-              <div class="pg-panel-body">
-                <div class="cap-run-row">
-                  <label>Export <select id="tt-export"></select></label>
-                  <label class="grow">Args (JSON) <input type="text" id="tt-args" spellcheck="false" autocomplete="off"></label>
-                  <label>Fuel limit <input type="number" id="tt-fuel" min="1" max="200000" step="1000"></label>
-                </div>
-                <label class="lab-field">Host replies (JSON: each extern maps to a list of replies, one per call)
-                  <textarea id="tt-replies" rows="2" spellcheck="false" autocomplete="off"></textarea>
-                </label>
-                <div class="pg-actions">
-                  <button class="btn btn-primary btn-sm" id="tt-run" type="button">Record Run</button>
-                  <button class="btn btn-secondary btn-sm" id="tt-share" type="button" disabled>Copy Shareable Bug Link</button>
-                </div>
-              </div>
-              <div class="pg-panel-body">
-                <svg class="tt-spark" id="tt-spark" viewBox="0 0 600 56" preserveAspectRatio="none" role="img" aria-label="Live memory (filled) and call depth (line) across the recording"></svg>
-                <input class="tt-range" type="range" id="tt-range" min="0" max="0" value="0" step="1" aria-label="Timeline scrubber: one stop per executed instruction" disabled>
-                <div class="meter-head tt-pos"><span id="tt-pos">step 0 / 0</span><span id="tt-result"></span></div>
-                <div class="pg-actions tt-steps">
-                  <button class="btn btn-secondary btn-sm" id="tt-back-line" type="button" disabled>Back Line</button>
-                  <button class="btn btn-secondary btn-sm" id="tt-back" type="button" disabled>Step Back</button>
-                  <button class="btn btn-secondary btn-sm" id="tt-forward" type="button" disabled>Step Forward</button>
-                  <button class="btn btn-secondary btn-sm" id="tt-next-line" type="button" disabled>Next Line</button>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Fuel</span><span id="tt-fuel-text">0 fuel</span></div>
-                  <div class="meter-track"><div class="meter-fill fuel" id="tt-fuel-bar"></div></div>
-                </div>
-                <div class="meter">
-                  <div class="meter-head"><span>Memory</span><span id="tt-mem-text">0 B live</span></div>
-                  <div class="meter-track"><div class="meter-fill mem" id="tt-mem-bar"></div></div>
-                </div>
-              </div>
-              <div class="pg-panel-body tt-inspect">
-                <div>
-                  <h3 class="lab-h">Call stack</h3>
-                  <ol class="tt-frames" id="tt-frames"></ol>
-                </div>
-                <div>
-                  <h3 class="lab-h" id="tt-locals-title">Locals</h3>
-                  <dl class="tt-locals" id="tt-locals"></dl>
-                </div>
-              </div>
-              <div class="pg-panel-body">
-                <h3 class="lab-h" id="tt-calls-title">Host calls so far</h3>
-                <ol class="tt-calls" id="tt-calls"></ol>
-              </div>
-              <pre class="pg-pre is-error" id="tt-error" hidden></pre>
             </div>
 
             <!-- 04 Checkpoint Handoff -->
@@ -429,7 +467,7 @@
         </div>
 
         <!-- Compiler Diagnostics: the same plugin in Lua and Rhai -->
-        <div class="pg-extra" data-lab-extra="diagnostics">
+        <div class="pg-extra" data-lab-extra="diagnostics" hidden>
           <div class="section-header">
             <h2>The same plugin in Lua 5.5 and Rhai 1.27</h2>
             <p>Both load the typo without complaint. The bug waits until a user reaches that line in production.</p>
@@ -491,7 +529,7 @@ fn complete(ctx) {
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v0.9.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
+      <div>Morrow v0.13.0 &middot; MIT License &middot; runs on a zero-import WebAssembly module</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

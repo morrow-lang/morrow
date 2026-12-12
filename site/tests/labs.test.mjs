@@ -2,9 +2,11 @@
 // Run: node --test site/tests/labs.test.mjs
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { ATTACKS, CAPABILITIES } from "../labs/attacks.js";
 import { ReplyBook, plainToTagged } from "../labs/host-values.js";
@@ -14,13 +16,28 @@ import {
   TRACE_BELOW_FUEL, deniedLines, explain, fingerprint, isContained, readStack, runExport, runVerified, sliceFor,
   stackNames, trapStack, vet,
 } from "../labs/sandbox-run.js";
-import { decodeShare, encodeShare, isShareHash, shareInt, shareText } from "../labs/share.js";
+import {
+  DEMOS, MAX_DEMO_SOURCE, decodeDemoShare, decodeShare, encodeDemoShare, encodeShare, isDemoShareHash, isShareHash, sanitizeInputs,
+  shareInt, shareText,
+} from "../labs/share.js";
 import { answerHostCall, recordRun, typedArgs } from "../labs/stepped-run.js";
 import { AGENT_SOURCE, runAgentScenario, sneakySource } from "../labs/agent-scenario.js";
 import { readEnvelope, sealedFlipTargets } from "../labs/mrse.js";
 import { flameRows, flameTree } from "../labs/profiler.js";
 import { runTour } from "../labs/tour.js";
-import { HERO_SOURCE, HERO_TOOLS, diagnosticLines, runHero, toggleDelete } from "../hero.js";
+import { WORKBENCH_DEMOS } from "../hero.js";
+import { REPLAY_HELPERS, REPLAY_OPS, RuntimeWorker } from "../labs/worker-client.js";
+import { diffLines, simulatedReply } from "../labs/time-travel.js";
+import {
+  DEFAULT_SEED, TW_RULE, cloneWorld, compileRule, createWorld, hasCrowdEdit, simulate, toggleCrowdEdit, worldHash,
+} from "../demos/tiny-world.js";
+import {
+  AG_SOURCE, AG_TOOLS, agentSources, declaredUses, hasDelete, hasVisibility, interfaceExterns, runAgent, toggleDelete,
+  toggleVisibility,
+} from "../demos/ai-agent.js";
+import {
+  PR_RULE, editApplied, fieldDiffs, makeOrders, recordOrders, regressionTest, runImpact, summarize, testAgainst, toggleEdit,
+} from "../demos/prod-rule.js";
 import { ATTACK_COUNTERS } from "./expected.mjs";
 import { loadRuntime } from "./wasm.mjs";
 
@@ -67,28 +84,35 @@ test("every lab preset compiles, except the one that shows diagnostics", async (
   }
 });
 
-test("time travel: a recorded run with host calls opens, seeks, and rewinds", async () => {
-  const { call } = await loadRuntime();
-  const preset = PRESETS["time-travel"];
-  const built = await compilePreset(call, "time-travel");
+async function recordReplayPreset(call) {
+  const preset = PRESETS.replay;
+  const built = await compilePreset(call, "replay");
+  assert.equal(built.ok, true, built.rendered || built.error);
   const limits = { fuel: preset.fuel, memory: 1048576, depth: 64 };
   const recorded = await recordRun(call, {
     handle: built.handle, schema: built.schema, exportName: preset.export,
     args: JSON.parse(preset.args), limits, book: ReplyBook.parse(preset.replies),
   });
   assert.equal(recorded.ok, true, recorded.error);
-  assert.equal(recorded.calls.length, 3);
-  assert.equal(recorded.final.state, "done");
-
   const opened = await call("debug_open", {
     root: preset.root, sources: sourcesFor(preset, preset.source), transcript_json: JSON.stringify(recorded.transcript),
   });
   assert.equal(opened.ok, true, opened.error);
+  return { preset, built, recorded, opened };
+}
+
+test("replay: a recorded run with host calls opens, seeks, and rewinds", async () => {
+  const { call } = await loadRuntime();
+  const { recorded, opened } = await recordReplayPreset(call);
+  assert.deepEqual(recorded.calls.map((c) => c.extern), ["approvals.risk_review", "approvals.notify_customer"]);
+  assert.equal(recorded.final.state, "done");
+  assert.equal(recorded.final.value_canonical, '"O-981: declined: over the 50 EUR auto-approve limit"');
+  assert.equal(recorded.final.fuel_used, 59);
   assert.equal(opened.total_fuel, recorded.final.fuel_used);
 
   const timeline = await call("debug_timeline", { debug: opened.debug, max_points: 600 });
   assert.equal(timeline.points.at(-1).event, "end");
-  assert.equal(timeline.points.filter((point) => point.event === "host_call").length, 3);
+  assert.equal(timeline.points.filter((point) => point.event === "host_call").length, 2);
 
   // Two stops at the same step are identical apart from why the debugger stopped there.
   const sameStop = ({ reason, ...rest }) => rest;
@@ -104,6 +128,78 @@ test("time travel: a recorded run with host calls opens, seeks, and rewinds", as
   const forward = await call("debug_step", { debug: opened.debug, kind: "forward" });
   assert.deepEqual(sameStop(forward.stop), sameStop(middle.stop));
   await call("debug_close", { debug: opened.debug });
+});
+
+test("replay: fork call #0, provide the new calls, compare, and turn both timelines into tests", async () => {
+  const { call } = await loadRuntime();
+  const { preset, built, opened } = await recordReplayPreset(call);
+  const session = opened.debug;
+
+  const listed = await call("debug_calls", { session });
+  assert.equal(listed.ok, true, listed.error);
+  assert.equal(listed.total, 2);
+  assert.equal(listed.calls[0].extern, "approvals.risk_review");
+  assert.match(JSON.stringify(listed.calls[0].reply), /Rejected/);
+  assert.deepEqual(listed.timelines.map((t) => t.id), [0]);
+
+  const approved = JSON.stringify(simulatedReply(preset, built.schema, "approvals.risk_review"));
+  let res = await call("debug_fork", { session, call_index: 0, label: "risk_review #0 -> Approved", reply_json: approved });
+  assert.equal(res.ok, true, res.error);
+  const forkId = res.timeline_id;
+  assert.notEqual(forkId, 0);
+  const asked = [];
+  for (let i = 0; i < 8 && res.status === "awaiting_reply"; i++) {
+    asked.push(`${res.pending.call_index}:${res.pending.extern}`);
+    const reply = JSON.stringify(simulatedReply(preset, built.schema, res.pending.extern));
+    res = await call("debug_provide", { session, timeline_id: forkId, reply_json: reply });
+    assert.equal(res.ok, true, res.error);
+  }
+  assert.deepEqual(asked, ["1:approvals.issue_refund", "2:approvals.notify_customer"]);
+  assert.equal(res.status, "complete");
+
+  const after = await call("debug_calls", { session });
+  assert.equal(after.total, 3);
+  assert.deepEqual(after.timelines.map((t) => t.id).sort(), [0, forkId]);
+  assert.equal(after.timelines.find((t) => t.active).id, forkId);
+
+  const compared = await call("debug_compare", { session, timeline_a: 0, timeline_b: forkId });
+  assert.equal(compared.ok, true, compared.error);
+  const diff = compared.diff;
+  assert.equal(diff.divergence_call_index, 0);
+  assert.equal(diff.outcome_changed, true);
+  assert.deepEqual(diff.call_comparisons.map((c) => c.status), ["reply_changed", "extern_changed", "only_in_b"]);
+  assert.deepEqual([diff.fuel_a, diff.fuel_b], [59, 65]);
+  assert.ok(diffLines(diff.outcome_diff).length >= 1);
+
+  for (const id of [0, forkId]) {
+    const made = await call("debug_test", { session, timeline_id: id, test_name: `timeline ${id}` });
+    assert.equal(made.ok, true, made.error);
+    const sources = sourcesFor(preset, `${preset.source.trimEnd()}\n\n${made.source}`);
+    const ran = await call("run_tests", { root: preset.root, sources });
+    const t = (ran.tests || []).find((x) => x.name === made.test_name);
+    assert.ok(t && t.ok, `test from timeline ${id}: ${ran.rendered || ran.error}`);
+  }
+
+  const back = await call("debug_switch", { session, timeline_id: 0 });
+  assert.equal(back.ok, true, back.error);
+  const transcript = await call("debug_transcript", { session, timeline_id: forkId });
+  assert.equal(transcript.ok, true, transcript.error);
+  await call("debug_close", { debug: session });
+});
+
+test("worker client exposes a helper for every Replay and impact RPC", () => {
+  assert.deepEqual(REPLAY_OPS, [
+    "impact", "generate_test", "debug_calls", "debug_fork", "debug_provide", "debug_switch", "debug_compare",
+    "debug_transcript", "debug_test", "compare", "explore",
+  ]);
+  for (const name of REPLAY_HELPERS) assert.equal(typeof RuntimeWorker.prototype[name], "function", name);
+});
+
+test("every demo script parses", async () => {
+  const dir = new URL("../demos/", import.meta.url);
+  const files = (await readdir(dir)).filter((f) => f.endsWith(".js"));
+  assert.deepEqual(files.sort(), ["ai-agent.js", "prod-rule.js", "tiny-world.js"]);
+  for (const f of files) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(f, dir))]);
 });
 
 test("checkpoint: a frozen run finishes identically in a second instance", async () => {
@@ -399,7 +495,7 @@ test("sandbox: the plain-words summary names what was tried and which wall stopp
 });
 
 test("share links carry plain data and refuse anything malformed", () => {
-  const payload = { lab: "time-travel", source: "<img src=x onerror=alert(1)>\né\u{1F600}", at: 108 };
+  const payload = { lab: "replay", source: "<img src=x onerror=alert(1)>\né\u{1F600}", at: 108 };
   const hash = encodeShare(payload);
   assert.ok(isShareHash(hash));
   assert.match(hash, /^#v1\.[A-Za-z0-9_-]+$/);
@@ -418,6 +514,41 @@ test("share links carry plain data and refuse anything malformed", () => {
   assert.equal(shareInt(7, 0, 10, 3), 7);
 });
 
+test("v2 demo links round-trip, stay small, and drop anything that looks like a secret", () => {
+  assert.deepEqual(DEMOS, ["tiny-world", "ai-agent", "prod-rule", "replay"]);
+  const link = { demo: "ai-agent", source: "<script>alert(1)</script>\né\u{1F600}", inputs: { ticket: "Urgent", n: 3 }, seed: 7, tick: 42 };
+  const hash = encodeDemoShare(link);
+  assert.ok(isDemoShareHash(hash));
+  assert.ok(!isShareHash(hash), "a v2 link is never read as v1");
+  assert.match(hash, /^#v2\.[A-Za-z0-9_-]+$/);
+  assert.deepEqual(decodeDemoShare(hash), { v: 2, ...link });
+
+  // A v1 link still decodes exactly as before, and is not a v2 link.
+  const v1 = encodeShare({ lab: "replay", source: "x", at: 3 });
+  assert.equal(isDemoShareHash(v1), false);
+  assert.equal(decodeDemoShare(v1), null);
+  assert.deepEqual(decodeShare(v1), { v: 1, lab: "replay", source: "x", at: 3 });
+
+  assert.deepEqual(sanitizeInputs({
+    api_key: "sk-1", token: "t", password: "p", session_id: "s", transcript: "{}", Cookie: "c", authHeader: "a",
+    ok: true, ticket: "Urgent", count: 2, nested: { a: 1 }, nan: Number.NaN, "bad key": 1,
+  }), { ok: true, ticket: "Urgent", count: 2 });
+
+  assert.equal(encodeDemoShare({ demo: "elsewhere", source: "x" }), null);
+  assert.equal(encodeDemoShare({ demo: "tiny-world", source: "x".repeat(MAX_DEMO_SOURCE + 1) }), null);
+  const enc = (value) => "#v2." + Buffer.from(JSON.stringify(value)).toString("base64url");
+  assert.equal(decodeDemoShare(enc({ v: 2, demo: "nope", source: "" })), null);
+  assert.equal(decodeDemoShare(enc({ v: 1, demo: "tiny-world", source: "" })), null);
+  assert.equal(decodeDemoShare(enc([1, 2])), null);
+  assert.equal(decodeDemoShare("#v2.not base64!"), null);
+  assert.equal(decodeDemoShare("#v2." + "A".repeat(70000)), null);
+  const hostile = decodeDemoShare(enc({ v: 2, demo: "prod-rule", source: "fn", inputs: { secret: "x", edit: "gold" }, seed: -5, tick: 1e12 }));
+  assert.ok(hostile);
+  assert.deepEqual(hostile.inputs, { edit: "gold" });
+  assert.equal(hostile.seed, 0);
+  assert.equal(hostile.tick, 0);
+});
+
 test("host replies become typed values with sorted map keys", () => {
   const schema = { types: [] };
   assert.deepEqual(plainToTagged({ b: 2, a: 1 }, "Map<String, Int>", schema), {
@@ -426,27 +557,112 @@ test("host replies become typed values with sorted map keys", () => {
   assert.throws(() => plainToTagged("seven", "Int", schema));
 });
 
-test("hero: the triage script runs with the same fuel every time, and a stray tool call is E0342", async () => {
-  const { call } = await loadRuntime();
-  const first = await runHero(call, HERO_SOURCE);
-  const second = await runHero(call, HERO_SOURCE);
-  assert.equal(first.final.state, "done", JSON.stringify(first.final));
-  assert.equal(first.final.value_canonical, '"T-1042 urgent sent=true"');
-  assert.deepEqual(first.calls.map((c) => c.name), ["tools.read_ticket", "tools.post_reply"]);
-  assert.equal(first.final.fuel_used, 78);
-  assert.equal(first.final.mem_peak, 561);
-  assert.equal(second.final.fuel_used, first.final.fuel_used);
-  assert.equal(second.final.mem_peak, first.final.mem_peak);
+test("workbench: three demos, each with its own source file", () => {
+  assert.deepEqual(WORKBENCH_DEMOS.map((d) => d.key), ["tiny-world", "ai-agent", "prod-rule"]);
+  for (const demo of WORKBENCH_DEMOS) assert.equal(typeof demo.create, "function", demo.key);
+});
 
-  const evil = toggleDelete(HERO_SOURCE);
-  assert.notEqual(evil, HERO_SOURCE);
-  assert.equal(toggleDelete(evil), HERO_SOURCE);
-  const checked = await call("check", { root: "main", sources: { tools: HERO_TOOLS, main: evil } });
-  assert.equal(checked.ok, false);
-  const e0342 = checked.diagnostics.find((d) => d.code === "E0342");
-  assert.ok(e0342, JSON.stringify(checked.diagnostics));
-  assert.match(checked.rendered, /call chain: triage -> tidy_up -> tools\.delete_database/);
-  assert.ok(diagnosticLines(checked.diagnostics).length >= 2, "every hop of the chain is marked");
+test("tiny world: the same seed and rule give the same world, and an edit forks a different future", async () => {
+  const { call } = await loadRuntime();
+  const built = await compileRule(call, TW_RULE);
+  assert.equal(built.ok, true, built.rendered || built.error);
+  const start = createWorld(DEFAULT_SEED);
+  const first = await simulate(call, built.handle, start, 60);
+  const second = await simulate(call, built.handle, cloneWorld(start), 60);
+  assert.deepEqual(first.map(worldHash), second.map(worldHash), "two runs are identical tick for tick");
+
+  // Rewind to tick 20 and replay forward: the same ticks again.
+  const rewound = await simulate(call, built.handle, cloneWorld(first[19]), 40);
+  assert.deepEqual(rewound.map(worldHash), first.slice(20).map(worldHash));
+
+  const edited = toggleCrowdEdit(TW_RULE);
+  assert.ok(edited && hasCrowdEdit(edited));
+  assert.equal(toggleCrowdEdit(edited), TW_RULE);
+  const editedBuilt = await compileRule(call, edited);
+  assert.equal(editedBuilt.ok, true, editedBuilt.rendered || editedBuilt.error);
+  const forked = await simulate(call, editedBuilt.handle, cloneWorld(first[19]), 100);
+  const original = [...first.slice(20), ...await simulate(call, built.handle, cloneWorld(first[59]), 60)];
+  const diverged = forked.findIndex((w, i) => worldHash(w) !== worldHash(original[i]));
+  assert.ok(diverged >= 0, "the crowd edit changes the future");
+  await call("drop", { handle: built.handle });
+  await call("drop", { handle: editedBuilt.handle });
+});
+
+test("ai agent: the internal-note policy runs, a stray tool is E0342, and a missing visibility is E0412 with a fix", async () => {
+  const { call } = await loadRuntime();
+  const urgent = await runAgent(call, AG_SOURCE, "Urgent");
+  assert.equal(urgent.built.ok, true, urgent.built.rendered);
+  assert.equal(urgent.recorded.final.value_canonical, 'Ok("T-1042: escalated in internal note N-17")');
+  assert.deepEqual(urgent.recorded.calls.map((c) => c.extern),
+    ["mcp_tools.read_ticket", "mcp_tools.list_orders", "mcp_tools.post_internal_note"]);
+  assert.equal(urgent.recorded.final.fuel_used, 200);
+  const again = await runAgent(call, AG_SOURCE, "Urgent");
+  assert.equal(again.recorded.final.fuel_used, urgent.recorded.final.fuel_used);
+  assert.equal(again.recorded.final.mem_peak, urgent.recorded.final.mem_peak);
+  const normal = await runAgent(call, AG_SOURCE, "Normal");
+  assert.equal(normal.recorded.final.value_canonical, 'Ok("T-1042: posted R-88")');
+
+  assert.ok(interfaceExterns(urgent.built.schema).includes("mcp_tools.delete_database"));
+  assert.deepEqual(declaredUses(AG_SOURCE),
+    ["mcp_tools.list_orders", "mcp_tools.post_internal_note", "mcp_tools.post_reply", "mcp_tools.read_ticket"]);
+
+  const evil = toggleDelete(AG_SOURCE);
+  assert.ok(evil && hasDelete(evil));
+  assert.equal(toggleDelete(evil), AG_SOURCE);
+  const blocked = await call("check", { root: "main", sources: agentSources(evil) });
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.diagnostics.some((d) => d.code === "E0342"), JSON.stringify(blocked.diagnostics));
+
+  const omitted = toggleVisibility(AG_SOURCE);
+  assert.ok(omitted && !hasVisibility(omitted));
+  const policy = await call("check", { root: "main", sources: agentSources(omitted) });
+  assert.equal(policy.ok, false);
+  assert.ok(policy.diagnostics.some((d) => d.code === "E0412"), JSON.stringify(policy.diagnostics));
+  assert.match(policy.rendered, /an internal note could become public/);
+  const fixed = await call("apply_fixes", { root: "main", sources: agentSources(omitted), module: "main" });
+  assert.equal(fixed.ok, true, fixed.error);
+  assert.equal(fixed.applied, 1);
+  const formatted = await call("format", { source: fixed.sources ? fixed.sources.main : fixed.source });
+  assert.equal(formatted.ok, true, formatted.error);
+  assert.equal(formatted.formatted ?? formatted.source, AG_SOURCE);
+  assert.ok(AG_TOOLS.includes("type InternalNote"));
+});
+
+test("prod rule: impact replays 60 orders, names affected customers, and the generated test pins today", async () => {
+  const { call } = await loadRuntime();
+  const orders = makeOrders();
+  assert.deepEqual(makeOrders(), orders, "the order book is the same every time");
+  const day = await recordOrders(call, orders);
+  assert.equal(day.recorded.length, 60);
+
+  const same = await runImpact(call, PR_RULE, day);
+  assert.equal(same.ok, true, same.error);
+  assert.equal(summarize(same.report, day).changed, 0);
+
+  const expected = { gold: [12, 5], cap: [2, 2], bronze: [3, 3] };
+  for (const [id, [changed, customers]] of Object.entries(expected)) {
+    const edited = toggleEdit(PR_RULE, id);
+    assert.ok(edited && editApplied(edited, id), id);
+    assert.equal(toggleEdit(edited, id), PR_RULE, id);
+    const res = await runImpact(call, edited, day);
+    assert.equal(res.ok, true, res.error);
+    const sum = summarize(res.report, day);
+    assert.deepEqual([sum.replayed, sum.changed, sum.customers, sum.incomplete], [60, changed, customers, 0], id);
+  }
+
+  const gold = toggleEdit(PR_RULE, "gold");
+  const res = await runImpact(call, gold, day);
+  const groups = res.report.groups.map((g) => `${g.path_text}: ${g.before_display} -> ${g.after_display} x${g.affected_executions}`);
+  assert.ok(groups.includes("percent: 10 -> 12 x12"), groups.join("\n"));
+  const entry = summarize(res.report, day).changedOrders[0];
+  assert.equal(entry.order.order_id, "O-4107");
+  const before = entry.before;
+  assert.deepEqual(fieldDiffs(before, { ...before, percent: 12 }).map((d) => d.field), ["percent"]);
+
+  const made = await regressionTest(call, gold, entry, "gold 10 -> 12");
+  assert.equal(made.ok, true, made.error);
+  assert.equal(await testAgainst(call, PR_RULE, made.source, made.test_name), "pass");
+  assert.equal(await testAgainst(call, gold, made.source, made.test_name), "fail");
 });
 
 test("v0.9 tour: each program runs, and each breaking edit gives its diagnostic", async () => {

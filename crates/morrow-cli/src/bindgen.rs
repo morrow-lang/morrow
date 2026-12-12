@@ -40,26 +40,44 @@ const SYNTHETIC_ROOT: &str = "morrow_bindgen_root";
 
 pub fn bindgen(args: &BindgenArgs) -> Result<(), Failure> {
     let model = build_model(args)?;
-    let text = match args.lang {
-        BindgenLang::Rust => rust::render(&model, args.mode, args.serde),
-        BindgenLang::Contract => {
-            let mut json = contract_manifest(&model).to_json();
-            json.push('\n');
-            json
-        }
-        BindgenLang::Go => go::render(&model, args.mode, args.package.as_deref()),
-        BindgenLang::TypeScript => ts::render(&model, args.mode),
-        BindgenLang::Python => python::render(&model, args.mode),
-        BindgenLang::Swift => swift::render(&model, args.mode),
-        BindgenLang::CSharp => csharp::render(&model, args.mode, args.namespace.as_deref()),
-        BindgenLang::Zig => zig::render(&model, args.mode),
-    };
+    let text = render(&model, args);
     if let Some(path) = &args.check {
         return check_output(path, &text);
     }
     args.out
         .as_ref()
         .map_or_else(|| report::stdout(&text), |path| write_output(path, &text))
+}
+
+/// Render `model` in the language and with the options `args` selects.
+fn render(model: &Model, args: &BindgenArgs) -> String {
+    match args.lang {
+        BindgenLang::Rust => rust::render(model, args.mode, args.serde),
+        BindgenLang::Contract => {
+            let mut json = contract_manifest(model).to_json();
+            json.push('\n');
+            json
+        }
+        BindgenLang::Go => go::render(model, args.mode, args.package.as_deref()),
+        BindgenLang::TypeScript => ts::render(model, args.mode),
+        BindgenLang::Python => python::render(model, args.mode),
+        BindgenLang::Swift => swift::render(model, args.mode),
+        BindgenLang::CSharp => csharp::render(model, args.mode, args.namespace.as_deref()),
+        BindgenLang::Zig => zig::render(model, args.mode),
+    }
+}
+
+/// Bindings for an in-memory interface module, byte for byte what `morrow bindgen` writes
+/// for `args` when `args.interface.path` holds `source`. `morrow init` uses it, so the
+/// bindings it scaffolds never drift from the CLI's.
+pub fn render_source(args: &BindgenArgs, source: &str) -> Result<String, Failure> {
+    let module = ModuleText {
+        name: args.interface.name.clone(),
+        text: source.to_owned(),
+        origin: args.interface.path.display().to_string(),
+    };
+    let model = model_from(&args.interface, &[module], None)?;
+    Ok(render(&model, args))
 }
 
 /// The model's exports, externs, and constants as the shared canonical contract.
@@ -569,33 +587,46 @@ fn function_with_docs(
 // ----- model construction -----------------------------------------------------------------
 
 fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
-    let iface_name = args.interface.name.as_str();
     let contract_name = args
         .exports
         .as_deref()
         .map(morrow_project::file_module_name);
     check_names(&args.interface, contract_name.as_deref(), &args.libs)?;
 
-    let mut modules = vec![ModuleText::read(iface_name, &args.interface.path)?];
+    let mut modules = vec![ModuleText::read(
+        &args.interface.name,
+        &args.interface.path,
+    )?];
+    for lib in &args.libs {
+        modules.push(ModuleText::read(&lib.name, &lib.path)?);
+    }
+    let contract = match (&args.exports, contract_name) {
+        (Some(path), Some(name)) => Some((ModuleText::read(&name, path)?, name)),
+        _ => None,
+    };
+    model_from(&args.interface, &modules, contract)
+}
+
+/// Build the model from loaded modules: the interface first, then its libraries, plus an
+/// optional contract root module and its name.
+fn model_from(
+    interface: &Lib,
+    modules: &[ModuleText],
+    contract: Option<(ModuleText, String)>,
+) -> Result<Model, Failure> {
+    let iface_name = interface.name.as_str();
     let interface_source = modules
         .first()
         .map(|module| module.text.clone())
         .unwrap_or_default();
-    for lib in &args.libs {
-        modules.push(ModuleText::read(&lib.name, &lib.path)?);
-    }
     let synthetic = ModuleText {
         name: String::from(SYNTHETIC_ROOT),
         text: format!("import {iface_name}\n"),
         origin: String::from("<morrow bindgen>"),
     };
-    let iface = compile(&synthetic, &modules)?;
-    let contract = match (&args.exports, &contract_name) {
-        (Some(path), Some(name)) => Some((ModuleText::read(name, path)?, name.as_str())),
-        _ => None,
-    };
+    let iface = compile(&synthetic, modules)?;
     let contract = contract
-        .map(|(root, name)| compile(&root, &modules).map(|compiled| (compiled, name)))
+        .map(|(root, name)| compile(&root, modules).map(|compiled| (compiled, name)))
         .transpose()?;
 
     let mut index = Index::default();
@@ -621,7 +652,9 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
             }
         }
     }
-    let contract_root = contract.as_ref().map_or(SYNTHETIC_ROOT, |(_, name)| *name);
+    let contract_root = contract
+        .as_ref()
+        .map_or(SYNTHETIC_ROOT, |(_, name)| name.as_str());
     let programs: Vec<&Program> = std::iter::once(&*iface.program)
         .chain(contract.as_ref().map(|(compiled, _)| &*compiled.program))
         .collect();
@@ -636,7 +669,7 @@ fn build_model(args: &BindgenArgs) -> Result<Model, Failure> {
     Ok(Model {
         interface: iface_name.to_owned(),
         interface_source,
-        contract: contract.map(|(_, name)| name.to_owned()),
+        contract: contract.map(|(_, name)| name),
         types,
         externs,
         exports,

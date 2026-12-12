@@ -1,0 +1,75 @@
+/// Sample support-desk agent: answers normal tickets and escalates urgent ones.
+///
+/// `morrow reach` proves the script cannot call `host.delete_customer`, and the
+/// `InternalNote` host policy proves an escalation can never be posted publicly.
+
+import host
+
+pure fn is_resolved(status: host.Status) -> Bool {
+    match status {
+        host.Status::Solved => true,
+        _ => false,
+    }
+}
+
+/// One sentence about the customer's newest order.
+pure fn order_update(order: Option<String>) -> String {
+    match order {
+        Some(status) => f"Your latest order {status}.",
+        None => "I could not find any orders on your account yet.",
+    }
+}
+
+/// Answer one ticket. Urgent tickets get an internal note for a human instead of a reply.
+pub fn triage(ticket_id: String) -> Result<String, String> uses [
+    host.read_ticket,
+    host.latest_order,
+    host.post_reply,
+    host.post_note,
+] {
+    let ticket = host.read_ticket(ticket_id)?
+    if is_resolved(ticket.status) {
+        return Ok(f"{ticket.id}: already resolved")
+    }
+    let update = order_update(host.latest_order(ticket.customer_id)?)
+    if ticket.priority == host.Priority::Urgent {
+        let note = host.Reply(
+            ticket_id: ticket.id,
+            body: "Urgent ticket, needs a human. " + update,
+            visibility: host.Visibility::Internal,
+        )
+        let id = host.post_note(note)?
+        return Ok(f"{ticket.id}: escalated in {id}")
+    }
+    let reply = host.Reply(ticket_id: ticket.id, body: "Hi! " + update, close_ticket: true)
+    let id = host.post_reply(reply)?
+    Ok(f"{ticket.id}: answered in {id}")
+}
+
+pure fn ticket(priority: host.Priority, status: host.Status) -> host.Ticket {
+    host.Ticket(id: "T-1", subject: "Where is my order?", priority, status, customer_id: "C-7")
+}
+
+test "normal tickets get a public reply that closes them" {
+    mock host.read_ticket = |id| Ok(ticket(host.Priority::Normal, host.Status::Open))
+    mock host.latest_order = |customer| Ok(Some("is on its way"))
+    mock host.post_reply = |reply| if reply.close_ticket && reply.body == "Hi! Your latest order is on its way." { Ok("R-1") } else { Err("unexpected reply") }
+    assert_eq(triage("T-1"), Ok("T-1: answered in R-1"))
+}
+
+test "urgent tickets get an internal note" {
+    mock host.read_ticket = |id| Ok(ticket(host.Priority::Urgent, host.Status::Open))
+    mock host.latest_order = |customer| Ok(None)
+    mock host.post_note = |note| if note.visibility == host.Visibility::Internal { Ok("N-1") } else { Err("public note") }
+    assert_eq(triage("T-1"), Ok("T-1: escalated in N-1"))
+}
+
+test "resolved tickets are left alone" {
+    mock host.read_ticket = |id| Ok(ticket(host.Priority::Low, host.Status::Solved))
+    assert_eq(triage("T-1"), Ok("T-1: already resolved"))
+}
+
+test "tool errors stop the script" {
+    mock host.read_ticket = |id| Err(f"ticket {id} not found")
+    assert_eq(triage("T-9"), Err("ticket T-9 not found"))
+}

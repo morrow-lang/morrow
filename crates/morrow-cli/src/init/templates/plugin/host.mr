@@ -1,0 +1,42 @@
+/// Host interface for a completion plugin host.
+///
+/// The host implements the externs below. Every plugin supplies `complete` and may list the
+/// commands it handles in `COMMANDS`.
+
+/// What a completion row inserts.
+pub enum Kind {
+    Command,
+    Flag,
+    Branch,
+}
+
+/// Sort weight of a row: higher sorts first.
+pub type Weight = Int where self >= 0 && self <= 1000 else "a weight must be between 0 and 1000"
+
+/// One row in the completion menu.
+pub record Candidate {
+    value: String,
+    description: Option<String> = None,
+    kind: Kind,
+    weight: Weight = 0,
+}
+
+/// The command line being completed.
+pub record Context {
+    words: List<String>,
+    current: String,
+    cwd: String,
+}
+
+/// Local branch names of the repository at `cwd`, most recently used first.
+pub extern fn git_branches(cwd: String) -> List<String>
+
+/// Value of environment variable `name`, if the host chooses to expose it.
+pub extern fn env(name: String) -> Option<String>
+
+/// Completion rows for the current command line, best first.
+expect pub fn complete(ctx: Context) -> List<Candidate>
+    ensures result.len() <= 12 else "a plugin returns at most 12 rows"
+
+/// Command names the host routes to this plugin.
+expect pub const COMMANDS?: List<String>

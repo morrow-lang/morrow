@@ -9,7 +9,7 @@ import { $, $$, h, put, withCode } from "./labs/dom.js";
 import { createEditor } from "./labs/editor.js";
 import { copyText, fmtBytes, fmtInt, fmtMs } from "./labs/format.js";
 import { LAB_ALIASES, LAB_ORDER, PRESETS, sourcesFor } from "./labs/presets.js";
-import { decodeShare, isShareHash } from "./labs/share.js";
+import { decodeDemoShare, decodeShare, isDemoShareHash, isShareHash } from "./labs/share.js";
 import { highlightSource } from "./labs/syntax.js";
 import { RuntimeWorker } from "./labs/worker-client.js";
 import { createCapabilitiesLab } from "./labs/capabilities.js";
@@ -21,8 +21,8 @@ import { createTimeTravelLab } from "./labs/time-travel.js";
 import { createProfilerLab } from "./labs/profiler.js";
 import { createTourLab } from "./labs/tour.js";
 
-// `gzip -9` size of assets/morrow_wasm-0.9.0.wasm.
-const GZIP_BYTES = 605958;
+// `gzip -9` size of assets/morrow_wasm-0.13.0.wasm (2,401,716 bytes raw).
+const GZIP_BYTES = 722363;
 
 const worker = new RuntimeWorker();
 const rpc = (op, payload) => worker.call(op, payload);
@@ -60,7 +60,7 @@ const labs = {
   v09: createTourLab(contextFor("v09")),
   profiler: createProfilerLab(contextFor("profiler")),
   config: createConfigLab(contextFor("config")),
-  "time-travel": createTimeTravelLab(contextFor("time-travel")),
+  replay: createTimeTravelLab(contextFor("replay")),
   checkpoint: createCheckpointLab(contextFor("checkpoint")),
   capabilities: createCapabilitiesLab(contextFor("capabilities")),
   tests: createTestsLab(contextFor("tests")),
@@ -114,11 +114,37 @@ function selectLab(key, keepHash) {
   if (state.ready) enterLab();
 }
 
-// Open whatever the address bar names: a lab, an old lab alias, or a `#v1.` share link.
+// A `#v1.` lab link as the lab key it opens, with old lab names mapped to new ones.
+function v1Link(hash) {
+  const link = decodeShare(hash);
+  if (!link || typeof link.lab !== "string") return null;
+  const lab = Object.prototype.hasOwnProperty.call(LAB_ALIASES, link.lab) ? LAB_ALIASES[link.lab] : link.lab;
+  return Object.prototype.hasOwnProperty.call(labs, lab) ? { ...link, lab } : null;
+}
+
+// A `#v2.` Replay demo link as the fields the Replay lab reads from a v1 link.
+function v2Link(hash) {
+  const link = decodeDemoShare(hash);
+  if (!link || link.demo !== "replay") return null;
+  const { inputs } = link;
+  return {
+    lab: "replay",
+    source: link.source,
+    export: inputs.export,
+    args: inputs.args,
+    replies: inputs.replies,
+    fuel: inputs.fuel,
+    fork_call: inputs.fork_call,
+    fork_reply: inputs.fork_reply,
+    at: link.tick,
+  };
+}
+
+// Open whatever the address bar names: a lab, an old lab alias, or a share link.
 function route() {
-  if (isShareHash(location.hash)) {
-    const link = decodeShare(location.hash);
-    if (link && typeof link.lab === "string" && labs[link.lab] && labs[link.lab].openShare) {
+  if (isShareHash(location.hash) || isDemoShareHash(location.hash)) {
+    const link = isShareHash(location.hash) ? v1Link(location.hash) : v2Link(location.hash);
+    if (link && labs[link.lab].openShare) {
       pendingShare = link;
       if (state.lab === link.lab && state.ready) enterLab();
       else selectLab(link.lab, true);

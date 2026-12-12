@@ -18,15 +18,23 @@ pub struct Sources<'a> {
 impl Sources<'_> {
     fn source_set(&self, override_root: Option<&str>) -> Result<SourceSet, String> {
         let mut sources = SourceSet::new();
+        // Add the root module first, then libraries in deterministic sorted order, matching the
+        // CLI so compiled program digests and recorded transcripts replay identically.
+        if let Some(value) = self.modules.get(self.root) {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("source for `{}` must be a string", self.root))?;
+            sources
+                .add(self.root, override_root.unwrap_or(text))
+                .map_err(|err| err.to_string())?;
+        }
         for (name, value) in self.modules {
+            if name == self.root {
+                continue;
+            }
             let text = value
                 .as_str()
                 .ok_or_else(|| format!("source for `{name}` must be a string"))?;
-            let text = if name == self.root {
-                override_root.unwrap_or(text)
-            } else {
-                text
-            };
             sources.add(name, text).map_err(|err| err.to_string())?;
         }
         Ok(sources)

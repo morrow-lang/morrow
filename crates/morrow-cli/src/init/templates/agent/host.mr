@@ -1,0 +1,66 @@
+/// Host interface for a support-desk AI agent.
+///
+/// Each extern is one tool the host exposes to the agent script. The script only gets the
+/// tools its `uses [...]` ceiling names, and the host checks that ceiling before it loads
+/// the script.
+
+/// How urgent a ticket is.
+pub enum Priority {
+    Low,
+    Normal,
+    Urgent,
+}
+
+/// Where a ticket stands.
+pub enum Status {
+    Open,
+    Pending,
+    Solved,
+}
+
+/// A support ticket.
+pub record Ticket {
+    id: String,
+    subject: String,
+    priority: Priority,
+    status: Status,
+    customer_id: String,
+}
+
+/// Who can see a reply.
+pub enum Visibility {
+    Public,
+    Internal,
+}
+
+/// A reply on a ticket. Replies are public unless `visibility` says otherwise.
+pub record Reply {
+    ticket_id: String,
+    body: String,
+    visibility: Visibility = Visibility::Public,
+    close_ticket: Bool = false,
+}
+
+/// Host policy: a note for the support team must never reach the customer.
+pub type InternalNote = Reply
+    where self.visibility == Visibility::Internal
+    else "an internal note could become public"
+
+/// Read one ticket.
+pub extern fn read_ticket(id: String) -> Result<Ticket, String>
+
+/// Status line of the customer's newest order, or `None` if they have no orders.
+pub extern fn latest_order(customer_id: String) -> Result<Option<String>, String>
+
+/// Post a reply the customer sees. Returns the reply id.
+pub extern fn post_reply(reply: Reply) -> Result<String, String>
+
+/// Post a note only the support team sees. Returns the note id.
+pub extern fn post_note(note: InternalNote) -> Result<String, String>
+
+/// Permanently delete a customer. No agent script should ever reach this.
+pub extern fn delete_customer(customer_id: String) -> Result<Unit, String>
+
+/// Handle one ticket and describe what was done.
+expect pub fn triage(ticket_id: String) -> Result<String, String>
+    requires !ticket_id.is_empty() else "a ticket id is required"

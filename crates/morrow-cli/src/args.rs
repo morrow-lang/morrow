@@ -1,7 +1,7 @@
 //! Hand-written, dependency-free argument parsing for the `morrow` CLI.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use morrow::{ConfigFormat, Limits, Percent};
 
@@ -29,6 +29,7 @@ pub enum Sub {
     Config,
     Repl,
     Skills,
+    Init,
     Lsp,
     Dap,
 }
@@ -57,6 +58,7 @@ impl Sub {
             "config" => Some(Self::Config),
             "repl" => Some(Self::Repl),
             "skills" => Some(Self::Skills),
+            "init" => Some(Self::Init),
             "lsp" => Some(Self::Lsp),
             "dap" => Some(Self::Dap),
             _ => None,
@@ -86,6 +88,7 @@ impl Sub {
             Self::Config => "config",
             Self::Repl => "repl",
             Self::Skills => "skills",
+            Self::Init => "init",
             Self::Lsp => "lsp",
             Self::Dap => "dap",
         }
@@ -182,6 +185,10 @@ impl Sub {
             Self::Skills => {
                 "morrow skills list|show|install [options] (see `morrow skills --help`)"
             }
+            Self::Init => {
+                "morrow init --host <rust|go|typescript|python> [--template plugin|rules|agent] \
+                 [--name <name>] [--force] [--dry-run] [--json] [dir]"
+            }
             Self::Lsp => "morrow lsp [--stdio]",
             Self::Dap => "morrow dap",
         }
@@ -210,6 +217,7 @@ impl Sub {
             Self::Config => CONFIG_HELP,
             Self::Repl => REPL_HELP,
             Self::Skills => SKILLS_HELP,
+            Self::Init => INIT_HELP,
             Self::Lsp => LSP_HELP,
             Self::Dap => DAP_HELP,
         }
@@ -247,6 +255,8 @@ Commands:
   config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
   repl      Start an interactive type-checked Morrow shell
   skills    List, inspect, or install bundled AI agent skills
+  init      Scaffold a host app with a typed interface, generated bindings, a
+            tested plugin, a live reloader, a permission baseline, and traces
   lsp       Run the Morrow language server over stdio
   dap       Run the time-travel debug adapter (DAP) over stdio
 
@@ -760,6 +770,35 @@ Only fixes marked machine-applicable that edit <file.mr> itself are applied.
 Conflicting edits are skipped; fixes run in up to four passes, so a fix
 uncovered by an earlier one is applied too. Run `morrow check` afterwards for
 anything that still needs a human.
+";
+
+const INIT_HELP: &str = "\
+Scaffold a host application that embeds Morrow plugins.
+
+Usage:
+  morrow init --host <rust|go|typescript|python> [--template plugin|rules|agent]
+              [--name <name>] [--force] [--dry-run] [--json] [dir]
+
+Options:
+  --host <lang>         Host language: rust, go, typescript (ts), or python (py)
+  --template <kind>     plugin  typed extension plugin with refined types (default)
+                        rules   deterministic pricing rules with contracts
+                        agent   AI agent script behind an explicit host policy
+  --name <name>         Project name (default: the directory name, or morrow-plugin)
+  --force               Overwrite files that already exist
+  --dry-run             Print the planned files without writing anything
+  --json                Print {\"ok\", \"host\", \"template\", \"dir\", \"dry_run\", \"files\"}
+                        as JSON on stdout
+  -h, --help            Print help
+
+Files go to [dir]; without it, to ./<name> when --name is given, else to the
+current directory. Existing files are never overwritten without --force.
+
+Every project contains morrow.toml, the typed host interface interfaces/host.mr,
+bindings generated from it for the host language, a sample plugin with tests,
+a host application with a transactional live reloader that records a
+replayable transcript, the permission baseline permissions.reach.json, sample
+transcripts in traces/, and a README with the commands to try next.
 ";
 
 const EXPLAIN_HELP: &str = "\
@@ -1421,6 +1460,85 @@ pub struct FixArgs {
     pub input: PathBuf,
 }
 
+/// Host language of `morrow init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitHost {
+    Rust,
+    Go,
+    TypeScript,
+    Python,
+}
+
+impl InitHost {
+    /// Every host language, in documentation order.
+    #[cfg(test)]
+    pub const ALL: [Self; 4] = [Self::Rust, Self::Go, Self::TypeScript, Self::Python];
+
+    /// Parse a `--host` value, accepting `ts` and `py`.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "rust" => Self::Rust,
+            "go" => Self::Go,
+            "typescript" | "ts" => Self::TypeScript,
+            "python" | "py" => Self::Python,
+            _ => return None,
+        })
+    }
+
+    /// Canonical `--host` spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+            Self::TypeScript => "typescript",
+            Self::Python => "python",
+        }
+    }
+}
+
+/// Project template of `morrow init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitTemplate {
+    #[default]
+    Plugin,
+    Rules,
+    Agent,
+}
+
+impl InitTemplate {
+    /// Every template, in documentation order.
+    #[cfg(test)]
+    pub const ALL: [Self; 3] = [Self::Plugin, Self::Rules, Self::Agent];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "plugin" => Self::Plugin,
+            "rules" => Self::Rules,
+            "agent" => Self::Agent,
+            _ => return None,
+        })
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin",
+            Self::Rules => "rules",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitArgs {
+    pub host: InitHost,
+    pub template: InitTemplate,
+    pub name: Option<String>,
+    pub force: bool,
+    pub dry_run: bool,
+    pub json: bool,
+    pub dir: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExplainArgs {
     Code(String),
@@ -1679,6 +1797,7 @@ pub enum Command {
     Config(ConfigArgs),
     Repl(ReplArgs),
     Skills(SkillsArgs),
+    Init(InitArgs),
     Lsp,
     Dap,
 }
@@ -1708,6 +1827,7 @@ impl Command {
             Self::Skills(SkillsArgs::List(a)) => a.json,
             Self::Skills(SkillsArgs::Show(a)) => a.json,
             Self::Skills(SkillsArgs::Install(a)) => a.json,
+            Self::Init(a) => a.json,
             Self::Config(ConfigArgs::Eval(_) | ConfigArgs::Schema(_))
             | Self::Help(_)
             | Self::Version
@@ -1920,6 +2040,7 @@ pub fn parse(args: Vec<String>) -> Result<Command, UsageError> {
         Sub::Config => parse_config(&mut tokens),
         Sub::Repl => parse_repl(&mut tokens),
         Sub::Skills => parse_skills(&mut tokens),
+        Sub::Init => parse_init(&mut tokens),
         Sub::Lsp => parse_lsp(&mut tokens),
         Sub::Dap => parse_dap(&mut tokens),
     }
@@ -2419,6 +2540,102 @@ fn parse_fix(t: &mut Tokens) -> Result<Command, UsageError> {
         libs,
         input,
     }))
+}
+
+fn parse_init(t: &mut Tokens) -> Result<Command, UsageError> {
+    let mut host = None;
+    let mut template = InitTemplate::default();
+    let mut name = None;
+    let mut force = false;
+    let mut dry_run = false;
+    let mut json = false;
+    let mut dir = None;
+    while let Some(arg) = t.next_arg() {
+        match arg {
+            Arg::Flag { name: flag, inline } => match flag.as_str() {
+                "--host" => {
+                    let value = t.value(&flag, inline)?;
+                    host = Some(InitHost::parse(&value).ok_or_else(|| {
+                        UsageError::new(
+                            t.sub,
+                            format!(
+                                "unknown host `{value}`; expected rust, go, typescript (ts), \
+                                 or python (py)"
+                            ),
+                        )
+                    })?);
+                }
+                "--template" => {
+                    let value = t.value(&flag, inline)?;
+                    template = InitTemplate::parse(&value).ok_or_else(|| {
+                        UsageError::new(
+                            t.sub,
+                            format!("unknown template `{value}`; expected plugin, rules, or agent"),
+                        )
+                    })?;
+                }
+                "--name" => {
+                    let value = t.value(&flag, inline)?;
+                    if !is_project_name(&value) {
+                        return Err(UsageError::new(
+                            t.sub,
+                            format!(
+                                "invalid project name `{value}`; use letters, digits, `-`, and \
+                                 `_`, starting with a letter"
+                            ),
+                        ));
+                    }
+                    name = Some(value);
+                }
+                "--force" => {
+                    t.switch(&flag, inline.as_ref())?;
+                    force = true;
+                }
+                "--dry-run" => {
+                    t.switch(&flag, inline.as_ref())?;
+                    dry_run = true;
+                }
+                "--json" => {
+                    t.switch(&flag, inline.as_ref())?;
+                    json = true;
+                }
+                "-h" | "--help" => return Ok(Command::Help(Some(Sub::Init))),
+                _ => return Err(t.unknown(&flag)),
+            },
+            Arg::Positional(value) => {
+                if let Some(prev) = &dir {
+                    return Err(UsageError::new(
+                        t.sub,
+                        format!(
+                            "expected at most one directory, got `{}` and `{value}`",
+                            Path::new(prev).display()
+                        ),
+                    ));
+                }
+                dir = Some(PathBuf::from(value));
+            }
+        }
+    }
+    let host =
+        host.ok_or_else(|| UsageError::new(t.sub, "missing `--host <rust|go|typescript|python>`"))?;
+    Ok(Command::Init(InitArgs {
+        host,
+        template,
+        name,
+        force,
+        dry_run,
+        json,
+        dir,
+    }))
+}
+
+/// A project name usable as a Cargo, Go, npm, and Python package name: an ASCII letter, then
+/// ASCII letters, digits, `-`, and `_`, at most 64 bytes.
+pub fn is_project_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 64
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn parse_explain(t: &mut Tokens) -> Result<Command, UsageError> {

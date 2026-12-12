@@ -7,7 +7,9 @@ import { after, before, test } from "node:test";
 import { ATTACKS, CAPABILITIES } from "../labs/attacks.js";
 import { LAB_ORDER, PRESETS } from "../labs/presets.js";
 import { runVerified, vet } from "../labs/sandbox-run.js";
-import { decodeShare, encodeShare } from "../labs/share.js";
+import { decodeDemoShare, decodeShare, encodeShare } from "../labs/share.js";
+import { AG_SOURCE } from "../demos/ai-agent.js";
+import { DEFAULT_SEED, TW_RULE, compileRule, createWorld, simulate, worldHash } from "../demos/tiny-world.js";
 import { launchChrome } from "./cdp.mjs";
 import { ATTACK_COUNTERS } from "./expected.mjs";
 import { serve } from "./serve.mjs";
@@ -95,13 +97,22 @@ async function assertNoOverflow(page, label) {
 const labSettled = {
   diagnostics: "document.querySelector('#bi-diags').childElementCount > 0",
   config: "document.querySelector('#cfg-out').textContent.trim().length > 0",
-  "time-travel": "/^Paused at fuel/.test(document.querySelector('#tt-state').textContent)",
+  replay: "/^(Paused at fuel|Finished)/.test(document.querySelector('#tt-state').textContent) && document.querySelectorAll('#rp-calls .rp-call').length > 0",
   checkpoint: "!document.querySelector('#ck-start').disabled",
   v09: "document.querySelector('#tr-state').textContent.trim() === 'Ready'",
   profiler: "Number(document.querySelector('#pf-repeat').dataset.runs || 0) >= 1",
   capabilities: "document.querySelector('#cap-diff-badge').dataset.widened !== undefined",
   tests: "document.querySelector('#ts-results').childElementCount > 0",
 };
+
+// The home workbench has loaded the WASM module and its active demo has drawn.
+const homeSettled = (demo = "tiny-world") => ({
+  "tiny-world": "document.querySelector('#workbench').dataset.ready === 'true' && document.querySelector('#tw-stage').dataset.hash !== undefined && !document.querySelector('#tw-step').disabled",
+  "ai-agent": "document.querySelector('#workbench').dataset.ready === 'true' && document.querySelector('#ag-stage').dataset.check !== undefined",
+  "prod-rule": "document.querySelector('#workbench').dataset.ready === 'true' && document.querySelector('#pr-stage').dataset.state === 'ok'",
+})[demo];
+
+const v2Raw = (value) => "#v2." + Buffer.from(JSON.stringify(value)).toString("base64url");
 
 const sandboxSettled = (runs) => `Number(document.querySelector('#sb-verdict').dataset.runs || 0) >= ${runs}`;
 const sandboxRuns = (page) => page.evaluate("Number(document.querySelector('#sb-verdict').dataset.runs || 0)");
@@ -180,7 +191,8 @@ test("the server sends the strict Content Security Policy", async () => {
 
 test("every page at every width: no sideways scroll, console errors, or CSP violations", async () => {
   const views = [
-    ...PAGES.filter((path) => path !== "/playground.html" && path !== "/sandbox.html").map((path) => ({ path })),
+    ...PAGES.filter((path) => path !== "/" && path !== "/playground.html" && path !== "/sandbox.html").map((path) => ({ path })),
+    { path: "/", settled: homeSettled() },
     ...LAB_ORDER.map((lab) => ({ path: `/playground.html#${lab}`, settled: labSettled[lab] })),
     ...ATTACKS.map((attack) => ({ path: `/sandbox.html#${attack.id}`, settled: sandboxSettled(1) })),
   ];
@@ -242,56 +254,186 @@ test("the header keeps one row of links down to 961px on every page", async () =
   }
 });
 
-test("home hero: live check, E0342 call chain, and identical fuel on every run", async () => {
-  const page = await open("/");
-  const out = (key) => page.evaluate(`document.querySelector('#hero-out').dataset.${key} || ''`);
-  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 20000, "hero check");
-  assert.match(await page.text("#hero-out"), /triage: may call tools\.post_reply, tools\.read_ticket/);
+test("home tiny world: the rule drives the world, the scrubber rewinds exactly, and an edit forks the future", async () => {
+  const page = await open("/", 1440, { "prefers-reduced-motion": "reduce" });
+  await page.waitFor(homeSettled("tiny-world"), 20000, "tiny world to load");
+  const stage = () => page.evaluate("({ ...document.querySelector('#tw-stage').dataset })");
+  assert.equal((await stage()).ticks, "0", "reduced motion does not autoplay");
+  assert.equal(await page.evaluate("document.querySelector('#wb-input').value"), TW_RULE);
 
-  await page.click("#hero-delete");
-  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'rejected'", 8000, "E0342");
-  const rejected = await page.text("#hero-out");
-  assert.match(rejected, /error\[E0342\]: function `triage` can reach disallowed host extern `tools\.delete_database`/);
-  assert.match(rejected, /call chain: triage -> tidy_up -> tools\.delete_database/);
-  assert.match(await page.text("#hero-status"), /E0342/);
-  assert.ok(await page.evaluate("document.querySelectorAll('#hero-gutter .g-err').length") >= 3);
-  assert.equal(await page.text("#hero-delete"), "Remove tools.delete_database()");
+  // The same seed and rule in Node give the same world the page shows.
+  const { call } = await loadRuntime();
+  const built = await compileRule(call, TW_RULE);
+  const expected = [createWorld(DEFAULT_SEED), ...await simulate(call, built.handle, createWorld(DEFAULT_SEED), 30)].map(worldHash);
 
-  await page.click("#hero-run");
-  await page.waitFor("/refused before load/.test(document.querySelector('#hero-out-label').textContent)", 8000, "refused run");
-
-  await page.click("#hero-delete");
-  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 8000, "contract holds again");
-  const fuels = [];
-  for (let run = 1; run <= 3; run++) {
-    await page.click("#hero-run");
-    await page.waitFor(`document.querySelector('#hero-out').dataset.runs === '${run}' && document.querySelector('#hero-out').dataset.state === 'done'`, 8000, `run ${run}`);
-    fuels.push([await out("fuel"), await out("mem")]);
+  await page.click("#tw-play");
+  await page.waitFor("Number(document.querySelector('#tw-stage').dataset.ticks) >= 30", 20000, "30 ticks");
+  await page.click("#tw-play");
+  await page.waitFor("document.querySelector('#tw-play').getAttribute('aria-pressed') === 'false'");
+  const seek = async (tick) => {
+    await page.fill("#tw-range", tick);
+    await page.waitFor(`document.querySelector('#tw-stage').dataset.tick === '${tick}'`, 5000, `tick ${tick}`);
+    return (await stage()).hash;
+  };
+  const hashes = {};
+  for (const tick of [30, 10, 0, 30, 10]) {
+    const hash = await seek(tick);
+    if (hashes[tick]) assert.equal(hash, hashes[tick], `rewinding to tick ${tick} shows the same world`);
+    hashes[tick] = hash;
+    assert.equal(hash, expected[tick], `tick ${tick} matches the Node run`);
   }
-  assert.deepEqual(fuels, [["78", "561"], ["78", "561"], ["78", "561"]]);
-  const ran = await page.text("#hero-out");
-  assert.match(ran, /host tools\.read_ticket\("T-1042"\)/);
-  assert.match(ran, /done "T-1042 urgent sent=true"/);
-  assert.match(ran, /run #3: identical to run #1/);
+  await page.click("#tw-back");
+  await page.waitFor("document.querySelector('#tw-stage').dataset.tick === '9'");
+  await page.click("#tw-step");
+  await page.waitFor("document.querySelector('#tw-stage').dataset.tick === '10'");
+  assert.equal((await stage()).hash, hashes[10]);
 
-  await page.click("#hero-reset");
-  await page.waitFor("document.querySelector('#hero-out').dataset.state === 'ok'", 8000, "reset");
-  await assertClean(page, "home hero");
+  await page.click("#tw-edit");
+  await page.waitFor("document.querySelector('#tw-stage').dataset.forkTick === '10'", 8000, "fork at tick 10");
+  await page.waitFor("(document.querySelector('#tw-stage').dataset.divergedAt || '') !== ''", 30000, "the futures to diverge");
+  await page.click("#tw-play");
+  const forked = await stage();
+  assert.ok(Number(forked.divergedAt) > 10);
+  assert.match(await page.evaluate("document.querySelector('#wb-input').value"), /view\.crowd >= 2/);
+
+  // The share link restores the edited rule at the same tick.
+  await page.click("#tw-share");
+  const hash = await page.waitFor("location.hash.startsWith('#v2.') && location.hash");
+  const link = decodeDemoShare(hash);
+  assert.equal(link.demo, "tiny-world");
+  assert.equal(link.seed, DEFAULT_SEED);
+  assert.match(link.source, /view\.crowd >= 2/);
+  await assertClean(page, "tiny world");
   await page.close();
+
+  const shared = await open(`/${hash}`, 1440, { "prefers-reduced-motion": "reduce" });
+  await shared.waitFor(`document.querySelector('#workbench').dataset.restored === 'tiny-world' && document.querySelector('#tw-stage').dataset.tick === '${link.tick}'`, 30000, "shared world");
+  assert.equal(await shared.evaluate("document.querySelector('#wb-input').value"), link.source);
+  await assertClean(shared, "shared tiny world");
+  await shared.close();
 });
 
-test("time travel: scrubbing and stepping move named locals forwards and back", async () => {
-  const page = await open("/playground.html#time-travel");
-  await page.waitFor(labSettled["time-travel"]);
+test("home ai agent: reach and uses, E0342, E0412 with a one-click fix, and every tool call logged", async () => {
+  const page = await open("/");
+  await page.waitFor("document.querySelector('#workbench').dataset.ready === 'true'", 20000);
+  await page.click("#wb-tab-ai-agent");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.check === 'ok'", 20000, "agent check");
+  const stage = () => page.evaluate("({ ...document.querySelector('#ag-stage').dataset })");
+  assert.equal((await stage()).reach,
+    "mcp_tools.list_orders,mcp_tools.post_internal_note,mcp_tools.post_reply,mcp_tools.read_ticket");
+  assert.match(await page.text("#ag-perms"), /Never reachable.*delete_database/s);
+
+  await page.click("#ag-run");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.run === 'done'", 8000, "agent run");
+  assert.deepEqual([(await stage()).calls, (await stage()).fuel],
+    ["mcp_tools.read_ticket,mcp_tools.list_orders,mcp_tools.post_internal_note", "200"]);
+  assert.match(await page.text("#ag-log"), /done Ok\("T-1042: escalated in internal note N-17"\)/);
+
+  await page.click("#ag-delete");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.code === 'E0342'", 8000, "E0342");
+  assert.match(await page.text("#wb-out"), /delete_database/);
+  await page.click("#ag-run");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.run === 'refused'", 8000, "refused run");
+  await page.click("#ag-delete");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.check === 'ok'", 8000);
+
+  await page.click("#ag-omit");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.code === 'E0412'", 8000, "E0412");
+  assert.match(await page.text("#wb-out"), /an internal note could become public/);
+  assert.equal(await page.evaluate("document.querySelector('#ag-fix').hidden"), false);
+  await page.click("#ag-fix");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.check === 'ok'", 8000, "quick fix");
+  assert.equal(await page.evaluate("document.querySelector('#wb-input').value"), AG_SOURCE, "the fix restores the original script");
+
+  await page.fill("#ag-ticket", "Normal");
+  await page.click("#ag-run");
+  await page.waitFor("document.querySelector('#ag-stage').dataset.calls === 'mcp_tools.read_ticket,mcp_tools.list_orders,mcp_tools.post_reply'", 8000, "normal ticket");
+  await page.click("#ag-share");
+  const hash = await page.waitFor("location.hash.startsWith('#v2.') && location.hash");
+  assert.deepEqual(decodeDemoShare(hash).inputs, { ticket: "Normal" });
+  await assertClean(page, "ai agent");
+  await page.close();
+
+  const shared = await open(`/${hash}`);
+  await shared.waitFor("document.querySelector('#workbench').dataset.restored === 'ai-agent'", 20000, "shared agent");
+  assert.equal(await shared.evaluate("document.querySelector('#ag-ticket').value"), "Normal");
+  assert.equal(await shared.evaluate("document.querySelector('#wb-tab-ai-agent').getAttribute('aria-selected')"), "true");
+  await assertClean(shared, "shared agent");
+  await shared.close();
+});
+
+test("home prod rule: impact replays 60 orders, shows field diffs, and the regression test pins today", async () => {
+  const page = await open("/");
+  await page.waitFor("document.querySelector('#workbench').dataset.ready === 'true'", 20000);
+  await page.click("#wb-tab-prod-rule");
+  await page.waitFor(homeSettled("prod-rule"), 30000, "orders to record");
+  const stage = () => page.evaluate("({ ...document.querySelector('#pr-stage').dataset })");
+  let now = await stage();
+  assert.deepEqual([now.replayed, now.changed, now.customers], ["60", "0", "0"]);
+
+  await page.click('#pr-edits [data-edit="gold"]');
+  await page.waitFor("document.querySelector('#pr-stage').dataset.changed === '12'", 20000, "gold edit impact");
+  now = await stage();
+  assert.deepEqual([now.replayed, now.changed, now.customers], ["60", "12", "5"]);
+  assert.match(await page.text("#pr-groups"), /percent/);
+  assert.equal(now.selected, "O-4107");
+  assert.match(await page.text("#pr-inspect"), /O-4107/);
+
+  await page.click("#pr-test");
+  await page.waitFor("document.querySelector('#pr-test-out').dataset.edited !== undefined", 10000, "regression test");
+  assert.deepEqual(await page.evaluate("({ ...document.querySelector('#pr-test-out').dataset })"), { today: "pass", edited: "fail" });
+
+  await page.click("#pr-share");
+  const hash = await page.waitFor("location.hash.startsWith('#v2.') && location.hash");
+  const link = decodeDemoShare(hash);
+  assert.equal(link.demo, "prod-rule");
+  assert.deepEqual(link.inputs, { order: "O-4107" });
+  await assertClean(page, "prod rule");
+  await page.close();
+
+  const shared = await open(`/${hash}`);
+  await shared.waitFor("document.querySelector('#workbench').dataset.restored === 'prod-rule' && document.querySelector('#pr-stage').dataset.changed === '12'", 30000, "shared impact");
+  assert.equal(await shared.evaluate("document.querySelector('#pr-stage').dataset.selected"), "O-4107");
+  await assertClean(shared, "shared prod rule");
+  await shared.close();
+});
+
+test("home workbench: every demo fits small screens while it is used", async () => {
+  for (const width of [320, 390, 768]) {
+    const page = await open("/", width, { "prefers-reduced-motion": "reduce" });
+    await page.waitFor(homeSettled("tiny-world"), 20000);
+    await page.click("#tw-play");
+    await page.waitFor("Number(document.querySelector('#tw-stage').dataset.ticks) >= 5", 20000);
+    await page.click("#tw-play");
+    await assertNoOverflow(page, `tiny world at ${width}px`);
+    await page.click("#wb-tab-ai-agent");
+    await page.waitFor(homeSettled("ai-agent"), 20000);
+    await page.click("#ag-omit");
+    await page.waitFor("document.querySelector('#ag-stage').dataset.code === 'E0412'", 8000);
+    await assertNoOverflow(page, `ai agent E0412 at ${width}px`);
+    await page.click("#wb-tab-prod-rule");
+    await page.waitFor(homeSettled("prod-rule"), 30000);
+    await page.click('#pr-edits [data-edit="gold"]');
+    await page.waitFor("document.querySelector('#pr-stage').dataset.changed === '12'", 20000);
+    await page.click("#pr-test");
+    await page.waitFor("document.querySelector('#pr-test-out').dataset.edited !== undefined", 10000);
+    await assertNoOverflow(page, `prod rule at ${width}px`);
+    await assertClean(page, `workbench at ${width}px`);
+    await page.close();
+  }
+});
+
+test("replay: scrubbing and stepping move named locals forwards and back", async () => {
+  const page = await open("/playground.html#replay");
+  await page.waitFor(labSettled.replay);
+  assert.equal(await page.evaluate("document.querySelector('#replay-tab').getAttribute('aria-selected')"), "true");
   const snapshot = () => page.evaluate(`({
     step: Number(document.querySelector('#tt-range').value),
     last: Number(document.querySelector('#tt-range').max),
     state: document.querySelector('#tt-state').textContent.trim(),
     line: document.querySelector('#pg-gutter .g-cur')?.textContent.trim() || null,
-    frames: [...document.querySelectorAll('#tt-frames strong')].map((el) => el.textContent),
     locals: Object.fromEntries([...document.querySelectorAll('#tt-locals .tt-local')].map((el) => [el.dataset.name, el.querySelector('dd').textContent])),
     calls: document.querySelectorAll('#tt-calls li:not(.tt-empty)').length,
-    fuel: document.querySelector('#tt-fuel-text').textContent,
     result: document.querySelector('#tt-result').textContent,
   })`);
   const seek = async (step) => {
@@ -299,98 +441,112 @@ test("time travel: scrubbing and stepping move named locals forwards and back", 
     await page.waitFor(`document.querySelector('#tt-pos').textContent.startsWith('step ${step} ')`, 5000, `seek to ${step}`);
     return snapshot();
   };
-  const press = async (button) => {
-    const before = await page.text("#tt-pos");
-    await page.click(button);
-    await page.waitFor(`document.querySelector('#tt-pos').textContent.trim() !== ${js(before)}`, 5000, `${button} to move`);
-    return snapshot();
-  };
-
   const opened = await snapshot();
-  assert.equal(opened.last, 162);
-  assert.equal(opened.state, "Paused at fuel 108");
-  assert.deepEqual(opened.frames.map((label) => label.split(/\s+/)[0]), ["line_total", "main"]);
-  assert.deepEqual(opened.locals, { sku: '"mouse-2"', qty: "3", cents: "5900", subtotal: "17700" });
-  assert.equal(opened.line, "7");
-  assert.equal(opened.calls, 2);
+  assert.equal(opened.last, 34);
+  assert.equal(await page.evaluate("document.querySelectorAll('#rp-calls .rp-call').length"), 2);
+  assert.match(await page.text("#rp-calls"), /risk_review[\s\S]*Rejected/);
 
-  // Scrub across the whole recording: every step answers, and the view tracks it.
   const seen = new Set();
-  for (let step = 0; step <= opened.last; step += 9) seen.add(js((await seek(step)).locals));
-  assert.ok(seen.size > 10, `locals took only ${seen.size} distinct shapes across the run`);
-
+  for (let step = 0; step <= opened.last; step += 3) seen.add(js((await seek(step)).locals));
+  assert.ok(seen.size > 3, `locals took only ${seen.size} distinct shapes across the run`);
   const start = await seek(0);
   assert.equal(start.calls, 0);
   const end = await seek(opened.last);
   assert.equal(end.state, "Finished");
-  assert.equal(end.calls, 3);
-  assert.match(end.result, /^returned "total 72090 cents, priciest line: kb-75"$/);
+  assert.equal(end.calls, 2);
+  assert.match(end.result, /declined: over the 50 EUR auto-approve limit/);
 
-  // Late in the run `total` holds two lines; rewinding takes it back to the first.
-  const late = await seek(130);
-  const early = await seek(60);
-  assert.notEqual(late.locals.total, early.locals.total);
-  assert.deepEqual(await seek(130), late, "seeking forward again reproduces the same stop");
-  assert.deepEqual(await seek(60), early, "seeking back again reproduces the same stop");
-
-  const back = await press("#tt-back");
-  assert.equal(back.step, 59);
-  const forward = await press("#tt-forward");
-  assert.deepEqual(forward, early, "Step Back then Step Forward returns to the same stop");
-  const nextLine = await press("#tt-next-line");
-  assert.ok(nextLine.step > early.step);
-  assert.notEqual(nextLine.line, early.line);
-  const backLine = await press("#tt-back-line");
-  assert.ok(backLine.step < nextLine.step);
-  assert.notEqual(backLine.line, nextLine.line);
-
-  // Editing a host reply re-records the run with the new price.
-  await page.fill("#tt-replies", '{"host.price_cents": [100, 200, 300]}');
-  await page.waitFor("document.querySelector('#tt-range').value !== '' && /^(Paused|Finished)/.test(document.querySelector('#tt-state').textContent) && document.querySelector('#tt-calls').textContent.includes('100')", 8000, "re-record with new replies");
-  const edited = await seek(Number((await snapshot()).last));
-  assert.match(edited.result, /^returned "total 1620 cents, priciest line: hub-usb4"$/);
-  await assertClean(page, "time travel");
+  const mid = await seek(20);
+  const early = await seek(10);
+  assert.deepEqual(await seek(20), mid, "seeking forward again reproduces the same stop");
+  assert.deepEqual(await seek(10), early, "seeking back again reproduces the same stop");
+  await page.click("#tt-back");
+  await page.waitFor("document.querySelector('#tt-pos').textContent.startsWith('step 9 ')");
+  await page.click("#tt-forward");
+  await page.waitFor("document.querySelector('#tt-pos').textContent.startsWith('step 10 ')");
+  assert.deepEqual(await snapshot(), early, "Step Back then Step Forward returns to the same stop");
+  await assertClean(page, "replay scrubbing");
   await page.close();
 });
 
-test("time travel: a bug link reopens the same script at the same instruction", async () => {
-  const page = await open("/playground.html#time-travel");
-  await page.waitFor(labSettled["time-travel"]);
-  await page.fill("#tt-args", '[["kb-75", "hub-usb4"], 5]');
-  await page.waitFor("document.querySelector('#tt-calls-title').textContent.endsWith('of 2')", 8000, "re-record with new args");
-  await page.fill("#tt-range", 77);
-  await page.waitFor("document.querySelector('#tt-pos').textContent.startsWith('step 77 ')");
-  const here = await page.evaluate(`({
-    pos: document.querySelector('#tt-pos').textContent,
-    state: document.querySelector('#tt-state').textContent.trim(),
-    locals: document.querySelector('#tt-locals').textContent,
-  })`);
+test("replay: fork a host call, simulate the rest, compare, test, and share the fork", async () => {
+  const page = await open("/playground.html#replay");
+  await page.waitFor(labSettled.replay);
+  await page.click('#rp-calls .rp-call[data-index="0"]');
+  await page.waitFor("!document.querySelector('#rp-fork').hidden");
+  await page.click('#rp-quick [data-variant="Approved"]');
+  await page.waitFor("!document.querySelector('#rp-pending').hidden", 8000, "the fork to need a new reply");
+  assert.match(await page.text("#rp-pending-head"), /issue_refund/);
+  await page.click("#rp-autofill");
+  await page.waitFor("document.querySelector('#rp-compare').dataset.outcomeChanged === 'true'", 10000, "compare");
+  assert.equal(await page.evaluate("document.querySelector('#rp-compare').dataset.divergenceCall"), "0");
+  assert.equal(await page.evaluate("document.querySelectorAll('#rp-timelines .rp-timeline').length"), 2);
+  assert.equal(await page.evaluate("document.querySelectorAll('#rp-calls .rp-call').length"), 3);
+  const compared = await page.text("#rp-compare");
+  assert.match(compared, /reply changed/);
+  assert.match(compared, /a different host function was called/);
+  await page.fill("#tt-range", await page.evaluate("document.querySelector('#tt-range').max"));
+  await page.waitFor("document.querySelector('#tt-state').textContent.trim() === 'Finished'");
+  assert.match(await page.text("#tt-result"), /RF-2201/);
+
+  const testFrom = async (value) => {
+    await page.fill("#rp-test-from", value);
+    await page.evaluate("document.querySelector('#rp-test-out').removeAttribute('data-passed')");
+    await page.click("#rp-test");
+    await page.waitFor("document.querySelector('#rp-test-out').dataset.passed !== undefined", 10000, `test from ${value}`);
+    return page.evaluate("({ ...document.querySelector('#rp-test-out').dataset })");
+  };
+  const forkId = await page.evaluate("document.querySelector('#rp-test-from').value");
+  assert.notEqual(forkId, "0");
+  assert.deepEqual(await testFrom(forkId), { passed: "true", timeline: forkId });
+  assert.deepEqual(await testFrom("0"), { passed: "true", timeline: "0" });
+
+  await page.fill("#tt-range", 12);
+  await page.waitFor("document.querySelector('#tt-pos').textContent.startsWith('step 12 ')");
+  const here = await page.evaluate("({ pos: document.querySelector('#tt-pos').textContent, locals: document.querySelector('#tt-locals').textContent })");
   await page.click("#tt-share");
-  const hash = await page.waitFor("location.hash.startsWith('#v1.') && location.hash");
+  const hash = await page.waitFor("location.hash.startsWith('#v2.') && location.hash");
+  await assertClean(page, "replay fork");
   await page.close();
 
-  const link = decodeShare(hash);
-  assert.equal(link.v, 1);
-  assert.equal(link.lab, "time-travel");
-  assert.equal(link.export, "main");
-  assert.equal(link.args, '[["kb-75", "hub-usb4"], 5]');
-  assert.equal(link.source, PRESETS["time-travel"].source);
-  assert.equal(`Paused at fuel ${link.at}`, here.state);
-
+  const link = decodeDemoShare(hash);
+  assert.equal(link.demo, "replay");
+  assert.equal(link.source, PRESETS.replay.source);
+  assert.equal(link.inputs.fork_call, 0);
+  assert.match(link.inputs.fork_reply, /Approved/);
   const shared = await open(`/playground.html${hash}`);
-  await shared.waitFor(`document.querySelector('#tt-pos').textContent === ${js(here.pos)}`, 10000, "shared link to reach its step");
-  assert.equal(await shared.text("#tt-state"), here.state);
+  await shared.waitFor(`document.querySelectorAll('#rp-timelines .rp-timeline').length === 2 && document.querySelector('#tt-pos').textContent === ${js(here.pos)}`, 20000, "shared fork");
   assert.equal(await shared.evaluate("document.querySelector('#tt-locals').textContent"), here.locals);
-  assert.equal(await shared.evaluate("document.querySelector('#tt-args').value"), link.args);
-  assert.equal(await shared.evaluate("document.querySelector('#time-travel-tab').getAttribute('aria-selected')"), "true");
-  await assertClean(shared, "shared bug link");
+  await assertClean(shared, "shared fork");
   await shared.close();
+});
+
+test("replay: old #time-travel and v1 bug links still open, now in Morrow Replay", async () => {
+  const old = await open("/playground.html#time-travel");
+  await old.waitFor(labSettled.replay);
+  assert.equal(await old.evaluate("document.querySelector('#replay-tab').getAttribute('aria-selected')"), "true");
+  await old.close();
+
+  const preset = PRESETS.replay;
+  const hash = encodeShare({ lab: "time-travel", source: preset.source, export: preset.export, args: preset.args, replies: preset.replies, fuel: preset.fuel, at: 30 });
+  const page = await open(`/playground.html${hash}`);
+  await page.waitFor("document.querySelector('#tt-state').textContent.trim() === 'Paused at fuel 30'", 20000, "v1 link to reach fuel 30");
+  assert.equal(await page.evaluate("document.querySelector('#tt-args').value"), preset.args);
+  assert.equal(await page.evaluate("document.querySelector('#replay-tab').getAttribute('aria-selected')"), "true");
+  await assertClean(page, "v1 link");
+  await page.close();
 });
 
 test("share links cannot inject markup or script", async () => {
   const payload = '"><img src=x onerror="window.__xss=1"><script>window.__xss=1</script>';
   const hostile = [
     `/playground.html${encodeShare({ lab: "time-travel", source: payload, export: payload, args: payload, replies: payload, fuel: payload, at: payload })}`,
+    `/playground.html${v2Raw({ v: 2, demo: "replay", source: payload, inputs: { export: payload, args: payload, replies: payload, fork_call: payload, fork_reply: payload }, seed: payload, tick: payload })}`,
+    `/${v2Raw({ v: 2, demo: "tiny-world", source: payload, inputs: { creatures: payload }, seed: payload, tick: payload })}`,
+    `/${v2Raw({ v: 2, demo: "ai-agent", source: payload, inputs: { ticket: payload } })}`,
+    `/${v2Raw({ v: 2, demo: "prod-rule", source: payload, inputs: { order: payload } })}`,
+    `/${v2Raw({ v: 2, demo: payload, source: payload })}`,
+    "/#v2.%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
     `/playground.html${encodeShare({ lab: payload })}`,
     `/sandbox.html${encodeShare({ kind: "sandbox", attack: payload, source: payload, fuel: payload, memory: payload, depth: payload, grants: [payload] })}`,
     "/playground.html#v1.%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
@@ -402,7 +558,7 @@ test("share links cannot inject markup or script", async () => {
     const found = await page.evaluate(`({
       xss: window.__xss,
       injected: document.querySelectorAll('img[src="x"], script:not([src])').length,
-      editor: document.querySelector('#pg-input, #sb-input').value,
+      editor: document.querySelector('#pg-input, #sb-input, #wb-input').value,
     })`);
     assert.equal(found.xss, undefined, path);
     assert.equal(found.injected, 0, path);
@@ -410,7 +566,7 @@ test("share links cannot inject markup or script", async () => {
     await page.close();
   }
   // The hostile source does arrive, as plain text in the editor, where it is only a compile error.
-  const page = await open(hostile[2]);
+  const page = await open(hostile.find((path) => path.startsWith("/sandbox.html#v1.")));
   await page.waitFor(sandboxSettled(1));
   assert.equal(await page.evaluate("document.querySelector('#sb-input').value"), payload);
   assert.equal(await page.text("#sb-verdict"), "Rejected by the compiler");
@@ -986,15 +1142,26 @@ test("labs stay inside a 320px viewport while they are used", async () => {
   await assertClean(handoff, "checkpoint at 320px");
   await handoff.close();
 
-  const debug = await open("/playground.html#time-travel", 320);
-  await debug.waitFor(labSettled["time-travel"]);
-  await debug.fill("#tt-range", 162);
+  const debug = await open("/playground.html#replay", 320);
+  await debug.waitFor(labSettled.replay);
+  await debug.fill("#tt-range", 34);
   await debug.waitFor("document.querySelector('#tt-state').textContent.trim() === 'Finished'");
-  await assertNoOverflow(debug, "time travel, finished");
+  await assertNoOverflow(debug, "replay, finished");
+  await debug.click('#rp-calls .rp-call[data-index="0"]');
+  await debug.waitFor("!document.querySelector('#rp-fork').hidden");
+  await assertNoOverflow(debug, "replay, fork box");
+  await debug.click('#rp-quick [data-variant="Approved"]');
+  await debug.waitFor("!document.querySelector('#rp-pending').hidden", 8000);
+  await assertNoOverflow(debug, "replay, pending");
+  await debug.click("#rp-autofill");
+  await debug.waitFor("document.querySelector('#rp-compare').dataset.outcomeChanged === 'true'", 10000);
+  await debug.click("#rp-test");
+  await debug.waitFor("document.querySelector('#rp-test-out').dataset.passed !== undefined", 10000);
+  await assertNoOverflow(debug, "replay, compared and tested");
   await debug.fill("#pg-input", "pub fn main() -> Int { nope }");
   await debug.waitFor("!document.querySelector('#tt-error').hidden", 8000, "compile error to show");
-  await assertNoOverflow(debug, "time travel, compile error");
-  await assertClean(debug, "time travel at 320px");
+  await assertNoOverflow(debug, "replay, compile error");
+  await assertClean(debug, "replay at 320px");
   await debug.close();
 
   const audit = await open("/playground.html#capabilities", 320);

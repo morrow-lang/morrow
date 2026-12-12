@@ -1,0 +1,86 @@
+/// Sample completion plugin for `git`: subcommands, flags, and branches.
+///
+/// The host loads it only if it matches `interfaces/host.mr`, calls nothing outside its
+/// `uses [...]` ceiling, and passes the tests at the bottom of this file.
+
+import host
+
+/// Commands the host routes to this plugin.
+pub const COMMANDS: List<String> = ["git"]
+
+const MAX_ROWS = 12
+
+pure fn subcommands() -> List<String> {
+    ["checkout", "commit", "push", "status", "switch"]
+}
+
+pure fn flags() -> List<String> {
+    ["--all", "--amend", "--force-with-lease", "--message"]
+}
+
+pure fn starting_with(names: List<String>, prefix: String, kind: host.Kind) -> List<host.Candidate> {
+    names.filter(|name| name.starts_with(prefix)).map(|name| host.Candidate(value: name, kind))
+}
+
+pure fn branch_row(branch: String, default_branch: String) -> host.Candidate {
+    if branch == default_branch {
+        host.Candidate(value: branch, description: Some("default branch"), kind: host.Kind::Branch, weight: 1000)
+    } else {
+        host.Candidate(value: branch, kind: host.Kind::Branch, weight: 10)
+    }
+}
+
+/// Branches matching the typed prefix, the default branch first.
+fn branch_rows(ctx: host.Context) -> List<host.Candidate> uses [host.git_branches, host.env] {
+    let default_branch = host.env("GIT_DEFAULT_BRANCH").unwrap_or("main")
+    let matching = host.git_branches(ctx.cwd).filter(|branch| branch.starts_with(ctx.current))
+    let rows = matching.map(|branch| branch_row(branch, default_branch))
+    rows.sort_by_key(|row| -row.weight).slice(0, MAX_ROWS)
+}
+
+/// Entry point the host calls for every completion request.
+pub fn complete(ctx: host.Context) -> List<host.Candidate> uses [host.git_branches, host.env] {
+    let Some("git") = ctx.words.first() else {
+        return []
+    }
+    let Some(sub) = ctx.words.get(1) else {
+        return starting_with(subcommands(), ctx.current, host.Kind::Command)
+    }
+    if ctx.current.starts_with("-") {
+        return starting_with(flags(), ctx.current, host.Kind::Flag)
+    }
+    match sub {
+        "checkout" | "switch" => branch_rows(ctx),
+        _ => [],
+    }
+}
+
+pure fn at(words: List<String>, current: String) -> host.Context {
+    host.Context(words, current, cwd: "/repo")
+}
+
+pure fn values(rows: List<host.Candidate>) -> List<String> {
+    rows.map(|row| row.value)
+}
+
+test "subcommands complete from a prefix" {
+    assert_eq(complete(at(["git"], "s")) |> values, ["status", "switch"])
+}
+
+test "other commands get nothing" {
+    assert_eq(complete(at(["hg"], "")), [])
+}
+
+test "branches rank the default branch first" {
+    mock host.git_branches = |cwd| ["feature/login", "trunk", "fix-typo"]
+    mock host.env = |name| if name == "GIT_DEFAULT_BRANCH" { Some("trunk") } else { None }
+    let rows = complete(at(["git", "switch"], ""))
+    assert_eq(rows |> values, ["trunk", "feature/login", "fix-typo"])
+    assert_eq(rows[0].description, Some("default branch"))
+}
+
+test "branch prefixes filter" {
+    mock host.git_branches = |cwd| ["fix-typo", "feature/login", "main"]
+    mock host.env = |name| None
+    assert_eq(complete(at(["git", "checkout"], "f")) |> values, ["fix-typo", "feature/login"])
+}
