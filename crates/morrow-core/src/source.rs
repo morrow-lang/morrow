@@ -25,6 +25,8 @@ pub enum SourceError {
     TooManyModules,
 }
 
+impl core::error::Error for SourceError {}
+
 impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

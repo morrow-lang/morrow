@@ -19,12 +19,37 @@ pub struct ImportLimits {
 /// Follow imports in breadth-first declaration order, requesting each missing
 /// non-standard module at most once.
 ///
-/// The provider receives a dotted module name
-/// and the remaining per-read byte limit. Reject names outside your allowlist
+/// The provider receives a dotted module name and the remaining byte limit
+/// for this read. Reject names outside your allowlist
 /// *before* reading, and enforce the byte limit during the read.
 ///
 /// The compiler still checks imports, cycles, types and reachability. This helper
 /// never installs host bindings, follows paths or interprets a package manifest.
+///
+/// Here's a host that allows a single shared module from an in-memory bundle.
+///
+/// ```
+/// use morrow::{CompileLimits, ImportLimits, SourceSet, compile, resolve_imports};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let mut sources = SourceSet::new();
+/// sources.add("main", "import shared.ui\npub fn main() -> Int { ui.width() }")?;
+/// let limits = ImportLimits { max_modules: 1, max_module_bytes: 4096, max_total_bytes: 4096 };
+/// let sources = resolve_imports(sources, "main", limits, |name, cap| {
+///     let source = match name {
+///         "shared.ui" => "pub fn width() -> Int { 80 }",
+///         _ => return Err("module is unavailable".into()),
+///     };
+///     if source.len() > cap {
+///         return Err("module exceeds the byte limit".into());
+///     }
+///     Ok(source.to_owned())
+/// })?;
+/// let program = compile(&sources, "main", &CompileLimits::default())?;
+/// # assert!(program.externs.is_empty());
+/// # Ok(())
+/// # }
+/// ```
 pub fn resolve_imports(
     mut sources: SourceSet,
     root: &str,
