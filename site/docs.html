@@ -6,7 +6,7 @@
   <title>Morrow handbook | Language, libraries and embedding</title>
   <meta name="description" content="Install Morrow, write your first script and embed it in an app. Look up language features, command-line tools, libraries and host APIs.">
   <meta property="og:title" content="Morrow handbook | Language, libraries and embedding">
-  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.1.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.2.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -26,7 +26,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.1.0 changelog">v1.1.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.2.0 changelog">v1.2.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -200,7 +200,7 @@
 
     <main id="content" tabindex="-1" class="docs-content">
       <header class="handbook">
-        <span class="kicker">Documentation · v1.1.0</span>
+        <span class="kicker">Documentation · v1.2.0</span>
         <h1>Morrow <em>handbook</em></h1>
         <p>Write a typed script, give it access to your app and test what happens when you change it.</p>
         <a href="/playground.html#tour">Run autocomplete →</a>
@@ -216,7 +216,7 @@
         <h2 id="quickstart">1. Quickstart</h2>
         <p>The <code>morrow</code> command includes the compiler, standard library, formatter, test runner and language server.</p>
         <h3 id="install">Install Morrow</h3>
-        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
+        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
         <div class="install-options">
           <details name="platform" open>
             <summary>Homebrew · macOS and Linux</summary>
@@ -242,19 +242,19 @@ curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/
           </details>
           <details name="platform">
             <summary>Linux · x86_64 archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.1.0/morrow-1.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.1.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-1.2.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.2.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>macOS · Apple Silicon archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.1.0/morrow-1.1.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.1.0-aarch64-apple-darwin/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-1.2.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.2.0-aarch64-apple-darwin/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>Build from source</summary>
             <p>Building from source requires Rust 1.97 or newer.</p>
             <pre data-lang="sh">
-git clone --branch v1.1.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v1.2.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -744,7 +744,7 @@ for i, step in steps {
 for n in 0..10 { }      // 0 to 9
 for n in 1..=8 { }      // 1 to 8, never overflows at Int max
 </pre>
-        <p>In the development compiler, <code>for i, x in xs.slice(lo, hi)</code> visits a snapshot without allocating a second list. The index starts at zero. A slice stored in a variable still allocates. Mutating the original list during iteration can trigger a copy.</p>
+        <p><code>for i, x in xs.slice(lo, hi)</code> visits a snapshot without allocating a second list. The index starts at zero. A slice stored in a variable still allocates. Mutating the original list during iteration can trigger a copy.</p>
         <p>Ranges are valid in <code>for</code> headers and integer <code>match</code> patterns. <code>break</code> and <code>continue</code> work in <code>for</code> and <code>while</code>; outside a loop they are <code>E0221</code>. A statement that produces an unused non-<code>Unit</code> value is <code>E0230</code>; write <code>let _ = expr</code> to discard it on purpose.</p>
 
         <h3 id="lambdas">Lambdas and pipelines</h3>
@@ -1171,7 +1171,7 @@ error[E0210]: cannot assign to immutable binding `total`
         </div>
 
         <h3 id="std-text">std.text</h3>
-        <p>Widths count Unicode scalar values. The development build adds byte_prefix, find_between and scalar boundary helpers. Offsets count UTF-8 bytes.</p>
+        <p>Widths count Unicode scalar values. Offsets count UTF-8 bytes.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
@@ -1183,7 +1183,7 @@ error[E0210]: cannot assign to immutable binding `total`
               <tr><td><code>is_ascii</code>, <code>is_ascii_digit</code>, <code>is_ascii_alpha</code>, <code>is_ascii_alnum</code></td><td><code>(s: String) -&gt; Bool</code></td><td>The <code>_digit</code>/<code>_alpha</code>/<code>_alnum</code> forms are <code>false</code> for <code>""</code>.</td></tr>
               <tr><td><code>indent</code></td><td><code>(s: String, prefix: String) -&gt; String</code></td><td>Prefixes every non-blank line.</td></tr>
               <tr><td><code>dedent</code></td><td><code>(s: String) -&gt; String</code></td><td>Removes the common leading whitespace.</td></tr>
-              <tr><td><code>truncate</code></td><td><code>(s: String, max_chars: Int, suffix: String) -&gt; String</code></td><td>Counts scalars. Omits a suffix that cannot fit. The development version bounds work by the requested length.</td></tr>
+              <tr><td><code>truncate</code></td><td><code>(s: String, max_chars: Int, suffix: String) -&gt; String</code></td><td>Counts scalars. Omits a suffix that cannot fit. Work depends on the requested length.</td></tr>
               <tr><td><code>byte_prefix</code></td><td><code>(s: String, max_bytes: Int) -&gt; String</code></td><td>Keep complete scalars within the byte limit. A negative limit gives an empty string.</td></tr>
               <tr><td><code>find_between</code></td><td><code>(s: String, needle: String, start: Int, end: Int) -&gt; Option&lt;Int&gt;</code></td><td>Search a half-open byte window rounded inward. Return an absolute byte offset.</td></tr>
               <tr><td><code>is_char_boundary</code>, <code>char_at</code></td><td><code>(s: String, at: Int)</code></td><td>Test a byte offset or get the scalar starting there as <code>Option&lt;String&gt;</code>. EOF is a boundary and has no scalar.</td></tr>
@@ -1202,7 +1202,7 @@ pub fn padded_timeout() -&gt; Option&lt;String&gt; {
 </pre>
 
         <h3 id="std-unicode">std.unicode</h3>
-        <p>Available in development builds with <code>std-core</code>. Move through Unicode 18 extended grapheme clusters without splitting a combining sequence or a joined emoji. All offsets count UTF-8 bytes. A boundary can depend on earlier text, so preserve context when working in windows.</p>
+        <p>Available with <code>std-core</code>. Move through Unicode 18 extended grapheme clusters without splitting a combining sequence or a joined emoji. All offsets count UTF-8 bytes. A boundary can depend on earlier text, so preserve context when working in windows.</p>
         <pre data-lang="morrow">
 import std.unicode
 
@@ -1762,7 +1762,7 @@ types:
         <p>Fuel and memory accounting is part of the spec, so the same program reports the same <code>fuel_used</code> and <code>mem_peak</code> on every host and every binding.</p>
 
         <h3 id="profile">Profiling: morrow profile</h3>
-        <p>In development builds, <code>morrow profile --lines --top 10 plugin.mr</code> prints each hot line beside its cost, including bundled library code. Compiled <code>.mrb</code> files show locations only. The JSON format stays the same.</p>
+        <p><code>morrow profile --lines --top 10 plugin.mr</code> prints each hot line beside its cost, including bundled library code. Compiled <code>.mrb</code> files show locations only. The JSON format stays the same.</p>
         <p><code>morrow profile</code> runs an export and reports exactly where its fuel and memory went: per function, per call stack, and with <code>--lines</code> per source line. Fuel counts VM instructions, not wall-clock time, so the same program and inputs give byte-identical output on every machine. You can commit a profile and compare it in CI without timing noise.</p>
         <pre data-lang="text" data-title="terminal">
 $ morrow profile examples/hello.mr
@@ -2087,7 +2087,7 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
             <tbody>
               <tr><td><code>compiler</code></td><td>Direct</td><td>Compiles source and enables <code>check</code>, <code>CompileError</code>, and <code>eval_config_source</code>.</td></tr>
               <tr><td><code>stdlib</code></td><td>Direct</td><td>Enables the compiler and all pure modules except <code>std.regex</code>, which uses the <code>regex</code> feature.</td></tr>
-              <tr><td><code>std-core</code></td><td>Via stdlib</td><td><code>std.math</code>, <code>std.text</code>, <code>std.path</code>, <code>std.encoding</code> and <code>std.unicode</code> (development).</td></tr>
+              <tr><td><code>std-core</code></td><td>Via stdlib</td><td><code>std.math</code>, <code>std.text</code>, <code>std.path</code>, <code>std.encoding</code> and <code>std.unicode</code>.</td></tr>
               <tr><td><code>std-semver</code></td><td>Via stdlib</td><td><code>std.semver</code>.</td></tr>
               <tr><td><code>std-ini</code></td><td>Via stdlib</td><td><code>std.ini</code>.</td></tr>
               <tr><td><code>std-data</code></td><td>Via stdlib</td><td>Direct feature on <code>morrow-std</code>. On the <code>morrow</code> facade, select <code>std-json</code>, <code>std-toml</code>, or <code>std-yaml</code> to include <code>std.data</code>.</td></tr>
@@ -2119,13 +2119,13 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex (imported as `use morrow::...`)
-morrow-lang = "1.1"
+morrow-lang = "1.2"
 
 # Or compile source with only the JSON and shared data modules
-# morrow-lang = { version = "1.1", default-features = false, features = ["std-json"] }
+# morrow-lang = { version = "1.2", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow-lang = { version = "1.1", default-features = false }
+# morrow-lang = { version = "1.2", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -2197,7 +2197,7 @@ pub fn decode(bytes: &amp;[u8], expected_fingerprint: [u8; 32]) -&gt; Result&lt;
 </pre>
         <p><code>morrow::CacheEnvelope::encode</code> wraps compiled bytecode with its fingerprint. On a later load, <code>decode</code> checks the expected fingerprint and validates the bytecode before returning a <code>Program</code>. Compile again on a cache miss or <code>CacheError::Stale</code>. <code>parse</code> checks the header and exposes the fingerprint, bytecode version, and image for inspection.</p>
 
-        <p>In development builds, call <code>morrow::resolve_imports(sources, "main", limits, load)</code> before compiling a multi-module plugin. Preload the entry point and trusted interfaces in <code>SourceSet</code>. Set <code>ImportLimits</code> for the module count, individual size and total bytes fetched. The host callback receives each missing module name and a byte cap. Check the name against your allowlist and enforce the cap during the read. The resolver never opens files or grants capabilities.</p>
+        <p>Call <code>morrow::resolve_imports(sources, "main", limits, load)</code> before compiling a multi-module plugin. Preload the entry point and trusted interfaces in <code>SourceSet</code>. Set <code>ImportLimits</code> for the module count, individual size and total bytes fetched. The host callback receives each missing module name and a byte cap. Check the name against your allowlist and enforce the cap during the read. The resolver never opens files or grants capabilities.</p>
         <h3 id="bindgen">morrow bindgen</h3>
         <p>Pass the host interface with <code>--interface [name=]&lt;path&gt;</code>. Declare the exports and public constants that a guest plugin supplies in the same file as the types and externs it imports.</p>
         <pre data-lang="morrow">
@@ -2628,7 +2628,7 @@ try {
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 added <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
         <p>Versions 0.10.0 through 1.0.0 add <code>impact</code> and <code>generate_test</code> for <a href="#impact">behavioral impact analysis</a>, <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code> for <a href="#morrow-replay">Morrow Replay</a> (with a 32&nbsp;MiB checkpoint budget across open sessions), and <code>compare</code> and <code>explore</code> for <a href="#compare-explore">differential comparison and branch coverage</a> (without the symbolic engine, keeping the browser bundle lean).</p>
-        <p>The browser bundle <code>morrow_wasm-1.1.0.wasm</code> is 2,499,781 bytes, or 764,838 bytes (about 747 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-1.2.0.wasm</code> is 2,547,402 bytes, or 780,367 bytes (about 762 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2657,7 +2657,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2751,7 +2751,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.1.0 &middot; MIT License</div>
+      <div>Morrow v1.2.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

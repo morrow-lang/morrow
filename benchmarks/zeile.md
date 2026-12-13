@@ -37,7 +37,7 @@ Task Board reads its first 1,000 lines, counts 500 open and 500 completed tasks,
 
 ## Adopting the changes
 
-Pin the tested Morrow revision in the host and rebuild plugins. Clear old bytecode caches or namespace them by revision while testing unreleased builds. The cache fingerprint includes the package version, which can stay the same between Git revisions. The changes use existing VM instructions and builtins. Recompiling a plugin can change its resource use.
+Pin Morrow to the [v1.2.0 tag](https://github.com/morrow-lang/morrow/releases/tag/v1.2.0) in the host and rebuild plugins. Clear old bytecode caches or namespace them by revision while testing unreleased builds. The cache fingerprint includes the package version, which can stay the same between Git revisions. The changes use existing VM instructions and builtins. Recompiling a plugin can change its resource use.
 
 1. Import `std.text as stdtext` in modules that already use `text` as a variable. Agent Studio, Org Mode, Outline, Terminal Panel, Vault Graph and Task Board can replace their local `byte_prefix` helpers with `stdtext.byte_prefix(s, max)`. For Outline's 60-scalar label, call `stdtext.truncate(s, 60, "…")` directly. Trimming a whole line before truncating can still scan it in full.
 2. Use `stdtext.find_between(s, needle, lo, hi)` for a match entirely inside one byte window. For nested delimiters, follow the test's `window` function. It rounds each end down to a scalar boundary, skips chunks with neither delimiter, carries the nesting depth across chunks and adds the chunk start to a hit. For multi-byte needles crossing a window, preserve overlap. Bound the total scan as well as each window.

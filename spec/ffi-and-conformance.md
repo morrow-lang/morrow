@@ -1,22 +1,23 @@
-# Morrow v1.1 Host API, C99 ABI & Conformance
+# Morrow v1.2 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
 The Rust facade exposes a compile-once, link-once, run-many lifecycle:
 
 1. **Compile or load:**
-   - `morrow::compile(&sources, root_module, &CompileLimits::default()) -> Result<Program, Vec<Diagnostic>>` (feature `compiler`, default on).
-   - `morrow::compile_single(name, text) -> Result<Program, Vec<Diagnostic>>`.
-   - `Program::from_bytes(&[u8]) -> Result<Program, DecodeError>` and `program.to_bytes() -> Vec<u8>`.
+   - For a multi-module plugin, optionally call `morrow::resolve_imports(sources, root_module, limits, load)`. The host provides missing sources and controls file access. `ImportLimits` caps fetched module count, individual size and total bytes. Preloaded sources keep their names and do not consume those budgets.
+   - `morrow::compile(&sources, root_module, &CompileLimits::default()) -> Result<Arc<Program>, CompileError>` (feature `compiler`, default on).
+   - `morrow::compile_single(name, text) -> Result<Arc<Program>, CompileError>`.
+   - `morrow::load_program(bytes) -> Result<Arc<Program>, DecodeError>` and `morrow::encode(&program) -> Vec<u8>`.
    - `Program` is immutable, `Send + Sync`, and reusable across threads.
 2. **Link:**
    - `let mut linker = Linker::<State>::new();`
    - `linker.bind("zdeck.git_branches", |ctx, state, args| -> Result<HostValue, HostError> { ... });`
    - `let instance = linker.instantiate(&program)?;` (verifies all declared `extern fn` entries are bound).
 3. **Run:**
-   - `let mut vm = Vm::new();` (reuses internal arena across invocations; zero allocations until first call).
-   - `let out = vm.call(&instance, &mut state, "complete", &args, limits)?;`
-   - Returns `Outcome { value: HostValue, stats: RunStats }` or `CallError::Trap(Trap)` / `CallError::ExportNotFound` / `CallError::TypeMismatch` / `CallError::Reentrant`.
+   - `let mut vm = Vm::new();` (reuse the VM across calls).
+   - `let out = instance.call(&mut vm, &mut state, "complete", &args, limits)?;`
+   - Returns `Outcome { value: HostValue, stats: RunStats }` on success. A failed call returns `CallError::Trap(Trap)` or `CallError::ExportNotFound(String)`.
    - `IntoValue` and `FromValue` traits provide ergonomic conversion for Rust primitives, `String`, `Vec<T>`, `Option<T>`, `Result<T, E>`, and `BTreeMap<K, V>`.
 
 ## 2. C99 ABI (`c/include/morrow.h`)

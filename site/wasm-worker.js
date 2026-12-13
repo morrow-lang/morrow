@@ -9,7 +9,7 @@
 //   on failure     -> { id, ok: false, error }
 "use strict";
 
-const WASM_FILE = "morrow_wasm-1.1.0.wasm";
+const WASM_FILE = "morrow_wasm-1.2.0.wasm";
 const WASM_URLS = [`/assets/${WASM_FILE}`, `assets/${WASM_FILE}`];
 
 const encoder = new TextEncoder();

@@ -21,8 +21,8 @@ import { createTimeTravelLab } from "./labs/time-travel.js";
 import { createProfilerLab } from "./labs/profiler.js";
 import { createTourLab } from "./labs/tour.js";
 
-// `gzip -9` size of assets/morrow_wasm-1.1.0.wasm (2,499,781 bytes raw).
-const GZIP_BYTES = 764838;
+// `gzip -9` size of assets/morrow_wasm-1.2.0.wasm (2,547,402 bytes raw).
+const GZIP_BYTES = 780367;
 
 const worker = new RuntimeWorker();
 const rpc = (op, payload) => worker.call(op, payload);

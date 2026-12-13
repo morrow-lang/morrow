@@ -96,7 +96,7 @@ cargo run -- --watch
 
 The last command starts the host and requires Rust and Cargo. Edit `plugins/sample.mr` while it runs. The host checks the interface, permissions and tests before switching to the new code. If a check fails, the previous version keeps running.
 
-To embed Morrow in an existing Rust app, add `morrow-lang = "1.1"` to your dependencies and import `morrow` in your code.
+To embed Morrow in an existing Rust app, add `morrow-lang = "1.2"` to your dependencies and import `morrow` in your code.
 
 Use `--template agent` for a support agent or `--template rules` for pricing rules.
 

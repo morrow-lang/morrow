@@ -102,6 +102,25 @@ test("converts Unicode text with the embedded casing tables", async () => {
   }
 });
 
+test("bounds labels and navigates graphemes by UTF-8 byte offset", async () => {
+  const program = runtime.compile({ main: `
+    import std.text
+    import std.unicode
+
+    pub fn label(s: String) -> String { text.truncate(s, 4, "…") }
+    pub fn cursor(s: String) -> List<Int> {
+        [unicode.next_grapheme(s, 0), unicode.next_word_start(s, 0, false)]
+    }
+  ` });
+  try {
+    assert.equal((await program.call("label", ["文".repeat(100_000)])).value, "文文文…");
+    assert.deepEqual((await program.call("cursor", ["e\u0301中。"])).value, [3, 6]);
+    assert.deepEqual((await program.call("cursor", ["👩🏽‍💻!字"])).value, [15, 16]);
+  } finally {
+    program.dispose();
+  }
+});
+
 test("round-trips Unit, Option, Result, records, variants, lists, and maps", async () => {
   const program = runtime.compile({ main: `
     enum Choice { Empty, Value(Int) }

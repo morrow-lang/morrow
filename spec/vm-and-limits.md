@@ -1,4 +1,4 @@
-# Morrow v1.1 VM Semantics, Determinism & Resource Limits
+# Morrow v1.2 VM Semantics, Determinism & Resource Limits
 
 ## 1. Deterministic Value Semantics
 

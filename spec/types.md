@@ -1,4 +1,4 @@
-# Morrow v1.1 Type System
+# Morrow v1.2 Type System
 
 ## 1. Built-In & Nominal Types
 

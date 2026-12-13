@@ -2,9 +2,9 @@
 
 ## Minimal vs full Cargo features
 
-The crate is published on crates.io as `morrow-lang` and imported as `morrow`: `morrow-lang = "1.1"`.
+The crate is published on crates.io as `morrow-lang` and imported as `morrow`: `morrow-lang = "1.2"`.
 
-- Precompiled `.mrb` VM only (smallest binary, `#![no_std]` core): `morrow-lang = { version = "1.1", default-features = false }`
+- Precompiled `.mrb` VM only (smallest binary, `#![no_std]` core): `morrow-lang = { version = "1.2", default-features = false }`
 - Compiler + granular stdlib: `features = ["compiler", "std-core", "std-json"]` (pick from `std-core`, `std-semver`, `std-ini`, `std-json`, `std-toml`, `std-yaml`, `std-kdl`, `std-units`, `std-net`, `std-url`, `std-time`, `std-cron`, `std-csv`, `std-rand`, `std-crypto`, `std-bits`, `std-args`, `std-template`, `std-glob`, `std-diff`, `regex`, `fmt`, `analysis`).
 
 ## Generate typed Rust bindings
