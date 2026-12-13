@@ -1023,17 +1023,62 @@ impl<'p> FnEmitter<'p> {
         };
         let mark = self.mark();
         let base = self.height;
-        self.emit_expr(source);
+        // A slice consumed directly by a loop only needs a snapshot and bounds.
+        // Leave the receiver and arguments on the stack until all three have run:
+        // return, break and continue inside an argument must drop pending values.
+        let slice = if let HirExprKind::CallBuiltin {
+            builtin: BuiltinId::ListSlice,
+            args,
+        } = &source.kind
+        {
+            for arg in args {
+                self.emit_expr(arg);
+            }
+            true
+        } else {
+            self.emit_expr(source);
+            false
+        };
         self.at(span);
         let snap = self.temp();
         let len_slot = self.temp();
         let idx = index_slot.unwrap_or_else(|| self.temp());
-        self.op1(Op::Store, snap);
-        self.op1(Op::Load, snap);
-        self.op(len_op);
+        let mut offset = None;
+        if slice {
+            // hi < 0 and lo > len naturally skip the loop. Clamp before
+            // subtracting to avoid overflow on extreme, inverted bounds.
+            self.push_int(0);
+            self.builtin(BuiltinId::IntMax);
+            self.op1(Op::Store, len_slot);
+            self.push_int(0);
+            self.builtin(BuiltinId::IntMax);
+            let start = if index_slot.is_some() {
+                let slot = self.temp();
+                offset = Some(slot);
+                slot
+            } else {
+                idx
+            };
+            self.op1(Op::Store, start);
+            self.op1(Op::Store, snap);
+            self.op1(Op::Load, snap);
+            self.op(Op::ListLen);
+            self.op1(Op::Load, len_slot);
+            self.builtin(BuiltinId::IntMin);
+            if let Some(slot) = offset {
+                self.op1(Op::Load, slot);
+                self.op(Op::SubI);
+            }
+        } else {
+            self.op1(Op::Store, snap);
+            self.op1(Op::Load, snap);
+            self.op(len_op);
+        }
         self.op1(Op::Store, len_slot);
-        self.push_int(0);
-        self.op1(Op::Store, idx);
+        if !slice || offset.is_some() {
+            self.push_int(0);
+            self.op1(Op::Store, idx);
+        }
         let head = self.new_label();
         let cont = self.new_label();
         let end = self.new_label();
@@ -1044,6 +1089,10 @@ impl<'p> FnEmitter<'p> {
         self.jump(Op::JumpIfFalse, end);
         self.op1(Op::Load, snap);
         self.op1(Op::Load, idx);
+        if let Some(slot) = offset {
+            self.op1(Op::Load, slot);
+            self.op(Op::AddI);
+        }
         self.op(get_op);
         if let Some(val_slot) = val_slot {
             self.op1(Op::Store, val_slot);

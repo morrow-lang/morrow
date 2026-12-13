@@ -743,6 +743,7 @@ for i, step in steps {
 for n in 0..10 { }      // 0 to 9
 for n in 1..=8 { }      // 1 to 8, never overflows at Int max
 </pre>
+        <p>In the development compiler, <code>for i, x in xs.slice(lo, hi)</code> visits a snapshot without allocating a second list. The index starts at zero. A slice stored in a variable still allocates. Mutating the original list during iteration can trigger a copy.</p>
         <p>Ranges are valid in <code>for</code> headers and integer <code>match</code> patterns. <code>break</code> and <code>continue</code> work in <code>for</code> and <code>while</code>; outside a loop they are <code>E0221</code>. A statement that produces an unused non-<code>Unit</code> value is <code>E0230</code>; write <code>let _ = expr</code> to discard it on purpose.</p>
 
         <h3 id="lambdas">Lambdas and pipelines</h3>
