@@ -686,7 +686,9 @@ fn completion_offers_methods_fields_variants_modules_and_keywords() {
 
     let import = items(c_import);
     let import = labels(&import);
-    for module in ["math", "text", "path", "encoding", "semver"] {
+    for module in [
+        "math", "text", "unicode", "path", "encoding", "semver", "regex",
+    ] {
         assert!(import.contains(&module), "{module} missing from {import:?}");
     }
     let root = items(c_import_root);

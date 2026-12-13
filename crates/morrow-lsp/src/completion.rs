@@ -11,13 +11,6 @@ use crate::handlers::{CONTEXTUAL_KEYWORDS, KEYWORDS, snapshot, usize_of};
 use crate::json::JsonValue;
 use crate::server::{RpcError, Server, Snapshot};
 
-/// Bundled standard library modules offered after `import std.` even before they are installed.
-const STD_MODULES: &[&str] = &[
-    "args", "bits", "cron", "crypto", "csv", "data", "diff", "duration", "encoding", "glob", "ini",
-    "json", "kdl", "math", "net", "path", "rand", "regex", "semver", "size", "template", "text",
-    "time", "toml", "url", "yaml",
-];
-
 const STRING_METHODS: &[&str] = &[
     "byte_len",
     "bytes",
@@ -252,12 +245,10 @@ fn import_completion(snap: &Snapshot, head: &str, items: &mut Items) -> bool {
         // Past the module path (`import a as b`).
         return true;
     }
-    let mut candidates: BTreeSet<String> = STD_MODULES.iter().map(|m| format!("std.{m}")).collect();
-    candidates.extend(
-        morrow_std::MODULES
-            .iter()
-            .map(|(name, _)| (*name).to_owned()),
-    );
+    let mut candidates: BTreeSet<String> = morrow_std::MODULES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
     candidates.extend(
         snap.sources
             .files()
