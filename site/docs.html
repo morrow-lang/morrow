@@ -2197,6 +2197,7 @@ pub fn decode(bytes: &amp;[u8], expected_fingerprint: [u8; 32]) -&gt; Result&lt;
 </pre>
         <p><code>morrow::CacheEnvelope::encode</code> wraps compiled bytecode with its fingerprint. On a later load, <code>decode</code> checks the expected fingerprint and validates the bytecode before returning a <code>Program</code>. Compile again on a cache miss or <code>CacheError::Stale</code>. <code>parse</code> checks the header and exposes the fingerprint, bytecode version, and image for inspection.</p>
 
+        <p>In development builds, call <code>morrow::resolve_imports(sources, "main", limits, load)</code> before compiling a multi-module plugin. Preload the entry point and trusted interfaces in <code>SourceSet</code>. Set <code>ImportLimits</code> for the module count, individual size and total bytes fetched. The host callback receives each missing module name and a byte cap. Check the name against your allowlist and enforce the cap during the read. The resolver never opens files or grants capabilities.</p>
         <h3 id="bindgen">morrow bindgen</h3>
         <p>Pass the host interface with <code>--interface [name=]&lt;path&gt;</code>. Declare the exports and public constants that a guest plugin supplies in the same file as the types and externs it imports.</p>
         <pre data-lang="morrow">

@@ -24,7 +24,11 @@ pub mod debug;
 pub mod explore;
 pub mod fuzz;
 pub mod impact;
+#[cfg(feature = "compiler")]
+mod imports;
 pub mod interface_gen;
+#[cfg(feature = "compiler")]
+pub use imports::{ImportLimits, resolve_imports};
 mod json_read;
 pub mod linker;
 pub mod profile;
