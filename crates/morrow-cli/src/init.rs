@@ -705,16 +705,11 @@ const fn host_docs(host: InitHost) -> HostDocs {
             title: "TypeScript",
             app: "`package.json`, `tsconfig.json`, `src/index.ts`",
             setup: "The host runs on Node.js 23.6 or newer, which runs TypeScript directly. \
-                    `@morrow-lang/morrow` runs Morrow in WebAssembly; set `MORROW_WASM` if \
-                    `morrow.wasm` is not in the package root.\n\n\
-                    `@morrow-lang/morrow` is not on the npm registry yet, so a plain \
-                    `npm install` fails. Build the package in a Morrow checkout and install it \
-                    from there:\n\n\
+                    `@morrow-lang/morrow` runs Morrow in WebAssembly and ships `morrow.wasm` \
+                    in the package, so `npm install` is all the setup it needs. Set \
+                    `MORROW_WASM` to load a different build of the module.\n\n\
                     ```sh\n\
-                    cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm\n\
-                    cp target/wasm32-unknown-unknown/size/morrow_wasm.wasm js/morrow.wasm\n\
-                    # then, in this project:\n\
-                    npm install /path/to/morrow/js\n\
+                    npm install\n\
                     ```\n",
             run: "npm start",
             watch: "npm start -- --watch",
@@ -728,12 +723,12 @@ const fn host_docs(host: InitHost) -> HostDocs {
         InitHost::Python => HostDocs {
             title: "Python",
             app: "`pyproject.toml`, `main.py`",
-            setup: "The `morrow` package loads the Morrow C library. It is not on PyPI yet, \
-                    so install it from a Morrow checkout. Build the library there with \
-                    `cargo build --release -p morrow-ffi`, then:\n\n\
+            setup: "The `morrow` package on PyPI bundles the Morrow C library for Linux, \
+                    macOS, and Windows, so installing it is all the setup it needs. Set \
+                    `MORROW_LIB` to load a library you built yourself on a platform without a \
+                    wheel.\n\n\
                     ```sh\n\
-                    pip install /path/to/morrow/python\n\
-                    export MORROW_LIB=/path/to/morrow/target/release/libmorrow_ffi.so\n\
+                    pip install morrow\n\
                     ```\n",
             run: "python3 main.py",
             watch: "python3 main.py --watch",

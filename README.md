@@ -37,7 +37,7 @@ On macOS or Linux, install the CLI with Homebrew.
 brew install niklas-heer/tap/morrow
 ```
 
-[Download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/latest) or [install with Arch Linux or Nix](https://morrow-lang.org/#install). To build from source, run `cargo build --release -p morrow-cli`.
+[Download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/latest) or [install with Arch Linux or Nix](https://morrow-lang.org/#install). To build from source, run `cargo build --release -p morrow-lang-cli`.
 
 ## Quickstart
 

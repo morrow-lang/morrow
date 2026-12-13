@@ -159,7 +159,7 @@ for name, w in workloads.items():
     for variant in sorted(required):
         if not w["results"].get(variant, {}).get("verified"):
             failures.append(f"{name}/{variant}: no verified sample")
-engines["morrow"] = f"Morrow {versions['morrow']} (path dependency)"
+engines["morrow"] = f"Morrow {versions['morrow-lang']} (path dependency)"
 engines["rhai"] = f"Rhai {versions['rhai']} (default features, AST interpreter)"
 if failures:
     raise SystemExit("VERIFICATION FAILED:\n  " + "\n  ".join(failures))
@@ -215,7 +215,7 @@ with open(os.path.join(here, "results.json"), "w") as f:
     f.write("\n")
 
 # ---- Markdown table into README.md -------------------------------------------------------
-cols = [("morrow", f"Morrow {versions['morrow']}"), ("morrow_stepped", "Morrow stepped"), ("lua55", "Lua 5.5.1"),
+cols = [("morrow", f"Morrow {versions['morrow-lang']}"), ("morrow_stepped", "Morrow stepped"), ("lua55", "Lua 5.5.1"),
         ("luajit", "LuaJIT 2.1"), ("rhai", f"Rhai {versions['rhai']}"), ("rust", "Native Rust")]
 def cell(r):
     if r is None:

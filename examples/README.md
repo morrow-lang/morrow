@@ -2,7 +2,7 @@
 
 These scripts show Morrow 1.0 on its own, as a capability-gated standalone CLI tool, and inside host applications. Each one passes `morrow check`, `morrow fmt --check`, and `morrow test`, and `crates/morrow-cli/tests/cli.rs` runs them on every test run.
 
-Build the CLI first with `cargo build -p morrow-cli`; the binary is `target/debug/morrow`.
+Build the CLI first with `cargo build -p morrow-lang-cli`; the binary is `target/debug/morrow`.
 
 ## Standalone script
 

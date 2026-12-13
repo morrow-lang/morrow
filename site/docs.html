@@ -2077,14 +2077,14 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         </div>
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
-# Compiler, standard library, formatter, analysis, and regex
-morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0" }
+# Compiler, standard library, formatter, analysis, and regex (imported as `use morrow::...`)
+morrow-lang = "1.0"
 
 # Or compile source with only the JSON and shared data modules
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0", default-features = false, features = ["std-json"] }
+# morrow-lang = { version = "1.0", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow = { git = "https://github.com/morrow-lang/morrow", tag = "v1.0.0", default-features = false }
+# morrow-lang = { version = "1.0", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">

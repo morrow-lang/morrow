@@ -18,6 +18,9 @@
     }
   },
   "files": ["src", "morrow.wasm"],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {},
   "devDependencies": {}
 }

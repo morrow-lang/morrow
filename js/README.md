@@ -2,7 +2,15 @@
 
 Run sandboxed Morrow programs from Node.js, Bun, Deno, or a browser. The package uses an ES module, TypeScript declarations, and WebAssembly with zero host imports.
 
-## Quickstart
+## Install
+
+```sh
+npm install @morrow-lang/morrow
+```
+
+The package ships `morrow.wasm`, so `Morrow.load()` works with no arguments and no environment variables.
+
+## Quickstart from a checkout
 
 Build the WebAssembly module from the repository root.
 

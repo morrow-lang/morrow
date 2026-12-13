@@ -29,16 +29,17 @@ license = "MIT"
 repository = "https://github.com/morrow-lang/morrow"
 
 [workspace.dependencies]
-morrow-core = { path = "crates/morrow-core" }
-morrow-bytecode = { path = "crates/morrow-bytecode" }
-morrow-syntax = { path = "crates/morrow-syntax", default-features = false }
-morrow-compiler = { path = "crates/morrow-compiler", default-features = false }
-morrow-vm = { path = "crates/morrow-vm", default-features = false }
-morrow-std = { path = "crates/morrow-std", default-features = false }
-morrow-project = { path = "crates/morrow-project" }
-morrow-lsp = { path = "crates/morrow-lsp" }
-morrow = { path = "crates/morrow", default-features = false }
-morrow-ffi = { path = "crates/morrow-ffi", default-features = false }
+morrow-core = { path = "crates/morrow-core", version = "1.0.0" }
+morrow-bytecode = { path = "crates/morrow-bytecode", version = "1.0.0" }
+morrow-syntax = { path = "crates/morrow-syntax", version = "1.0.0", default-features = false }
+morrow-compiler = { path = "crates/morrow-compiler", version = "1.0.0", default-features = false }
+morrow-vm = { path = "crates/morrow-vm", version = "1.0.0", default-features = false }
+morrow-std = { path = "crates/morrow-std", version = "1.0.0", default-features = false }
+morrow-project = { path = "crates/morrow-project", version = "1.0.0" }
+morrow-lsp = { path = "crates/morrow-lsp", version = "1.0.0" }
+# Published as `morrow-lang` (the `morrow` crate name is taken); the library is still `morrow`.
+morrow = { package = "morrow-lang", path = "crates/morrow", version = "1.0.0", default-features = false }
+morrow-ffi = { path = "crates/morrow-ffi", version = "1.0.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

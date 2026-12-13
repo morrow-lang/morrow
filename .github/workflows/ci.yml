@@ -27,7 +27,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo check --workspace --all-targets --all-features
-      - run: cargo check -p morrow -p morrow-ffi --no-default-features
+      - run: cargo check -p morrow-lang -p morrow-ffi --no-default-features
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
 

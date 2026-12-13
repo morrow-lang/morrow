@@ -827,7 +827,7 @@ nix profile install github:morrow-lang/morrow`,
 Expand-Archive morrow.zip -DestinationPath .
 .\\morrow-1.0.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
     cargo: `git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
-cd morrow && cargo build --release -p morrow-cli
+cd morrow && cargo build --release -p morrow-lang-cli
 ./target/release/morrow run examples/hello.mr`
   };
 

@@ -64,7 +64,9 @@ regex = []
 morrow-core.workspace = true
 
 [dev-dependencies]
-morrow = { workspace = true, features = ["compiler", "stdlib", "fmt", "regex"] }
+# Path-only on purpose: `morrow-lang` depends on this crate, so a versioned dev-dependency
+# would make each crate wait for the other on crates.io. Cargo drops it from the package.
+morrow = { package = "morrow-lang", path = "../morrow", features = ["compiler", "stdlib", "fmt", "regex"] }
 
 [lints]
 workspace = true

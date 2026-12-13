@@ -13,6 +13,9 @@ zig-out/
 *.dylib
 *.dll
 
+# JS package: the WASM module is copied in only to publish
+/js/morrow.wasm
+
 # Go
 /go/bin/
 

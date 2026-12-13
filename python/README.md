@@ -2,6 +2,14 @@
 
 The `morrow` package embeds the Morrow language in Python. It uses only `ctypes` from the standard library and loads `libmorrow_ffi`, the Morrow C library. It needs Python 3.10 or newer and has no runtime dependencies.
 
+## Install
+
+```sh
+pip install morrow
+```
+
+The wheels on PyPI bundle the Morrow C library for Linux (x86-64 and ARM64, glibc 2.39 or newer), macOS (Apple silicon and Intel), and Windows (x86-64), so no environment variables are needed. On other platforms, install the package from a Morrow checkout with `pip install ./python`, build the library with `cargo build --release -p morrow-ffi`, and set `MORROW_LIB` to its path.
+
 ## Run the tests
 
 Build the Rust library first, then run the tests from the repository root:
@@ -14,14 +22,25 @@ MORROW_LIB="$PWD/target/debug/libmorrow_ffi.so" PYTHONPATH=python/src \
 
 On macOS the library is `libmorrow_ffi.dylib`; on Windows it is `morrow_ffi.dll`.
 
+## Build a platform wheel
+
+`python/scripts/build_wheel.py` packs the package and one built library into a wheel. It needs only the Python 3.11+ standard library.
+
+```sh
+cargo build --release -p morrow-ffi
+python3 python/scripts/build_wheel.py --lib target/release/libmorrow_ffi.so \
+    --plat manylinux_2_39_x86_64 --out-dir dist
+```
+
 ## Finding the library
 
 The package looks for the library in this order:
 
-1. the path in the `MORROW_LIB` environment variable,
-2. a library file next to the package (for wheels that bundle it),
-3. `ctypes.util.find_library("morrow_ffi")`,
-4. the platform's default file name on the system loader path.
+1. the library bundled in `morrow/_native/` by a platform wheel,
+2. the path in the `MORROW_LIB` environment variable,
+3. a library file next to the package,
+4. `ctypes.util.find_library("morrow_ffi")`,
+5. the platform's default file name on the system loader path.
 
 Import fails with `ImportError` when the library reports an ABI version other than 1.
 

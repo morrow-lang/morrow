@@ -14,7 +14,9 @@ keywords = ["morrow", "scripting", "sandbox", "embedding", "ffi"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Typing :: Typed",
 ]
 

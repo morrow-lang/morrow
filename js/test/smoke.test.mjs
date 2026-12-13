@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { Morrow, MorrowCompileError, MorrowTrapError } from "@morrow-lang/morrow";
 
-const wasm = process.env.MORROW_WASM || new URL(
+// `MORROW_WASM` or a bundled `js/morrow.wasm` (as published) is what `Morrow.load()` finds on
+// its own; otherwise fall back to the workspace build.
+const bundled = new URL("../morrow.wasm", import.meta.url);
+const usesDefault = Boolean(process.env.MORROW_WASM) || existsSync(bundled);
+const wasm = process.env.MORROW_WASM || (usesDefault ? bundled : new URL(
   "../../target/wasm32-unknown-unknown/size/morrow_wasm.wasm",
   import.meta.url,
-);
-const runtime = await Morrow.load(process.env.MORROW_WASM ? undefined : wasm);
+));
+const runtime = await Morrow.load(usesDefault ? undefined : wasm);
 const min = -9223372036854775808n;
 const max = 9223372036854775807n;
 const loop = { main: "pub fn main() -> Int {\n    while true {}\n    0\n}" };

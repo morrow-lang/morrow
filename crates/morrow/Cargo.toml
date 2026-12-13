@@ -1,5 +1,5 @@
 [package]
-name = "morrow"
+name = "morrow-lang"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,10 @@ homepage = "https://morrow-lang.org"
 description = "Embeddable, statically typed, deterministic, sandboxed scripting language"
 keywords = ["morrow", "scripting", "sandbox", "deterministic", "vm"]
 categories = ["compilers", "config", "embedded"]
+
+[lib]
+name = "morrow"
+path = "src/lib.rs"
 
 [features]
 default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot", "symbolic"]

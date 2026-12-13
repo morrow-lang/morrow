@@ -16,7 +16,7 @@ depends = ["decisions"]
 run = [
   "cargo fmt --all -- --check",
   "cargo check --workspace --all-targets --all-features",
-  "cargo check -p morrow -p morrow-ffi --no-default-features",
+  "cargo check -p morrow-lang -p morrow-ffi --no-default-features",
   "cargo clippy --workspace --all-targets --all-features -- -D warnings",
   "cargo nextest run --workspace --all-features",
   "cargo test --workspace --all-features --doc",
@@ -102,7 +102,7 @@ run = "cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 52
 
 [tasks.build]
 description = "Build release binaries and C FFI library"
-run = "cargo build --release -p morrow-cli -p morrow-ffi"
+run = "cargo build --release -p morrow-lang-cli -p morrow-ffi"
 
 [tasks.clean]
 description = "Remove all local build output in target/"

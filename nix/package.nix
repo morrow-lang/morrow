@@ -20,7 +20,7 @@ rustPlatform.buildRustPackage {
 
   cargoBuildFlags = [
     "-p"
-    "morrow-cli"
+    "morrow-lang-cli"
     "-p"
     "morrow-ffi"
   ];

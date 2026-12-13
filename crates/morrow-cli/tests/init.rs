@@ -462,7 +462,7 @@ fn impact_catches_a_changed_plugin() {
     assert!(text.contains("0 additional permissions required"), "{text}");
 }
 
-/// `cargo test` of every generated Rust host, linked against this workspace's `morrow` crate
+/// `cargo test` of every generated Rust host, linked against this workspace's `morrow-lang` crate
 /// so it builds offline.
 #[test]
 fn generated_rust_hosts_compile_and_pass_their_tests() {
@@ -478,15 +478,17 @@ fn generated_rust_hosts_compile_and_pass_their_tests() {
         let project = scaffold(&dir, "rust", template, &format!("rust-{template}"));
         let manifest = project.join("Cargo.toml");
         let text = fs::read_to_string(&manifest).unwrap();
+        let mut release = env!("CARGO_PKG_VERSION").split('.');
         let version = format!(
-            "morrow = {{ git = \"https://github.com/morrow-lang/morrow\", tag = \"v{}\" }}",
-            env!("CARGO_PKG_VERSION")
+            "morrow-lang = \"{}.{}\"",
+            release.next().unwrap(),
+            release.next().unwrap()
         );
         assert!(text.contains(&version), "{text}");
         let patched = text.replace(
             &version,
             &format!(
-                "morrow = {{ path = {:?} }}",
+                "morrow-lang = {{ path = {:?} }}",
                 morrow_crate.display().to_string()
             ),
         );

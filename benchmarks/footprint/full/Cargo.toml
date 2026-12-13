@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-morrow = { path = "../../../crates/morrow" }
+morrow = { package = "morrow-lang", path = "../../../crates/morrow" }
 
 # Same settings as the root workspace `size` profile.
 [profile.size]

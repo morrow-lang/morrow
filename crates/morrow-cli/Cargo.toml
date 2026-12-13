@@ -1,5 +1,5 @@
 [package]
-name = "morrow-cli"
+name = "morrow-lang-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

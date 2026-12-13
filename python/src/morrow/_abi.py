@@ -84,10 +84,16 @@ def _default_names() -> list[str]:
 
 
 def _load() -> ctypes.CDLL:
+    # A platform wheel bundles the library in `morrow/_native/`; it always matches this package.
+    package_dir = Path(__file__).resolve().parent
+    for name in _default_names():
+        bundled = package_dir / "_native" / name
+        if bundled.is_file():
+            return ctypes.CDLL(str(bundled))
     env = os.environ.get("MORROW_LIB")
     if env:
         return ctypes.CDLL(env)
-    candidates: list[str] = [str(Path(__file__).resolve().parent / n) for n in _default_names()]
+    candidates: list[str] = [str(package_dir / n) for n in _default_names()]
     found = ctypes.util.find_library("morrow_ffi")
     if found:
         candidates.append(found)
