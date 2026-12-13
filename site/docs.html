@@ -274,6 +274,8 @@ $ morrow init --host typescript --template agent --json</pre>
           <li>Existing files are never overwritten without <code>--force</code>. <code>--dry-run</code> prints the plan, and <code>--json</code> prints it for tools.</li>
         </ul>
 
+        <p>For a generated host, follow the <a href="#python">Python</a> or <a href="#javascript">TypeScript</a> installation instructions below to use the matching 1.2.0 package.</p>
+
         <h3 id="first-script">First script</h3>
         <p>A Morrow file is a module: a list of imports, constants, types, functions, and tests. Nothing runs when a module loads. The host (or <code>morrow run</code>) calls a <code>pub fn</code> by name.</p>
         <pre data-lang="morrow" data-title="hello.mr">
@@ -2366,7 +2368,9 @@ for {
 </pre>
 
         <h3 id="python">Python</h3>
-        <p>The <code>python/</code> package uses <code>ctypes</code> and has no dependencies. It finds the library through <code>MORROW_LIB</code>, a bundled copy, or the system loader.</p>
+        <p>In a virtual environment with Python 3.10 or later, install the matching wheel from GitHub Releases. It bundles the native library for Linux, macOS and Windows. Linux wheels require glibc 2.39 or later.</p>
+        <pre data-lang="sh">python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.2.0 morrow==1.2.0</pre>
+        <p>For other platforms, see the <a href="https://github.com/morrow-lang/morrow/blob/main/python/README.md#install">source installation instructions</a>.</p>
         <pre data-lang="python">
 import asyncio, morrow
 
@@ -2599,6 +2603,8 @@ end Main;
         <p>See <a href="https://github.com/morrow-lang/morrow/tree/main/ada">ada/README.md</a>.</p>
 
         <h3 id="javascript">JavaScript &amp; TypeScript (WASM)</h3>
+        <p>Run this command in your JavaScript or TypeScript project to install Morrow 1.2.0 with its WebAssembly runtime.</p>
+        <pre data-lang="sh">npm install https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-lang-morrow-1.2.0.tgz</pre>
         <p><code>js/</code> (<code>@morrow-lang/morrow</code>) is a zero-dependency ES module with strict TypeScript definitions running over Morrow's zero-import WebAssembly binary across Node.js, Bun, Deno, and browsers. 64-bit integers outside JS's safe integer range round-trip as <code>bigint</code>, or pass <code>{ bigInt: true }</code> to receive every <code>Int</code> as <code>bigint</code>.</p>
         <pre data-lang="js">
 import { Morrow } from "@morrow-lang/morrow";

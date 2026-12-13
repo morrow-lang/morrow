@@ -4,11 +4,15 @@ The `morrow` package embeds the Morrow language in Python. It uses only `ctypes`
 
 ## Install
 
+In a virtual environment, let pip select the matching wheel from the [1.2.0 release](https://github.com/morrow-lang/morrow/releases/tag/v1.2.0).
+
 ```sh
-pip install morrow
+python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.2.0 morrow==1.2.0
 ```
 
-The wheels on PyPI bundle the Morrow C library for Linux (x86-64 and ARM64, glibc 2.39 or newer), macOS (Apple silicon and Intel), and Windows (x86-64), so no environment variables are needed. On other platforms, install the package from a Morrow checkout with `pip install ./python`, build the library with `cargo build --release -p morrow-ffi`, and set `MORROW_LIB` to its path.
+The wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.39 or newer), macOS (Apple silicon and Intel) and Windows (x86-64).
+
+On other platforms, run `python -m pip install ./python` and `cargo build --release -p morrow-ffi` from the repository root. Set `MORROW_LIB` to the path of the library you built.
 
 ## Run the tests
 

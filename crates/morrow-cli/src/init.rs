@@ -723,13 +723,18 @@ const fn host_docs(host: InitHost) -> HostDocs {
         InitHost::Python => HostDocs {
             title: "Python",
             app: "`pyproject.toml`, `main.py`",
-            setup: "The `morrow` package on PyPI bundles the Morrow C library for Linux, \
-                    macOS, and Windows, so installing it is all the setup it needs. Set \
-                    `MORROW_LIB` to load a library you built yourself on a platform without a \
-                    wheel.\n\n\
-                    ```sh\n\
-                    pip install morrow\n\
-                    ```\n",
+            setup: concat!(
+                "In a virtual environment, install the matching wheel from GitHub Releases. ",
+                "It includes the native library for Linux, macOS and Windows. ",
+                "On other platforms, set `MORROW_LIB` to the library you built.\n\n",
+                "```sh\n",
+                "python3 -m pip install --no-index --find-links ",
+                "https://github.com/morrow-lang/morrow/releases/expanded_assets/v",
+                env!("CARGO_PKG_VERSION"),
+                " morrow==",
+                env!("CARGO_PKG_VERSION"),
+                "\n```\n",
+            ),
             run: "python3 main.py",
             watch: "python3 main.py --watch",
             check: "python3 -m py_compile main.py src/bindings.py",

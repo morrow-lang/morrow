@@ -294,6 +294,13 @@ fn every_host_and_template_scaffolds_a_complete_project() {
                 );
             }
 
+            if host == "python" {
+                let readme = fs::read_to_string(project.join("README.md")).unwrap();
+                let version = env!("CARGO_PKG_VERSION");
+                let install = format!("releases/expanded_assets/v{version} morrow=={version}");
+                assert!(readme.contains(&install), "{name}: missing {install}");
+            }
+
             if host == "go" {
                 let readme = fs::read_to_string(project.join("README.md")).unwrap();
                 for flag in [

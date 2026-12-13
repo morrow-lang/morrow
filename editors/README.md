@@ -25,7 +25,13 @@ Each editor below finds `morrow` on `PATH`. If yours does not, give it the full 
 
 ## VS Code
 
-Build and install the extension from `editors/vscode` (needs Node.js 20 or newer):
+Download [morrow-vscode-1.2.0.vsix](https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-vscode-1.2.0.vsix) and run this command in the download directory.
+
+```sh
+code --install-extension morrow-vscode-1.2.0.vsix
+```
+
+To build from source, use Node.js 20 or newer and run these commands from the repository root.
 
 ```sh
 cd editors/vscode

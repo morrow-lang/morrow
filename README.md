@@ -15,6 +15,8 @@ Morrow is a small, statically typed programming language you embed in your app. 
 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
+[Morrow 1.2.0](https://github.com/morrow-lang/morrow/releases/tag/v1.2.0) adds [Unicode cursor movement](https://morrow-lang.org/docs.html#std-unicode) and bounded text operations. A plugin can shorten a long line without building a list of every character. The [Zeile editor benchmark](benchmarks/zeile.md) shows the fuel and memory costs.
+
 ## One language, three apps
 
 <p align="center">
@@ -31,15 +33,18 @@ Each example runs the Morrow compiler and virtual machine in your browser.
 
 ## Install
 
-Install the `morrow` CLI with Homebrew (macOS and Linux) or Cargo ([crates.io](https://crates.io/crates/morrow-lang-cli)):
+With Homebrew, run `brew install niklas-heer/tap/morrow`.
+
+You can also install the [Morrow CLI](https://crates.io/crates/morrow-lang-cli) with Rust 1.97 or newer.
 
 ```sh
-brew install niklas-heer/tap/morrow
-# or with Rust 1.97+
-cargo install morrow-lang-cli
+cargo install morrow-lang-cli --version 1.2.0 --locked
+morrow --version
 ```
 
-[Download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/latest) or [install with Arch Linux or Nix](https://morrow-lang.org/#install). To build from a checkout, run `cargo build --release -p morrow-lang-cli`.
+Or [download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/tag/v1.2.0). The release includes the [JavaScript package](js/README.md#install), [Python wheels](python/README.md#install) and [VS Code extension](editors/README.md#vs-code).
+
+For Arch Linux or Nix, follow the [platform instructions](https://morrow-lang.org/#install) and check `morrow --version`. To build from a checkout, run `cargo build --release -p morrow-lang-cli`.
 
 ## Quickstart
 
