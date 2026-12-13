@@ -1,4 +1,4 @@
-# Morrow v1.0 Bytecode Format & ISA
+# Morrow v1.1 Bytecode Format & ISA
 
 ## 1. Instruction Encoding
 
@@ -172,7 +172,7 @@ Little-endian binary layout:
 ## 5. Canonical Lowering & Load-Time Verification
 
 - **Deterministic lowering:** Fuel and peak logical memory are observable, so lowering is fixed and canonical. Static `impl` methods, record field puns, irrefutable `let` destructuring, ASCII byte literals, selective imports, named combinator function references, monomorphized generic functions, refined types, `requires` / `ensures` contracts, and `assume` all lower to the existing instruction set with no new opcodes and no new trap kinds.
-- `String.to_uppercase()` and `String.to_lowercase()` each lower to a `Call` to one private function per reachable method. The compiler embeds its Unicode tables as string constants. Both functions use only v2 instructions and builtins. The caller retains the method's source span. The private functions contribute no user source locations or coverage branches.
+- `String.to_uppercase()`, `String.to_lowercase()` and `String.toggle_case()` each lower to a `Call` to one private function per reachable method. The compiler embeds its Unicode tables as string constants. All three functions use only v2 instructions and builtins. The caller retains the method's source span. The private functions contribute no user source locations or coverage branches.
 - **Contract and refinement checks:** Each runtime check (listed in [types.md](types.md) Section 8) lowers to `<predicate>; JumpIfTrue ok; Trap 12 (AssertionFailed); ok:`, with the debug location set to the clause's source span. A function with `ensures` clauses stores every return value (tail, `return`, `?`) into one result slot with `Store`, jumps to a shared epilogue that runs the clauses, then `Take`s the slot and ends in the function's only `Ret`. A checked extern call evaluates its arguments into temporaries, runs the refinement and `requires` checks, emits `CallHost`, then runs the result refinement and `ensures` checks. `R.of(x)` evaluates the predicate over a temporary and produces `Some(x)` or `None` with ordinary branches. A test that calls `assume(cond)` lowers each call to `if !cond { return false }` and returns `true` after its last statement. Functions and tests without these features lower exactly as before, so their `MRBC` bytes do not change.
 - **COW local mutation:** `xs.push(v)` lowers to `Take xs; <v>; ListPush; Store xs`. Nested `a.b[i] = v` uses `Take a; FieldTake b; <i>; <v>; ListSet; FieldSet b; Store a`.
 - **Loops:** `for x in list` evaluates `list` into a hidden local snapshot, loops `idx = 0..len` via `Load snap; Load idx; ListGet`. `for k, v in map` uses `MapEntryAt`. `for i in lo..hi` evaluates `lo` and `hi` once.

@@ -1,4 +1,4 @@
-# Morrow v1.0 Language Grammar & Syntax
+# Morrow v1.1 Language Grammar & Syntax
 
 ## 1. Source Encoding & Lexical Structure
 

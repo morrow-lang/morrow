@@ -1,7 +1,7 @@
 //! call: main()
-//! fuel: 2566
-//! mem_peak: 1993
-//! expect: value ["STRASSE", "7", "i̇", "3", "2", "ПРИВІТ 世界", "σ ος οσ́α άς", "FFI", "OKß", "İok", ""]
+//! fuel: 4379
+//! mem_peak: 2057
+//! expect: value ["STRASSE", "7", "i̇", "3", "2", "ПРИВІТ 世界", "σ ος οσ́α άς", "FFI", "OKß", "İok", "", "gRÖSSE 1 i̇ σΣ Ǆ", "ΣΣΣ"]
 pub pure fn main() -> List<String> {
     let street = "Straße".to_uppercase()
     let dotted = "İ".to_lowercase()
@@ -17,5 +17,7 @@ pub pure fn main() -> List<String> {
         "okß".to_ascii_upper(),
         "İOK".to_ascii_lower(),
         "".to_uppercase().to_lowercase(),
+        "Größe 1 İ Σς ǅ".toggle_case(),
+        "ςΣΣ".to_uppercase().to_lowercase().toggle_case(),
     ]
 }

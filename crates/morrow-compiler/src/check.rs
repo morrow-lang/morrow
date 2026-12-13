@@ -6900,7 +6900,7 @@ const RESULT_LAZY: [&str; 6] = [
 ];
 
 /// Every dot method name, used to suggest corrections for unknown methods.
-const ALL_METHODS: [&str; 78] = [
+const ALL_METHODS: [&str; 79] = [
     "to_string",
     "to_float",
     "abs",
@@ -6925,6 +6925,7 @@ const ALL_METHODS: [&str; 78] = [
     "to_ascii_upper",
     "to_lowercase",
     "to_uppercase",
+    "toggle_case",
     "replace",
     "parse_int",
     "parse_float",
@@ -7294,6 +7295,7 @@ fn method_sig(recv: &TypeRef, method: &str) -> Option<(MethodKind, Vec<TypeRef>,
         (T::String, "split") => b(B::StringSplit, alloc::vec![T::String], list(T::String)),
         (T::String, "trim") => b(B::StringTrim, Vec::new(), T::String),
         (T::String, "to_lowercase") => Some((MethodKind::Case(Case::Lower), Vec::new(), T::String)),
+        (T::String, "toggle_case") => Some((MethodKind::Case(Case::Toggle), Vec::new(), T::String)),
         (T::String, "to_uppercase") => Some((MethodKind::Case(Case::Upper), Vec::new(), T::String)),
         (T::String, "to_ascii_lower") => b(B::StringToAsciiLower, Vec::new(), T::String),
         (T::String, "to_ascii_upper") => b(B::StringToAsciiUpper, Vec::new(), T::String),

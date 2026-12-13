@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.0.0 changelog">v1.0.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.1.0 changelog">v1.1.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,6 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
+              <a href="#v1.1.0"><code>v1.1.0</code> Unicode case conversion</a>
               <a href="#v1.0.0"><code>v1.0.0</code> Compatibility</a>
               <a href="#v0.13.0"><code>v0.13.0</code> Project templates</a>
               <a href="#v0.12.0"><code>v0.12.0</code> Contracts</a>
@@ -92,12 +93,45 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v1.0.0">
+          <article class="cl-entry is-latest" id="v1.1.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0" target="_blank" rel="noopener">v1.1.0</a>
+                <time datetime="2026-12-13">2026-12-13</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Change case in Unicode text</h2>
+              <p class="cl-summary">Use <code>to_uppercase()</code>, <code>to_lowercase()</code> and <code>toggle_case()</code> on any string. The compiler includes the Unicode 18.0 mappings each script needs. Existing 1.x VMs can run the result.</p>
+              <p class="release-links"><a href="/docs.html#builtins">See the string methods →</a></p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge language">Language</span>
+                  <ul>
+                    <li><code>"Straße".to_uppercase()</code> returns <code>"STRASSE"</code>. Lowercasing <code>"ΟΣ"</code> produces <code>"ος"</code> with a final sigma.</li>
+                    <li><code>"Größe 1".toggle_case()</code> returns <code>"gRÖSSE 1"</code>. It changes each scalar independently. Recompute byte offsets after editing because the length can change.</li>
+                    <li>The ASCII methods still leave all non-ASCII text untouched. The language server suggests all five methods.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Tools</span>
+                  <ul>
+                    <li>Rust projects can depend on <code>morrow-lang = "1.1"</code> and import <code>morrow</code>. Install the CLI with <code>cargo install morrow-lang-cli</code>.</li>
+                    <li>Saving another regression test now generates a unique test name. The Rust project template no longer looks like a Cargo manifest inside Git dependencies.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.0.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0" target="_blank" rel="noopener">v1.0.0</a>
                 <time datetime="2026-12-12">2026-12-12</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -685,7 +719,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License</div>
+      <div>Morrow v1.1.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

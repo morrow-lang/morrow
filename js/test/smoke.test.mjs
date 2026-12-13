@@ -88,6 +88,20 @@ test("round-trips signed Int bounds and preserves exact exported constants", asy
   }
 });
 
+test("converts Unicode text with the embedded casing tables", async () => {
+  const program = runtime.compile({ main: `
+    pub pure fn cases(s: String) -> List<String> {
+      [s.to_uppercase(), s.to_lowercase(), s.toggle_case(), s.to_ascii_upper()]
+    }
+  ` });
+  try {
+    assert.deepEqual((await program.call("cases", ["Größe İ ΟΣ"])).value,
+      ["GRÖSSE İ ΟΣ", "größe i\u0307 ος", "gRÖSSE i\u0307 οσ", "GRößE İ ΟΣ"]);
+  } finally {
+    program.dispose();
+  }
+});
+
 test("round-trips Unit, Option, Result, records, variants, lists, and maps", async () => {
   const program = runtime.compile({ main: `
     enum Choice { Empty, Value(Int) }

@@ -22,24 +22,24 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
 repository = "https://github.com/morrow-lang/morrow"
 
 [workspace.dependencies]
-morrow-core = { path = "crates/morrow-core", version = "1.0.0" }
-morrow-bytecode = { path = "crates/morrow-bytecode", version = "1.0.0" }
-morrow-syntax = { path = "crates/morrow-syntax", version = "1.0.0", default-features = false }
-morrow-compiler = { path = "crates/morrow-compiler", version = "1.0.0", default-features = false }
-morrow-vm = { path = "crates/morrow-vm", version = "1.0.0", default-features = false }
-morrow-std = { path = "crates/morrow-std", version = "1.0.0", default-features = false }
-morrow-project = { path = "crates/morrow-project", version = "1.0.0" }
-morrow-lsp = { path = "crates/morrow-lsp", version = "1.0.0" }
+morrow-core = { path = "crates/morrow-core", version = "1.1.0" }
+morrow-bytecode = { path = "crates/morrow-bytecode", version = "1.1.0" }
+morrow-syntax = { path = "crates/morrow-syntax", version = "1.1.0", default-features = false }
+morrow-compiler = { path = "crates/morrow-compiler", version = "1.1.0", default-features = false }
+morrow-vm = { path = "crates/morrow-vm", version = "1.1.0", default-features = false }
+morrow-std = { path = "crates/morrow-std", version = "1.1.0", default-features = false }
+morrow-project = { path = "crates/morrow-project", version = "1.1.0" }
+morrow-lsp = { path = "crates/morrow-lsp", version = "1.1.0" }
 # Published as `morrow-lang` (the `morrow` crate name is taken); the library is still `morrow`.
-morrow = { package = "morrow-lang", path = "crates/morrow", version = "1.0.0", default-features = false }
-morrow-ffi = { path = "crates/morrow-ffi", version = "1.0.0", default-features = false }
+morrow = { package = "morrow-lang", path = "crates/morrow", version = "1.1.0", default-features = false }
+morrow-ffi = { path = "crates/morrow-ffi", version = "1.1.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -12,12 +12,14 @@ pub const SOURCE: SourceId = SourceId(u32::MAX);
 pub enum Case {
     Lower,
     Upper,
+    Toggle,
 }
 
 impl Case {
     pub fn check(self) -> Option<HirFn> {
         let text = match self {
             Self::Lower => concat!(include_str!("lower.mr"), include_str!("lower.tables.mr")),
+            Self::Toggle => concat!(include_str!("toggle.mr"), include_str!("toggle.tables.mr")),
             Self::Upper => concat!(include_str!("upper.mr"), include_str!("upper.tables.mr")),
         };
         // Isolate names from guest imports, declarations and compiler limits.

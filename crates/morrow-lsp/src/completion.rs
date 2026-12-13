@@ -43,6 +43,7 @@ const STRING_METHODS: &[&str] = &[
     "to_ascii_upper",
     "to_lowercase",
     "to_uppercase",
+    "toggle_case",
     "trim",
 ];
 const INT_METHODS: &[&str] = &["abs", "max", "min", "to_float", "to_string"];

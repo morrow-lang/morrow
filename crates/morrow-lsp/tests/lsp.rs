@@ -670,6 +670,7 @@ fn completion_offers_methods_fields_variants_modules_and_keywords() {
         "split",
         "char_len",
         "to_uppercase",
+        "toggle_case",
         "to_lowercase",
     ] {
         assert!(dot.contains(&method), "{method} missing from {dot:?}");

@@ -6,7 +6,7 @@
   <title>Morrow handbook | Language, libraries and embedding</title>
   <meta name="description" content="Install Morrow, write your first script and embed it in an app. Look up language features, command-line tools, libraries and host APIs.">
   <meta property="og:title" content="Morrow handbook | Language, libraries and embedding">
-  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.0.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.1.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -26,7 +26,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.0.0 changelog">v1.0.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.1.0 changelog">v1.1.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -199,7 +199,7 @@
 
     <main id="content" tabindex="-1" class="docs-content">
       <header class="handbook">
-        <span class="kicker">Documentation · v1.0.0</span>
+        <span class="kicker">Documentation · v1.1.0</span>
         <h1>Morrow <em>handbook</em></h1>
         <p>Write a typed script, give it access to your app and test what happens when you change it.</p>
         <a href="/playground.html#tour">Run autocomplete →</a>
@@ -215,7 +215,7 @@
         <h2 id="quickstart">1. Quickstart</h2>
         <p>The <code>morrow</code> command includes the compiler, standard library, formatter, test runner and language server.</p>
         <h3 id="install">Install Morrow</h3>
-        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
+        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
         <div class="install-options">
           <details name="platform" open>
             <summary>Homebrew · macOS and Linux</summary>
@@ -241,19 +241,19 @@ curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/
           </details>
           <details name="platform">
             <summary>Linux · x86_64 archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.0.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.1.0/morrow-1.1.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.1.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>macOS · Apple Silicon archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.0.0-aarch64-apple-darwin/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.1.0/morrow-1.1.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.1.0-aarch64-apple-darwin/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>Build from source</summary>
             <p>Building from source requires Rust 1.97 or newer.</p>
             <pre data-lang="sh">
-git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v1.1.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -952,7 +952,7 @@ test "branches rank the default branch first" {
             <tbody>
               <tr><td><code>Int</code></td><td><code>to_string</code>, <code>to_float</code>, <code>abs</code>, <code>min</code>, <code>max</code></td></tr>
               <tr><td><code>Float</code></td><td><code>to_string</code>, <code>to_int</code>, <code>abs</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>trunc</code>, <code>sqrt</code></td></tr>
-              <tr><td><code>String</code></td><td><code>byte_len</code>, <code>char_len</code>, <code>is_empty</code>, <code>starts_with</code>, <code>ends_with</code>, <code>contains</code>, <code>strip_prefix</code>, <code>strip_suffix</code>, <code>find</code>, <code>slice(start, end) -&gt; Option</code>, <code>split</code>, <code>lines</code>, <code>trim</code>, <code>replace</code>, <code>to_lowercase</code>, <code>to_uppercase</code>, <code>to_ascii_lower</code>, <code>to_ascii_upper</code>, <code>parse_int</code>, <code>parse_float</code>, <code>bytes</code>, <code>chars</code>, <code>matches_glob</code>, <code>sha256</code>, <code>parse_json</code></td></tr>
+              <tr><td><code>String</code></td><td><code>byte_len</code>, <code>char_len</code>, <code>is_empty</code>, <code>starts_with</code>, <code>ends_with</code>, <code>contains</code>, <code>strip_prefix</code>, <code>strip_suffix</code>, <code>find</code>, <code>slice(start, end) -&gt; Option</code>, <code>split</code>, <code>lines</code>, <code>trim</code>, <code>replace</code>, <code>to_lowercase</code>, <code>to_uppercase</code>, <code>toggle_case</code>, <code>to_ascii_lower</code>, <code>to_ascii_upper</code>, <code>parse_int</code>, <code>parse_float</code>, <code>bytes</code>, <code>chars</code>, <code>matches_glob</code>, <code>sha256</code>, <code>parse_json</code></td></tr>
               <tr><td><code>List&lt;T&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>first</code>, <code>last</code>, <code>get</code>, <code>slice</code>, <code>concat</code>, <code>contains</code>, <code>reverse</code>, <code>sort</code>, <code>unique</code>, <code>chunk(size) -&gt; List&lt;List&lt;T&gt;&gt;</code>, <code>join</code> (strings), <code>to_utf8</code> (bytes), <code>sha256</code> (bytes 0..255), the combinators above, and on <code>let mut</code>: <code>push</code>, <code>pop</code>, <code>set</code></td></tr>
               <tr><td><code>Map&lt;K, V&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>get</code>, <code>contains_key</code>, <code>keys</code>, <code>values</code>, <code>merge(other)</code> (right-biased, returns a new sorted map), and on <code>let mut</code>: <code>insert</code>, <code>remove</code></td></tr>
               <tr><td><code>Option&lt;T&gt;</code></td><td><code>is_some</code>, <code>is_none</code>, <code>unwrap_or</code>, <code>unwrap_or_else</code>, <code>map</code>, <code>and_then</code>, <code>filter</code>, <code>or_else</code>, <code>ok_or</code>, <code>ok_or_else</code>, <code>expect</code></td></tr>
@@ -968,9 +968,11 @@ test "Unicode and ASCII case conversion" {
     assert_eq("İ".to_lowercase(), "i\u{307}") // i plus a combining dot
     assert_eq("ΟΣ".to_lowercase(), "ος")      // final sigma
     assert_eq("ΟΣΑ".to_lowercase(), "οσα")
+    assert_eq("Größe 1".toggle_case(), "gRÖSSE 1")
     assert_eq("Straße".to_ascii_upper(), "STRAßE")
 }
 </pre>
+        <p><code>text.toggle_case()</code> swaps case one Unicode scalar at a time. Toggling twice can change the original text. For example, <code>ß</code> becomes <code>SS</code> and then <code>ss</code>.</p>
         <p>For ASCII-only changes, <code>to_ascii_lower()</code> and <code>to_ascii_upper()</code> leave all other characters unchanged.</p>
         <p><code>matches_glob</code> never backtracks: <code>*</code> matches within a path segment and <code>**</code> also matches across <code>/</code>. <code>parse_json()</code> decodes into the type the context expects, so annotate the target: <code>let r: Result&lt;Options, String&gt; = text.parse_json()</code>. Every field must be present in the JSON (defaults do not apply), unknown keys are ignored, and errors name the path, such as <code>$.jobs: expected Int, found string</code>.</p>
       </section>
@@ -2096,13 +2098,13 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex (imported as `use morrow::...`)
-morrow-lang = "1.0"
+morrow-lang = "1.1"
 
 # Or compile source with only the JSON and shared data modules
-# morrow-lang = { version = "1.0", default-features = false, features = ["std-json"] }
+# morrow-lang = { version = "1.1", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow-lang = { version = "1.0", default-features = false }
+# morrow-lang = { version = "1.1", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -2604,7 +2606,7 @@ try {
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 added <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
         <p>Versions 0.10.0 through 1.0.0 add <code>impact</code> and <code>generate_test</code> for <a href="#impact">behavioral impact analysis</a>, <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code> for <a href="#morrow-replay">Morrow Replay</a> (with a 32&nbsp;MiB checkpoint budget across open sessions), and <code>compare</code> and <code>explore</code> for <a href="#compare-explore">differential comparison and branch coverage</a> (without the symbolic engine, keeping the browser bundle lean).</p>
-        <p>The browser bundle <code>morrow_wasm-1.0.0.wasm</code> is 2,420,557 bytes, or 729,017 bytes (about 712 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-1.1.0.wasm</code> is 2,499,781 bytes, or 764,838 bytes (about 747 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2633,7 +2635,7 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.0.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.1.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2727,7 +2729,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.0.0 &middot; MIT License</div>
+      <div>Morrow v1.1.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

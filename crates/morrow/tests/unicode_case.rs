@@ -13,7 +13,20 @@ use morrow_bytecode::{BUILTIN_TABLE_V2, FORMAT_VERSION_V2, required_versions};
 const SOURCE: &str = r"
 pub pure fn upper(s: String) -> String { s.to_uppercase() }
 pub pure fn lower(s: String) -> String { s.to_lowercase() }
+pub pure fn toggle(s: String) -> String { s.toggle_case() }
 ";
+
+// Match the editor's scalar-by-scalar toggle, including expansions.
+fn toggle(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| {
+            let s = c.to_string();
+            let upper = s.to_uppercase();
+            if upper == s { s.to_lowercase() } else { upper }
+        })
+        .collect()
+}
 
 #[test]
 fn helpers_are_private_shared_and_use_only_v2_instructions() {
@@ -83,6 +96,7 @@ fn whole_string_casing_matches_unicode_with_exact_resource_boundaries() {
         for (name, expected) in [
             ("upper", input.to_uppercase()),
             ("lower", input.to_lowercase()),
+            ("toggle", toggle(input)),
         ] {
             let idx = program.find_export(name).unwrap().0;
             let mut run = |limits| {
@@ -138,6 +152,7 @@ fn every_mapped_scalar_matches_the_pinned_unicode_tables() {
     for (name, expected) in [
         ("upper", input.to_uppercase()),
         ("lower", input.to_lowercase()),
+        ("toggle", toggle(&input)),
     ] {
         let outcome = instance
             .call(
@@ -145,6 +160,40 @@ fn every_mapped_scalar_matches_the_pinned_unicode_tables() {
                 &mut (),
                 name,
                 &[HostValue::String(input.clone())],
+                limits,
+            )
+            .unwrap();
+        assert_eq!(outcome.value, HostValue::String(expected));
+    }
+}
+
+#[test]
+fn selection_sized_inputs_fit_editor_limits() {
+    let program = compile_single("main", SOURCE).unwrap();
+    let instance = Linker::<()>::new().instantiate(&program).unwrap();
+    let limits = Limits {
+        fuel: 2_000_000,
+        memory_bytes: 32 * 1024 * 1024,
+        ..Limits::default()
+    };
+    for (name, input) in [
+        ("lower", "Σ".repeat(16_384)),
+        ("lower", "Σ\u{301}".repeat(8192)),
+        ("toggle", "Aa".repeat(16_384)),
+        ("toggle", "İ".repeat(16_384)),
+        ("toggle", "Straße ".repeat(4096)),
+    ] {
+        let expected = if name == "lower" {
+            input.to_lowercase()
+        } else {
+            toggle(&input)
+        };
+        let outcome = instance
+            .call(
+                &mut Vm::new(),
+                &mut (),
+                name,
+                &[HostValue::String(input)],
                 limits,
             )
             .unwrap();

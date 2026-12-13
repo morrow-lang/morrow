@@ -1505,6 +1505,17 @@ fn string_method(s: &str, method: &str, args: &[Val]) -> R<Val> {
         )),
         "trim" => Ok(Val::Str(s.trim_matches(is_trim_ws).to_owned())),
         "to_ascii_lower" => Ok(Val::Str(s.to_ascii_lowercase())),
+        "toggle_case" => {
+            let mut out = String::new();
+            for c in s.chars() {
+                if c.to_uppercase().eq([c]) {
+                    out.extend(c.to_lowercase());
+                } else {
+                    out.extend(c.to_uppercase());
+                }
+            }
+            Ok(Val::Str(out))
+        }
         "to_lowercase" => Ok(Val::Str(s.to_lowercase())),
         "to_uppercase" => Ok(Val::Str(s.to_uppercase())),
         "to_ascii_upper" => Ok(Val::Str(s.to_ascii_uppercase())),

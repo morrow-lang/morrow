@@ -55,12 +55,18 @@ impl Mapping {
 fn main() -> io::Result<()> {
     let mut upper = Mapping::default();
     let mut lower = Mapping::default();
+    let mut toggle = Mapping::default();
     let mut cased = [const { String::new() }; 5];
     let mut ignorable = [const { String::new() }; 5];
     for c in char::MIN..=char::MAX {
         if !c.is_ascii() {
-            upper.add(c, &c.to_uppercase().collect::<String>());
-            lower.add(c, &c.to_lowercase().collect::<String>());
+            let up = c.to_uppercase().collect::<String>();
+            let down = c.to_lowercase().collect::<String>();
+            upper.add(c, &up);
+            lower.add(c, &down);
+            // Toggle each scalar independently. A full uppercase mapping wins
+            // when both directions would change a titlecase character.
+            toggle.add(c, if up.chars().eq([c]) { &down } else { &up });
         }
         // Rust exposes the Final_Sigma rule through str::to_lowercase. Probe the
         // preceding context twice. A cased neighbor suffices on its own, while
@@ -76,6 +82,10 @@ fn main() -> io::Result<()> {
         lower.source()
     );
     fs::write("crates/morrow-compiler/src/casing/lower.tables.mr", source)?;
+    fs::write(
+        "crates/morrow-compiler/src/casing/toggle.tables.mr",
+        toggle.source(),
+    )?;
     fs::write(
         "crates/morrow-compiler/src/casing/upper.tables.mr",
         upper.source(),

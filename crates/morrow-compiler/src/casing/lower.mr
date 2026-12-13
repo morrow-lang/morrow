@@ -17,10 +17,21 @@ pure fn to_lowercase(s: String) -> String {
             // Final_Sigma uses the original text on both sides. Each run of
             // case-ignorable characters is scanned at most once per direction.
             let mut right = i + 1
-            while right < chars.len() && ignorable[chars[right].byte_len()].contains(chars[right]) {
+            let mut after = false
+            while right < chars.len() {
+                let next = chars[right]
+                if next == c {
+                    // Another sigma is cased, even across combining marks.
+                    after = true
+                    break
+                }
+                if !ignorable[next.byte_len()].contains(next) {
+                    after = cased[next.byte_len()].contains(next)
+                    break
+                }
                 right += 1
             }
-            if right < chars.len() && cased[chars[right].byte_len()].contains(chars[right]) {
+            if after {
                 out.push("σ")
                 continue
             }
