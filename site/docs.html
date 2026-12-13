@@ -2663,7 +2663,9 @@ try {
         <p>Every editor below expects <code>morrow</code> on your <code>PATH</code>. Syntax highlighting comes from a TextMate grammar in VS Code and from the Tree-sitter grammar in <code>editors/tree-sitter-morrow</code> everywhere else.</p>
 
         <h3 id="vscode">VS Code</h3>
-        <p>Install the <code>.vsix</code> from the <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0">release page</a> with <code>code --install-extension</code>, or build it:</p>
+        <p>Install <a href="https://marketplace.visualstudio.com/items?itemName=morrow-lang.morrow">Morrow from the VS Code Marketplace</a>.</p>
+        <pre data-lang="sh">code --install-extension morrow-lang.morrow</pre>
+        <p>For an offline install, download the <a href="https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-vscode-1.2.0.vsix">1.2.0 extension</a> and run <code>code --install-extension morrow-vscode-1.2.0.vsix</code>. To build from source, run these commands from the repository root.</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci

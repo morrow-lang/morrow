@@ -25,7 +25,13 @@ Each editor below finds `morrow` on `PATH`. If yours does not, give it the full 
 
 ## VS Code
 
-Download [morrow-vscode-1.2.0.vsix](https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-vscode-1.2.0.vsix) and run this command in the download directory.
+Install [Morrow from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=morrow-lang.morrow).
+
+```sh
+code --install-extension morrow-lang.morrow
+```
+
+For an offline install, download [morrow-vscode-1.2.0.vsix](https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-vscode-1.2.0.vsix) and run this command in the download directory.
 
 ```sh
 code --install-extension morrow-vscode-1.2.0.vsix

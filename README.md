@@ -175,6 +175,8 @@ mise run soak            # fast 2,000-seed deterministic simulation soak (~4 s)
 mise run soak-20y        # full 520,000-seed (27.7 simulated years) multi-threaded soak (~13 min)
 ```
 
+Before publishing, use the [release checklist](docs/releasing.md) to verify the website, packages and editor extensions.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
