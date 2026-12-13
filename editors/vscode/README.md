@@ -14,10 +14,10 @@ Language support and time-travel debugging for [Morrow](https://github.com/morro
 
 ## Requirements
 
-The `morrow` executable must be installed. The extension looks for it on your `PATH` by default. To build it from this repository:
+The `morrow` executable must be installed. The extension looks for it on your `PATH` by default. Install it from [crates.io](https://crates.io/crates/morrow-lang-cli) (or from a local checkout with `cargo install --path crates/morrow-cli`):
 
 ```sh
-cargo install --path crates/morrow-cli
+cargo install morrow-lang-cli
 morrow --help
 ```
 

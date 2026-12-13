@@ -41,7 +41,7 @@ impl zed::Extension for MorrowExtension {
             .ok_or_else(|| {
                 format!(
                     "`{BINARY_NAME}` was not found on PATH. Install it with \
-                     `cargo install --path crates/morrow-cli`, or set \
+                     `cargo install morrow-lang-cli`, or set \
                      `lsp.morrow.binary.path` in your Zed settings."
                 )
             })?;

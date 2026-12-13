@@ -31,13 +31,15 @@ Each example runs the Morrow compiler and virtual machine in your browser.
 
 ## Install
 
-On macOS or Linux, install the CLI with Homebrew.
+Install the `morrow` CLI with Homebrew (macOS and Linux) or Cargo ([crates.io](https://crates.io/crates/morrow-lang-cli)):
 
 ```sh
 brew install niklas-heer/tap/morrow
+# or with Rust 1.97+
+cargo install morrow-lang-cli
 ```
 
-[Download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/latest) or [install with Arch Linux or Nix](https://morrow-lang.org/#install). To build from source, run `cargo build --release -p morrow-lang-cli`.
+[Download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/latest) or [install with Arch Linux or Nix](https://morrow-lang.org/#install). To build from a checkout, run `cargo build --release -p morrow-lang-cli`.
 
 ## Quickstart
 
@@ -104,7 +106,7 @@ All **17 host bindings** support pausing for a host reply and replaying recorded
 
 | Integration | Guides |
 | --- | --- |
-| Native Rust | [Rust](https://morrow-lang.org/docs.html#rust) |
+| Native Rust | [Rust](https://morrow-lang.org/docs.html#rust) · [crates.io](https://crates.io/crates/morrow-lang) · [docs.rs](https://docs.rs/morrow-lang) |
 | WebAssembly | [JavaScript and TypeScript](js/README.md) |
 | C interface | [C](c/include/morrow.h) · [C++](cpp/README.md) · [Zig](zig/README.md) · [Go](go/README.md) · [Swift](swift/README.md) · [C#](csharp/README.md) · [Java and Kotlin](java/README.md) |
 | Other bindings over the C interface | [Python](python/README.md) · [Ruby](ruby/README.md) · [Julia](julia/README.md) · [Odin](odin/README.md) · [Crystal](crystal/README.md) · [Nim](nim/README.md) · [D](d/README.md) · [Ada](ada/README.md) |

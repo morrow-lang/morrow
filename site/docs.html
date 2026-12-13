@@ -222,6 +222,12 @@
             <pre data-lang="sh" data-title="Terminal">brew install niklas-heer/tap/morrow</pre>
           </details>
           <details name="platform">
+            <summary>Cargo · crates.io</summary>
+            <p>Requires Rust 1.97 or newer. Installs the <code>morrow</code> CLI and language server from <a href="https://crates.io/crates/morrow-lang-cli">crates.io</a>.</p>
+            <pre data-lang="sh" data-title="Terminal">cargo install morrow-lang-cli
+morrow --version</pre>
+          </details>
+          <details name="platform">
             <summary>Arch Linux and Omarchy</summary>
             <pre data-lang="sh" data-title="Repository setup"># Add the signed [nheer] repository once
 curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/install-repo.sh | bash</pre>
@@ -2038,6 +2044,7 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         </nav>
 
         <h3 id="rust">Rust</h3>
+        <p>Published on <a href="https://crates.io/crates/morrow-lang">crates.io</a> as <code>morrow-lang</code> (imported in Rust as <code>morrow</code>). API reference on <a href="https://docs.rs/morrow-lang">docs.rs</a>.</p>
         <h4 id="rust-features">Cargo features</h4>
         <p>The core crates use <code>#![no_std]</code> with <code>alloc</code> and have zero third-party dependencies. Use <code>default-features = false</code> for a VM that loads precompiled bytecode. Each selectable <code>std-*</code> feature on the <code>morrow</code> facade enables the compiler and <code>install_std</code>.</p>
         <div class="table-scroll">

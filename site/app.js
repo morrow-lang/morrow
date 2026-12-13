@@ -826,9 +826,9 @@ nix profile install github:morrow-lang/morrow`,
     windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.0.0/morrow-1.0.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
 .\\morrow-1.0.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
-    cargo: `git clone --branch v1.0.0 https://github.com/morrow-lang/morrow.git
-cd morrow && cargo build --release -p morrow-lang-cli
-./target/release/morrow run examples/hello.mr`
+    cargo: `# Install the morrow CLI and LSP from crates.io (Rust 1.97+)
+cargo install morrow-lang-cli
+morrow --version`
   };
 
   if (typeof module === "object" && module && module.exports) {

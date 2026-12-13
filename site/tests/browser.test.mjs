@@ -894,7 +894,10 @@ test("the playground opens on the homepage completer and runs an edited prefix",
 
 test("handbook: platform commands are separate and Enter opens a matching topic on mobile", async () => {
   const page = await open("/docs.html", 390);
-  await page.click(".install-options details:nth-child(3) summary");
+  await page.click(".install-options details:nth-child(2) summary");
+  assert.equal(await page.evaluate("document.querySelectorAll('.install-options details[open]').length"), 1);
+  assert.match(await page.text(".install-options details[open] .code-block pre"), /^cargo install morrow-lang-cli/);
+  await page.click(".install-options details:nth-child(4) summary");
   assert.equal(await page.evaluate("document.querySelectorAll('.install-options details[open]').length"), 1);
   assert.match(await page.text(".install-options details[open] .code-block pre"), /^nix run/);
   assert.equal(await page.evaluate(`[...document.querySelectorAll('#docs-nav a')]

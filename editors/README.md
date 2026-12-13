@@ -12,12 +12,14 @@ These folders are not part of the Morrow Cargo workspace.
 
 ## 1. Install the language server
 
-Build `morrow` from the repository root and put it on your `PATH`:
+Install `morrow` from [crates.io](https://crates.io/crates/morrow-lang-cli) (or via Homebrew or a [GitHub Release](https://github.com/morrow-lang/morrow/releases/latest)) and put it on your `PATH`:
 
 ```sh
-cargo install --path crates/morrow-cli
+cargo install morrow-lang-cli
 morrow --help
 ```
+
+To build from a local checkout instead, run `cargo install --path crates/morrow-cli`.
 
 Each editor below finds `morrow` on `PATH`. If yours does not, give it the full path, for example `~/.cargo/bin/morrow`.
 

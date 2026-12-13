@@ -4,10 +4,10 @@ A [Zed](https://zed.dev) extension for Morrow `.mr` files. It adds Tree-sitter s
 
 ## Install as a dev extension
 
-1. Install the `morrow` executable and make sure it is on your `PATH`:
+1. Install the `morrow` executable from [crates.io](https://crates.io/crates/morrow-lang-cli) (or from a checkout with `cargo install --path crates/morrow-cli`) and make sure it is on your `PATH`:
 
    ```sh
-   cargo install --path crates/morrow-cli
+   cargo install morrow-lang-cli
    morrow --help
    ```
 
