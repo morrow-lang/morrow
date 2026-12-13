@@ -1,0 +1,84 @@
+# Zeile plugin regression workload
+
+The [integration test](../crates/morrow/tests/zeile.rs) reads plugins from [Zeile 3daaa54](https://github.com/niklas-heer/zeile/tree/3daaa549929c5ddd961d2b1787979a8965c7f1f9). It reads Git objects directly, so the checkout can stay on any branch. The Morrow clone also needs the [1.1.0 commit](https://github.com/morrow-lang/morrow/tree/2abb9ac6e6bde613af7f6d5cc261ec9b415397ff) for the old text module. Run from the Morrow root with the features in Zeile's Cargo manifest.
+
+```sh
+ZEILE_REPO=/path/to/zeile cargo test --locked -p morrow-lang \
+  --no-default-features --features compiler,std-core,std-json,analysis,debug,snapshot,symbolic \
+  --test zeile -- --ignored --nocapture --test-threads=1
+```
+
+Each call has 2,000,000 fuel, 32 MiB of VM memory and a depth limit of 64. Wrappers expose the original private helpers in memory. The test checks each result and expects only the old, unbounded label call to trap. Peak bytes and fuel include importing arguments and host replies. The test uses fixed host replies and excludes native host work, rendering, compilation and wall time.
+
+## Measurements
+
+Both text modules run under the same compiler and VM. The baseline uses the 1.1.0 source under the name `legacy`. The current compiler may lower its loops differently from a released compiler.
+
+| Call | Fuel | Peak bytes |
+|---|---:|---:|
+| Outline, 1 MiB ASCII, old direct truncate | Out of memory | |
+| Same label, old truncate after Zeile's byte cut | 33,202 | 1,058,216 |
+| Same label, new direct truncate | 32,910 | 1,049,296 |
+| Nested parentheses around 16 KiB ASCII, whole byte list | 381,810 | 279,012 |
+| Same match, 512-byte windows | 15,358 | 25,604 |
+| Same size with four-byte emoji, windows | 15,411 | 25,553 |
+| Early match before 32 KiB of text, whole byte list | 9,865 | 557,557 |
+| Same early match, windows | 1,380 | 41,989 |
+| Previous scalar at end of 32 KiB of emoji, byte list | 9,857 | 557,280 |
+| Same position, `text.prev_char_boundary` | 1,128 | 33,248 |
+| First item of a slice of 32,768 integers, stored slice | 24,606 | 1,048,768 |
+| Same item, direct loop over slice | 16,417 | 524,480 |
+| 128 symbols via `editor.symbols_json` | 4,188 | 23,505 |
+| Same symbols via a typed extern | 829 | 17,264 |
+| Toggle 32,767 bytes of mixed-case text including ß | 1,369,482 | 698,238 |
+| Task Board scan, 1,200 lines offered | 424,820 | 39,874 |
+
+Task Board reads its first 1,000 lines, counts 500 open and 500 completed tasks, retains 200 rows and reports truncation. Zeile's editing plugin uses its existing `toggle_case()` path. Both workloads fit the per-call budget. Keep testing actual selection sizes and host responses when setting editor limits.
+
+## Adopting the changes
+
+Pin the tested Morrow revision in the host and rebuild plugins. Clear old bytecode caches or namespace them by revision while testing unreleased builds. The cache fingerprint includes the package version, which can stay the same between Git revisions. The changes use existing VM instructions and builtins. Recompiling a plugin can change its resource use.
+
+1. Import `std.text as stdtext` in modules that already use `text` as a variable. Agent Studio, Org Mode, Outline, Terminal Panel, Vault Graph and Task Board can replace their local `byte_prefix` helpers with `stdtext.byte_prefix(s, max)`. For Outline's 60-scalar label, call `stdtext.truncate(s, 60, "…")` directly. Trimming a whole line before truncating can still scan it in full.
+2. Use `stdtext.find_between(s, needle, lo, hi)` for a match entirely inside one byte window. For nested delimiters, follow the test's `window` function. It rounds each end down to a scalar boundary, skips chunks with neither delimiter, carries the nesting depth across chunks and adds the chunk start to a hit. For multi-byte needles crossing a window, preserve overlap. Bound the total scan as well as each window.
+3. Replace `char_start` and `char_end` with `prev_char_boundary` and `next_char_boundary` on strings. For cursor movement over combining marks and emoji, use `std.unicode` and pass the original string to `prev_grapheme` or `next_grapheme`. A cut can discard context needed to interpret joined emoji or paired flags. Repeated backward movement through long flag runs can rescan earlier text.
+4. Try `unicode.word_at`, `next_word_start`, `prev_word_start` and `next_word_end` with the original string, byte offset and existing `big` flag. On `é中—Δ` (decomposed accent), Zeile's byte classifier reaches byte 11 in 1,132 fuel. Unicode movement stops at the dash at byte 6 in 3,592 fuel. It groups graphemes by editor category. It does not infer dictionary word breaks in Chinese or Thai. Test this intentional change in cursor behavior before enabling it.
+5. Write `for i, row in rows.slice(lo, hi)` to visit only the selected range. The first index is zero. The loop retains a snapshot, so a write to the original list may copy it. Use `morrow profile --lines --top 10 plugin.mr` with the appropriate export and arguments, or supply a recorded host trace with `--replay`. Text output shows the source beside each hot line. Use `--json` and `--diff` to compare runs in CI.
+
+## Host bindings, components and packages
+
+The current Rust binding generator accepts Zeile's editor interface. To try the typed path, add `pub extern fn symbols_typed() -> List<SymbolInfo>` in a copy of that interface and run the following command.
+
+```sh
+morrow bindgen --lang rust --interface editor=editor.mr --mode blocking --out editor_bindings.rs
+```
+
+The generated host method returns typed records. Keep the module name `editor` so records retain the name `editor.SymbolInfo`. Check bindings with `--check` and verify the host contract before execution. Keep `symbols_json` for existing plugins. The new extern has its own reachability entry and needs an explicit permission decision. The benchmark models a successful reply. If failures should be guest-visible, declare a `Result<List<SymbolInfo>, String>` return and measure that path too.
+
+Record defaults, shorthand and updates already cover common component construction.
+
+```morrow
+record Row {
+    label: String,
+    selected: Bool = false,
+}
+
+fn select(label: String) -> Row {
+    let row = Row(label)
+    Row(..row, selected: true)
+}
+```
+
+For source bundles, preload the entry point and trusted interfaces in `SourceSet`. Call `morrow::resolve_imports` with `ImportLimits` and a host callback that looks up approved names in an archive or map. The limits apply to fetched modules. Cap preloaded sources separately and enforce the callback's byte limit while reading. Denied imports fail compilation. The resolver parses reachable sources before the normal compiler pass. For CLI projects, `morrow.toml` already supports module roots and explicit libraries.
+
+Fingerprint the resolved sources for caching. Bind approval to the complete package and its capabilities independently. Compile and encode one `.mrb` for distribution, then validate the image, interface and allowed externs on load. The [resolver tests](../crates/morrow/tests/imports.rs) exercise this round trip and reject missing bindings. Loading a module never authorizes file access.
+
+## Unicode checks
+
+The [generator](../crates/morrow-std/tools/unicode.rs) pins Unicode 18.0 and uses the tables from unicode-segmentation 1.14.0. Its header gives offline regeneration commands. Normal tests cover representative sequences and byte offsets. To check all 853 official Unicode 18.0 grapheme vectors in both directions and compare the two editor grouping modes against Rust, run the optional corpus test.
+
+```sh
+GRAPHEME_BREAK_TEST=/path/to/GraphemeBreakTest.txt cargo test --locked -p morrow-lang \
+  --no-default-features --features compiler,std-core \
+  --test text_navigation unicode_grapheme_vectors -- --ignored --nocapture
+```

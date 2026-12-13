@@ -1,5 +1,7 @@
 # Morrow benchmarks
 
+See the [Zeile plugin workload](zeile.md) for a separate check of editor behavior, fuel and peak memory.
+
 This suite compares Morrow with Lua 5.5.1, LuaJIT 2.1, Rhai, and native Rust on six workloads. It measures sandbox creation, cold and warm plugin calls, a JSON digest, and two compute workloads. It also measures binary footprint.
 
 Every engine runs the same algorithm on the same input. A run fails if any applicable workload disagrees with the independent Python oracle.
