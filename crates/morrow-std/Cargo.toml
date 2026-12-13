@@ -35,7 +35,7 @@ all = [
   "std-glob",
   "std-diff",
 ]
-# `std.math`, `std.text`, `std.path`, and `std.encoding`.
+# `std.math`, `std.text`, `std.path`, `std.encoding`, and `std.unicode`.
 std-core = []
 std-semver = []
 std-ini = []

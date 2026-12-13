@@ -21,7 +21,13 @@ use morrow::{
 fn std_names() -> Vec<&'static str> {
     let mut names = Vec::new();
     if cfg!(feature = "std-core") {
-        names.extend(["std.math", "std.text", "std.path", "std.encoding"]);
+        names.extend([
+            "std.math",
+            "std.text",
+            "std.path",
+            "std.encoding",
+            "std.unicode",
+        ]);
     }
     if cfg!(feature = "std-semver") {
         names.push("std.semver");

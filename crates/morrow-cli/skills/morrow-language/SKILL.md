@@ -1,6 +1,6 @@
 ---
 name: morrow-language
-description: Write, test, format, profile, and debug Morrow (.mr) scripts, plugins, and capability-gated CLI tools. Covers refined types, host policies, requires/ensures contracts, property tests with assume, morrow impact, compare, explore, Morrow Replay, and 26 pure std.* modules.
+description: Write, test, format, profile, and debug Morrow (.mr) scripts, plugins, and capability-gated CLI tools. Covers refined types, host policies, requires/ensures contracts, property tests with assume, morrow impact, compare, explore, Morrow Replay, and 27 pure std.* modules.
 morrow-skill: "1"
 ---
 
@@ -198,13 +198,15 @@ Run `morrow explain <code>` for a broken and fixed example of each.
 - **Status vocabulary:** reports use exactly `counterexample`, `searched`, `exhaustive_within_domain`, `proven`, and `inconclusive`. Never describe a `searched` result or an uncovered edge as a proof.
 - **Morrow Replay:** `morrow replay --fork <call> --reply <json|@file>` (or `--reply-error`) re-runs a recorded transcript with one host reply changed, offline. `--provide` answers calls the recording cannot, `--compare` shows both timelines, `--out` saves a transcript, and `--save-test` writes a `test` block. The same actions exist in `morrow replay --debug`, `morrow dap`, and the VS Code Morrow Replay panel.
 
-## Bundled pure standard library (26 modules)
+## Bundled pure standard library (27 modules)
 
-Import with `import std.<name>` (use `<name>.fn(...)`, alias with `import std.math as m`, or selectively import items with `import std.text { pad_left }`). All 26 modules declare zero `extern fn`s:
+Import with `import std.<name>` (use `<name>.fn(...)`, alias with `import std.math as m`, or selectively import items with `import std.text { pad_left }`). All 27 modules declare zero `extern fn`s.
+
+For long lines, use `text.byte_prefix(line, 512)` to cap bytes or `text.truncate(line, 60, "…")` to cap scalars. `text.find_between(line, needle, lo, hi)` returns an absolute byte offset inside a bounded window. Use `unicode.next_grapheme(line, at)` for cursor movement and `unicode.word_at(line, at, false)` for editor word runs. Import `std.text` or `std.unicode` as needed. Loop directly over `xs.slice(lo, hi)` to avoid copying the slice.
 
 - **Data formats:** `std.data`, `std.json`, `std.yaml`, `std.toml`, `std.kdl`, `std.ini`, `std.csv`
 - **Units, networking, time:** `std.duration`, `std.size`, `std.net`, `std.url`, `std.semver`, `std.time`, `std.cron`, `std.regex` (linear-time Thompson NFA, cannot backtrack)
-- **Core, crypto, CLI scripting:** `std.math`, `std.text`, `std.path`, `std.encoding`, `std.rand` (explicitly seeded PRNG), `std.crypto` (SHA-256, HMAC-SHA256, constant-time compare, UUIDv5), `std.bits`, `std.args`, `std.template`, `std.glob`, `std.diff`
+- **Core, crypto, CLI scripting:** `std.math`, `std.text`, `std.unicode`, `std.path`, `std.encoding`, `std.rand` (explicitly seeded PRNG), `std.crypto` (SHA-256, HMAC-SHA256, constant-time compare, UUIDv5), `std.bits`, `std.args`, `std.template`, `std.glob`, `std.diff`
 - **Parameterized fuzz tests:** declare `test "name"(xs: List<Int>, n: Int) { ... }` to run deterministic shrinking fuzz tests with `morrow test --fuzz --seed <N> --fuzz-out <dir>`. Replay any shrunk failure with `morrow replay --tests file.mr <transcript>` or step backward through it with `morrow replay --tests --debug file.mr <transcript>`.
 
 ## Standalone capability-gated scripts

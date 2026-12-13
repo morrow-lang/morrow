@@ -109,6 +109,7 @@
             <ol class="cols-2">
               <li><a href="#std-math">std.math</a></li>
               <li><a href="#std-text">std.text</a></li>
+              <li><a href="#std-unicode">std.unicode</a></li>
               <li><a href="#std-path">std.path</a></li>
               <li><a href="#std-encoding">std.encoding</a></li>
               <li><a href="#std-semver">std.semver</a></li>
@@ -1098,11 +1099,11 @@ error[E0210]: cannot assign to immutable binding `total`
       <!-- ============================================================ -->
       <section class="doc-section">
         <h2 id="stdlib">4. Standard library</h2>
-        <p>All 26 bundled <code>std.*</code> modules are written in pure Morrow and declare zero <code>extern fn</code>s, so they stay deterministic and sandboxed. They compile only when imported, and unused functions strip out of bytecode. A host that loads precompiled bytecode carries no standard library source at all.</p>
+        <p>All 27 bundled <code>std.*</code> modules are written in pure Morrow and declare zero <code>extern fn</code>s, so they stay deterministic and sandboxed. They compile only when imported, and unused functions strip out of bytecode. A host that loads precompiled bytecode carries no standard library source at all.</p>
         <p>Import with a dotted path. The last segment is the name you use: <code>import std.path</code> then <code>path.join(...)</code>, or pick another name with <code>import std.math as m</code>.</p>
 
         <nav class="jump-index" aria-label="Standard library modules">
-          <div class="jump-index-head"><span>Jump to a module</span><span>26 modules</span></div>
+          <div class="jump-index-head"><span>Jump to a module</span><span>27 modules</span></div>
           <div class="jump-group">
             <span class="jump-group-label">Data &amp; formats</span>
             <div class="jump-chips">
@@ -1140,6 +1141,7 @@ error[E0210]: cannot assign to immutable binding `total`
               <a class="jump-chip" href="#std-args">std.args</a>
               <a class="jump-chip" href="#std-math">std.math</a>
               <a class="jump-chip" href="#std-text">std.text</a>
+              <a class="jump-chip" href="#std-unicode">std.unicode</a>
               <a class="jump-chip" href="#std-path">std.path</a>
               <a class="jump-chip" href="#std-encoding">std.encoding</a>
             </div>
@@ -1169,7 +1171,7 @@ error[E0210]: cannot assign to immutable binding `total`
         </div>
 
         <h3 id="std-text">std.text</h3>
-        <p>String helpers. Widths count Unicode scalar values, and no function traps on unusual input.</p>
+        <p>Widths count Unicode scalar values. The development build adds byte_prefix, find_between and scalar boundary helpers. Offsets count UTF-8 bytes.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Item</th><th>Signature</th><th>Notes</th></tr></thead>
@@ -1181,7 +1183,11 @@ error[E0210]: cannot assign to immutable binding `total`
               <tr><td><code>is_ascii</code>, <code>is_ascii_digit</code>, <code>is_ascii_alpha</code>, <code>is_ascii_alnum</code></td><td><code>(s: String) -&gt; Bool</code></td><td>The <code>_digit</code>/<code>_alpha</code>/<code>_alnum</code> forms are <code>false</code> for <code>""</code>.</td></tr>
               <tr><td><code>indent</code></td><td><code>(s: String, prefix: String) -&gt; String</code></td><td>Prefixes every non-blank line.</td></tr>
               <tr><td><code>dedent</code></td><td><code>(s: String) -&gt; String</code></td><td>Removes the common leading whitespace.</td></tr>
-              <tr><td><code>truncate</code></td><td><code>(s: String, max_chars: Int, suffix: String) -&gt; String</code></td><td>Cuts and appends <code>suffix</code> within <code>max_chars</code>.</td></tr>
+              <tr><td><code>truncate</code></td><td><code>(s: String, max_chars: Int, suffix: String) -&gt; String</code></td><td>Counts scalars. Omits a suffix that cannot fit. The development version bounds work by the requested length.</td></tr>
+              <tr><td><code>byte_prefix</code></td><td><code>(s: String, max_bytes: Int) -&gt; String</code></td><td>Keep complete scalars within the byte limit. A negative limit gives an empty string.</td></tr>
+              <tr><td><code>find_between</code></td><td><code>(s: String, needle: String, start: Int, end: Int) -&gt; Option&lt;Int&gt;</code></td><td>Search a half-open byte window rounded inward. Return an absolute byte offset.</td></tr>
+              <tr><td><code>is_char_boundary</code>, <code>char_at</code></td><td><code>(s: String, at: Int)</code></td><td>Test a byte offset or get the scalar starting there as <code>Option&lt;String&gt;</code>. EOF is a boundary and has no scalar.</td></tr>
+              <tr><td><code>floor_char_boundary</code>, <code>ceil_char_boundary</code>, <code>prev_char_boundary</code>, <code>next_char_boundary</code></td><td><code>(s: String, at: Int) -&gt; Int</code></td><td>Clamp and round down or up, or move one scalar boundary backward or forward.</td></tr>
               <tr><td><code>levenshtein</code></td><td><code>(a: String, b: String) -&gt; Int</code></td><td>Edit distance, for "did you mean" suggestions.</td></tr>
             </tbody>
           </table>
@@ -1194,6 +1200,19 @@ pub fn padded_timeout() -&gt; Option&lt;String&gt; {
     Some(text.pad_left(kv.after, 3, "0"))
 }
 </pre>
+
+        <h3 id="std-unicode">std.unicode</h3>
+        <p>Available in development builds with <code>std-core</code>. Move through Unicode 18 extended grapheme clusters without splitting a combining sequence or a joined emoji. All offsets count UTF-8 bytes. A boundary can depend on earlier text, so preserve context when working in windows.</p>
+        <pre data-lang="morrow">
+import std.unicode
+
+test "editor offsets" {
+    assert_eq(unicode.next_grapheme("👩🏽‍💻!", 0), 15)
+    assert_eq(unicode.next_word_start("é中—Δ", 0, false), 6)
+}
+</pre>
+        <p><code>is_grapheme_boundary(s, at)</code> tests a byte offset. <code>prev_grapheme(s, at)</code> and <code>next_grapheme(s, at)</code> move to the nearest boundary in that direction, stopping at the ends. <code>kind_at(s, at)</code> returns <code>WordKind::Space</code>, <code>Word</code> for alphanumeric characters and underscores, or <code>Punct</code> for punctuation and symbols.</p>
+        <p><code>word_at(s, at, big)</code> groups adjacent graphemes by their first scalar and returns a half-open <code>Range</code> with <code>start</code> and <code>end</code>. Set <code>big</code> to <code>true</code> to merge adjacent non-space runs. The same arguments work for <code>next_word_start</code> (stops at EOF), <code>prev_word_start</code> and <code>next_word_end</code> (exclusive). The latter two return <code>-1</code> if no such run exists.</p>
 
         <h3 id="std-path">std.path</h3>
         <p>Lexical operations on <code>/</code>-separated paths. Nothing touches a filesystem.</p>
@@ -2067,7 +2086,7 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
             <tbody>
               <tr><td><code>compiler</code></td><td>Direct</td><td>Compiles source and enables <code>check</code>, <code>CompileError</code>, and <code>eval_config_source</code>.</td></tr>
               <tr><td><code>stdlib</code></td><td>Direct</td><td>Enables the compiler and all pure modules except <code>std.regex</code>, which uses the <code>regex</code> feature.</td></tr>
-              <tr><td><code>std-core</code></td><td>Via stdlib</td><td><code>std.math</code>, <code>std.text</code>, <code>std.path</code>, and <code>std.encoding</code>.</td></tr>
+              <tr><td><code>std-core</code></td><td>Via stdlib</td><td><code>std.math</code>, <code>std.text</code>, <code>std.path</code>, <code>std.encoding</code> and <code>std.unicode</code> (development).</td></tr>
               <tr><td><code>std-semver</code></td><td>Via stdlib</td><td><code>std.semver</code>.</td></tr>
               <tr><td><code>std-ini</code></td><td>Via stdlib</td><td><code>std.ini</code>.</td></tr>
               <tr><td><code>std-data</code></td><td>Via stdlib</td><td>Direct feature on <code>morrow-std</code>. On the <code>morrow</code> facade, select <code>std-json</code>, <code>std-toml</code>, or <code>std-yaml</code> to include <code>std.data</code>.</td></tr>

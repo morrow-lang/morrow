@@ -25,12 +25,13 @@ use morrow::{
 const FORMAT_MODULES: [&str; 4] = ["std.data", "std.json", "std.yaml", "std.toml"];
 
 /// Every module name with whether its Cargo feature is enabled in this build.
-const fn expected_modules() -> [(&'static str, bool); 26] {
+const fn expected_modules() -> [(&'static str, bool); 27] {
     [
         ("std.math", cfg!(feature = "std-core")),
         ("std.text", cfg!(feature = "std-core")),
         ("std.path", cfg!(feature = "std-core")),
         ("std.encoding", cfg!(feature = "std-core")),
+        ("std.unicode", cfg!(feature = "std-core")),
         ("std.semver", cfg!(feature = "std-semver")),
         ("std.ini", cfg!(feature = "std-ini")),
         ("std.toml", cfg!(feature = "std-toml")),

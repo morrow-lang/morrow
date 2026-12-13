@@ -74,6 +74,18 @@ Use `s.toggle_case() -> String` to swap case one Unicode scalar at a time. For e
 
 Both the byte length and the scalar count can change. Recompute byte offsets with `byte_len()` after editing text. For ASCII protocols, `to_ascii_upper()` and `to_ascii_lower()` change only ASCII letters and preserve byte offsets.
 
+### Text offsets and editor navigation
+
+The `std-core` modules below use zero-based UTF-8 byte offsets. No method changes the meaning of `String.slice`, `byte_len` or `char_len`.
+
+- `text.is_char_boundary(s, at)` accepts zero, the end and the start of each scalar. `text.char_at(s, at)` returns `Some(scalar)` only at a scalar start.
+- `text.floor_char_boundary` and `text.ceil_char_boundary` clamp to the string and round down or up. `text.prev_char_boundary` and `text.next_char_boundary` clamp first, then move strictly backward or forward when possible. Each needs at most four boundary probes.
+- `text.byte_prefix(s, n)` keeps the longest complete scalar prefix within `n` bytes. `text.truncate(s, n, suffix)` keeps at most `n` scalars, including the suffix only if the input needs cutting and the suffix fits. Nonpositive limits return `""`. Both can split a grapheme. Neither needs to build a list of the input's scalars.
+- `text.find_between(s, needle, start, end)` clamps the half-open window, rounds its edges inward to scalar boundaries and returns the first match's absolute byte offset. An inverted rounded window or a missing match gives `None`.
+- `unicode.is_grapheme_boundary`, `unicode.prev_grapheme` and `unicode.next_grapheme` use Unicode 18.0 extended grapheme clusters. Movement clamps first and stops at the string ends. Boundaries may depend on earlier text, including the parity of a run of regional indicators.
+- `unicode.kind_at(s, at)` classifies the scalar containing a byte as `WordKind::Space` (Unicode whitespace or outside the string), `Word` (alphanumeric or underscore) or `Punct` (everything else). Editor motions classify each grapheme by its first scalar. A run groups consecutive graphemes of one kind. With `big = true`, word and punctuation runs merge.
+- `unicode.word_at(s, at, big)` returns a half-open `Range` around the nearest byte, including whitespace runs. Empty input gives `[0, 0)`. `next_word_start` skips the current run and following spaces, stopping at the string end. `prev_word_start` seeks the previous non-space run start. `next_word_end` seeks the first exclusive non-space run end beyond the current grapheme. These last two return `-1` if none exists. These rules describe editor movement and do not segment natural language into words.
+
 ### Static `impl` Methods
 
 - An `impl TypeName { ... }` block may appear only in the module that declares `record TypeName` or `enum TypeName`.
@@ -244,4 +256,4 @@ To keep the specification compact and portable across Rust, C, C++, Zig, Go, Pyt
 - Recursive data types (trees, graphs, and recursive enums).
 - Labeled loops, macros, `comptime`, and arbitrary computed constants.
 - Multi-threaded shared-memory concurrency inside scripts (resumable stepped execution and portable checkpoints are supported).
-- Unicode grapheme/case tables and transcendental `libm` float functions.
+- Locale-specific casing, dictionary word segmentation and transcendental `libm` float functions.

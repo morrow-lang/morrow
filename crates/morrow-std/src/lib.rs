@@ -24,6 +24,8 @@ pub const MODULES: &[(&str, &str)] = &[
     ("std.path", include_str!("../std/path.mr")),
     #[cfg(feature = "std-core")]
     ("std.encoding", include_str!("../std/encoding.mr")),
+    #[cfg(feature = "std-core")]
+    ("std.unicode", include_str!("../std/unicode.mr")),
     #[cfg(feature = "std-semver")]
     ("std.semver", include_str!("../std/semver.mr")),
     #[cfg(feature = "std-ini")]
