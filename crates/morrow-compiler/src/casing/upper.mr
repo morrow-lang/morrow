@@ -1,0 +1,20 @@
+pure fn to_uppercase(s: String) -> String {
+    if s.byte_len() == s.char_len() {
+        return s.to_ascii_upper()
+    }
+    let mut chars = s.chars()
+    let keys = KEYS
+    let values = VALUES
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let width = c.byte_len()
+        if width == 1 {
+            chars[i] = c.to_ascii_upper()
+        } else if let Some(at) = keys[width].find(c) {
+            chars[i] = values[width].slice(at, at + width).unwrap_or(c)
+        } else if let Some(at) = WIDE_KEYS.find(c) {
+            chars[i] = WIDE_VALUES.slice(at, at + 6).unwrap_or(c).trim()
+        }
+    }
+    chars.join("")
+}

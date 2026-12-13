@@ -41,6 +41,8 @@ const STRING_METHODS: &[&str] = &[
     "strip_suffix",
     "to_ascii_lower",
     "to_ascii_upper",
+    "to_lowercase",
+    "to_uppercase",
     "trim",
 ];
 const INT_METHODS: &[&str] = &["abs", "max", "min", "to_float", "to_string"];

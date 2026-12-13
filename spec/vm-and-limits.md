@@ -28,7 +28,8 @@
 - Ordering (`<`, `<=`) and equality compare unsigned bytes.
 - `byte_len()` returns byte length; `char_len()` counts Unicode scalar values.
 - `slice(lo, hi)` takes byte offsets and returns `None` if `lo < 0`, `hi < lo`, `hi > byte_len`, or either offset is not a UTF-8 char boundary.
-- `trim()`, `to_ascii_lower()`, `to_ascii_upper()` are ASCII-only (no Unicode version tables).
+- `trim()`, `to_ascii_lower()` and `to_ascii_upper()` operate on ASCII only.
+- [Unicode case conversion](types.md#string-case-conversion) uses the mappings stored in the program image. Each call consumes one extra frame and pays the normal instruction, scan and allocation costs. ASCII input takes a fast path after a scalar count. For other input, the helper splits the string into scalars, looks up mappings and joins the results. Temporary lists and strings count toward peak memory. The final join charges for the actual UTF-8 output length, including expansions.
 
 ### Bounded Formatting (`Format.debug` & `Format.spec`)
 - `Format.debug` (`{x:?}`, builtin `65`) renders any value deterministically without truncation using an iterative two-pass traversal (no native recursion). Pass 1 walks the value graph, charges per-node and string-scan fuel, and checks the exact resulting logical string bytes against `limits.memory_bytes` before allocating output memory. Pass 2 writes the string into the pre-sized buffer.

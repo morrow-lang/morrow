@@ -71,6 +71,7 @@ use morrow_syntax::{
 
 use crate::CompileOptions;
 use crate::caps::verify_capabilities;
+use crate::casing::Case;
 use crate::hir::{
     HirBlock, HirClause, HirConstValue, HirContracts, HirExpr, HirExprKind, HirFieldDefault, HirFn,
     HirLValue, HirLValueStep, HirListHofKind, HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind,
@@ -113,6 +114,9 @@ struct MonoState {
     base_fn_count: usize,
     seen: Vec<(GenericKey, Vec<TypeRef>, u32)>,
     jobs: Vec<MonoJob>,
+    // Compiler helpers share the private function slots, but do not count against
+    // the generic specialization limit.
+    case_helpers: Vec<(Case, usize, Span)>,
     results: Vec<Option<HirFn>>,
     caps: Vec<Option<ResolvedCaps>>,
     cursor: usize,
@@ -124,6 +128,7 @@ impl MonoState {
             base_fn_count,
             seen: Vec::new(),
             jobs: Vec::new(),
+            case_helpers: Vec::new(),
             results: Vec::new(),
             caps: Vec::new(),
             cursor: 0,
@@ -186,7 +191,7 @@ impl MonoState {
             );
             return None;
         }
-        let slot = self.jobs.len();
+        let slot = self.results.len();
         let Some(func_idx) = self
             .base_fn_count
             .checked_add(slot)
@@ -215,7 +220,36 @@ impl MonoState {
         let idx = self.cursor;
         let job = self.jobs.get(idx)?.clone();
         self.cursor = idx.saturating_add(1);
-        Some((idx, job))
+        let slot = usize::try_from(job.func_idx)
+            .ok()?
+            .checked_sub(self.base_fn_count)?;
+        Some((slot, job))
+    }
+
+    // A generic body may itself request a helper. Check them after the worklist
+    // drains, outside the user's expression recursion.
+    fn check_case_helpers(&mut self, d: &mut Diags<'_>) {
+        for &(case, slot, span) in &self.case_helpers {
+            if let Some(result) = self.results.get_mut(slot) {
+                *result = case.check();
+                if result.is_none() {
+                    d.error("E0900", span, "invalid internal Unicode case helper");
+                }
+            }
+        }
+    }
+
+    fn case_helper(&mut self, case: Case, span: Span) -> Option<u32> {
+        let slot = if let Some((_, slot, _)) = self.case_helpers.iter().find(|(k, ..)| *k == case) {
+            *slot
+        } else {
+            let slot = self.results.len();
+            self.case_helpers.push((case, slot, span));
+            self.results.push(None);
+            self.caps.push(None);
+            slot
+        };
+        u32::try_from(self.base_fn_count.checked_add(slot)?).ok()
     }
 }
 
@@ -590,6 +624,7 @@ fn drain_mono(
             *res_slot = hir;
         }
     }
+    mono.borrow_mut().check_case_helpers(d);
 }
 
 /// Facts recorded while checking one function or test body for editor analysis.
@@ -1217,6 +1252,7 @@ enum PathStep<'e> {
 /// How a dot method is lowered.
 #[derive(Debug, Clone, Copy)]
 enum MethodKind {
+    Case(Case),
     Builtin(BuiltinId),
     ListLen,
     MapLen,
@@ -5965,6 +6001,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let (mut hir_args, args_div) = self.args_against(args, &params, &what, span)?;
         let div = recv.div || args_div;
         let kind = match kind {
+            MethodKind::Case(case) => HirExprKind::CallFn {
+                func_idx: self.mono?.borrow_mut().case_helper(case, span)?,
+                args: alloc::vec![recv.e],
+            },
             MethodKind::ListLen => HirExprKind::ListLen(bx(recv.e)),
             MethodKind::MapLen => HirExprKind::MapLen(bx(recv.e)),
             MethodKind::Builtin(builtin) => {
@@ -6860,7 +6900,7 @@ const RESULT_LAZY: [&str; 6] = [
 ];
 
 /// Every dot method name, used to suggest corrections for unknown methods.
-const ALL_METHODS: [&str; 76] = [
+const ALL_METHODS: [&str; 78] = [
     "to_string",
     "to_float",
     "abs",
@@ -6883,6 +6923,8 @@ const ALL_METHODS: [&str; 76] = [
     "trim",
     "to_ascii_lower",
     "to_ascii_upper",
+    "to_lowercase",
+    "to_uppercase",
     "replace",
     "parse_int",
     "parse_float",
@@ -7251,6 +7293,8 @@ fn method_sig(recv: &TypeRef, method: &str) -> Option<(MethodKind, Vec<TypeRef>,
         (T::String, "slice") => b(B::StringSlice, alloc::vec![T::Int, T::Int], opt(T::String)),
         (T::String, "split") => b(B::StringSplit, alloc::vec![T::String], list(T::String)),
         (T::String, "trim") => b(B::StringTrim, Vec::new(), T::String),
+        (T::String, "to_lowercase") => Some((MethodKind::Case(Case::Lower), Vec::new(), T::String)),
+        (T::String, "to_uppercase") => Some((MethodKind::Case(Case::Upper), Vec::new(), T::String)),
         (T::String, "to_ascii_lower") => b(B::StringToAsciiLower, Vec::new(), T::String),
         (T::String, "to_ascii_upper") => b(B::StringToAsciiUpper, Vec::new(), T::String),
         (T::String, "replace") => b(

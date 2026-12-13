@@ -664,7 +664,14 @@ fn completion_offers_methods_fields_variants_modules_and_keywords() {
 
     let dot = items(c_dot);
     let dot = labels(&dot);
-    for method in ["starts_with", "trim", "split", "char_len"] {
+    for method in [
+        "starts_with",
+        "trim",
+        "split",
+        "char_len",
+        "to_uppercase",
+        "to_lowercase",
+    ] {
         assert!(dot.contains(&method), "{method} missing from {dot:?}");
     }
     assert!(!dot.contains(&"push"));

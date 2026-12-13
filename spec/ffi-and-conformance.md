@@ -89,10 +89,11 @@ Layout:
 
 ### Corpus coverage
 
-The v1.0 corpus has 157 cases: 51 `check/`, 80 `run/`, 13 `limits/`, and 13 `host/`. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
+The corpus contains 52 `check/`, 81 `run/`, 13 `limits/` and 13 `host/` cases. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
 
 | Area | Cases |
 | --- | --- |
+| Unicode case conversion, ASCII compatibility and method diagnostics | `run/unicode_case.mr`, `check/unicode_case.mr` |
 | Refined types, `Type.of` (`Some` and `None`), refined fields and defaults | `run/refined_types.mr`, `run/refined_export_param_trap.mr` |
 | `requires` / `ensures` on tail values, `return`, and `?` | `run/contracts_requires_ensures.mr`, `run/contract_requires_trap.mr`, `run/contract_ensures_tail_trap.mr`, `run/contract_ensures_return_trap.mr`, `run/contract_ensures_try_trap.mr` |
 | Contracts on `impl` methods | `run/contracts_impl_methods.mr`, `run/contract_impl_method_trap.mr` |

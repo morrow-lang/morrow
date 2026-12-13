@@ -53,11 +53,11 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 ## Layout
 
-The corpus has 157 cases: 51 `check/`, 80 `run/`, 13 `limits/`, and 13 `host/`. The Rust
+The 159 cases include 52 in `check/`, 81 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
 runner fails if any directory has fewer cases than that.
 
 - `check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, byte-literal, refinement, host policy, and function contract diagnostics.
-- `run/`: arithmetic, floats, strings, lists, maps, records, enums, `match`, loops, `?`,
+- `run/`: arithmetic, floats, strings, Unicode casing, lists, maps, records, enums, `match`, loops, `?`,
   `while let`, type aliases, dotted and selective imports, lazy combinators, named combinator refs,
   `impl` methods, field puns, irrefutable `let` destructuring, ASCII byte literals, format specs and `{:?}`,
   generic functions, `List<String>` constants, rich record field defaults, refined types with `Type.of`,

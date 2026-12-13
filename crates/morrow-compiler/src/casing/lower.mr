@@ -1,0 +1,42 @@
+pure fn to_lowercase(s: String) -> String {
+    if s.byte_len() == s.char_len() {
+        return s.to_ascii_lower()
+    }
+    let chars = s.chars()
+    let mut out: List<String> = []
+    let ignorable = IGNORABLE
+    let cased = CASED
+    let keys = KEYS
+    let values = VALUES
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let width = c.byte_len()
+        if width == 1 {
+            out.push(c.to_ascii_lower())
+        } else if c == "Σ" {
+            // Final_Sigma uses the original text on both sides. Each run of
+            // case-ignorable characters is scanned at most once per direction.
+            let mut right = i + 1
+            while right < chars.len() && ignorable[chars[right].byte_len()].contains(chars[right]) {
+                right += 1
+            }
+            if right < chars.len() && cased[chars[right].byte_len()].contains(chars[right]) {
+                out.push("σ")
+                continue
+            }
+            let mut left = i - 1
+            while left >= 0 && ignorable[chars[left].byte_len()].contains(chars[left]) {
+                left -= 1
+            }
+            let before = left >= 0 && cased[chars[left].byte_len()].contains(chars[left])
+            out.push(if before { "ς" } else { "σ" })
+        } else if let Some(at) = keys[width].find(c) {
+            out.push(values[width].slice(at, at + width).unwrap_or(c))
+        } else if let Some(at) = WIDE_KEYS.find(c) {
+            out.push(WIDE_VALUES.slice(at, at + 6).unwrap_or(c).trim())
+        } else {
+            out.push(c)
+        }
+    }
+    out.join("")
+}

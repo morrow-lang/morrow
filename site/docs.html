@@ -952,7 +952,7 @@ test "branches rank the default branch first" {
             <tbody>
               <tr><td><code>Int</code></td><td><code>to_string</code>, <code>to_float</code>, <code>abs</code>, <code>min</code>, <code>max</code></td></tr>
               <tr><td><code>Float</code></td><td><code>to_string</code>, <code>to_int</code>, <code>abs</code>, <code>floor</code>, <code>ceil</code>, <code>round</code>, <code>trunc</code>, <code>sqrt</code></td></tr>
-              <tr><td><code>String</code></td><td><code>byte_len</code>, <code>char_len</code>, <code>is_empty</code>, <code>starts_with</code>, <code>ends_with</code>, <code>contains</code>, <code>strip_prefix</code>, <code>strip_suffix</code>, <code>find</code>, <code>slice(start, end) -&gt; Option</code>, <code>split</code>, <code>lines</code>, <code>trim</code>, <code>replace</code>, <code>to_ascii_lower</code>, <code>to_ascii_upper</code>, <code>parse_int</code>, <code>parse_float</code>, <code>bytes</code>, <code>chars</code>, <code>matches_glob</code>, <code>sha256</code>, <code>parse_json</code></td></tr>
+              <tr><td><code>String</code></td><td><code>byte_len</code>, <code>char_len</code>, <code>is_empty</code>, <code>starts_with</code>, <code>ends_with</code>, <code>contains</code>, <code>strip_prefix</code>, <code>strip_suffix</code>, <code>find</code>, <code>slice(start, end) -&gt; Option</code>, <code>split</code>, <code>lines</code>, <code>trim</code>, <code>replace</code>, <code>to_lowercase</code>, <code>to_uppercase</code>, <code>to_ascii_lower</code>, <code>to_ascii_upper</code>, <code>parse_int</code>, <code>parse_float</code>, <code>bytes</code>, <code>chars</code>, <code>matches_glob</code>, <code>sha256</code>, <code>parse_json</code></td></tr>
               <tr><td><code>List&lt;T&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>first</code>, <code>last</code>, <code>get</code>, <code>slice</code>, <code>concat</code>, <code>contains</code>, <code>reverse</code>, <code>sort</code>, <code>unique</code>, <code>chunk(size) -&gt; List&lt;List&lt;T&gt;&gt;</code>, <code>join</code> (strings), <code>to_utf8</code> (bytes), <code>sha256</code> (bytes 0..255), the combinators above, and on <code>let mut</code>: <code>push</code>, <code>pop</code>, <code>set</code></td></tr>
               <tr><td><code>Map&lt;K, V&gt;</code></td><td><code>len</code>, <code>is_empty</code>, <code>get</code>, <code>contains_key</code>, <code>keys</code>, <code>values</code>, <code>merge(other)</code> (right-biased, returns a new sorted map), and on <code>let mut</code>: <code>insert</code>, <code>remove</code></td></tr>
               <tr><td><code>Option&lt;T&gt;</code></td><td><code>is_some</code>, <code>is_none</code>, <code>unwrap_or</code>, <code>unwrap_or_else</code>, <code>map</code>, <code>and_then</code>, <code>filter</code>, <code>or_else</code>, <code>ok_or</code>, <code>ok_or_else</code>, <code>expect</code></td></tr>
@@ -961,6 +961,17 @@ test "branches rank the default branch first" {
             </tbody>
           </table>
         </div>
+        <p>Use <code>text.to_uppercase()</code> and <code>text.to_lowercase()</code> for Unicode text. Both work without imports and ignore the host locale. Convert whole strings so Greek sigma keeps its context. Recalculate byte offsets after conversion because the result can change length.</p>
+        <pre data-lang="morrow">
+test "Unicode and ASCII case conversion" {
+    assert_eq("Straße".to_uppercase(), "STRASSE")
+    assert_eq("İ".to_lowercase(), "i\u{307}") // i plus a combining dot
+    assert_eq("ΟΣ".to_lowercase(), "ος")      // final sigma
+    assert_eq("ΟΣΑ".to_lowercase(), "οσα")
+    assert_eq("Straße".to_ascii_upper(), "STRAßE")
+}
+</pre>
+        <p>For ASCII-only changes, <code>to_ascii_lower()</code> and <code>to_ascii_upper()</code> leave all other characters unchanged.</p>
         <p><code>matches_glob</code> never backtracks: <code>*</code> matches within a path segment and <code>**</code> also matches across <code>/</code>. <code>parse_json()</code> decodes into the type the context expects, so annotate the target: <code>let r: Result&lt;Options, String&gt; = text.parse_json()</code>. Every field must be present in the JSON (defaults do not apply), unknown keys are ignored, and errors name the path, such as <code>$.jobs: expected Int, found string</code>.</p>
       </section>
 

@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(feature = "analysis")]
 pub mod analysis;
 pub(crate) mod caps;
+mod casing;
 pub mod check;
 pub mod emit;
 pub mod hir;

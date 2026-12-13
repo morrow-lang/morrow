@@ -38,12 +38,12 @@
 
 ### Built-In Methods (Dot Syntax)
 
-Receiver types dispatch statically to fixed `BuiltinId` entries (see [bytecode.md](bytecode.md)):
+The compiler resolves methods statically from the receiver type. [Bytecode](bytecode.md) lists the builtin IDs and describes how the compiler lowers other methods.
 
 - **`Int`:** `.to_string() -> String`, `.to_float() -> Float`, `.abs() -> Int`, `.min(Int) -> Int`, `.max(Int) -> Int`
 - **`Float`:** `.to_string() -> String`, `.to_int() -> Int`, `.abs() -> Float`, `.floor() -> Float`, `.ceil() -> Float`, `.round() -> Float`, `.trunc() -> Float`, `.sqrt() -> Float`
 - **`Bool`:** `.to_string() -> String`
-- **`String`:** `.byte_len() -> Int`, `.char_len() -> Int`, `.is_empty() -> Bool`, `.starts_with(String) -> Bool`, `.ends_with(String) -> Bool`, `.contains(String) -> Bool`, `.strip_prefix(String) -> Option<String>`, `.strip_suffix(String) -> Option<String>`, `.find(String) -> Option<Int>`, `.lines() -> List<String>`, `.bytes() -> List<Int>`, `.chars() -> List<String>`, `.matches_glob(String) -> Bool`, `.sha256() -> String`, `.parse_json() -> Result<T, String>`, `.slice(Int, Int) -> Option<String>`, `.split(String) -> List<String>`, `.trim() -> String`, `.to_ascii_lower() -> String`, `.to_ascii_upper() -> String`, `.replace(String, String) -> String`, `.parse_int() -> Option<Int>`, `.parse_float() -> Option<Float>`
+- **`String`:** `.byte_len() -> Int`, `.char_len() -> Int`, `.is_empty() -> Bool`, `.starts_with(String) -> Bool`, `.ends_with(String) -> Bool`, `.contains(String) -> Bool`, `.strip_prefix(String) -> Option<String>`, `.strip_suffix(String) -> Option<String>`, `.find(String) -> Option<Int>`, `.lines() -> List<String>`, `.bytes() -> List<Int>`, `.chars() -> List<String>`, `.matches_glob(String) -> Bool`, `.sha256() -> String`, `.parse_json() -> Result<T, String>`, `.slice(Int, Int) -> Option<String>`, `.split(String) -> List<String>`, `.trim() -> String`, `.to_ascii_lower() -> String`, `.to_ascii_upper() -> String`, `.to_lowercase() -> String`, `.to_uppercase() -> String`, `.replace(String, String) -> String`, `.parse_int() -> Option<Int>`, `.parse_float() -> Option<Float>`
 - **`List<T>`:** `.len() -> Int`, `.is_empty() -> Bool`, `.first() -> Option<T>`, `.last() -> Option<T>`, `.get(Int) -> Option<T>`, `.slice(Int, Int) -> List<T>`, `.concat(List<T>) -> List<T>`, `.contains(T) -> Bool`, `.reverse() -> List<T>`, `.sort() -> List<T>` (`Int`/`Float`/`String`), `.unique() -> List<T>`, `.chunk(Int) -> List<List<T>>`, `.join(String) -> String` (`T = String`), `.to_utf8() -> Option<String>` (`T = Int`), `.sha256() -> Result<String, String>` (`T = Int`), higher-order inline combinators (`.map`, `.filter`, `.fold`, `.any`, `.all`, `.find`, `.flat_map`, `.sort_by_key`, `.group_by`, `.try_map`), plus mutating methods on mutable lvalues: `.push(T) -> Unit`, `.pop() -> Option<T>`, `.set(Int, T) -> Unit`
 - **`Map<K, V>`:** `.len() -> Int`, `.is_empty() -> Bool`, `.get(K) -> Option<V>`, `.contains_key(K) -> Bool`, `.keys() -> List<K>`, `.values() -> List<V>`, `.merge(Map<K, V>) -> Map<K, V>`, plus mutating methods on mutable lvalues: `.insert(K, V) -> Unit`, `.remove(K) -> Option<V>`
 - **`Option<T>`:** `.is_some() -> Bool`, `.is_none() -> Bool`, `.unwrap_or(T) -> T`, `.map(f) -> Option<U>`, `.and_then(f) -> Option<U>`, `.ok_or(E) -> Result<T, E>`
@@ -52,6 +52,24 @@ Receiver types dispatch statically to fixed `BuiltinId` entries (see [bytecode.m
 - **Prelude assertions:** `assert(cond: Bool) -> Unit`, `assert_eq(a: T, b: T) -> Unit` (trap `AssertionFailed` on failure)
 
 Higher-order combinators accept either an inline lambda (`|x| x + 1`) or a named function reference (`double`, `mod.helper`, `Type.assoc`) whose arity and types match the combinator slot. Named function references lower at compile time to direct `Call` instructions with zero closure allocation.
+
+### String case conversion
+
+Use `s.to_uppercase()` or `s.to_lowercase()` for Unicode text. Both methods return a new `String` and need no import. They apply Unicode 18.0 default full case mappings to the whole string. They ignore the host locale and perform no normalization.
+
+```morrow
+test "Unicode and ASCII case conversion" {
+    assert_eq("Straße".to_uppercase(), "STRASSE")
+    assert_eq("İ".to_lowercase(), "i\u{307}") // i plus a combining dot
+    assert_eq("ΟΣ".to_lowercase(), "ος")      // final sigma
+    assert_eq("ΟΣΑ".to_lowercase(), "οσα")
+    assert_eq("Straße".to_ascii_upper(), "STRAßE")
+}
+```
+
+For Greek `Σ`, lowercasing skips case-ignorable characters on either side. It produces `ς` when a cased character precedes the sigma and no cased character follows it. Otherwise it produces `σ`. Converting each scalar separately loses this context.
+
+Both the byte length and the scalar count can change. Recompute byte offsets with `byte_len()` after editing text. For ASCII protocols, `to_ascii_upper()` and `to_ascii_lower()` change only ASCII letters and preserve byte offsets.
 
 ### Static `impl` Methods
 

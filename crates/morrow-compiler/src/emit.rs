@@ -215,7 +215,9 @@ fn emit_impl(hir: &HirProgram, sources: &SourceSet, mut prov: Option<&mut Proven
             continue;
         };
         let mut emitter = FnEmitter::new(&mut pool, func.local_count, &remap);
-        emitter.provenance = prov.is_some();
+        // Compiler helpers have no source file in the user's SourceSet. Keep
+        // the caller's method span, without claiming guest lines or branches.
+        emitter.provenance = prov.is_some() && func.span.source != crate::casing::SOURCE;
         emitter.emit_fn(func);
         let out = emitter.finish();
         if let Some(prov) = prov.as_deref_mut() {
@@ -647,7 +649,9 @@ impl<'p> FnEmitter<'p> {
         if !self.reachable {
             return;
         }
-        if self.debug.last().map(|(_, s)| *s) != Some(self.span) {
+        if self.span.source != crate::casing::SOURCE
+            && self.debug.last().map(|(_, s)| *s) != Some(self.span)
+        {
             let pc = self.pc();
             self.debug.push((pc, self.span));
         }
