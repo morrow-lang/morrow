@@ -2,6 +2,7 @@
 //! run (direct, or a recorded transcript replayed offline), HTML flame graphs, and CI diffs
 //! between two profiles.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -168,7 +169,7 @@ pub fn profile(args: &ProfileArgs) -> Result<(), Failure> {
         }
         return Ok(());
     }
-    let mut out = render_profile(&report, args.top, args.lines);
+    let mut out = render_profile(&report, args.top, args.lines, loaded.sources.as_ref());
     if let Some(path) = &args.html {
         let _ = writeln!(out, "\nwrote flame graph to {}", path.display());
     }
@@ -193,7 +194,7 @@ impl Table {
         self.rows.push(cells);
     }
 
-    /// First column left-aligned, the rest right-aligned.
+    /// Left-align the label and optional source excerpt. Right-align metrics.
     fn render(&self, out: &mut String) {
         let mut widths: Vec<usize> = self.header.iter().map(|h| h.chars().count()).collect();
         for row in &self.rows {
@@ -207,7 +208,9 @@ impl Table {
             let mut text = String::new();
             for (i, cell) in cells.iter().enumerate() {
                 let width = widths.get(i).copied().unwrap_or(0);
-                if i == 0 {
+                if self.header.get(i).is_some_and(|h| h == "source") {
+                    let _ = write!(text, "  {cell}");
+                } else if i == 0 {
                     let _ = write!(text, "{cell:<width$}");
                 } else {
                     let _ = write!(text, "  {cell:>width$}");
@@ -223,7 +226,27 @@ impl Table {
     }
 }
 
-fn render_profile(report: &ProfileReport, top: usize, lines: bool) -> String {
+// Source comes only from this compilation. Never open a path from bytecode
+// or a transcript. Cache the line index once per module in the displayed rows.
+fn excerpt(line: &str) -> String {
+    let mut chars = line.trim().chars();
+    let mut out: String = chars
+        .by_ref()
+        .take(96)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn render_profile(
+    report: &ProfileReport,
+    top: usize,
+    lines: bool,
+    sources: Option<&morrow::SourceSet>,
+) -> String {
     let mut out = String::new();
     let args = if report.args.is_empty() {
         String::new()
@@ -274,15 +297,38 @@ fn render_profile(report: &ProfileReport, top: usize, lines: bool) -> String {
     }
     if lines {
         out.push_str("\nhot lines\n");
-        let mut table = Table::new(&["line", "fuel", "%", "instructions", "alloc"]);
+        let mut header = vec!["line", "fuel", "%", "instructions", "alloc"];
+        if sources.is_some() {
+            header.push("source");
+        }
+        let mut indices = BTreeMap::new();
+        let mut table = Table::new(&header);
         for l in report.lines.iter().take(top) {
-            table.row(vec![
+            let mut cells = vec![
                 format!("{}:{}", l.source, l.line),
                 l.fuel.to_string(),
                 percent_of(l.fuel, total),
                 l.steps.to_string(),
                 format_bytes(l.alloc_bytes),
-            ]);
+            ];
+            if let Some(set) = sources {
+                let index = indices.entry(l.source.as_str()).or_insert_with(|| {
+                    set.get_by_name(&l.source)
+                        .map(|file| file.text.as_str())
+                        .or_else(|| morrow_std::get(&l.source))
+                        .map(|text| text.lines().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                });
+                let line = l
+                    .line
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| index.get(i))
+                    .copied()
+                    .unwrap_or_default();
+                cells.push(excerpt(line));
+            }
+            table.row(cells);
         }
         table.render(&mut out);
     }

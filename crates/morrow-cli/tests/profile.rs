@@ -107,6 +107,7 @@ fn prints_a_function_table_with_hot_lines() {
     assert!(fib_row.contains(" 177 "), "{fib_row}");
     assert!(text.contains("hot lines\n"), "{text}");
     assert!(text.contains("fib:5 "), "{text}");
+    assert!(text.contains("fib(n - 1) + fib(n - 2)"), "{text}");
     // Deterministic: a second run prints exactly the same.
     assert_eq!(
         stdout(&morrow(&[
@@ -336,4 +337,23 @@ fn usage_errors_exit_with_code_two() {
     let out = morrow(&["profile", "--diff", &bogus, &bogus]);
     assert_exit(&out, 1);
     assert!(stderr(&out).contains("invalid profile"), "{}", stderr(&out));
+}
+
+#[test]
+fn line_report_includes_bundled_sources_and_bounds_long_excerpts() {
+    let dir = scratch("source-lines");
+    let script = write(
+        &dir,
+        "short.mr",
+        &format!(
+            "import std.text\npub fn main() -> String {{\n    text.byte_prefix(\"é\", 1) // {}end_marker\n}}\n",
+            "é".repeat(150)
+        ),
+    );
+    let out = morrow(&["profile", "--lines", "--top", "100", &script]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    assert!(text.contains("let mut end = max_bytes"), "{text}");
+    assert!(text.contains("ééé…"), "{text}");
+    assert!(!text.contains("end_marker"), "{text}");
 }

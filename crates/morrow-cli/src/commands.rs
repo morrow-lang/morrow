@@ -63,7 +63,7 @@ fn manifest_limits(input: &Path) -> Result<(Limits, LimitKeys), Failure> {
 pub struct Loaded {
     pub program: Arc<Program>,
     /// The compiled sources, for trap excerpts (`None` for bytecode input).
-    sources: Option<SourceSet>,
+    pub(crate) sources: Option<SourceSet>,
     /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
     pub limits: Limits,
     /// Which `[limits]` keys the project set explicitly.

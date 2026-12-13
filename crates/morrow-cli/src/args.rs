@@ -663,7 +663,7 @@ Options:
                         offline; host replies come from the recording
   --json                Print the profile as canonical JSON on stdout
   --html <out.html>     Write a self-contained interactive flame graph
-  --lines               Also print the hottest source lines
+  --lines               Print hot lines with source excerpts for .mr input
   --top <N>             Rows per table (default: 20)
   --fuel <N>, --memory <N>, --depth <N>
                         Limits of a direct run (default: morrow.toml [limits])

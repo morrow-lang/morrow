@@ -23,7 +23,7 @@ morrow test --fuzz --seed 42 file.mr            # deterministic shrinking proper
 morrow test --replay traces/ file.mr            # regression-replay production traces (--max-fuel-regression-pct, --allow-output-change)
 morrow reach --json file.mr                     # inspect host functions reachable from each export
 morrow reach --diff old.mr new.mr --fail-on=added  # fail CI if an update adds new host capabilities
-morrow profile file.mr                          # deterministic fuel, allocation, and peak-memory profile
+morrow profile --lines file.mr                  # deterministic fuel, allocation, and peak-memory profile
 morrow replay --diff old.json new.json          # diff two transcripts (or `morrow replay --diff file.mr trace.json`)
 morrow impact --against traces/ --baseline reach.json file.mr  # replay recorded runs against a change, grouped by field
 morrow impact --against traces/ --save-test g1 --out file.mr file.mr  # turn one change group into a regression test

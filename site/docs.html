@@ -1762,6 +1762,7 @@ types:
         <p>Fuel and memory accounting is part of the spec, so the same program reports the same <code>fuel_used</code> and <code>mem_peak</code> on every host and every binding.</p>
 
         <h3 id="profile">Profiling: morrow profile</h3>
+        <p>In development builds, <code>morrow profile --lines --top 10 plugin.mr</code> prints each hot line beside its cost, including bundled library code. Compiled <code>.mrb</code> files show locations only. The JSON format stays the same.</p>
         <p><code>morrow profile</code> runs an export and reports exactly where its fuel and memory went: per function, per call stack, and with <code>--lines</code> per source line. Fuel counts VM instructions, not wall-clock time, so the same program and inputs give byte-identical output on every machine. You can commit a profile and compare it in CI without timing noise.</p>
         <pre data-lang="text" data-title="terminal">
 $ morrow profile examples/hello.mr
