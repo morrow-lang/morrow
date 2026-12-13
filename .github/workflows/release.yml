@@ -246,7 +246,21 @@ jobs:
               continue
             fi
             echo "Publishing ${crate} ${VER}"
-            cargo publish --locked -p "${crate}"
+            for pub_try in $(seq 1 12); do
+              if published "${crate}" "${VER}"; then break; fi
+              set +e
+              out="$(cargo publish --locked -p "${crate}" 2>&1)"
+              rc=$?
+              set -e
+              printf '%s\n' "${out}"
+              if [ "${rc}" -eq 0 ]; then break; fi
+              if grep -qiE '429|Too Many Requests|too many new crates|try again after' <<<"${out}" && [ "${pub_try}" -lt 12 ]; then
+                echo "::notice title=crates.io::Rate-limited publishing ${crate}; waiting 65s (attempt ${pub_try}/12)..."
+                sleep 65
+                continue
+              fi
+              exit "${rc}"
+            done
             # Later crates resolve this one from the index, so wait until it is visible.
             for attempt in $(seq 1 30); do
               if published "${crate}" "${VER}"; then break; fi
