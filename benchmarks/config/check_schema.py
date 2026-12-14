@@ -32,4 +32,29 @@ for value in cases:
     )
     if result.returncode != (0 if valid else 1):
         raise AssertionError((value, valid, result.stderr))
-print(f"{len(cases)} schema cross-checks passed")
+
+patch_schema = json.loads(subprocess.check_output(
+    [cli, "config", "schema", machine, "--fn", "production", "--of", "input", "--strict"]
+))
+Draft202012Validator.check_schema(patch_schema)
+validator = Draft202012Validator(patch_schema)
+edits = [
+    {}, {"web": {}}, {"web": {"banner": None}}, {"web": {"banner": "changed"}},
+    {"web": {"banner": 3}}, {"web": {"porrt": 443}},
+    *[{"web": {"port": port}} for port in (0, 1, 8443, 65535, 65536)],
+]
+for edit in edits:
+    valid = validator.is_valid({"edit": edit})
+    result = subprocess.run(
+        [cli, "config", "eval", machine, "--fn", "production", "--strict",
+         "--arg", "edit=" + json.dumps(edit)],
+        capture_output=True,
+    )
+    if result.returncode != (0 if valid else 1):
+        raise AssertionError((edit, valid, result.stderr))
+    if valid:
+        web = edit.get("web", {})
+        plan = json.loads(result.stdout)
+        assert plan["web"]["banner"] == web.get("banner", "ready")
+        assert plan["firewall"] == sorted({22, web.get("port", 443)})
+print(f"{len(cases) + len(edits)} schema cross-checks passed")

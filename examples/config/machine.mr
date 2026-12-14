@@ -50,6 +50,12 @@ pure fn secure(base: Machine) -> Machine {
     local.apply(public.apply(base))
 }
 
+/// Accept a sparse edit to a profile defined in code, then derive the plan once.
+pub pure fn production(edit: MachinePatch) -> Result<Plan, String> {
+    let base = Machine(web: Web(banner: Some("ready")), extraPorts: [22])
+    main(edit.apply(secure(base)))
+}
+
 test "derive from the last service port" {
     let base = Machine(extraPorts: [22])
     let production = secure(base)

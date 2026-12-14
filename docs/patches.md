@@ -44,7 +44,7 @@ pub pure fn production(base: Web) -> Web {
 - **Whole values.** Without a body line, a record field is patched as a whole value: `Some(Tls(...))` replaces it completely. Lists and maps always replace completely.
 - **Name.** `patch` is a keyword only in `patch Name for ...` at the top level. Variables, functions, fields and methods named `patch` keep working.
 
-A patch is an ordinary record after compilation. You can build one with named arguments, copy one with a record update such as `WebPatch(..first, host: Some("b"))`, pass one to or from the host, and store one in a list. The compiler adds no new bytecode and no new VM behavior.
+A patch is an ordinary record after compilation. Build one with named arguments or copy one with a record update like `WebPatch(..first, host: Some("b"))`. You can store patches in lists and pass them to or from the host. The compiler adds no new bytecode and no new VM behavior.
 
 ## Refined fields
 
@@ -52,13 +52,14 @@ A patch keeps the target's field types, including refinements. The compiler reje
 
 ## Errors
 
-The compiler rejects a patch when:
-
-- the target is missing, is not a record, has no fields, or lives in another module (`E0103`, `E0030`),
-- the patch has the same name as its target (`E0104`),
-- the target has a field named `apply`, or an `impl` block for the patch defines `apply` (`E0104`),
-- a body line names an unknown field (`E0203`), repeats a field (`E0104`), adds a default value (`E0030`), or uses a type that is not a patch for that field (`E0103`, `E0030`),
-- nested patches form a cycle, such as `APatch` nesting `BPatch` nesting `APatch` (`E0103`).
+| Code | What to check |
+| --- | --- |
+| `E0103`, `E0030` | Choose a nonempty target record declared in the same module. |
+| `E0104` | Give the patch its own name. Avoid duplicate fields and collisions with the generated `apply` method. |
+| `E0203` | Use a field name declared on the target. |
+| `E0030` | Remove a default value from the patch body. |
+| `E0103`, `E0030` | Choose a nested patch for the field's record type. |
+| `E0103` | Break a cycle between nested patches. Replace the whole record at one of the fields. |
 
 Very wide declarations and repeated nested defaults can hit the expansion budget (`E0112`). Use smaller patches or ordinary functions for these cases.
 
@@ -66,7 +67,14 @@ Very wide declarations and repeated nested defaults can hit the expansion budget
 
 An in-memory patch crosses the host boundary as an ordinary record. In a strict input layer, omit a field to keep its value. For an optional target field, write `null` to clear it. A non-null value sets the field. The compiler marks declared patches in source metadata so the decoder can tell omission from an explicit clear.
 
-For example, given `patch Edit for Web` and an export parameter `edit: Edit`, `{"edit":{}}` preserves the banner. With `banner: Option<String>` on `Web`, `{"edit":{"banner":null}}` clears it. Use `--strict` even with a single `--arg` when passing patch data.
+Run these commands from the repository root. The [production profile](../examples/config/machine.mr) starts with a banner of `"ready"` and port 443.
+
+```sh
+morrow config eval examples/config/machine.mr --fn production --strict --arg 'edit={}'
+morrow config eval examples/config/machine.mr --fn production --strict --arg 'edit={"web":{"banner":null,"port":8443}}'
+```
+
+The first command keeps the profile. The second clears the banner and changes both the service port and the firewall rule to 8443.
 
 Guest JSON conversion rejects nested options with `E0320`. Legacy host decoding treats `null` as outer `None` and requires nested records. Ordinary output JSON writes both `None` and `Some(None)` as `null`. For round trips, store the sparse input documents or use an explicit tagged edit like the [editor example](../examples/config/editor.mr).
 
