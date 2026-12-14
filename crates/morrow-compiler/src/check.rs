@@ -81,14 +81,17 @@ use crate::hir::{
 };
 use crate::prove::expr_text;
 use crate::resolve::{
-    DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup, Nested,
-    ResolvedCaps, SigRefine, build_module_graph_with, collect_globals, type_index, with_suggestion,
+    DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup,
+    RefinedShape, ResolvedCaps, SigRefine, build_module_graph_with, collect_globals, type_index,
+    with_suggestion,
 };
 
 /// Maximum total generic specializations emitted per compilation.
 const MAX_MONO_SPECIALIZATIONS: usize = 256;
 /// Maximum generic instantiation chain depth (guards against exponential/infinite chains).
 const MAX_MONO_DEPTH: usize = 32;
+/// Maximum generated internal recursive refinement validators emitted per compilation.
+const MAX_VALIDATOR_HELPERS: usize = 256;
 
 /// Key identifying a generic function or generic `impl` method definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,6 +121,10 @@ struct MonoState {
     // Compiler helpers share the private function slots, but do not count against
     // the generic specialization limit.
     case_helpers: Vec<(Case, usize, Span)>,
+    /// Generated internal recursive refinement validators: `(type_id, result_slot, request_span)`.
+    validators: Vec<(TypeId, usize, Span)>,
+    validator_cursor: usize,
+    param_names: BTreeMap<u32, Vec<String>>,
     results: Vec<Option<HirFn>>,
     caps: Vec<Option<ResolvedCaps>>,
     cursor: usize,
@@ -130,6 +137,9 @@ impl MonoState {
             seen: Vec::new(),
             jobs: Vec::new(),
             case_helpers: Vec::new(),
+            validators: Vec::new(),
+            validator_cursor: 0,
+            param_names: BTreeMap::new(),
             results: Vec::new(),
             caps: Vec::new(),
             cursor: 0,
@@ -251,6 +261,62 @@ impl MonoState {
             slot
         };
         u32::try_from(self.base_fn_count.checked_add(slot)?).ok()
+    }
+
+    /// Reserve (or reuse) a bounded private internal validator function for cyclic nominal type `id`.
+    fn validator_helper(&mut self, id: TypeId, span: Span, d: &mut Diags<'_>) -> Option<u32> {
+        if let Some((_, slot, _)) = self.validators.iter().find(|(k, ..)| *k == id) {
+            return self
+                .base_fn_count
+                .checked_add(*slot)
+                .and_then(|n| u32::try_from(n).ok());
+        }
+        if self.validators.len() >= MAX_VALIDATOR_HELPERS {
+            d.error(
+                "E0413",
+                span,
+                format!(
+                    "generated recursive refinement validator count exceeded limit of {MAX_VALIDATOR_HELPERS}"
+                ),
+            );
+            return None;
+        }
+        let slot = self.results.len();
+        let Some(func_idx) = self
+            .base_fn_count
+            .checked_add(slot)
+            .and_then(|n| u32::try_from(n).ok())
+        else {
+            d.error("E0104", span, "too many functions");
+            return None;
+        };
+        self.validators.push((id, slot, span));
+        self.results.push(None);
+        self.caps.push(None);
+        Some(func_idx)
+    }
+
+    fn next_validator(&mut self) -> Option<(TypeId, usize, Span)> {
+        let idx = self.validator_cursor;
+        let item = *self.validators.get(idx)?;
+        self.validator_cursor = idx.saturating_add(1);
+        Some(item)
+    }
+
+    fn validator_func_indices(&self) -> BTreeSet<usize> {
+        self.validators
+            .iter()
+            .map(|(_, slot, _)| self.base_fn_count.saturating_add(*slot))
+            .collect()
+    }
+
+    fn record_param_names(&mut self, func_idx: u32, has_self: bool, params: &[Param]) {
+        let mut names = Vec::with_capacity(params.len().saturating_add(usize::from(has_self)));
+        if has_self {
+            names.push(String::from("self"));
+        }
+        names.extend(params.iter().map(|p| p.name.clone()));
+        self.param_names.insert(func_idx, names);
     }
 }
 
@@ -470,6 +536,7 @@ fn check_modules(
     }
     drain_mono(&globals, &mut d, &mono, Some(&table), collect_locals, None);
     let mono_state = mono.into_inner();
+    let skip_funcs = mono_state.validator_func_indices();
     all_funcs.extend(mono_state.results);
     let all_caps: Vec<Option<&ResolvedCaps>> = globals
         .fns
@@ -481,7 +548,11 @@ fn check_modules(
     verify_pure_contracts(&globals, &all_funcs, &table, &mut d);
     if !d.has_errors() {
         let tests: Vec<&HirFn> = pending_tests.iter().map(|t| &t.test_fn).collect();
-        crate::prove::prove_program(&globals, &table, &all_funcs, &tests, &mut d);
+        let prover_meta = crate::prove::ProverMeta {
+            skip_funcs,
+            param_names: mono_state.param_names,
+        };
+        crate::prove::prove_program(&globals, &table, &all_funcs, &tests, &prover_meta, &mut d);
     }
     if d.has_errors() {
         return None;
@@ -568,7 +639,7 @@ fn field_default_table(g: &Globals<'_>, mode: &mut MetadataMode) -> Vec<HirField
     out
 }
 
-/// Drain all queued monomorphization specializations deterministically.
+/// Drain all queued monomorphization specializations and generated recursive validators deterministically.
 fn drain_mono(
     g: &Globals<'_>,
     d: &mut Diags<'_>,
@@ -580,102 +651,200 @@ fn drain_mono(
     loop {
         let next = mono.borrow_mut().next_job();
         let Some((slot, job)) = next else {
-            break;
-        };
-        let (
-            module,
-            type_param_names,
-            self_param,
-            self_ty,
-            params,
-            ret_ty_span,
-            body,
-            span,
-            clauses,
-        ) = match job.key {
-            GenericKey::Fn(idx) => {
-                let Some(entry) = usize::try_from(idx).ok().and_then(|i| g.generic_fns.get(i))
-                else {
-                    continue;
-                };
-                (
-                    entry.module,
-                    &entry.type_params,
-                    None,
-                    None,
-                    entry.decl.params.as_slice(),
-                    entry.decl.ret_ty.as_ref().map(|t| t.span),
-                    &entry.decl.body,
-                    entry.decl.span,
-                    entry.decl.contracts.as_slice(),
-                )
+            let next_val = mono.borrow_mut().next_validator();
+            let Some((type_id, val_slot, val_span)) = next_val else {
+                break;
+            };
+            let hir = build_validator_fn(g, d, mono, table, type_id, val_span);
+            if hir.is_none() && !d.has_errors() {
+                d.error(
+                    "E0413",
+                    val_span,
+                    "cannot generate recursive refinement validator for this type",
+                );
             }
-            GenericKey::Method(idx) => {
-                let Some(entry) = usize::try_from(idx)
-                    .ok()
-                    .and_then(|i| g.generic_methods.get(i))
-                else {
-                    continue;
-                };
-                (
-                    entry.module,
-                    &entry.type_params,
-                    entry.decl.self_param,
-                    entry.self_ty.as_ref(),
-                    entry.decl.params.as_slice(),
-                    entry.decl.ret_ty.as_ref().map(|t| t.span),
-                    &entry.decl.body,
-                    entry.decl.span,
-                    entry.decl.contracts.as_slice(),
-                )
+            if let Some(res_slot) = mono.borrow_mut().results.get_mut(val_slot) {
+                *res_slot = hir;
             }
+            continue;
         };
-        let env: BTreeMap<String, TypeRef> = type_param_names
-            .iter()
-            .cloned()
-            .zip(job.type_args.iter().cloned())
-            .collect();
-        let mut fcx = Fcx::new(g, d, module, job.sig.ret.clone());
-        fcx.mono = Some(mono);
-        fcx.table = table;
-        fcx.mono_chain = job.chain;
-        fcx.type_params = Some(env);
-        if collect_locals {
-            fcx.locals = Some(LocalTracker::default());
-        }
-        if record_out.is_some() {
-            fcx.rec = Some(Recorder::default());
-        }
-        let hir = fcx.check_fn_body(
-            &job.display_name,
-            false,
-            &job.sig,
-            self_param,
-            self_ty,
-            params,
-            ret_ty_span,
-            body,
-            span,
-            &ContractSrc {
-                clauses,
-                refine: None,
-                export_name: None,
-            },
+        check_mono_job(
+            g,
+            d,
+            mono,
+            table,
+            collect_locals,
+            record_out.as_deref_mut(),
+            slot,
+            job,
         );
-        let rec = fcx.rec.take().unwrap_or_default();
-        if let Some(out) = record_out.as_deref_mut() {
-            out.push(BodyFacts {
-                module,
-                fn_index: usize::try_from(job.func_idx).ok(),
-                func: hir.clone(),
-                rec,
-            });
-        }
-        if let Some(res_slot) = mono.borrow_mut().results.get_mut(slot) {
-            *res_slot = hir;
-        }
     }
     mono.borrow_mut().check_case_helpers(d);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_mono_job(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    mono: &RefCell<MonoState>,
+    table: Option<&ContractTable>,
+    collect_locals: bool,
+    record_out: Option<&mut Vec<BodyFacts>>,
+    slot: usize,
+    job: MonoJob,
+) {
+    let (
+        module,
+        type_param_names,
+        self_param,
+        self_ty,
+        params,
+        ret_ty_span,
+        body,
+        span,
+        clauses,
+        refine,
+    ) = match job.key {
+        GenericKey::Fn(idx) => {
+            let Some(entry) = usize::try_from(idx).ok().and_then(|i| g.generic_fns.get(i)) else {
+                return;
+            };
+            (
+                entry.module,
+                &entry.type_params,
+                None,
+                None,
+                entry.decl.params.as_slice(),
+                entry.decl.ret_ty.as_ref().map(|t| t.span),
+                &entry.decl.body,
+                entry.decl.span,
+                entry.decl.contracts.as_slice(),
+                &entry.refine,
+            )
+        }
+        GenericKey::Method(idx) => {
+            let Some(entry) = usize::try_from(idx)
+                .ok()
+                .and_then(|i| g.generic_methods.get(i))
+            else {
+                return;
+            };
+            (
+                entry.module,
+                &entry.type_params,
+                entry.decl.self_param,
+                entry.self_ty.as_ref(),
+                entry.decl.params.as_slice(),
+                entry.decl.ret_ty.as_ref().map(|t| t.span),
+                &entry.decl.body,
+                entry.decl.span,
+                entry.decl.contracts.as_slice(),
+                &entry.refine,
+            )
+        }
+    };
+    if !refine.is_empty() || !clauses.is_empty() {
+        mono.borrow_mut()
+            .record_param_names(job.func_idx, self_param.is_some(), params);
+    }
+    let env: BTreeMap<String, TypeRef> = type_param_names
+        .iter()
+        .cloned()
+        .zip(job.type_args.iter().cloned())
+        .collect();
+    let mut fcx = Fcx::new(g, d, module, job.sig.ret.clone());
+    fcx.mono = Some(mono);
+    fcx.table = table;
+    fcx.mono_chain = job.chain;
+    fcx.type_params = Some(env);
+    if collect_locals {
+        fcx.locals = Some(LocalTracker::default());
+    }
+    if record_out.is_some() {
+        fcx.rec = Some(Recorder::default());
+    }
+    let hir = fcx.check_fn_body(
+        &job.display_name,
+        false,
+        &job.sig,
+        self_param,
+        self_ty,
+        params,
+        ret_ty_span,
+        body,
+        span,
+        &ContractSrc {
+            clauses,
+            refine: (!refine.is_empty()).then_some(refine),
+            export_name: None,
+        },
+    );
+    let rec = fcx.rec.take().unwrap_or_default();
+    if let Some(out) = record_out {
+        out.push(BodyFacts {
+            module,
+            fn_index: usize::try_from(job.func_idx).ok(),
+            func: hir.clone(),
+            rec,
+        });
+    }
+    if let Some(res_slot) = mono.borrow_mut().results.get_mut(slot) {
+        *res_slot = hir;
+    }
+}
+
+/// Build one private internal validator function `<validate.Type>(val: Type) -> Bool` for a
+/// cyclic nominal record or enum carrying refined fields or nested refined elements.
+fn build_validator_fn(
+    g: &Globals<'_>,
+    d: &mut Diags<'_>,
+    mono: &RefCell<MonoState>,
+    table: Option<&ContractTable>,
+    type_id: TypeId,
+    span: Span,
+) -> Option<HirFn> {
+    let (name, ty) = match g.table.get(type_id)? {
+        TypeDef::Record { name, .. } => (name.clone(), TypeRef::Record(type_id)),
+        TypeDef::Enum { name, .. } => (name.clone(), TypeRef::Enum(type_id)),
+    };
+    let mut fcx = Fcx::new(g, d, g.graph.root, TypeRef::Bool);
+    fcx.mono = Some(mono);
+    fcx.table = table;
+    let param_slot = fcx.fresh_slot();
+    let value = HirExpr {
+        kind: HirExprKind::Local(param_slot),
+        ty: ty.clone(),
+        span,
+    };
+    let cond = match g.table.get(type_id)? {
+        TypeDef::Record { .. } => fcx.record_fields_check(value, type_id, 1)?,
+        TypeDef::Enum { variants, .. } => {
+            let cases: Vec<(u8, Vec<TypeRef>)> = variants
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| u8::try_from(i).ok().map(|i| (i, v.payload.clone())))
+                .collect();
+            fcx.variant_fields_check(value, type_id, &cases, 1)?
+        }
+    };
+    Some(HirFn {
+        name: format!("<validate.{name}>"),
+        is_export: false,
+        sig: FnSig {
+            params: alloc::vec![ty],
+            ret: TypeRef::Bool,
+        },
+        local_count: fcx.next_slot,
+        body: HirBlock {
+            stmts: Vec::new(),
+            tail: Some(bx(cond)),
+            ty: TypeRef::Bool,
+            span,
+        },
+        span,
+        locals: Vec::new(),
+        contracts: None,
+    })
 }
 
 /// Facts recorded while checking one function or test body for editor analysis.
@@ -754,6 +923,7 @@ pub(crate) fn analyze_bodies(
     }
     drain_mono(g, d, &mono, Some(&table), false, Some(&mut out));
     let mono_state = mono.into_inner();
+    let skip_funcs = mono_state.validator_func_indices();
     all_funcs.extend(mono_state.results);
     let all_caps: Vec<Option<&ResolvedCaps>> = g
         .fns
@@ -764,7 +934,11 @@ pub(crate) fn analyze_bodies(
     verify_capabilities(g, &all_funcs, &all_caps, d);
     verify_pure_contracts(g, &all_funcs, &table, d);
     if !d.has_errors() {
-        crate::prove::prove_program(g, &table, &all_funcs, &[], d);
+        let prover_meta = crate::prove::ProverMeta {
+            skip_funcs,
+            param_names: mono_state.param_names,
+        };
+        crate::prove::prove_program(g, &table, &all_funcs, &[], &prover_meta, d);
     }
     out
 }
@@ -1403,10 +1577,10 @@ struct Fcx<'g, 'a, 'x, 'd> {
     /// Whether the test body called `assume(...)`.
     saw_assume: bool,
     /// `let` bindings with a refined annotation: `(slot, alias index, annotation span)`.
-    nested_return: Nested,
-    nested_locals: BTreeMap<u32, (Nested, Span)>,
+    nested_return: RefinedShape,
+    nested_locals: BTreeMap<u32, (RefinedShape, Span)>,
     decode_slots: BTreeSet<u32>,
-    checked_decodes: BTreeMap<u32, Nested>,
+    checked_decodes: BTreeMap<u32, RefinedShape>,
     let_refines: Vec<(u32, u32, Span)>,
     /// `Type.of(x)` sites: `(call span, alias index)`.
     of_sites: Vec<(Span, u32)>,
@@ -1444,7 +1618,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             pred_ctx: false,
             in_test: false,
             saw_assume: false,
-            nested_return: Nested::Empty,
+            nested_return: RefinedShape::Empty,
             nested_locals: BTreeMap::new(),
             decode_slots: BTreeSet::new(),
             checked_decodes: BTreeMap::new(),
@@ -2114,7 +2288,9 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     Some(self.bind(name, Some(bound_ty), *mutable, site))
                 };
                 if let (Some(te), Some(slot)) = (ty, slot)
-                    && let Some(refine) = self.g.refine_of(self.module, te)
+                    && let Some(refine) =
+                        self.g
+                            .refine_of_with_params(self.module, te, self.type_params.as_ref())
                 {
                     self.let_refines.push((slot, refine, te.span));
                 }
@@ -2738,7 +2914,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         return None;
                     };
                     let (idx, field_ty) = self.field_of(id, name, step_span)?;
-                    if self.pred_ctx && self.g.field_checks.contains_key(&id) {
+                    if self.pred_ctx && self.g.field_shapes.contains_key(&id) {
                         self.d.error(
                             "E0413",
                             step_span,
@@ -8189,8 +8365,8 @@ fn verify_pure_contracts(
         crate::hir::visit_expr(expr, &mut |node| {
             let unchecked = match &node.kind {
                 HirExprKind::RecordInit { type_id, .. }
-                | HirExprKind::RecordUpdate { type_id, .. } => g.field_checks.contains_key(type_id),
-                HirExprKind::VariantInit { type_id, .. } => g.payload_checks.contains_key(type_id),
+                | HirExprKind::RecordUpdate { type_id, .. } => g.field_shapes.contains_key(type_id),
+                HirExprKind::VariantInit { type_id, .. } => g.payload_shapes.contains_key(type_id),
                 HirExprKind::CallFn { func_idx, .. } => usize::try_from(*func_idx)
                     .ok()
                     .and_then(|i| all_funcs.get(i)?.as_ref()?.contracts.as_deref())
@@ -8260,14 +8436,14 @@ fn find_in_type<'a, T>(
 
 /// External values containing a refined field require a generated runtime check.
 pub(crate) fn carries_refined_fields(g: &Globals<'_>, ty: &TypeRef) -> bool {
-    !(g.field_refines.is_empty() && g.field_checks.is_empty() && g.payload_checks.is_empty())
+    !(g.field_refines.is_empty() && g.field_shapes.is_empty() && g.payload_shapes.is_empty())
         && find_in_type(g, ty, |node| match node {
             TypeRef::Record(id)
-                if g.field_refines.contains_key(id) || g.field_checks.contains_key(id) =>
+                if g.field_refines.contains_key(id) || g.field_shapes.contains_key(id) =>
             {
                 Some(())
             }
-            TypeRef::Enum(id) if g.payload_checks.contains_key(id) => Some(()),
+            TypeRef::Enum(id) if g.payload_shapes.contains_key(id) => Some(()),
             _ => None,
         })
         .is_some()
@@ -8354,16 +8530,36 @@ impl Fcx<'_, '_, '_, '_> {
             );
             return None;
         }
-        if depth > morrow_core::limits::MAX_TYPE_DEPTH
-            || nominal.is_some_and(|id| g.type_graph.is_cyclic(id))
-        {
+        if depth > morrow_core::limits::MAX_TYPE_DEPTH {
             self.d.error_hint(
                 "E0413",
                 span,
-                "cannot check refined fields through a recursive type at this boundary",
-                "use the base field type and validate the tree explicitly",
+                "cannot check refined fields beyond the maximum nesting depth at this boundary",
+                "use the base field type and validate the value explicitly",
             );
             return None;
+        }
+        if let Some(id) = nominal
+            && g.type_graph.is_cyclic(id)
+        {
+            let Some(mono) = self.mono else {
+                self.d.error_hint(
+                    "E0413",
+                    span,
+                    "cannot check refined fields through a recursive type at this boundary",
+                    "use the base field type and validate the tree explicitly",
+                );
+                return None;
+            };
+            let func_idx = mono.borrow_mut().validator_helper(id, span, self.d)?;
+            return Some(HirExpr {
+                kind: HirExprKind::CallFn {
+                    func_idx,
+                    args: alloc::vec![value],
+                },
+                ty: TypeRef::Bool,
+                span,
+            });
         }
         match &ty {
             TypeRef::Record(id) => self.record_fields_check(value, *id, next),
@@ -8438,7 +8634,7 @@ impl Fcx<'_, '_, '_, '_> {
             let Ok(idx) = u32::try_from(i) else {
                 continue;
             };
-            let shape = g.field_checks.get(&id).and_then(|checks| checks.get(&i));
+            let shape = g.field_shapes.get(&id).and_then(|checks| checks.get(&i));
             if refine.is_none() && shape.is_none() && !carries_refined_fields(g, &field.ty) {
                 continue;
             }
@@ -8526,7 +8722,7 @@ impl Fcx<'_, '_, '_, '_> {
         let ty = value.ty.clone();
         let mut arms = Vec::new();
         for (variant_idx, payload) in cases {
-            let checks = g.payload_checks.get(&type_id);
+            let checks = g.payload_shapes.get(&type_id);
             if checks.is_none() && !payload.iter().any(|t| carries_refined_fields(g, t)) {
                 continue;
             }
@@ -8710,7 +8906,7 @@ impl Fcx<'_, '_, '_, '_> {
         if let Some(refine) = src.refine {
             out.param_refines.clone_from(&refine.params);
             out.ret_refine = refine.ret;
-            out.nested_params.clone_from(&refine.nested);
+            out.nested_params.clone_from(&refine.nested_shapes);
             out.nested_return.clone_from(&refine.returned);
         }
         let param_slot = |i: usize| u32::try_from(i).ok().map(|i| first_slot.saturating_add(i));
@@ -8928,7 +9124,7 @@ impl Fcx<'_, '_, '_, '_> {
             }
             let r = refine.params.get(k).copied().flatten();
             stmts.extend(self.boundary_checks(r, slot, &arg_ty, arg_span));
-            if let Some(shape) = refine.nested.get(&k) {
+            if let Some(shape) = refine.nested_shapes.get(&k) {
                 stmts.extend(
                     self.nested_clause(shape, slot, &arg_ty, arg_span)
                         .map(assert_stmt),

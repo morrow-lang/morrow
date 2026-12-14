@@ -1,0 +1,15 @@
+record Web {
+    banner: Option<String>,
+    enabled: Bool,
+}
+
+patch Edit for Web
+
+record Changes {
+    edits: List<Edit>,
+    choices: List<Option<Option<Int>>>,
+}
+
+pub pure fn main(changes: Changes) -> Changes {
+    changes
+}

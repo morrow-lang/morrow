@@ -582,3 +582,41 @@ pub pure fn main(edit: Edit) -> Option<String> { edit.apply(Machine()).web.banne
         .unwrap();
     assert!(report.to_json().contains("/edit/web/banner"), "{report}");
 }
+
+#[test]
+fn strict_refined_keys_check_replaced_maps_and_values_independently() {
+    let p = compile(
+        r"
+type Port = Int where 1 <= self && self <= 65535
+record Input { routes: Map<Port, Port> }
+pub pure fn main(cfg: Input) -> Input { cfg }
+",
+    );
+    let good = layer(r#"{"cfg":{"routes":{"443":8443}}}"#);
+    for (json, path) in [
+        (r#"{"cfg":{"routes":{"0":443}}}"#, "cfg.routes[0]"),
+        (r#"{"cfg":{"routes":{"443":65536}}}"#, "cfg.routes[443]"),
+    ] {
+        let err = p
+            .compose("main", &[layer(json), good], ComposeOptions::default())
+            .unwrap_err();
+        assert_eq!(err.path.as_deref(), Some(path));
+        assert_eq!(err.kind, morrow::config::ComposeErrorKind::OutOfRange);
+    }
+    assert_eq!(output(&p, &[good]), r#"{"routes":{"443":8443}}"#);
+}
+
+#[test]
+fn output_bounds_follow_the_success_type() {
+    let p = compile(
+        r"
+type Port = Int where 1 <= self && self <= 65535
+pub pure fn main() -> Result<List<Port>, String> { Ok([443]) }
+pub pure fn single() -> Port { 80 }
+",
+    );
+    for name in ["main", "single"] {
+        let doc = p.output_schema(name).unwrap();
+        assert!(doc.contains(r#""maximum": 65535"#), "{doc}");
+    }
+}

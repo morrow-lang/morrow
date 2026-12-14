@@ -46,9 +46,7 @@ use morrow_syntax::{
 use crate::hir::HirExpr;
 
 mod nested;
-#[cfg(feature = "config")]
-pub(crate) use nested::Checks;
-pub(crate) use nested::Nested;
+pub(crate) use nested::RefinedShape;
 use nested::obligations;
 
 /// Maximum number of type aliases expanded through one another before resolution gives up.
@@ -512,8 +510,8 @@ impl<'a> FnSource<'a> {
 pub struct SigRefine {
     pub params: Vec<Option<u32>>,
     pub ret: Option<u32>,
-    pub(crate) nested: BTreeMap<usize, Nested>,
-    pub(crate) returned: Nested,
+    pub(crate) nested_shapes: BTreeMap<usize, RefinedShape>,
+    pub(crate) returned: RefinedShape,
 }
 
 impl SigRefine {
@@ -521,7 +519,7 @@ impl SigRefine {
     pub fn is_empty(&self) -> bool {
         self.ret.is_none()
             && self.params.iter().all(Option::is_none)
-            && self.nested.is_empty()
+            && self.nested_shapes.is_empty()
             && self.returned.empty()
     }
 }
@@ -562,6 +560,8 @@ pub struct GenericFnEntry<'a> {
     pub type_params: Vec<String>,
     pub decl: &'a FnDecl,
     pub caps: Option<ResolvedCaps>,
+    /// Refinements of the parameters and return type.
+    pub refine: SigRefine,
 }
 
 /// Generic `impl` method awaiting compile-time monomorphization.
@@ -575,6 +575,8 @@ pub struct GenericMethodEntry<'a> {
     pub type_params: Vec<String>,
     pub decl: &'a ImplMethod,
     pub caps: Option<ResolvedCaps>,
+    /// Refinements of the parameters (receiver first for methods) and return type.
+    pub refine: SigRefine,
 }
 
 /// Resolved `impl` method or associated function registered on a user `record` or `enum`.
@@ -707,7 +709,7 @@ enum AliasState {
 pub struct AliasTable<'a> {
     /// `(defining module, declaration)` per alias index.
     pub decls: Vec<(usize, &'a TypeAliasDecl)>,
-    checks: RefCell<BTreeMap<u32, Nested>>,
+    checks: RefCell<BTreeMap<u32, RefinedShape>>,
     // Charge repeated references before copying the erased type or its proof tree.
     nested_sizes: RefCell<BTreeMap<u32, usize>>,
     expanded: core::cell::Cell<usize>,
@@ -747,9 +749,8 @@ impl<'a> AliasTable<'a> {
 // Count both arms, including unrefined branches omitted in the sparse checks.
 fn expanded_nodes(ty: &TypeRef) -> usize {
     match ty {
-        TypeRef::List(t) | TypeRef::Map(_, t) | TypeRef::Option(t) => {
-            expanded_nodes(t).saturating_add(1)
-        }
+        TypeRef::List(t) | TypeRef::Option(t) => expanded_nodes(t).saturating_add(1),
+        TypeRef::Map(_, t) => expanded_nodes(t).saturating_add(2),
         TypeRef::Result(a, b) => expanded_nodes(a)
             .saturating_add(expanded_nodes(b))
             .saturating_add(1),
@@ -811,7 +812,7 @@ fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Opti
     };
     if final_target.is_some() {
         let mut shape = obligations(scope, module, &decl.ty, None);
-        if matches!(shape, Nested::Item(_) | Nested::Some(_) | Nested::Result(_)) {
+        if shape.is_container() {
             let size = final_target.as_ref().map_or(0, expanded_nodes);
             if size > 4096 {
                 diags.error(
@@ -825,14 +826,14 @@ fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Opti
             aliases.nested_sizes.borrow_mut().insert(idx, size);
         }
         if decl.refinement.is_some() {
-            if matches!(shape, Nested::Item(_) | Nested::Some(_) | Nested::Result(_)) {
+            if shape.is_container() {
                 diags.error(
                     "E0413",
                     decl.ty.span,
                     "a refined alias cannot also refine its container elements",
                 );
             }
-            shape = Nested::Alias(idx);
+            shape = RefinedShape::Alias(idx);
         }
         if !shape.empty() {
             aliases.checks.borrow_mut().insert(idx, shape);
@@ -871,8 +872,8 @@ pub struct Globals<'a> {
     pub refines: BTreeMap<u32, RefineEntry<'a>>,
     /// Per record type, the refinement of each field (declaration order).
     pub field_refines: BTreeMap<TypeId, Vec<Option<u32>>>,
-    pub(crate) field_checks: BTreeMap<TypeId, BTreeMap<usize, Nested>>,
-    pub(crate) payload_checks: BTreeMap<TypeId, BTreeMap<(u8, usize), Nested>>,
+    pub(crate) field_shapes: BTreeMap<TypeId, BTreeMap<usize, RefinedShape>>,
+    pub(crate) payload_shapes: BTreeMap<TypeId, BTreeMap<(u8, usize), RefinedShape>>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
     /// Declared record field defaults, lowered lazily by the typechecker.
     pub field_defaults: FieldDefaults<'a>,
@@ -966,7 +967,17 @@ impl Globals<'_> {
     /// The refined alias that type expression `ty` (written in `module`) names, following
     /// plain aliases (`type P = Percent`), if any.
     pub fn refine_of(&self, module: usize, ty: &TypeExpr) -> Option<u32> {
-        refine_of(self, module, ty)
+        refine_of_with_params(self, module, ty, None)
+    }
+
+    /// Like [`Self::refine_of`], ignoring names bound in `type_params`.
+    pub fn refine_of_with_params(
+        &self,
+        module: usize,
+        ty: &TypeExpr,
+        type_params: Option<&BTreeMap<String, TypeRef>>,
+    ) -> Option<u32> {
+        refine_of_with_params(self, module, ty, type_params)
     }
 
     /// Report `E0413` when `ty` (written in `module`) names a refined alias in a position
@@ -1002,9 +1013,9 @@ impl Globals<'_> {
         module: usize,
         ty: &TypeExpr,
         params: Option<&BTreeMap<String, TypeRef>>,
-    ) -> Nested {
+    ) -> RefinedShape {
         if self.aliases.checks.borrow().is_empty() {
-            return Nested::Empty;
+            return RefinedShape::Empty;
         }
         obligations(self, module, ty, params).container()
     }
@@ -1017,24 +1028,41 @@ impl Globals<'_> {
         params: &[morrow_syntax::Param],
         ret: Option<&TypeExpr>,
     ) -> SigRefine {
+        self.sig_refine_with_params(module, receiver, params, ret, None)
+    }
+
+    /// Refinements of a signature written in `module`, ignoring names bound in `type_params`.
+    pub(crate) fn sig_refine_with_params(
+        &self,
+        module: usize,
+        receiver: bool,
+        params: &[morrow_syntax::Param],
+        ret: Option<&TypeExpr>,
+        type_params: Option<&BTreeMap<String, TypeRef>>,
+    ) -> SigRefine {
         let mut out: Vec<Option<u32>> = Vec::with_capacity(params.len().saturating_add(1));
         if receiver {
             out.push(None);
         }
-        out.extend(params.iter().map(|p| self.refine_of(module, &p.ty)));
+        out.extend(
+            params
+                .iter()
+                .map(|p| self.refine_of_with_params(module, &p.ty, type_params)),
+        );
+        let nested_shapes: BTreeMap<usize, RefinedShape> = params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let shape = self.nested(module, &p.ty, type_params);
+                (!shape.empty()).then_some((i.saturating_add(usize::from(receiver)), shape))
+            })
+            .collect();
         SigRefine {
             params: out,
-            ret: ret.and_then(|t| self.refine_of(module, t)),
-            nested: params
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| {
-                    let shape = self.nested(module, &p.ty, None);
-                    (!shape.empty()).then_some((i.saturating_add(usize::from(receiver)), shape))
-                })
-                .collect(),
+            ret: ret.and_then(|t| self.refine_of_with_params(module, t, type_params)),
+            nested_shapes,
             returned: ret
-                .map(|t| self.nested(module, t, None))
+                .map(|t| self.nested(module, t, type_params))
                 .unwrap_or_default(),
         }
     }
@@ -1306,11 +1334,16 @@ impl TypeScope for Registration<'_, '_> {
     }
 }
 
-/// Type-like item names visible in `module` plus the built-in scalar type names.
-/// The refined alias named by `ty` in `module`, following plain aliases.
-fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32> {
+/// The refined alias named by `ty` in `module`, following plain aliases, ignoring `type_params`.
+fn refine_of_with_params(
+    scope: &impl TypeScope,
+    module: usize,
+    ty: &TypeExpr,
+    type_params: Option<&BTreeMap<String, TypeRef>>,
+) -> Option<u32> {
     let mut module = module;
     let mut ty = ty;
+    let mut check_params = type_params;
     for _ in 0..MAX_ALIAS_CHAIN {
         let TypeExprKind::Named {
             module: qualifier,
@@ -1320,6 +1353,7 @@ fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32
             return None;
         };
         let entry = match qualifier {
+            None if check_params.is_some_and(|env| env.contains_key(name)) => return None,
             None => scope.type_item(module, name)?,
             Some(q) => {
                 let target = scope.import_target(module, q)?;
@@ -1335,8 +1369,14 @@ fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32
         }
         module = alias_module;
         ty = &decl.ty;
+        // Type aliases are never generic; once inside an alias body, outer type params do not apply.
+        check_params = None;
     }
     None
+}
+
+fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32> {
+    refine_of_with_params(scope, module, ty, None)
 }
 
 /// Report `E0413` (once per span) when `ty` names a refined alias in a position where v1.0
@@ -1450,9 +1490,6 @@ fn resolve_type_in_env(
     type_params: Option<&BTreeMap<String, TypeRef>>,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
-    if let TypeExprKind::Map(key, _) = &ty.kind {
-        reject_refined(scope, module, key, type_params, "used as a map key", diags);
-    }
     match &ty.kind {
         TypeExprKind::Named { module: None, name } => {
             if let Some(bound) = type_params.and_then(|env| env.get(name)) {
@@ -1785,8 +1822,8 @@ pub fn collect_globals<'a>(
         }
     }
 
-    let mut field_checks: BTreeMap<TypeId, BTreeMap<usize, Nested>> = BTreeMap::new();
-    let mut payload_checks: BTreeMap<TypeId, BTreeMap<(u8, usize), Nested>> = BTreeMap::new();
+    let mut field_shapes: BTreeMap<TypeId, BTreeMap<usize, RefinedShape>> = BTreeMap::new();
+    let mut payload_shapes: BTreeMap<TypeId, BTreeMap<(u8, usize), RefinedShape>> = BTreeMap::new();
     // Pass 1c: refined aliases and the refinements of record fields.
     let mut refines: BTreeMap<u32, RefineEntry<'a>> = BTreeMap::new();
     let mut field_refines: BTreeMap<TypeId, Vec<Option<u32>>> = BTreeMap::new();
@@ -1820,7 +1857,7 @@ pub fn collect_globals<'a>(
                     for (n, ty) in variant.payload.iter().enumerate() {
                         let shape = obligations(&scope, pending.module, ty, None);
                         if !shape.empty() {
-                            payload_checks.entry(id).or_default().insert((v, n), shape);
+                            payload_shapes.entry(id).or_default().insert((v, n), shape);
                         }
                     }
                 }
@@ -1831,7 +1868,7 @@ pub fn collect_globals<'a>(
             for (n, f) in decl.fields.iter().enumerate() {
                 let shape = obligations(&scope, pending.module, &f.ty, None).container();
                 if !shape.empty() {
-                    field_checks.entry(id).or_default().insert(n, shape);
+                    field_shapes.entry(id).or_default().insert(n, shape);
                 }
             }
             let per_field: Vec<Option<u32>> = decl
@@ -1907,8 +1944,8 @@ pub fn collect_globals<'a>(
         extern_refines: Vec::new(),
         refines,
         field_refines,
-        field_checks,
-        payload_checks,
+        field_shapes,
+        payload_shapes,
         consts: Vec::new(),
         field_defaults: FieldDefaults::new(field_defaults),
         expect_fns: Vec::new(),
@@ -1964,9 +2001,10 @@ pub fn collect_globals<'a>(
     }
     for (module_idx, decl) in generic_fn_decls {
         let type_params: Vec<String> = decl.type_params.iter().map(|t| t.name.clone()).collect();
-        validate_generic_sig(
+        let refine = validate_generic_sig(
             &globals,
             module_idx,
+            false,
             &type_params,
             &decl.params,
             decl.ret_ty.as_ref(),
@@ -1979,6 +2017,7 @@ pub fn collect_globals<'a>(
             type_params,
             decl,
             caps,
+            refine,
         });
     }
     resolve_impls(&mut globals, &impl_decls, &pending_types, diags);
@@ -1998,7 +2037,7 @@ pub fn collect_globals<'a>(
         );
         let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
         let refine = globals.sig_refine(module_idx, false, &decl.params, decl.ret_ty.as_ref());
-        if !refine.nested.is_empty() || !refine.returned.empty() {
+        if !refine.nested_shapes.is_empty() || !refine.returned.empty() {
             diags.error(
                 "E0413",
                 decl.span,
@@ -2178,28 +2217,27 @@ fn validate_type_params(type_params: &[Ident], fn_name: &str, diags: &mut Diags<
 }
 
 /// Validate non-type-parameter type references in a generic signature so typos are caught even
-/// when a generic function is never called.
+/// when a generic function is never called, and collect its signature refinements.
 fn validate_generic_sig(
     globals: &Globals<'_>,
     module: usize,
+    receiver: bool,
     type_params: &[String],
     params: &[morrow_syntax::Param],
     ret: Option<&TypeExpr>,
     diags: &mut Diags<'_>,
-) {
+) -> SigRefine {
     let dummy: BTreeMap<String, TypeRef> = type_params
         .iter()
         .map(|name| (name.clone(), TypeRef::Int))
         .collect();
-    let place = "used in the signature of a generic function";
     for param in params {
-        reject_refined(globals, module, &param.ty, Some(&dummy), place, diags);
         let _ = globals.resolve_annotation_with_params(module, &param.ty, &dummy, diags);
     }
     if let Some(ret_ty) = ret {
-        reject_refined(globals, module, ret_ty, Some(&dummy), place, diags);
         let _ = globals.resolve_annotation_with_params(module, ret_ty, &dummy, diags);
     }
+    globals.sig_refine_with_params(module, receiver, params, ret, Some(&dummy))
 }
 
 /// Resolve a `pure` or `uses [...]` capability ceiling against `globals.externs`.
@@ -2445,9 +2483,10 @@ fn resolve_impls<'a>(
                 validate_type_params(&method.type_params, &qualified_name, diags);
                 let type_params: Vec<String> =
                     method.type_params.iter().map(|t| t.name.clone()).collect();
-                validate_generic_sig(
+                let refine = validate_generic_sig(
                     globals,
                     module_idx,
+                    self_ty.is_some(),
                     &type_params,
                     &method.params,
                     method.ret_ty.as_ref(),
@@ -2466,6 +2505,7 @@ fn resolve_impls<'a>(
                     type_params,
                     decl: method,
                     caps,
+                    refine,
                 });
                 globals
                     .methods

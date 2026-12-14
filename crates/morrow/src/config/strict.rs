@@ -7,9 +7,9 @@ use morrow_compiler::config::{Metadata, Origin, Ranges};
 use morrow_core::{FieldDef, Span, TypeId, compute_line_col};
 
 use super::{
-    CompileError, CompileOptions, ConfigError, DecodeRecords, HostValue, Json, MAX_DEPTH, Program,
-    SourceSet, TypeDef, TypeRef, compact, decode_err, from_node, json_read, none_value, obj, s,
-    to_node,
+    CompileError, CompileOptions, ConfigError, ConfigFormat, DecodeRecords, HostValue, Json,
+    MAX_DEPTH, Program, SourceSet, TypeDef, TypeRef, compact, decode_err, from_node, json_read,
+    none_value, obj, s,
 };
 
 mod intervene;
@@ -192,18 +192,18 @@ struct Event {
 impl ConfigExplanation {
     fn push(
         &mut self,
-        program: &Program,
+        cfg: &ConfigProgram,
         ty: &TypeRef,
         value: &HostValue,
         kind: &'static str,
         source: String,
     ) -> Result<(), ComposeError> {
-        self.record(program, Some((ty, value)), kind, source, None)
+        self.record(cfg, Some((ty, value)), kind, source, None)
     }
 
     fn record(
         &mut self,
-        program: &Program,
+        cfg: &ConfigProgram,
         entry: Option<(&TypeRef, &HostValue)>,
         kind: &'static str,
         source: String,
@@ -220,7 +220,7 @@ impl ConfigExplanation {
             );
         }
         let node = entry
-            .map(|(ty, value)| to_node(program, ty, value, 0))
+            .map(|(ty, value)| cfg.input_node(ty, value))
             .transpose()?;
         let bytes = node
             .as_ref()
@@ -322,12 +322,28 @@ pub struct ConfigProgram {
 
 impl ConfigProgram {
     fn clearable(&self, id: TypeId, ty: &TypeRef) -> bool {
-        matches!(ty, TypeRef::Option(t) if matches!(**t, TypeRef::Option(_)))
+        matches!(ty, TypeRef::Option(t) if super::nullable_payload(t))
             && self.meta.patches.contains(&id)
     }
 
     fn input_node(&self, ty: &TypeRef, value: &HostValue) -> Result<Json, ConfigError> {
         super::project_node(&self.program, ty, value, 0, Some(&self.meta.patches))
+    }
+
+    /// Encode a value for strict composition. Nested options remain distinct,
+    /// and generated patches omit fields whose outer option is absent.
+    pub fn value_json(&self, ty: &TypeRef, value: &HostValue) -> Result<String, ConfigError> {
+        self.input_node(ty, value).map(|node| compact(&node))
+    }
+
+    /// Render a strict value. Use JSON for lossless round trips.
+    pub fn format_value(
+        &self,
+        ty: &TypeRef,
+        value: &HostValue,
+        format: ConfigFormat,
+    ) -> Result<String, ConfigError> {
+        super::render_node(&self.input_node(ty, value)?, format)
     }
 
     /// Compile once. The emitted program uses the normal instruction and accounting schedules.
@@ -635,6 +651,7 @@ struct Strict<'a> {
 }
 
 impl DecodeRecords for Strict<'_> {
+    const LOSSLESS: bool = true;
     type Error = ComposeError;
     fn record(
         &mut self,
@@ -684,12 +701,12 @@ impl Strict<'_> {
         let cfg = self.cfg;
         let program = &cfg.program;
         let observing = self.history.as_ref().is_some_and(|h| h.path == *path);
-        let route = self.route(ty, path)?;
+        let route = self.route(ty, path, clearable)?;
         let mut result = None;
         if writes.is_empty() || observing || route.is_some() {
             if let Some(d) = default {
                 if observing && let Some(h) = &mut self.history {
-                    h.push(program, ty, d.value, "default", cfg.location(d.span))?;
+                    h.push(cfg, ty, d.value, "default", cfg.location(d.span))?;
                 }
                 let at = Some((d.value, Source::Default(d)));
                 self.entry(route.as_ref(), at, None, || cfg.location(d.span))?;
@@ -707,7 +724,7 @@ impl Strict<'_> {
             } else if matches!(ty, TypeRef::Option(_)) {
                 let none = none_value();
                 if observing && let Some(h) = &mut self.history {
-                    h.push(program, ty, &none, "absent", "implicit None".to_owned())?;
+                    h.push(cfg, ty, &none, "absent", "implicit None".to_owned())?;
                 }
                 self.entry(route.as_ref(), None, None, || "implicit None".to_owned())?;
                 result = Some(none);
@@ -718,8 +735,11 @@ impl Strict<'_> {
             // An atomic replacement has no independently surviving child writes.
             let history = self.history.take();
             // The outer option in a generated edit represents field presence.
-            let decoded = if clearable && matches!(w.node, Json::Null) {
-                Ok(super::some_value(none_value()))
+            let decoded = if let TypeRef::Option(inner) = ty
+                && clearable
+            {
+                from_node(self, program, inner, w.node, path, depth.saturating_add(1))
+                    .map(super::some_value)
             } else {
                 from_node(self, program, ty, w.node, path, depth)
             };
@@ -742,7 +762,7 @@ impl Strict<'_> {
                 return Err(error);
             }
             if observing && let Some(h) = &mut self.history {
-                h.push(program, ty, &value, "set", w.source.to_owned())?;
+                h.push(cfg, ty, &value, "set", w.source.to_owned())?;
             }
             let at = Some((&value, Source::written(w.node)));
             self.entry(route.as_ref(), at, Some(w.source), || w.source.to_owned())?;
@@ -758,7 +778,12 @@ impl Strict<'_> {
 
     /// The route to an observed entry inside the value at `path`, which replaces as a
     /// unit. `None` when nothing below `path` is observed.
-    fn route(&mut self, ty: &TypeRef, path: &str) -> Result<Option<Route>, ComposeError> {
+    fn route(
+        &mut self,
+        ty: &TypeRef,
+        path: &str,
+        clearable: bool,
+    ) -> Result<Option<Route>, ComposeError> {
         let Some(h) = &mut self.history else {
             return Ok(None);
         };
@@ -769,7 +794,7 @@ impl Strict<'_> {
         else {
             return Ok(None);
         };
-        let route = provenance::route(self.cfg, ty, rest, &h.path)?;
+        let route = provenance::route(self.cfg, ty, rest, &h.path, clearable)?;
         h.element = true;
         Ok(Some(route))
     }
@@ -811,7 +836,7 @@ impl Strict<'_> {
                     (Source::Default(d), via) => ("default", cfg.location(d.span), via),
                     (_, via) => ("default", "implicit None".to_owned(), via),
                 };
-                h.record(&cfg.program, Some((ty, value)), kind, source, via)
+                h.record(cfg, Some((ty, value)), kind, source, via)
             }
             Found::Missing { empty } => {
                 let kind = match (h.present, empty) {
@@ -819,7 +844,7 @@ impl Strict<'_> {
                     (true, true) => "clear",
                     (true, false) => "remove",
                 };
-                h.record(&cfg.program, None, kind, missing_source, None)
+                h.record(cfg, None, kind, missing_source, None)
             }
         }
     }

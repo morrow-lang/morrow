@@ -11,7 +11,7 @@ use morrow_core::{Limits, RunStats};
 
 use super::{
     ComposeError, ComposeErrorKind, ComposeOptions, ConfigError, ConfigLayer, ConfigProgram, Json,
-    compact, to_node,
+    compact,
 };
 use crate::config::{ConfigDiff, DiffEntry, DiffKind, diff_nodes, eval_pure_value};
 
@@ -195,10 +195,7 @@ impl ConfigProgram {
             let ty = crate::config::export_output_type(&self.program, export)
                 .ok_or_else(|| export_error(ConfigError::ExportNotFound(export.to_owned())))?;
             Ok(Plan::Validated {
-                data: (
-                    Json::Object(inputs),
-                    to_node(&self.program, &ty, &outcome.value, 0)?,
-                ),
+                data: (Json::Object(inputs), self.input_node(&ty, &outcome.value)?),
                 stats: outcome.stats,
             })
         };

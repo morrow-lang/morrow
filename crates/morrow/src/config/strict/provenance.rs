@@ -13,7 +13,9 @@ use super::{ComposeError, ComposeErrorKind, ConfigProgram, DefaultValue, Json, j
 #[derive(Debug)]
 pub(super) enum Step {
     /// Enter the payload of `Some`. Option layers are transparent in paths.
-    Some,
+    Some {
+        tagged: bool,
+    },
     Field(TypeId, usize),
     Index(usize),
     Key(MapKey),
@@ -40,13 +42,21 @@ pub(super) fn route(
     ty: &TypeRef,
     rest: &str,
     full: &str,
+    clearable: bool,
 ) -> Result<Route, ComposeError> {
     let mut steps = Vec::new();
     let mut ty = ty.clone();
     let mut rest = rest;
     while !rest.is_empty() {
         while let TypeRef::Option(inner) = ty {
-            steps.push(Step::Some);
+            let sparse = match steps.last() {
+                Some(Step::Field(id, _)) => cfg.meta.patches.contains(id),
+                None => clearable,
+                _ => false,
+            };
+            steps.push(Step::Some {
+                tagged: !sparse && super::super::nullable_payload(&inner),
+            });
             ty = *inner;
         }
         let at = full.len().saturating_sub(rest.len());
@@ -303,14 +313,26 @@ fn advance<'v>(
     let written = |node: Option<&'v Json>| node.map_or(Origin::Implicit, Origin::written);
     Ok(match (step, value) {
         (
-            Step::Some,
+            Step::Some { tagged },
             HostValue::Variant {
                 variant_name,
                 fields,
                 ..
             },
         ) => match fields.first() {
-            Some(child) if variant_name == "Some" => Ok((child, enter(origin, child))),
+            Some(child) if variant_name == "Some" => {
+                let next = if *tagged
+                    && let Origin::Json {
+                        node: Json::Object(entries),
+                        ..
+                    } = origin
+                {
+                    written(entries.first().map(|(_, node)| node))
+                } else {
+                    enter(origin, child)
+                };
+                Ok((child, next))
+            }
             _ => Err(true),
         },
         (Step::Field(id, i), HostValue::Record { fields, .. }) => match fields.get(*i) {

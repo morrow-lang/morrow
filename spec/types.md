@@ -1,4 +1,4 @@
-# Morrow v1.3 Type System
+# Morrow v1.4 Type System
 
 ## 1. Built-In & Nominal Types
 
@@ -182,22 +182,21 @@ A refined type, or a plain alias of one (`type Level = Percent`), may be written
 - the type of a record field;
 - the annotation of a `let` binding.
 
-List elements, map values, option payloads, either branch of a result and enum payloads can carry refinements. These positions compose, including through plain aliases declared in other modules. For example, `type Ports = List<Port>` is valid, as is `Map<String, Option<Ports>>`. Ordinary functions, methods, record fields, annotated locals and extern signatures support these types.
+List elements, map keys and values, option payloads, either branch of a result and enum payloads can carry refinements. These positions compose, including through plain aliases declared in other modules. For example, `type Ports = List<Port>` is valid, as is `Map<String, Option<Ports>>`. Ordinary functions, methods, record fields, annotated locals and extern signatures support these types.
 
 An alias carrying nested element obligations may expand to at most 4,096 type nodes. Resolution charges at most 262,144 expanded nodes across repeated uses of these aliases. Both result arms count, even if only one carries a predicate. Exceeding either limit reports `E0111`. The compiler also checks nested introductions in field defaults even when the program never constructs the record.
 
 The compiler rejects positions where it cannot enforce the predicate with `E0413`. These include
 
-- refined map keys, a further `where` clause over a container of refined elements, and nested refinement annotations in `expect` signatures,
+- a further `where` clause over a container of refined elements, and nested refinement annotations in `expect` signatures,
 - introducing refined elements in a contract or predicate through typed bindings, direct construction, mutation or calls requiring those elements (move the operation into a pure helper),
-- a parameter or result of a generic function or generic `impl` method (`fn f<T>(p: Percent)`);
 - the type of a constant;
 - a lambda or `mock` parameter annotation;
 - a property test parameter (take the base type and discard inputs with `assume(...)`).
 
-At an internal use the compiler must prove all possible elements satisfy the expected predicate. An empty collection contributes no obligation. Reads, iteration, payload bindings, filtering and sorting preserve known element facts. A map operation producing new values requires proof for its result. Generic substitution uses the erased base type and can lose facts. There is no implicit runtime scan to convert an arbitrary `List<Int>` to `List<Port>`. For dynamic data, call `Port.of` on each value and append the successful payloads to a typed list. A wrapper record also preserves the checked field through generic calls.
+At an internal use the compiler must prove all possible elements satisfy the expected predicate. An empty collection contributes no obligation. Reads, iteration, payload bindings, filtering and sorting preserve known element facts. A map operation producing new values requires proof for its result. A generic function or method may declare concrete predicates on parameters or results, including `fn pick<T>(tag: T, port: Port) -> Port`. Substitution for a type variable still uses the erased base type and can lose facts. There is no implicit runtime scan to convert an arbitrary `List<Int>` to `List<Port>`. For dynamic data, call `Port.of` on each value and append the successful payloads to a typed list. A wrapper record also preserves the checked field through generic calls.
 
-A boundary that would need recursive validation of refined fields is rejected with `E0413`. Otherwise a record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
+The compiler generates a shared validation function for each recursive type that needs boundary checks. It follows actual child values, with the usual fuel, memory and call-depth limits. A program may need at most 256 of these private validators (`E0413`). A record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
 
 ### Where the compiler proves refinements
 

@@ -8,7 +8,7 @@ use crate::{
     CompileOptions,
     check::{ContractTable, MetadataMode, check_sources_impl},
     hir::{HirExpr, HirExprKind, HirFieldDefault, const_host_value},
-    resolve::{Checks, FnSource, Globals, Nested},
+    resolve::{FnSource, Globals, RefinedShape as Nested},
 };
 
 /// Inclusive bounds recognized from a conjunction of integer comparisons.
@@ -57,26 +57,43 @@ impl Bounds {
 }
 
 /// Only completely translated predicates become host-side interval checks.
-pub type Ranges = Checks<Bounds>;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Ranges {
+    #[default]
+    Empty,
+    Alias(Bounds),
+    Item(alloc::boxed::Box<Self>),
+    Map(alloc::boxed::Box<(Self, Self)>),
+    Some(alloc::boxed::Box<Self>),
+    Result(alloc::boxed::Box<(Self, Self)>),
+}
+
+impl Ranges {
+    const fn empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+}
 
 fn translate(shape: &Nested, bounds: &impl Fn(Option<u32>) -> Option<Bounds>) -> Ranges {
     match shape {
         Nested::Empty => Ranges::Empty,
         Nested::Alias(alias) => bounds(Some(*alias)).map_or(Ranges::Empty, Ranges::Alias),
-        Nested::Item(child) | Nested::Some(child) => {
+        Nested::List(child) | Nested::Some(child) => {
             let rule = translate(child, bounds);
             if rule.empty() {
                 Ranges::Empty
-            } else if matches!(shape, Nested::Item(_)) {
+            } else if matches!(shape, Nested::List(_)) {
                 Ranges::Item(alloc::boxed::Box::new(rule))
             } else {
                 Ranges::Some(alloc::boxed::Box::new(rule))
             }
         }
-        Nested::Result(pair) => {
+        Nested::Map(pair) | Nested::Result(pair) => {
             let arms = (translate(&pair.0, bounds), translate(&pair.1, bounds));
             if arms.0.empty() && arms.1.empty() {
                 Ranges::Empty
+            } else if matches!(shape, Nested::Map(_)) {
+                Ranges::Map(alloc::boxed::Box::new(arms))
             } else {
                 Ranges::Result(alloc::boxed::Box::new(arms))
             }
@@ -88,6 +105,7 @@ fn translate(shape: &Nested, bounds: &impl Fn(Option<u32>) -> Option<Bounds>) ->
 pub struct Metadata {
     pub patches: alloc::collections::BTreeSet<TypeId>,
     pub params: BTreeMap<String, Vec<(String, Ranges)>>,
+    pub outputs: BTreeMap<String, Ranges>,
     pub fields: BTreeMap<(TypeId, usize), Ranges>,
     pub payloads: BTreeMap<TypeId, BTreeMap<(u8, usize), Ranges>>,
     pub defaults: Vec<HirFieldDefault>,
@@ -156,7 +174,7 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
                 .map(|(i, p)| {
                     (
                         p.name.clone(),
-                        entry.refine.nested.get(&i).map_or_else(
+                        entry.refine.nested_shapes.get(&i).map_or_else(
                             || {
                                 bounds(entry.refine.params.get(i).copied().flatten())
                                     .map_or(Ranges::Empty, Ranges::Alias)
@@ -167,6 +185,14 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
                 })
                 .collect();
             out.params.insert(entry.name.clone(), params);
+            let result = match translate(&entry.refine.returned, &bounds) {
+                Ranges::Result(pair) => pair.0,
+                Ranges::Empty => bounds(entry.refine.ret).map_or(Ranges::Empty, Ranges::Alias),
+                other => other,
+            };
+            if !result.empty() {
+                out.outputs.insert(entry.name.clone(), result);
+            }
         }
     }
     for (id, fields) in &g.field_refines {
@@ -176,7 +202,7 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
             }
         }
     }
-    for (id, fields) in &g.field_checks {
+    for (id, fields) in &g.field_shapes {
         for (&i, shape) in fields {
             let rule = translate(shape, &bounds);
             if !rule.empty() {
@@ -184,7 +210,7 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
             }
         }
     }
-    for (id, payloads) in &g.payload_checks {
+    for (id, payloads) in &g.payload_shapes {
         for (&key, shape) in payloads {
             let rule = translate(shape, &bounds);
             if !rule.empty() {

@@ -1,4 +1,4 @@
-use crate::resolve::Nested;
+use crate::resolve::RefinedShape;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -97,10 +97,10 @@ pub struct HirClause {
 /// `prologue` and `ensures` are emitted; the rest only feeds the static prover.
 #[derive(Debug, Clone, Default)]
 pub struct HirContracts {
-    pub(crate) nested_params: BTreeMap<usize, Nested>,
-    pub(crate) nested_return: Nested,
-    pub(crate) nested_locals: BTreeMap<u32, (Nested, Span)>,
-    pub(crate) checked_decodes: BTreeMap<u32, Nested>,
+    pub(crate) nested_params: BTreeMap<usize, RefinedShape>,
+    pub(crate) nested_return: RefinedShape,
+    pub(crate) nested_locals: BTreeMap<u32, (RefinedShape, Span)>,
+    pub(crate) checked_decodes: BTreeMap<u32, RefinedShape>,
     /// Checks run on entry, in order: refinements of an export's refined parameters, then
     /// `requires` clauses.
     pub prologue: Vec<HirClause>,

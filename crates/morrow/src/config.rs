@@ -397,6 +397,11 @@ fn depth_error() -> ConfigError {
     ConfigError::Format(format!("value nests deeper than {MAX_DEPTH} levels"))
 }
 
+// An untagged Some payload would collide with the outer None.
+const fn nullable_payload(inner: &TypeRef) -> bool {
+    matches!(inner, TypeRef::Option(_) | TypeRef::Unit)
+}
+
 fn to_node(
     program: &Program,
     ty: &TypeRef,
@@ -457,7 +462,14 @@ fn project_node(
             },
         ) if type_name == "Option" => match (variant_name.as_str(), fields.as_slice()) {
             ("None", []) => Ok(Json::Null),
-            ("Some", [payload]) => project_node(program, inner, payload, next, patches),
+            ("Some", [payload]) => {
+                let node = project_node(program, inner, payload, next, patches)?;
+                if patches.is_some() && nullable_payload(inner) {
+                    Ok(obj(vec![("Some", node)]))
+                } else {
+                    Ok(node)
+                }
+            }
             _ => Err(mismatch()),
         },
         (
@@ -488,10 +500,37 @@ fn project_node(
             let mut out = Vec::with_capacity(defs.len());
             let sparse = patches.is_some_and(|ids| ids.contains(id));
             for (def, field) in defs.iter().zip(fields) {
+                // In a patch the field's presence itself carries the outer tag.
                 if sparse
-                    && matches!(field,HostValue::Variant {variant_name, fields, ..} if variant_name=="None" && fields.is_empty())
+                    && let (
+                        TypeRef::Option(inner),
+                        HostValue::Variant {
+                            type_name,
+                            variant_name,
+                            fields,
+                        },
+                    ) = (&def.ty, field)
                 {
-                    continue;
+                    if type_name != "Option" {
+                        return Err(mismatch());
+                    }
+                    match (variant_name.as_str(), fields.as_slice()) {
+                        ("None", []) => continue,
+                        ("Some", [payload]) => {
+                            out.push((
+                                def.name.clone(),
+                                project_node(
+                                    program,
+                                    inner,
+                                    payload,
+                                    next.saturating_add(1),
+                                    patches,
+                                )?,
+                            ));
+                            continue;
+                        }
+                        _ => return Err(mismatch()),
+                    }
                 }
                 out.push((
                     def.name.clone(),
@@ -1071,25 +1110,28 @@ pub fn format_value(
     value: &HostValue,
     format: ConfigFormat,
 ) -> Result<String, ConfigError> {
-    let node = to_node(program, ty, value, 0)?;
+    render_node(&to_node(program, ty, value, 0)?, format)
+}
+
+fn render_node(node: &Json, format: ConfigFormat) -> Result<String, ConfigError> {
     match format {
         ConfigFormat::Json => {
-            let mut out = compact(&node);
+            let mut out = compact(node);
             out.push('\n');
             Ok(out)
         }
         ConfigFormat::JsonPretty => {
-            let mut out = pretty(&node);
+            let mut out = pretty(node);
             out.push('\n');
             Ok(out)
         }
         ConfigFormat::Yaml => {
             let mut out = String::new();
-            write_yaml(&node, 0, &mut out);
+            write_yaml(node, 0, &mut out);
             Ok(out)
         }
-        ConfigFormat::Toml => toml_doc(&node),
-        ConfigFormat::Kdl => kdl_doc(&node),
+        ConfigFormat::Toml => toml_doc(node),
+        ConfigFormat::Kdl => kdl_doc(node),
     }
 }
 
@@ -1135,6 +1177,7 @@ fn node_mismatch(program: &Program, ty: &TypeRef, node: &Json, path: &str) -> Co
 }
 
 trait DecodeRecords {
+    const LOSSLESS: bool = false;
     type Error: From<ConfigError>;
     fn record(
         &mut self,
@@ -1306,6 +1349,18 @@ fn from_node<D: DecodeRecords>(
         }
         (TypeRef::Option(_), Json::Null) => Ok(none_value()),
         (TypeRef::Option(inner), _) => {
+            if D::LOSSLESS && nullable_payload(inner) {
+                if let Json::Object(entries) = node
+                    && let [(key, payload)] = entries.as_slice()
+                    && key == "Some"
+                {
+                    return from_node(decoder, program, inner, payload, path, next).map(some_value);
+                }
+                return Err(decode_err(format!(
+                    "{path}: expected null or an object with exactly one Some payload"
+                ))
+                .into());
+            }
             from_node(decoder, program, inner, node, path, next).map(some_value)
         }
         (TypeRef::Result(ok, err), Json::Object(entries)) => {
@@ -1736,6 +1791,9 @@ fn schema_node<const STRICT: bool>(program: &Program, ty: &TypeRef) -> Json {
                 schema_node::<STRICT>(program, value),
             ),
         ]),
+        TypeRef::Option(inner) if STRICT && nullable_payload(inner) => {
+            nullable(tagged_schema("Some", schema_node::<STRICT>(program, inner)))
+        }
         TypeRef::Option(inner) => nullable(schema_node::<STRICT>(program, inner)),
         TypeRef::Result(ok, err) => obj(vec![(
             "oneOf",

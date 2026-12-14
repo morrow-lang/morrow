@@ -47,3 +47,22 @@ fn named_layers_match_the_shared_fixture() {
     assert_eq!(error.path.as_deref(), Some("settings.web.port"));
     assert_eq!(error.layer.as_deref(), Some("invalid.json"));
 }
+
+#[test]
+fn strict_edits_are_lossless_in_both_directions() {
+    let source = include_str!("../../../conformance/config/edits.mr");
+    let expected = include_str!("../../../conformance/config/edits.json").trim_end();
+    let mut files = SourceSet::new();
+    files.add("edits", source).unwrap();
+    let cfg = ConfigProgram::compile(&files, "edits", &CompileOptions::default()).unwrap();
+    let layer = ConfigLayer {
+        name: "edits",
+        json: &format!(r#"{{"changes":{expected}}}"#),
+    };
+    let args = cfg
+        .compose("main", &[layer], ComposeOptions::default())
+        .unwrap();
+    let out = eval_pure_value(cfg.program(), "main", &args.args, Limits::default()).unwrap();
+    let ty = &cfg.program().find_export("main").unwrap().1.sig.ret;
+    assert_eq!(cfg.value_json(ty, &out.value).unwrap(), expected);
+}

@@ -568,13 +568,12 @@ the required field. The runtime check before the host call stays in place either
     Entry {
         code: "E0413",
         title: "refined type used where its predicate is not checked",
-        explanation: "Morrow checks refined fields, collection elements, map values and variant payloads. \
-Map keys, generic signatures, constants, lambda parameters, mock annotations and property test \
-parameters still need base types. Use the refined type as a map value, or check a key with \
-Percent.of(key) before insertion. Recursive boundaries that need an unbounded predicate walk \
-also require explicit validation.",
-        broken: "type Percent = Int where self >= 0 && self <= 100\n\npub fn count(xs: Map<Percent, String>) -> Int { xs.len() }",
-        fixed: "type Percent = Int where self >= 0 && self <= 100\n\npub fn count(xs: Map<String, Percent>) -> Int { xs.len() }",
+        explanation: "Morrow checks refined fields, collection elements, map keys and variant payloads. \
+A constant, lambda parameter or mock parameter still needs its base type. For dynamic input, \
+use Percent.of(value) and handle None. For a known constant, use the base type and let the \
+compiler prove the predicate where the constant is used.",
+        broken: "type Percent = Int where self >= 0 && self <= 100\nconst FULL: Percent = 100\n\npub fn full() -> Percent { FULL }",
+        fixed: "type Percent = Int where self >= 0 && self <= 100\nconst FULL: Int = 100\n\npub fn full() -> Percent { FULL }",
         verify: Verify::Both,
     },
     Entry {

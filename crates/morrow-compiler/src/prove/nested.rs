@@ -2,8 +2,8 @@
 //! Mutation discards inferred facts and retains declared ones only after the
 //! proof obligation on the new value has been checked.
 use super::{
-    AVal, BTreeMap, Ctx, HirLValue, HirLValueStep, Nested, Prover, Shape, Span, TypeRef, add_tag,
-    join, of, top,
+    AVal, BTreeMap, Ctx, HirLValue, HirLValueStep, Prover, RefinedShape, Shape, Span, TypeRef,
+    add_tag, join, of, top,
 };
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 
@@ -14,6 +14,24 @@ pub(super) fn items(value: Option<AVal>) -> AVal {
 pub(super) fn item(value: &AVal) -> AVal {
     match &value.shape {
         Shape::Items(Some(fact)) => (**fact).clone(),
+        _ => top(),
+    }
+}
+
+pub(super) fn map_entries(entries: Option<(AVal, AVal)>) -> AVal {
+    of(Shape::Map(entries.map(Box::new)))
+}
+
+pub(super) fn map_key(value: &AVal) -> AVal {
+    match &value.shape {
+        Shape::Map(Some(kv)) => kv.0.clone(),
+        _ => top(),
+    }
+}
+
+pub(super) fn map_val(value: &AVal) -> AVal {
+    match &value.shape {
+        Shape::Map(Some(kv)) => kv.1.clone(),
         _ => top(),
     }
 }
@@ -51,10 +69,10 @@ pub(super) fn result(ok: AVal, err: AVal) -> AVal {
 }
 
 impl<'p> Prover<'p, '_, '_> {
-    pub(super) fn element_facts(&mut self, shape: &Nested) -> AVal {
+    pub(super) fn element_facts(&mut self, shape: &RefinedShape) -> AVal {
         match shape {
-            Nested::Empty => top(),
-            Nested::Alias(alias) => {
+            RefinedShape::Empty => top(),
+            RefinedShape::Alias(alias) => {
                 let mut v = top();
                 // Narrow the same way as for scalar parameters. Avoid re-entering
                 // predicate evaluation when a predicate itself reads a field.
@@ -67,21 +85,25 @@ impl<'p> Prover<'p, '_, '_> {
                 }
                 v
             }
-            Nested::Item(child) => items(Some(self.element_facts(child))),
-            Nested::Some(child) => optional(self.element_facts(child)),
-            Nested::Result(pair) => {
+            RefinedShape::List(child) => items(Some(self.element_facts(child))),
+            RefinedShape::Map(pair) => map_entries(Some((
+                self.element_facts(&pair.0),
+                self.element_facts(&pair.1),
+            ))),
+            RefinedShape::Some(child) => optional(self.element_facts(child)),
+            RefinedShape::Result(pair) => {
                 result(self.element_facts(&pair.0), self.element_facts(&pair.1))
             }
         }
     }
 
-    pub(super) fn check_nested(&mut self, shape: &Nested, v: &AVal, span: Span, ctx: &Ctx) {
+    pub(super) fn check_nested(&mut self, shape: &RefinedShape, v: &AVal, span: Span, ctx: &Ctx) {
         if self.dead || !self.checking {
             return;
         }
         match shape {
-            Nested::Empty => {}
-            Nested::Alias(alias) => {
+            RefinedShape::Empty => {}
+            RefinedShape::Alias(alias) => {
                 let site = match ctx {
                     Ctx::Field { record, field } => format!("field `{record}.{field}`"),
                     Ctx::Return => format!("the result of `{}`", self.func_name),
@@ -90,12 +112,23 @@ impl<'p> Prover<'p, '_, '_> {
                 };
                 self.check_refine(*alias, v, span, &Ctx::Element(site));
             }
-            Nested::Item(child) => match &v.shape {
+            RefinedShape::List(child) => match &v.shape {
                 Shape::Items(None) => {}
                 Shape::Items(Some(value)) => self.check_nested(child, value, span, ctx),
                 _ => self.check_nested(child, &top(), span, ctx),
             },
-            Nested::Some(_) | Nested::Result(_) => {
+            RefinedShape::Map(pair) => match &v.shape {
+                Shape::Map(None) => {}
+                Shape::Map(Some(kv)) => {
+                    self.check_nested(&pair.0, &kv.0, span, ctx);
+                    self.check_nested(&pair.1, &kv.1, span, ctx);
+                }
+                _ => {
+                    self.check_nested(&pair.0, &top(), span, ctx);
+                    self.check_nested(&pair.1, &top(), span, ctx);
+                }
+            },
+            RefinedShape::Some(_) | RefinedShape::Result(_) => {
                 for branch in 0..=1 {
                     let child = shape.branch(branch);
                     if child.empty() {
@@ -113,21 +146,27 @@ impl<'p> Prover<'p, '_, '_> {
         }
     }
 
-    pub(super) fn local_shape(&self, slot: u32) -> &'p Nested {
+    pub(super) fn local_shape(&self, slot: u32) -> &'p RefinedShape {
         self.contracts
             .and_then(|c| c.nested_locals.get(&slot))
-            .map_or(&Nested::Empty, |p| &p.0)
+            .map_or(&RefinedShape::Empty, |p| &p.0)
     }
 
     // Follow the same typed path as the emitter. An update *below* a refined
     // element must preserve its entire predicate, even if the leaf is plain.
-    pub(super) fn place_shape(&mut self, target: &HirLValue) -> Nested {
+    // Also return the map-key obligation when the final step is `MapIndex`.
+    pub(super) fn place_shape_and_map_key(
+        &mut self,
+        target: &HirLValue,
+    ) -> (RefinedShape, RefinedShape) {
         let mut shape = self.local_shape(target.root_slot).clone();
         let Some(mut ty) = self.slot_tys.get(&target.root_slot).cloned() else {
-            return Nested::Empty;
+            return (RefinedShape::Empty, RefinedShape::Empty);
         };
-        for step in &target.steps {
-            if let Nested::Alias(id) = shape {
+        let last = target.steps.len().saturating_sub(1);
+        let mut last_map_key = RefinedShape::Empty;
+        for (i, step) in target.steps.iter().enumerate() {
+            if let RefinedShape::Alias(id) = shape {
                 self.check_refine(id, &top(), target.span, &Ctx::Let { ann: target.span });
             }
             match step {
@@ -140,25 +179,33 @@ impl<'p> Prover<'p, '_, '_> {
                     shape = match ty {
                         TypeRef::Record(id) => self
                             .g
-                            .field_checks
+                            .field_shapes
                             .get(&id)
                             .and_then(|m| m.get(&index?))
                             .cloned()
                             .unwrap_or_default(),
-                        _ => Nested::Empty,
+                        _ => RefinedShape::Empty,
                     };
                     ty = field_ty.clone();
                 }
-                HirLValueStep::ListIndex { elem_ty, .. }
-                | HirLValueStep::MapIndex {
-                    val_ty: elem_ty, ..
-                } => {
-                    shape = shape.item().clone();
+                HirLValueStep::ListIndex { elem_ty, .. } => {
+                    shape = shape.list_item().clone();
                     ty = elem_ty.clone();
+                }
+                HirLValueStep::MapIndex { val_ty, .. } => {
+                    if i == last {
+                        last_map_key = shape.map_key().clone();
+                    }
+                    shape = shape.map_val().clone();
+                    ty = val_ty.clone();
                 }
             }
         }
-        shape
+        (shape, last_map_key)
+    }
+
+    pub(super) fn place_shape(&mut self, target: &HirLValue) -> RefinedShape {
+        self.place_shape_and_map_key(target).0
     }
 }
 

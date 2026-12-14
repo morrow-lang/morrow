@@ -1434,12 +1434,13 @@ fn unsupported_nested_positions_are_rejected() {
     for body in [
         "pure fn accepts(xs: List<Positive>) -> Bool { true }\npub fn bad() requires accepts([0]) {}",
         "enum E { P(Positive) }\npub fn bad() requires E::P(0) == E::P(0) {}",
-        "pub fn bad(xs: Map<Positive, String>) {}",
         "type Bad = List<Positive> where self.len() > 0",
+        "type Bad = Map<Positive, String> where self.len() > 0",
         "type Ports=List<Positive>\nconst BAD:Ports = [0]",
-        "fn bad<T>(x:T, xs:List<Positive>) {}",
+        "const BAD: Map<Positive, String> = [0: \"a\"]",
         "pub fn bad(xs:List<List<Int>>) { let _=xs.map(|p: List<Positive>| p) }",
         "test \"bad\"(p:List<Positive>) { assert(true) }",
+        "test \"bad\"(m:Map<Positive, String>) { assert(true) }",
     ] {
         assert_code(body, "E0413");
     }
@@ -1447,17 +1448,6 @@ fn unsupported_nested_positions_are_rejected() {
 
 #[test]
 fn refined_types_in_unenforced_positions_are_e0413() {
-    // Reported once at the declaration, not again at every instantiation.
-    assert_e0413(
-        "fn pick<T>(x: T, p: Percent) -> Int {\n    p\n}\n\npub fn f() -> Int {\n    pick(1, 5) + pick(\"a\", 6)\n}\n",
-        "Percent",
-        "used in the signature of a generic function",
-    );
-    assert_e0413(
-        "fn first<T>(xs: List<T>) -> Positive {\n    1\n}\n",
-        "Positive",
-        "used in the signature of a generic function",
-    );
     assert_e0413(
         "const HALF: Percent = 50\n",
         "Percent",

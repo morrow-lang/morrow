@@ -1289,6 +1289,10 @@ fn builtin(id: BuiltinId, args: Vec<V>) -> Result<V, String> {
             }
             other => panic!("{other:?}"),
         },
+        B::MapValues => match next() {
+            V::Map(entries) => V::List(entries.into_iter().map(|(_, v)| v).collect()),
+            other => panic!("{other:?}"),
+        },
         B::MapMerge => match (next(), next()) {
             (V::Map(mut a), V::Map(b)) => {
                 for (k, v) in b {

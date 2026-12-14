@@ -1,0 +1,13 @@
+//! call: main()
+//! expect: value [80, 443]
+type Port = Int where self > 0 && self <= 65535
+
+pure fn routes<T>(port: Port, service: T) -> Map<Port, T> {
+    [port: service]
+}
+
+pub pure fn main() -> List<Port> {
+    let mut ports: Map<Port, String> = routes(80, "web")
+    let _ = ports.insert(443, "secure")
+    ports.keys()
+}

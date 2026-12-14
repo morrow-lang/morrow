@@ -55,6 +55,36 @@ impl ConfigProgram {
         }
     }
 
+    fn map_ranges(
+        &self,
+        t: &TypeRef,
+        checks: &Ranges,
+        entries: &[(crate::MapKey, HostValue)],
+        inherited: bool,
+    ) -> Result<(), Failure> {
+        let (keys, values) = match checks {
+            Ranges::Map(pair) => (&pair.0, &pair.1),
+            _ => (&Ranges::Empty, &Ranges::Empty),
+        };
+        for (key, v) in entries {
+            if let (crate::MapKey::Int(n), Ranges::Alias(b)) = (key, keys)
+                && !(b.min..=b.max).contains(n)
+            {
+                return Err(Failure {
+                    segments: vec![format!("[{n}]")],
+                    message: format!("expected map key in {}..={}, found {n}", b.min, b.max),
+                });
+            }
+            self.ranges(t, values, v, inherited).map_err(|e| {
+                e.under(match key {
+                    crate::MapKey::Int(n) => format!("[{n}]"),
+                    crate::MapKey::String(name) => format!("[{}]", compact(&s(name))),
+                })
+            })?;
+        }
+        Ok(())
+    }
+
     fn ranges(
         &self,
         ty: &TypeRef,
@@ -83,14 +113,7 @@ impl ConfigProgram {
                 }
             }
             (TypeRef::Map(_, t), HostValue::Map(entries)) => {
-                for (key, v) in entries {
-                    self.ranges(t, child(checks), v, inherited).map_err(|e| {
-                        e.under(match key {
-                            crate::MapKey::Int(n) => format!("[{n}]"),
-                            crate::MapKey::String(name) => format!("[{}]", compact(&s(name))),
-                        })
-                    })?;
-                }
+                self.map_ranges(t, checks, entries, inherited)?;
             }
             (TypeRef::Option(t), HostValue::Variant { fields, .. }) => {
                 if let [v] = fields.as_slice() {

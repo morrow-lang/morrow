@@ -76,7 +76,11 @@ morrow config eval examples/config/machine.mr --fn production --strict --arg 'ed
 
 The first command keeps the profile. The second clears the banner and changes both the service port and the firewall rule to 8443.
 
-Guest JSON conversion rejects nested options with `E0320`. Legacy host decoding treats `null` as outer `None` and requires nested records. Ordinary output JSON writes both `None` and `Some(None)` as `null`. For round trips, store the sparse input documents or use an explicit tagged edit like the [editor example](../examples/config/editor.mr).
+Strict JSON output uses the same representation. Returning a patch with no writes produces `{}`. Clearing a banner produces `{"banner":null}`. Use `morrow config schema FILE --strict --of output` or Rust’s `ConfigProgram::output_schema` for the output shape.
+
+For an ordinary field of type `Option<Option<Int>>`, strict JSON uses `null`, `{"Some":null}` and `{"Some":42}`. The tag distinguishes the two kinds of absence. It also distinguishes `Some(())` from `None` for `Option<Unit>`.
+
+The legacy host codec has no patch metadata. It encodes both kinds of absence as `null`. Guest JSON conversion rejects nested options with `E0320`. Use strict layers at the host boundary or an explicit tagged edit like the [editor example](../examples/config/editor.mr) in guest code.
 
 ## Tools
 

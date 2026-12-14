@@ -176,10 +176,6 @@ fn recursive_type_checks_do_not_skip_sibling_fields() {
             "record T { nodes: List<T>, bad: Map<Int, String> }\npub fn f(t: T) -> String { t.to_json() }",
         ),
         (
-            "E0413",
-            "type Positive = Int where self > 0\nrecord T { left: Option<T>, right: Option<T>, n: Positive }\npub fn f(t: T) -> Int { t.n }",
-        ),
-        (
             "E0110",
             "record T { nested: List<T> = [T()] }\npub fn f() -> T { T() }",
         ),
@@ -221,4 +217,42 @@ test "finite inputs"(x: Expr, t: Tree) {
     let report = run_tests(&p, Limits::default());
     assert_eq!(report.passed, 1, "{report:?}");
     assert_eq!(report, run_tests(&p, Limits::default()));
+}
+
+#[test]
+fn validate_both_children_of_a_recursive_record_after_image_reload() {
+    let source = r"
+type Positive = Int where self > 0
+record T { left: Option<T>, right: Option<T>, n: Positive }
+pub fn root(t: T) -> Int { t.n }
+pub fn valid(text: String) -> Bool {
+    let tree: Result<T, String> = text.parse_json()
+    tree.is_ok()
+}
+";
+    let p = load_program(&encode(&compile_single("main", source).unwrap())).unwrap();
+    let mut session = Session::new(p.clone());
+    let ty = p.find_export("root").unwrap().1.sig.params.first().unwrap();
+    for (n, valid) in [(7, true), (0, false)] {
+        let json = format!(r#"{{"left":{{"n":1}},"right":{{"n":{n}}},"n":2}}"#);
+        let value = parse_typed_json_arg(&p, ty, &json).unwrap();
+        let (run, trace) = session
+            .record(&mut NoopHost, "root", &[value], Limits::default())
+            .unwrap();
+        if valid {
+            assert_eq!(run.unwrap().value, V::Int(2));
+        } else {
+            assert_eq!(run.unwrap_err().kind, TrapKind::AssertionFailed);
+        }
+        replay_transcript(&p, &trace).unwrap();
+        let result = session
+            .call(
+                &mut NoopHost,
+                "valid",
+                &[V::String(json)],
+                Limits::default(),
+            )
+            .unwrap();
+        assert_eq!(result.value, V::Bool(valid));
+    }
 }
