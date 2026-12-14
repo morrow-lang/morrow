@@ -1,9 +1,11 @@
 //! Public Rust embedding facade for Morrow.
 //!
-//! Beyond compiling and calling scripts, the facade offers stepped runs with deferred host calls
-//! ([`Instance::start`]), binary execution checkpoints that freeze a paused run to bytes and
-//! resume it in another process ([`Instance::snapshot`], [`Instance::restore`]), a static
-//! capability manifest ([`program_schema_json`]), static capability diffs ([`reach_diff`]),
+//! Beyond compiling and calling scripts, the facade offers a reusable execution context that
+//! runs one program many times with fresh limits and optional transcripts ([`Session`]),
+//! stepped runs with deferred host calls ([`Instance::start`]), binary execution checkpoints
+//! that freeze a paused run to bytes and resume it in another process ([`Instance::snapshot`],
+//! [`Instance::restore`]), a static capability manifest ([`program_schema_json`]), static
+//! capability diffs ([`reach_diff`]),
 //! a shared load-time contract verifier ([`verify_contract`]), flight-recorder transcripts with
 //! exact offline replay ([`record_run`], [`replay_transcript`]), regression replay of production
 //! transcripts against modified programs with structured diffs ([`replay_regression`],
@@ -37,6 +39,7 @@ pub mod replay;
 pub mod replay_diff;
 pub mod schema;
 pub mod sealed;
+pub mod session;
 pub mod testgen;
 pub mod testing;
 pub mod transcript;
@@ -146,6 +149,7 @@ pub use sealed::{
 };
 #[cfg(feature = "snapshot")]
 pub use sealed::{SealedCheckpointError, restore_sealed, snapshot_sealed};
+pub use session::{Invocation, Session, TranscriptCapture};
 pub use testgen::{
     GeneratedTest, TestGenError, TestGenOptions, append_test_to_module, mr_literal,
     mr_value_literal, test_from_transcript,

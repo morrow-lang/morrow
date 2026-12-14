@@ -14,7 +14,7 @@ use morrow_core::{
     HostError, HostValue, Limits, MapKey, RunStats, Trap, TrapKind, canonicalize_float,
     format_float_canonical,
 };
-use morrow_vm::{Host, HostCtx, HostReply, Outcome, PendingCall, Step, Vm};
+use morrow_vm::{FastPlan, Host, HostCtx, HostReply, Outcome, PendingCall, Step, Vm};
 
 use crate::json_read::{self, Json};
 use crate::linker::{CallError, Instance};
@@ -56,6 +56,14 @@ impl RecordedOutcome {
         }
     }
 
+    /// The outcome of a trapped run. Copies only the kind and message, not the frames.
+    pub(crate) fn from_trap(trap: &Trap) -> Self {
+        Self::Trap {
+            kind: trap.kind,
+            message: trap.message.clone(),
+        }
+    }
+
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::Value(value) => format!("value {}", value.format_canonical()),
@@ -83,15 +91,24 @@ pub struct Transcript {
 
 /// A deferred host call whose reply has not been provided yet.
 struct PartialCall {
-    extern_name: String,
+    extern_idx: u32,
     args: Vec<HostValue>,
     host_fuel: u64,
+}
+
+/// One logged host call. The extern stays an index until a transcript is built, so runs
+/// whose log is discarded never allocate extern names.
+struct LoggedCall {
+    extern_idx: u32,
+    args: Vec<HostValue>,
+    host_fuel: u64,
+    reply: Result<HostValue, String>,
 }
 
 /// Mutable recording state shared with [`RecordingHost`] during one `resume`.
 #[derive(Default)]
 struct Log {
-    calls: Vec<RecordedCall>,
+    calls: Vec<LoggedCall>,
     pending: Option<PartialCall>,
     /// The last synchronous host call left fuel used at the limit (see `finish_trap`).
     last_at_limit: bool,
@@ -100,7 +117,6 @@ struct Log {
 /// Host wrapper that logs each call and the fuel the inner host charged for it.
 struct RecordingHost<'r> {
     inner: &'r mut dyn Host,
-    program: &'r Program,
     fuel_limit: u64,
     log: &'r mut Log,
 }
@@ -138,11 +154,10 @@ impl Host for RecordingHost<'_> {
         let result = self.inner.call_step(extern_idx, args, ctx);
         let after = ctx.stats().fuel_used;
         let host_fuel = after.saturating_sub(before);
-        let extern_name = extern_name(self.program, extern_idx);
         let reply = match &result {
             Ok(HostReply::Pending) => {
                 self.log.pending = Some(PartialCall {
-                    extern_name,
+                    extern_idx,
                     args: args.to_vec(),
                     host_fuel,
                 });
@@ -152,8 +167,8 @@ impl Host for RecordingHost<'_> {
             Ok(HostReply::Value(value)) => Ok(value.clone()),
             Err(err) => Err(err.message.clone()),
         };
-        self.log.calls.push(RecordedCall {
-            extern_name,
+        self.log.calls.push(LoggedCall {
+            extern_idx,
             args: args.to_vec(),
             host_fuel,
             reply,
@@ -173,6 +188,15 @@ fn misuse_trap(message: &str) -> Trap {
     }
 }
 
+/// Where a recorded run stands.
+enum RecordState {
+    Running,
+    /// Finished with this outcome, kept for the transcript.
+    Finished(RecordedOutcome, RunStats),
+    /// Returned a value that the owner chose not to keep (see `retain_success`).
+    Discarded,
+}
+
 /// Records one stepped run into a [`Transcript`].
 ///
 /// Drive it like a `Vm`: [`Recorder::start`], then [`Recorder::resume`] until `Done`,
@@ -186,7 +210,10 @@ pub struct Recorder<'p> {
     limits: Limits,
     log: Log,
     started: bool,
-    result: Option<(RecordedOutcome, RunStats)>,
+    state: RecordState,
+    /// Keep the log and outcome of a run that returned a value. A session recording only
+    /// failures turns this off, so a successful run never clones its result.
+    retain_success: bool,
 }
 
 impl<'p> Recorder<'p> {
@@ -200,7 +227,24 @@ impl<'p> Recorder<'p> {
         let (export_idx, _) = program
             .find_export(export_name)
             .ok_or_else(|| CallError::ExportNotFound(export_name.to_owned()))?;
-        Ok(Self {
+        Ok(Self::for_export(
+            program,
+            export_idx,
+            export_name,
+            args,
+            limits,
+        ))
+    }
+
+    /// A recorder for an already-resolved export.
+    pub(crate) fn for_export(
+        program: &'p Program,
+        export_idx: u32,
+        export_name: &str,
+        args: &[HostValue],
+        limits: Limits,
+    ) -> Self {
+        Self {
             program,
             export_idx,
             export: export_name.to_owned(),
@@ -208,20 +252,26 @@ impl<'p> Recorder<'p> {
             limits,
             log: Log::default(),
             started: false,
-            result: None,
-        })
+            state: RecordState::Running,
+            retain_success: true,
+        }
+    }
+
+    /// Drop the log instead of building an outcome when the run returns a value.
+    pub(crate) const fn discard_success(&mut self) {
+        self.retain_success = false;
     }
 
     /// Whether the recorded run has finished (returned or trapped).
     pub const fn is_finished(&self) -> bool {
-        self.result.is_some()
+        !matches!(self.state, RecordState::Running)
     }
 
     fn record_trap(&mut self, trap: &Trap) {
         if let Some(partial) = self.log.pending.take() {
             // The VM trapped while the host was deferring (e.g. its fuel charge failed).
-            self.log.calls.push(RecordedCall {
-                extern_name: partial.extern_name,
+            self.log.calls.push(LoggedCall {
+                extern_idx: partial.extern_idx,
                 args: partial.args,
                 host_fuel: partial.host_fuel,
                 reply: Err(String::from("deferred call abandoned")),
@@ -237,12 +287,21 @@ impl<'p> Recorder<'p> {
         {
             last.host_fuel = last.host_fuel.saturating_add(1);
         }
-        self.result = Some(RecordedOutcome::from_result(&Err(trap.clone())));
+        self.state = RecordState::Finished(RecordedOutcome::from_trap(trap), trap.stats);
+    }
+
+    fn record_done(&mut self, outcome: &Outcome) {
+        self.state = if self.retain_success {
+            RecordState::Finished(RecordedOutcome::Value(outcome.value.clone()), outcome.stats)
+        } else {
+            self.log = Log::default();
+            RecordState::Discarded
+        };
     }
 
     /// Start the run on `vm` (see `Vm::start`).
     pub fn start(&mut self, vm: &mut Vm) -> Result<(), Trap> {
-        if self.result.is_some() {
+        if self.is_finished() {
             return Err(misuse_trap("recorded run already finished"));
         }
         if vm.is_suspended() {
@@ -263,25 +322,33 @@ impl<'p> Recorder<'p> {
         host: &mut dyn Host,
         slice_fuel: u64,
     ) -> Result<Step, Trap> {
+        self.resume_with(vm, None, host, slice_fuel)
+    }
+
+    /// [`Recorder::resume`], using `plan` (built from this recorder's program) when given.
+    pub(crate) fn resume_with(
+        &mut self,
+        vm: &mut Vm,
+        plan: Option<&FastPlan>,
+        host: &mut dyn Host,
+        slice_fuel: u64,
+    ) -> Result<Step, Trap> {
         if !self.started {
             return Err(misuse_trap("recorded run has not started"));
         }
-        if self.result.is_some() || self.log.pending.is_some() {
-            return vm.resume(self.program, host, slice_fuel);
+        if self.is_finished() || self.log.pending.is_some() {
+            return resume_vm(vm, self.program, plan, host, slice_fuel);
         }
         let step = {
             let mut recording = RecordingHost {
                 inner: host,
-                program: self.program,
                 fuel_limit: self.limits.fuel,
                 log: &mut self.log,
             };
-            vm.resume(self.program, &mut recording, slice_fuel)
+            resume_vm(vm, self.program, plan, &mut recording, slice_fuel)
         };
         match &step {
-            Ok(Step::Done(outcome)) => {
-                self.result = Some(RecordedOutcome::from_result(&Ok(outcome.clone())));
-            }
+            Ok(Step::Done(outcome)) => self.record_done(outcome),
             Ok(Step::HostCall(_) | Step::Yielded) => {}
             Err(trap) => self.record_trap(trap),
         }
@@ -310,11 +377,14 @@ impl<'p> Recorder<'p> {
         let Some(partial) = self.log.pending.take() else {
             return vm.provide(self.program, reply, host_fuel);
         };
-        self.log.calls.push(RecordedCall {
-            extern_name: partial.extern_name,
+        self.log.calls.push(LoggedCall {
+            extern_idx: partial.extern_idx,
             args: partial.args,
             host_fuel: partial.host_fuel.saturating_add(host_fuel),
-            reply: reply.clone().map_err(|err| err.message),
+            reply: match &reply {
+                Ok(value) => Ok(value.clone()),
+                Err(err) => Err(err.message.clone()),
+            },
         });
         self.log.last_at_limit = false;
         vm.provide(self.program, reply, host_fuel)
@@ -323,17 +393,50 @@ impl<'p> Recorder<'p> {
 
     /// The finished transcript, or `None` if the run has not returned or trapped yet.
     pub fn finish(self) -> Option<Transcript> {
-        let (outcome, stats) = self.result?;
+        let program = self.program;
+        self.finish_with_digest(|| program_sha256(program))
+    }
+
+    /// [`Recorder::finish`] with the program digest already computed.
+    pub(crate) fn finish_with_digest(self, digest: impl FnOnce() -> String) -> Option<Transcript> {
+        let RecordState::Finished(outcome, stats) = self.state else {
+            return None;
+        };
+        let program = self.program;
+        let calls = self
+            .log
+            .calls
+            .into_iter()
+            .map(|call| RecordedCall {
+                extern_name: extern_name(program, call.extern_idx),
+                args: call.args,
+                host_fuel: call.host_fuel,
+                reply: call.reply,
+            })
+            .collect();
         Some(Transcript {
             version: TRANSCRIPT_VERSION,
-            program_sha256: program_sha256(self.program),
+            program_sha256: digest(),
             export: self.export,
             args: self.args,
             limits: self.limits,
-            calls: self.log.calls,
+            calls,
             outcome,
             stats,
         })
+    }
+}
+
+fn resume_vm(
+    vm: &mut Vm,
+    program: &Program,
+    plan: Option<&FastPlan>,
+    host: &mut dyn Host,
+    slice_fuel: u64,
+) -> Result<Step, Trap> {
+    match plan {
+        Some(plan) => vm.resume_planned(program, plan, host, slice_fuel),
+        None => vm.resume(program, host, slice_fuel),
     }
 }
 

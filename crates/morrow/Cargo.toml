@@ -14,6 +14,10 @@ categories = ["compilers", "config", "embedded"]
 name = "morrow"
 path = "src/lib.rs"
 
+[[example]]
+name = "session"
+required-features = ["compiler"]
+
 [features]
 default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot", "symbolic"]
 compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
