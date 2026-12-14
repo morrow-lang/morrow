@@ -336,7 +336,7 @@ pub fn check_with_options(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     check_sources_impl(
-        sources,
+        &crate::sources::Sources::new(sources),
         root_module,
         options,
         &mut MetadataMode::None,
@@ -353,7 +353,7 @@ pub fn check_with_debug_locals(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     check_sources_impl(
-        sources,
+        &crate::sources::Sources::new(sources),
         root_module,
         options,
         &mut MetadataMode::Debug,
@@ -369,7 +369,7 @@ pub(crate) enum MetadataMode {
 }
 
 pub(crate) fn check_sources_impl(
-    sources: &SourceSet,
+    sources: &crate::sources::Sources<'_>,
     root_module: &str,
     options: &CompileOptions,
     metadata: &mut MetadataMode,
@@ -387,23 +387,23 @@ pub(crate) fn check_sources_impl(
     };
 
     let mut parsed: Vec<(SourceId, &str, Module)> = Vec::new();
-    let mut queue: Vec<&morrow_core::SourceFile> = alloc::vec![root];
+    let mut queue = alloc::vec![root];
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    seen.insert(root.name.as_str());
+    seen.insert(root.name);
     let mut parse_diags: Vec<Diagnostic> = Vec::new();
     let mut cursor = 0usize;
     while let Some(file) = queue.get(cursor).copied() {
         cursor = cursor.saturating_add(1);
-        let module = morrow_syntax::parse(file.id, &file.text, limits, &mut parse_diags);
+        let module = morrow_syntax::parse(file.id, file.text, limits, &mut parse_diags);
         for item in &module.items {
             if let Item::Import(decl) = item
                 && let Some(dep) = sources.get_by_name(&decl.module_name())
-                && seen.insert(dep.name.as_str())
+                && seen.insert(dep.name)
             {
                 queue.push(dep);
             }
         }
-        parsed.push((file.id, file.name.as_str(), module));
+        parsed.push((file.id, file.name, module));
     }
     let parse_failed = parse_diags.iter().any(|d| d.severity == Severity::Error);
     for diag in parse_diags {
@@ -417,7 +417,7 @@ pub(crate) fn check_sources_impl(
     let refs: Vec<(SourceId, &str, &Module)> =
         parsed.iter().map(|(id, name, m)| (*id, *name, m)).collect();
     // Suggest any module of the source set for an unknown import, not only reachable ones.
-    let candidates: Vec<&str> = sources.files().iter().map(|f| f.name.as_str()).collect();
+    let candidates: Vec<&str> = sources.files.iter().map(|f| f.name).collect();
     check_modules(
         &refs,
         root_module,
@@ -488,7 +488,7 @@ fn check_modules(
     root_module: &str,
     options: &CompileOptions,
     candidates: &[&str],
-    sources: Option<&SourceSet>,
+    sources: Option<&crate::sources::Sources<'_>>,
     metadata: &mut MetadataMode,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
@@ -585,11 +585,11 @@ fn check_modules(
         crate::config::collect(&globals, &table, out);
     }
     Some(HirProgram {
-        types: globals.table.clone(),
-        externs: globals.externs.clone(),
+        pub_consts: root_pub_consts(&globals),
+        types: globals.table,
+        externs: globals.externs,
         funcs,
         tests,
-        pub_consts: root_pub_consts(&globals),
         field_defaults,
     })
 }
@@ -8055,7 +8055,7 @@ fn specialize(rows: &[Vec<Pat>], ctor: u16, arity: usize) -> Vec<Vec<Pat>> {
 
 /// `E0204` for `a + b` on lists, with a fix rewriting it to `a.concat(b)`.
 fn list_concat_diag(
-    sources: Option<&SourceSet>,
+    sources: Option<&crate::sources::Sources<'_>>,
     msg: String,
     span: Span,
     left: Span,

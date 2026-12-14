@@ -13,6 +13,8 @@ pub mod emit;
 pub mod hir;
 pub(crate) mod prove;
 pub mod resolve;
+mod sources;
+use sources::Sources;
 
 use alloc::vec::Vec;
 use morrow_bytecode::Program;
@@ -57,8 +59,22 @@ pub fn check_sources_with_options(
     root_module: &str,
     options: &CompileOptions,
 ) -> Result<HirProgram, Vec<Diagnostic>> {
+    checked(&Sources::new(sources), root_module, options)
+}
+
+fn checked(
+    sources: &Sources<'_>,
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<HirProgram, Vec<Diagnostic>> {
     let mut diags = Vec::new();
-    let hir = check::check_with_options(sources, root_module, options, &mut diags);
+    let hir = check::check_sources_impl(
+        sources,
+        root_module,
+        options,
+        &mut check::MetadataMode::None,
+        &mut diags,
+    );
     sort_diagnostics(&mut diags);
     let has_error = diags.iter().any(|d| d.severity == Severity::Error);
     if has_error {
@@ -89,9 +105,50 @@ pub fn compile_sources_with_options(
     root_module: &str,
     options: &CompileOptions,
 ) -> Result<Program, Vec<Diagnostic>> {
-    let hir = check_sources_with_options(sources, root_module, options)?;
-    let program = emit::emit(&hir, sources);
-    Ok(program)
+    compile_with_builtins(sources, &[], root_module, options)
+}
+
+/// Compile with additional borrowed modules. This has the same source IDs and
+/// precedence as installing each module via [`SourceSet::add_builtin`].
+pub fn compile_with_builtins(
+    sources: &SourceSet,
+    modules: &[(&str, &str)],
+    root_module: &str,
+    options: &CompileOptions,
+) -> Result<Program, Vec<Diagnostic>> {
+    let files = with_builtins(sources, modules)?;
+    let hir = checked(&files, root_module, options)?;
+    Ok(emit::emit_borrowed(&hir, &files, None))
+}
+
+/// Check with the same borrowed source set and source IDs as [`compile_with_builtins`].
+pub fn check_with_builtins(
+    sources: &SourceSet,
+    modules: &[(&str, &str)],
+    root_module: &str,
+    limits: &CompileLimits,
+) -> Result<(), Vec<Diagnostic>> {
+    let files = with_builtins(sources, modules)?;
+    let options = CompileOptions {
+        limits: *limits,
+        include_tests: false,
+    };
+    checked(&files, root_module, &options).map(drop)
+}
+
+fn with_builtins<'a>(
+    sources: &'a SourceSet,
+    modules: &[(&'a str, &'a str)],
+) -> Result<Sources<'a>, Vec<Diagnostic>> {
+    let mut files = Sources::new(sources);
+    files.add_builtins(modules).map_err(|err| {
+        alloc::vec![Diagnostic::error(
+            "E0002",
+            morrow_core::Span::new(morrow_core::SourceId(0), 0, 0),
+            alloc::format!("failed to install standard library: {err}"),
+        )]
+    })?;
+    Ok(files)
 }
 
 /// Compile like [`compile_sources_with_options`] and also return a [`DebugSidecar`].

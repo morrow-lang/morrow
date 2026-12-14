@@ -248,6 +248,13 @@ fn prepare_sources(sources: &SourceSet) -> Result<SourceSet, CompileError> {
     Ok(augmented)
 }
 
+#[cfg(all(feature = "compiler", feature = "std-any"))]
+use morrow_std::modules as builtins;
+#[cfg(all(feature = "compiler", not(feature = "std-any")))]
+const fn builtins() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
 /// Compile a `SourceSet` starting at `root_module` into an immutable, verified `Program`.
 #[cfg(feature = "compiler")]
 pub fn compile(
@@ -272,7 +279,13 @@ pub fn compile_with_options(
     root_module: &str,
     options: &CompileOptions,
 ) -> Result<Arc<Program>, CompileError> {
-    compile_with_sources(sources, root_module, options).map(|(prog, _)| prog)
+    // Successful image-only calls never need to own the source text. Preserve
+    // the complete augmented set on errors for the public diagnostics API.
+    let result = morrow_compiler::compile_with_builtins(sources, builtins(), root_module, options);
+    match result.and_then(verified) {
+        Ok(program) => Ok(program),
+        Err(diags) => Err(CompileError::new(diags, prepare_sources(sources)?)),
+    }
 }
 
 /// Compile a `SourceSet` and also return the augmented `SourceSet` (including bundled `std.*`)
@@ -284,20 +297,25 @@ pub fn compile_with_sources(
     options: &CompileOptions,
 ) -> Result<(Arc<Program>, SourceSet), CompileError> {
     let augmented = prepare_sources(sources)?;
-    let program =
-        match morrow_compiler::compile_sources_with_options(&augmented, root_module, options) {
-            Ok(program) => program,
-            Err(diags) => return Err(CompileError::new(diags, augmented)),
-        };
+    match morrow_compiler::compile_sources_with_options(&augmented, root_module, options)
+        .and_then(verified)
+    {
+        Ok(program) => Ok((program, augmented)),
+        Err(diags) => Err(CompileError::new(diags, augmented)),
+    }
+}
+
+#[cfg(feature = "compiler")]
+fn verified(program: Program) -> Result<Arc<Program>, Vec<Diagnostic>> {
     if let Err(err) = validate(&program) {
         let diag = Diagnostic::error(
             "E0900",
             Span::new(SourceId(0), 0, 0),
             format!("internal bytecode validation failed: {err}"),
         );
-        return Err(CompileError::new(vec![diag], augmented));
+        return Err(vec![diag]);
     }
-    Ok((Arc::new(program), augmented))
+    Ok(Arc::new(program))
 }
 
 /// Compile like [`compile_with_sources`] and also return a [`DebugSidecar`] naming every
@@ -346,10 +364,10 @@ pub fn check(
     root_module: &str,
     limits: &CompileLimits,
 ) -> Result<(), CompileError> {
-    let augmented = prepare_sources(sources)?;
-    morrow_compiler::check_sources(&augmented, root_module, limits)
-        .map(|_| ())
-        .map_err(|diags| CompileError::new(diags, augmented))
+    match morrow_compiler::check_with_builtins(sources, builtins(), root_module, limits) {
+        Ok(()) => Ok(()),
+        Err(diags) => Err(CompileError::new(diags, prepare_sources(sources)?)),
+    }
 }
 
 /// Analyze a `SourceSet` for editor features, returning partial facts even on errors.

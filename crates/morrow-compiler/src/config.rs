@@ -228,16 +228,19 @@ pub fn compile(
 ) -> Result<(Program, Metadata), Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut mode = MetadataMode::Config(alloc::boxed::Box::default());
+    let sources = &crate::sources::Sources::new(sources);
     let hir = check_sources_impl(sources, root, options, &mut mode, &mut diags);
     sort_diagnostics(&mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
-    let Some(hir) = hir else { return Err(diags) };
-    let program = crate::emit::emit(&hir, sources);
+    let Some(mut hir) = hir else {
+        return Err(diags);
+    };
     let MetadataMode::Config(mut metadata) = mode else {
         return Err(diags);
     };
-    metadata.defaults = hir.field_defaults;
+    metadata.defaults = core::mem::take(&mut hir.field_defaults);
+    let program = crate::emit::emit_borrowed(&hir, sources, None);
     Ok((program, *metadata))
 }

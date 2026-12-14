@@ -47,7 +47,7 @@ use crate::ast::{
     PatternKind, RecordDecl, RecordUpdateExpr, Refinement, Stmt, StmtKind, StringPart, TestDecl,
     TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
-use crate::lexer::{lex, lex_with_base};
+use crate::lexer::{lex_for_parser, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
 
 static EOF_KIND: T = T::Eof;
@@ -114,8 +114,7 @@ fn parse_inner(
         };
     };
     let mut lex_diags = Vec::new();
-    let mut tokens = lex(source, text, &mut lex_diags);
-    tokens.retain(|t| !matches!(t.kind, T::Comment(_)));
+    let tokens = lex_for_parser(source, text, &mut lex_diags);
     let mut parser = Parser::new(source, tokens, limits, diags);
     for diag in lex_diags {
         parser.report(diag);
@@ -488,9 +487,11 @@ impl<'d> Parser<'d> {
         if self.aborted {
             return self.eof_index();
         }
-        let next = self.skip_newlines_from(self.pos);
-        if next == self.pos
-            || self.prev_suppresses
+        if !matches!(self.kind_at(self.pos), T::Newline) {
+            return self.pos;
+        }
+        let next = self.skip_newlines_from(self.pos.saturating_add(1));
+        if self.prev_suppresses
             || self.in_delim()
             || matches!(self.kind_at(next), T::Dot | T::Else | T::PipeGt)
         {
@@ -512,18 +513,32 @@ impl<'d> Parser<'d> {
         self.peek() == kind
     }
 
+    /// Move the next token out of `self.tokens` without cloning heap payloads (`Ident`,
+    /// `String`, `FString`), while preserving token discriminants for error recovery.
+    // The parser advances monotonically. Recovery may inspect earlier token
+    // kinds for delimiters, but their string payloads have moved into the AST.
     fn bump(&mut self) -> Token {
         let i = self.effective();
-        let token = self.tokens.get(i).cloned().unwrap_or_else(|| Token {
-            kind: T::Eof,
-            span: self.span_at(i),
-        });
-        if !matches!(token.kind, T::Eof) {
+        let Some(slot) = self.tokens.get_mut(i) else {
+            return Token {
+                kind: T::Eof,
+                span: self.span_at(i),
+            };
+        };
+        let span = slot.span;
+        let kind = match &mut slot.kind {
+            T::Ident(s) => T::Ident(core::mem::take(s)),
+            T::String(s) => T::String(core::mem::take(s)),
+            T::FString(v) => T::FString(core::mem::take(v)),
+            T::Comment(s) => T::Comment(core::mem::take(s)),
+            other => other.clone(),
+        };
+        if !matches!(kind, T::Eof) {
             self.pos = i.saturating_add(1);
         }
-        self.prev_end = token.span.end;
-        self.prev_suppresses = suppresses_newline(&token.kind);
-        token
+        self.prev_end = span.end;
+        self.prev_suppresses = suppresses_newline(&kind);
+        Token { kind, span }
     }
 
     fn eat(&mut self, kind: &T) -> bool {
@@ -545,14 +560,14 @@ impl<'d> Parser<'d> {
     }
 
     fn expect_ident(&mut self, what: &str) -> Option<(String, Span)> {
-        if let T::Ident(name) = self.peek() {
-            let name = name.clone();
+        if matches!(self.peek(), T::Ident(_)) {
             let token = self.bump();
-            Some((name, token.span))
-        } else {
-            self.error_expected(what);
-            None
+            if let T::Ident(name) = token.kind {
+                return Some((name, token.span));
+            }
         }
+        self.error_expected(what);
+        None
     }
 
     /// Allow newlines before a mandatory `{`.
@@ -1053,16 +1068,17 @@ impl<'d> Parser<'d> {
         }
         self.skip_newlines();
         self.bump();
-        if let T::String(text) = self.peek().clone() {
+        if matches!(self.peek(), T::String(_)) {
             let tok = self.bump();
-            Some(Some(ContractMessage {
-                text,
-                span: tok.span,
-            }))
-        } else {
-            self.error_expected("a string literal message after `else`");
-            None
+            if let T::String(text) = tok.kind {
+                return Some(Some(ContractMessage {
+                    text,
+                    span: tok.span,
+                }));
+            }
         }
+        self.error_expected("a string literal message after `else`");
+        None
     }
 
     fn parse_const(&mut self, start: Span, is_pub: bool) -> Option<ConstDecl> {
@@ -1090,21 +1106,40 @@ impl<'d> Parser<'d> {
 
     fn parse_const_lit(&mut self) -> Option<ConstLit> {
         let span = self.peek_span();
-        let kind = self.peek().clone();
-        let value = match kind {
+        match self.peek() {
             T::LParen => {
                 self.bump();
                 self.with_mode(Mode::Delim, |p| p.expect(&T::RParen, "`)`"))?;
-                ConstLit::Unit
+                Some(ConstLit::Unit)
             }
-            T::True => ConstLit::Bool(true),
-            T::False => ConstLit::Bool(false),
-            T::Int(v) => ConstLit::Int(v),
-            T::Float(v) => ConstLit::Float(v),
-            T::String(s) => ConstLit::String(s),
+            T::True => {
+                self.bump();
+                Some(ConstLit::Bool(true))
+            }
+            T::False => {
+                self.bump();
+                Some(ConstLit::Bool(false))
+            }
+            T::Int(v) => {
+                let v = *v;
+                self.bump();
+                Some(ConstLit::Int(v))
+            }
+            T::Float(v) => {
+                let v = *v;
+                self.bump();
+                Some(ConstLit::Float(v))
+            }
+            T::String(_) => {
+                if let T::String(s) = self.bump().kind {
+                    return Some(ConstLit::String(s));
+                }
+                None
+            }
             T::IntMinMagnitude => {
                 self.int_min_error(span);
-                ConstLit::Int(0)
+                self.bump();
+                Some(ConstLit::Int(0))
             }
             T::Minus => {
                 self.bump();
@@ -1118,17 +1153,13 @@ impl<'d> Parser<'d> {
                     }
                 };
                 self.bump();
-                return Some(value);
+                Some(value)
             }
             _ => {
                 self.const_error(span);
-                return None;
+                None
             }
-        };
-        if !matches!(value, ConstLit::Unit) {
-            self.bump();
         }
-        Some(value)
     }
 
     /// Parse a constant list or map literal; the current token is `[`.
@@ -2431,25 +2462,52 @@ impl<'d> Parser<'d> {
 
     fn parse_primary(&mut self) -> Option<Expr> {
         let span = self.peek_span();
-        let kind = match self.peek().clone() {
-            T::True => ExprKind::Bool(true),
-            T::False => ExprKind::Bool(false),
-            T::Int(v) => ExprKind::Int(v),
-            T::Float(v) => ExprKind::Float(v),
-            T::String(s) => ExprKind::String(s),
+        let kind = match self.peek() {
+            T::True => {
+                self.bump();
+                ExprKind::Bool(true)
+            }
+            T::False => {
+                self.bump();
+                ExprKind::Bool(false)
+            }
+            T::Int(v) => {
+                let v = *v;
+                self.bump();
+                ExprKind::Int(v)
+            }
+            T::Float(v) => {
+                let v = *v;
+                self.bump();
+                ExprKind::Float(v)
+            }
+            T::String(_) => {
+                let T::String(s) = self.bump().kind else {
+                    return None;
+                };
+                ExprKind::String(s)
+            }
             T::IntMinMagnitude => {
                 self.int_min_error(span);
+                self.bump();
                 ExprKind::Int(0)
             }
-            T::FString(parts) => {
-                self.bump();
+            T::FString(_) => {
+                let T::FString(parts) = self.bump().kind else {
+                    return None;
+                };
                 return self.parse_fstring(parts, span);
             }
-            T::Ident(name) => {
-                self.bump();
+            T::Ident(_) => {
+                let T::Ident(name) = self.bump().kind else {
+                    return None;
+                };
                 return self.parse_ident_expr(name, span);
             }
-            T::SelfValue => ExprKind::Ident(String::from("self")),
+            T::SelfValue => {
+                self.bump();
+                ExprKind::Ident(String::from("self"))
+            }
             T::LParen => return self.parse_paren(),
             T::LBracket => return self.parse_list_or_map(),
             T::LBrace => {
@@ -2467,7 +2525,6 @@ impl<'d> Parser<'d> {
                 return None;
             }
         };
-        self.bump();
         Some(Expr { kind, span })
     }
 
@@ -2960,8 +3017,9 @@ impl<'d> Parser<'d> {
 
     fn parse_pattern_int(&mut self) -> Option<i64> {
         let start = self.peek_span();
-        match self.peek().clone() {
+        match self.peek() {
             T::Int(v) => {
+                let v = *v;
                 self.bump();
                 Some(v)
             }
@@ -2993,7 +3051,7 @@ impl<'d> Parser<'d> {
         self.guarded(|p| {
             let start = p.peek_span();
             p.grow(start)?;
-            let kind = match p.peek().clone() {
+            let kind = match p.peek() {
                 T::True => {
                     p.bump();
                     PatternKind::Bool(true)
@@ -3002,8 +3060,10 @@ impl<'d> Parser<'d> {
                     p.bump();
                     PatternKind::Bool(false)
                 }
-                T::String(s) => {
-                    p.bump();
+                T::String(_) => {
+                    let T::String(s) = p.bump().kind else {
+                        return None;
+                    };
                     PatternKind::String(s)
                 }
                 T::Int(_) | T::IntMinMagnitude | T::Minus => {
@@ -3021,8 +3081,10 @@ impl<'d> Parser<'d> {
                         PatternKind::Int(lo)
                     }
                 }
-                T::Ident(name) => {
-                    p.bump();
+                T::Ident(_) => {
+                    let T::Ident(name) = p.bump().kind else {
+                        return None;
+                    };
                     p.parse_ident_pattern(name, start)?
                 }
                 _ => {

@@ -72,9 +72,17 @@ pub const MODULES: &[(&str, &str)] = &[
     ("std.diff", include_str!("../std/diff.mr")),
 ];
 
+/// Borrow the bundled source table without embedding its strings in each
+/// consumer of the public constant. Keep the table in this codegen unit.
+#[allow(clippy::missing_const_for_fn)] // Const evaluation duplicates the bundled text across crates.
+#[inline(never)]
+pub fn modules() -> &'static [(&'static str, &'static str)] {
+    MODULES
+}
+
 /// Install every bundled `std.*` module into `sources`, preserving existing `SourceId`s.
 pub fn install(sources: &mut SourceSet) -> Result<(), SourceError> {
-    for &(name, text) in MODULES {
+    for &(name, text) in modules() {
         sources.add_builtin(name, text)?;
     }
     Ok(())
@@ -82,7 +90,7 @@ pub fn install(sources: &mut SourceSet) -> Result<(), SourceError> {
 
 /// Look up the embedded source text of a standard library module by canonical name.
 pub fn get(name: &str) -> Option<&'static str> {
-    MODULES
+    modules()
         .iter()
         .find(|&&(mod_name, _)| mod_name == name)
         .map(|&(_, text)| text)

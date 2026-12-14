@@ -37,12 +37,36 @@ const INT_MIN_MAGNITUDE: u64 = 9_223_372_036_854_775_808;
 /// A shebang line (`#!...`) at byte offset 0 is skipped as trivia: it produces no token,
 /// and every later token keeps its exact byte offset in `text`.
 pub fn lex(source: SourceId, text: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
+    lex_impl(source, text, shebang_len(text), 0, false, diags)
+}
+
+/// Lex for the parser: skips comment tokens completely without allocating comment strings.
+pub(crate) fn lex_for_parser(
+    source: SourceId,
+    text: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Token> {
+    lex_impl(source, text, shebang_len(text), 0, true, diags)
+}
+
+fn lex_impl(
+    source: SourceId,
+    text: &str,
+    pos: usize,
+    base: u32,
+    skip_comments: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Token> {
+    // Avoid reserving a full token array for a large comment or string.
+    let est = text.len().saturating_div(4).clamp(8, 4096);
     let mut lexer = Lexer {
         source,
         text,
-        pos: shebang_len(text),
-        base: 0,
-        tokens: Vec::new(),
+        bytes: text.as_bytes(),
+        pos,
+        base,
+        skip_comments,
+        tokens: Vec::with_capacity(est),
         diags,
     };
     lexer.run();
@@ -80,16 +104,7 @@ pub(crate) fn lex_with_base(
     base: u32,
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<Token> {
-    let mut lexer = Lexer {
-        source,
-        text,
-        pos: 0,
-        base,
-        tokens: Vec::new(),
-        diags,
-    };
-    lexer.run();
-    lexer.tokens
+    lex_impl(source, text, 0, base, false, diags)
 }
 
 /// Map an identifier-shaped word to its keyword token, if it is a keyword.
@@ -123,12 +138,26 @@ pub(crate) fn keyword(word: &str) -> Option<TokenKind> {
     Some(kind)
 }
 
-const fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
-}
-
 const fn is_ident_continue(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
+}
+
+const fn is_ident_start_byte(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+const fn is_ident_continue_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn radix_digit_byte(b: u8, radix: u32) -> Option<u32> {
+    let d = match b {
+        b'0'..=b'9' => u32::from(b.wrapping_sub(b'0')),
+        b'a'..=b'f' => u32::from(b.wrapping_sub(b'a')).saturating_add(10),
+        b'A'..=b'F' => u32::from(b.wrapping_sub(b'A')).saturating_add(10),
+        _ => return None,
+    };
+    (d < radix).then_some(d)
 }
 
 /// Characters that may begin some valid token (or whitespace).
@@ -176,27 +205,57 @@ enum HoleEnd {
 struct Lexer<'t, 'd> {
     source: SourceId,
     text: &'t str,
+    bytes: &'t [u8],
     pos: usize,
     base: u32,
+    skip_comments: bool,
     tokens: Vec<Token>,
     diags: &'d mut Vec<Diagnostic>,
 }
 
 impl Lexer<'_, '_> {
+    fn peek_byte(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn peek_byte_at(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(self.pos.saturating_add(offset)).copied()
+    }
+
     fn peek(&self) -> Option<char> {
+        let b = self.peek_byte()?;
+        if b < 0x80 {
+            return Some(char::from(b));
+        }
         self.text
             .get(self.pos..)
             .and_then(|rest| rest.chars().next())
     }
 
     fn peek_at(&self, n: usize) -> Option<char> {
+        if n == 1
+            && let Some(b0) = self.peek_byte()
+            && b0 < 0x80
+            && let Some(b1) = self.peek_byte_at(1)
+            && b1 < 0x80
+        {
+            return Some(char::from(b1));
+        }
         self.text
             .get(self.pos..)
             .and_then(|rest| rest.chars().nth(n))
     }
 
     fn bump(&mut self) -> Option<char> {
-        let c = self.peek()?;
+        let b = self.peek_byte()?;
+        if b < 0x80 {
+            self.pos = self.pos.saturating_add(1);
+            return Some(char::from(b));
+        }
+        let c = self
+            .text
+            .get(self.pos..)
+            .and_then(|rest| rest.chars().next())?;
         self.pos = self.pos.saturating_add(c.len_utf8());
         Some(c)
     }
@@ -225,21 +284,35 @@ impl Lexer<'_, '_> {
     }
 
     fn run(&mut self) {
-        while let Some(c) = self.peek() {
+        while let Some(b) = self.peek_byte() {
             let start = self.pos;
-            match c {
-                '\n' => {
-                    self.bump();
+            match b {
+                b' ' | b'\t' | b'\r' => {
+                    self.pos = self.pos.saturating_add(1);
+                    while let Some(nb) = self.peek_byte() {
+                        if matches!(nb, b' ' | b'\t' | b'\r') {
+                            self.pos = self.pos.saturating_add(1);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                b'\n' => {
+                    self.pos = self.pos.saturating_add(1);
                     self.push(TokenKind::Newline, start);
                 }
-                ' ' | '\t' | '\r' => {
-                    self.bump();
+                b'/' if self.peek_byte_at(1) == Some(b'/') => self.comment(start),
+                b'"' => self.string(start),
+                b'0'..=b'9' => self.number(start),
+                b if is_ident_start_byte(b) => self.ident(start),
+                b if b < 0x80 => self.operator_ascii(start, b),
+                _ => {
+                    if let Some(c) = self.peek() {
+                        self.operator(start, c);
+                    } else {
+                        break;
+                    }
                 }
-                '/' if self.peek_at(1) == Some('/') => self.comment(start),
-                '"' => self.string(start),
-                c if c.is_ascii_digit() => self.number(start),
-                c if is_ident_start(c) => self.ident(start),
-                _ => self.operator(start, c),
             }
         }
         let end = self.pos;
@@ -250,39 +323,47 @@ impl Lexer<'_, '_> {
     }
 
     fn comment(&mut self, start: usize) {
-        while let Some(c) = self.peek() {
-            if c == '\n' {
+        self.pos = self.pos.saturating_add(2);
+        while let Some(b) = self.peek_byte() {
+            if b == b'\n' {
                 break;
             }
-            self.bump();
+            self.pos = self.pos.saturating_add(1);
         }
-        let text = self.slice(start, self.pos).trim_end().to_string();
-        self.push(TokenKind::Comment(text), start);
+        if !self.skip_comments {
+            let text = self.slice(start, self.pos).trim_end().to_string();
+            self.push(TokenKind::Comment(text), start);
+        }
     }
 
     fn ident(&mut self, start: usize) {
-        while self.peek().is_some_and(is_ident_continue) {
-            self.bump();
+        self.pos = self.pos.saturating_add(1);
+        while self.peek_byte().is_some_and(is_ident_continue_byte) {
+            self.pos = self.pos.saturating_add(1);
         }
-        let word = self.slice(start, self.pos);
-        if word == "f" && self.peek() == Some('"') {
-            self.fstring(start);
-            return;
-        }
-        if word == "r" && self.raw_string_hashes().is_some() {
-            self.raw_string(start);
-            return;
-        }
-        if word == "b" && self.peek() == Some('\'') {
-            self.byte_lit(start);
-            return;
+        let word = self.text.get(start..self.pos).unwrap_or("");
+        if word.len() == 1 {
+            match word.as_bytes().first().copied() {
+                Some(b'f') if self.peek_byte() == Some(b'"') => {
+                    self.fstring(start);
+                    return;
+                }
+                Some(b'r') if self.raw_string_hashes().is_some() => {
+                    self.raw_string(start);
+                    return;
+                }
+                Some(b'b') if self.peek_byte() == Some(b'\'') => {
+                    self.byte_lit(start);
+                    return;
+                }
+                _ => {}
+            }
         }
         if let Some(kind) = keyword(word) {
             self.push(kind, start);
             return;
         }
-        let word = word.to_string();
-        if RESERVED_WORDS.contains(&word.as_str()) {
+        if RESERVED_WORDS.contains(&word) {
             self.error(
                 "E0010",
                 start,
@@ -290,18 +371,24 @@ impl Lexer<'_, '_> {
                 format!("`{word}` is a reserved word and cannot be used as an identifier"),
             );
         }
-        self.push(TokenKind::Ident(word), start);
+        self.push(TokenKind::Ident(String::from(word)), start);
     }
 
     /// Consume digits and `_` separators. Every `_` must be followed by a digit.
-    fn digits(&mut self) {
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                self.bump();
-            } else if c == '_' {
+    /// Returns whether any `_` was seen.
+    fn digits(&mut self) -> bool {
+        let mut saw_underscore = false;
+        while let Some(b) = self.peek_byte() {
+            if b.is_ascii_digit() {
+                self.pos = self.pos.saturating_add(1);
+            } else if b == b'_' {
+                saw_underscore = true;
                 let at = self.pos;
-                self.bump();
-                if !self.peek().is_some_and(|n| n.is_ascii_digit() || n == '_') {
+                self.pos = self.pos.saturating_add(1);
+                if !self
+                    .peek_byte()
+                    .is_some_and(|n| n.is_ascii_digit() || n == b'_')
+                {
                     self.error(
                         "E0017",
                         at,
@@ -313,20 +400,23 @@ impl Lexer<'_, '_> {
                 break;
             }
         }
+        saw_underscore
     }
 
     /// Consume digits in `radix` (`2`, `8`, `10`, or `16`) and `_` separators.
     fn radix_digits(&mut self, radix: u32) -> bool {
-        let is_digit = |c: char| c.is_digit(radix);
         let mut saw_digit = false;
-        while let Some(c) = self.peek() {
-            if is_digit(c) {
+        while let Some(b) = self.peek_byte() {
+            if radix_digit_byte(b, radix).is_some() {
                 saw_digit = true;
-                self.bump();
-            } else if c == '_' {
+                self.pos = self.pos.saturating_add(1);
+            } else if b == b'_' {
                 let at = self.pos;
-                self.bump();
-                if !self.peek().is_some_and(|n| is_digit(n) || n == '_') {
+                self.pos = self.pos.saturating_add(1);
+                if !self
+                    .peek_byte()
+                    .is_some_and(|n| radix_digit_byte(n, radix).is_some() || n == b'_')
+                {
                     self.error(
                         "E0017",
                         at,
@@ -342,23 +432,22 @@ impl Lexer<'_, '_> {
     }
 
     fn number(&mut self, start: usize) {
-        if self.peek() == Some('0')
-            && let Some(prefix) = self.peek_at(1)
+        if self.peek_byte() == Some(b'0')
+            && let Some(prefix) = self.peek_byte_at(1)
             && let Some(radix) = match prefix {
-                'x' | 'X' => Some(16),
-                'b' | 'B' => Some(2),
-                'o' | 'O' => Some(8),
+                b'x' | b'X' => Some(16),
+                b'b' | b'B' => Some(2),
+                b'o' | b'O' => Some(8),
                 _ => None,
             }
         {
-            self.bump();
-            self.bump();
+            self.pos = self.pos.saturating_add(2);
             let digits_start = self.pos;
             let saw_digit = self.radix_digits(radix);
-            if self.peek().is_some_and(is_ident_continue) {
+            if self.peek_byte().is_some_and(is_ident_continue_byte) {
                 let suffix_start = self.pos;
-                while self.peek().is_some_and(is_ident_continue) {
-                    self.bump();
+                while self.peek_byte().is_some_and(is_ident_continue_byte) {
+                    self.pos = self.pos.saturating_add(1);
                 }
                 self.error(
                     "E0017",
@@ -379,39 +468,36 @@ impl Lexer<'_, '_> {
                 self.push(TokenKind::Int(0), start);
                 return;
             }
-            let clean: String = self
-                .slice(digits_start, self.pos)
-                .chars()
-                .filter(|c| *c != '_')
-                .collect();
-            let kind = self.int_value_radix(&clean, radix, start);
+            let kind = self.int_value_radix_bytes(digits_start, self.pos, radix, start);
             self.push(kind, start);
             return;
         }
         let mut is_float = false;
-        self.digits();
-        if self.peek() == Some('.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
-            self.bump();
-            self.digits();
+        let mut saw_underscore = self.digits();
+        if self.peek_byte() == Some(b'.')
+            && self.peek_byte_at(1).is_some_and(|b| b.is_ascii_digit())
+        {
+            self.pos = self.pos.saturating_add(1);
+            saw_underscore |= self.digits();
             is_float = true;
         }
-        if matches!(self.peek(), Some('e' | 'E')) {
-            let next = self.peek_at(1);
-            let has_sign = matches!(next, Some('+' | '-'));
+        if matches!(self.peek_byte(), Some(b'e' | b'E')) {
+            let next = self.peek_byte_at(1);
+            let has_sign = matches!(next, Some(b'+' | b'-'));
             let digit_at = if has_sign { 2 } else { 1 };
-            if self.peek_at(digit_at).is_some_and(|c| c.is_ascii_digit()) {
-                self.bump();
-                if has_sign {
-                    self.bump();
-                }
-                self.digits();
+            if self
+                .peek_byte_at(digit_at)
+                .is_some_and(|b| b.is_ascii_digit())
+            {
+                self.pos = self.pos.saturating_add(digit_at);
+                saw_underscore |= self.digits();
                 is_float = true;
             }
         }
-        if self.peek().is_some_and(is_ident_continue) {
+        if self.peek_byte().is_some_and(is_ident_continue_byte) {
             let suffix_start = self.pos;
-            while self.peek().is_some_and(is_ident_continue) {
-                self.bump();
+            while self.peek_byte().is_some_and(is_ident_continue_byte) {
+                self.pos = self.pos.saturating_add(1);
             }
             self.error(
                 "E0017",
@@ -427,15 +513,20 @@ impl Lexer<'_, '_> {
             self.push(kind, start);
             return;
         }
-        let clean: String = self
-            .slice(start, self.pos)
-            .chars()
-            .filter(|c| *c != '_')
-            .collect();
         let kind = if is_float {
-            self.float_value(&clean, start)
+            if saw_underscore {
+                let clean: String = self
+                    .slice(start, self.pos)
+                    .chars()
+                    .filter(|c| *c != '_')
+                    .collect();
+                self.float_value(&clean, start)
+            } else {
+                let raw = self.text.get(start..self.pos).unwrap_or("");
+                self.float_value(raw, start)
+            }
         } else {
-            self.int_value(&clean, start)
+            self.int_value_radix_bytes(start, self.pos, 10, start)
         };
         self.push(kind, start);
     }
@@ -459,18 +550,25 @@ impl Lexer<'_, '_> {
         }
     }
 
-    fn int_value(&mut self, clean: &str, start: usize) -> TokenKind {
-        self.int_value_radix(clean, 10, start)
-    }
-
-    fn int_value_radix(&mut self, clean: &str, radix: u32, start: usize) -> TokenKind {
+    fn int_value_radix_bytes(
+        &mut self,
+        digits_start: usize,
+        digits_end: usize,
+        radix: u32,
+        start: usize,
+    ) -> TokenKind {
         let base = u64::from(radix);
         let mut value: Option<u64> = Some(0);
-        for c in clean.chars() {
-            let digit = c.to_digit(radix).map(u64::from);
-            value = value
-                .and_then(|v| v.checked_mul(base))
-                .and_then(|v| digit.and_then(|d| v.checked_add(d)));
+        if let Some(slice) = self.bytes.get(digits_start..digits_end) {
+            for &b in slice {
+                if b == b'_' {
+                    continue;
+                }
+                let digit = radix_digit_byte(b, radix).map(u64::from);
+                value = value
+                    .and_then(|v| v.checked_mul(base))
+                    .and_then(|v| digit.and_then(|d| v.checked_add(d)));
+            }
         }
         if value == Some(INT_MIN_MAGNITUDE) {
             return TokenKind::IntMinMagnitude;
@@ -710,23 +808,53 @@ impl Lexer<'_, '_> {
     }
 
     fn string(&mut self, start: usize) {
-        self.bump();
-        let mut value = String::new();
+        self.pos = self.pos.saturating_add(1); // opening '"'
+        let content_start = self.pos;
+        // Fast path: scan unescaped contiguous bytes until `"`, `\`, or `\n`.
+        while let Some(b) = self.peek_byte() {
+            if matches!(b, b'"' | b'\\' | b'\n') {
+                break;
+            }
+            self.pos = self.pos.saturating_add(1);
+        }
+        match self.peek_byte() {
+            Some(b'"') => {
+                let value = String::from(self.slice(content_start, self.pos));
+                self.pos = self.pos.saturating_add(1);
+                self.push(TokenKind::String(value), start);
+                return;
+            }
+            None | Some(b'\n') => {
+                let value = String::from(self.slice(content_start, self.pos));
+                self.unterminated(start);
+                self.push(TokenKind::String(value), start);
+                return;
+            }
+            _ => {}
+        }
+        let mut value = String::from(self.slice(content_start, self.pos));
         loop {
-            match self.peek() {
-                None | Some('\n') => {
+            let seg_start = self.pos;
+            while let Some(b) = self.peek_byte() {
+                if matches!(b, b'"' | b'\\' | b'\n') {
+                    break;
+                }
+                self.pos = self.pos.saturating_add(1);
+            }
+            if self.pos > seg_start {
+                value.push_str(self.slice(seg_start, self.pos));
+            }
+            match self.peek_byte() {
+                None | Some(b'\n') => {
                     self.unterminated(start);
                     break;
                 }
-                Some('"') => {
-                    self.bump();
+                Some(b'"') => {
+                    self.pos = self.pos.saturating_add(1);
                     break;
                 }
-                Some('\\') => self.escape(&mut value),
-                Some(c) => {
-                    self.bump();
-                    value.push(c);
-                }
+                Some(b'\\') => self.escape(&mut value),
+                Some(_) => break,
             }
         }
         self.push(TokenKind::String(value), start);
@@ -901,53 +1029,53 @@ impl Lexer<'_, '_> {
         }
     }
 
-    /// Lex an operator or punctuation token whose first char is `c`.
-    fn operator(&mut self, start: usize, c: char) {
-        self.bump();
-        let next = self.peek();
-        let (kind, two) = match (c, next) {
-            ('(', _) => (TokenKind::LParen, false),
-            (')', _) => (TokenKind::RParen, false),
-            ('{', _) => (TokenKind::LBrace, false),
-            ('}', _) => (TokenKind::RBrace, false),
-            ('[', _) => (TokenKind::LBracket, false),
-            (']', _) => (TokenKind::RBracket, false),
-            (',', _) => (TokenKind::Comma, false),
-            (';', _) => (TokenKind::Semi, false),
-            ('?', _) => (TokenKind::Question, false),
-            (':', Some(':')) => (TokenKind::ColonColon, true),
-            (':', _) => (TokenKind::Colon, false),
-            ('.', Some('.')) if self.peek_at(1) == Some('=') => {
-                self.bump();
+    /// Fast ASCII operator/punctuation dispatch.
+    fn operator_ascii(&mut self, start: usize, b: u8) {
+        self.pos = self.pos.saturating_add(1);
+        let next = self.peek_byte();
+        let (kind, two) = match (b, next) {
+            (b'(', _) => (TokenKind::LParen, false),
+            (b')', _) => (TokenKind::RParen, false),
+            (b'{', _) => (TokenKind::LBrace, false),
+            (b'}', _) => (TokenKind::RBrace, false),
+            (b'[', _) => (TokenKind::LBracket, false),
+            (b']', _) => (TokenKind::RBracket, false),
+            (b',', _) => (TokenKind::Comma, false),
+            (b';', _) => (TokenKind::Semi, false),
+            (b'?', _) => (TokenKind::Question, false),
+            (b':', Some(b':')) => (TokenKind::ColonColon, true),
+            (b':', _) => (TokenKind::Colon, false),
+            (b'.', Some(b'.')) if self.peek_byte_at(1) == Some(b'=') => {
+                self.pos = self.pos.saturating_add(1);
                 (TokenKind::DotDotEq, true)
             }
-            ('.', Some('.')) => (TokenKind::DotDot, true),
-            ('.', _) => (TokenKind::Dot, false),
-            ('-', Some('>')) => (TokenKind::Arrow, true),
-            ('-', Some('=')) => (TokenKind::MinusEq, true),
-            ('-', _) => (TokenKind::Minus, false),
-            ('=', Some('>')) => (TokenKind::FatArrow, true),
-            ('=', Some('=')) => (TokenKind::EqEq, true),
-            ('=', _) => (TokenKind::Eq, false),
-            ('+', Some('=')) => (TokenKind::PlusEq, true),
-            ('+', _) => (TokenKind::Plus, false),
-            ('*', Some('=')) => (TokenKind::StarEq, true),
-            ('*', _) => (TokenKind::Star, false),
-            ('/', Some('=')) => (TokenKind::SlashEq, true),
-            ('/', _) => (TokenKind::Slash, false),
-            ('%', Some('=')) => (TokenKind::PercentEq, true),
-            ('%', _) => (TokenKind::Percent, false),
-            ('!', Some('=')) => (TokenKind::BangEq, true),
-            ('!', _) => (TokenKind::Bang, false),
-            ('<', Some('=')) => (TokenKind::LtEq, true),
-            ('<', _) => (TokenKind::Lt, false),
-            ('>', Some('=')) => (TokenKind::GtEq, true),
-            ('>', _) => (TokenKind::Gt, false),
-            ('&', Some('&')) => (TokenKind::AmpAmp, true),
-            ('|', Some('|')) => (TokenKind::PipePipe, true),
-            ('|', Some('>')) => (TokenKind::PipeGt, true),
-            ('|', _) => (TokenKind::Pipe, false),
-            ('&', _) => {
+            (b'.', Some(b'.')) => (TokenKind::DotDot, true),
+            (b'.', _) => (TokenKind::Dot, false),
+            (b'-', Some(b'>')) => (TokenKind::Arrow, true),
+            (b'-', Some(b'=')) => (TokenKind::MinusEq, true),
+            (b'-', _) => (TokenKind::Minus, false),
+            (b'=', Some(b'>')) => (TokenKind::FatArrow, true),
+            (b'=', Some(b'=')) => (TokenKind::EqEq, true),
+            (b'=', _) => (TokenKind::Eq, false),
+            (b'+', Some(b'=')) => (TokenKind::PlusEq, true),
+            (b'+', _) => (TokenKind::Plus, false),
+            (b'*', Some(b'=')) => (TokenKind::StarEq, true),
+            (b'*', _) => (TokenKind::Star, false),
+            (b'/', Some(b'=')) => (TokenKind::SlashEq, true),
+            (b'/', _) => (TokenKind::Slash, false),
+            (b'%', Some(b'=')) => (TokenKind::PercentEq, true),
+            (b'%', _) => (TokenKind::Percent, false),
+            (b'!', Some(b'=')) => (TokenKind::BangEq, true),
+            (b'!', _) => (TokenKind::Bang, false),
+            (b'<', Some(b'=')) => (TokenKind::LtEq, true),
+            (b'<', _) => (TokenKind::Lt, false),
+            (b'>', Some(b'=')) => (TokenKind::GtEq, true),
+            (b'>', _) => (TokenKind::Gt, false),
+            (b'&', Some(b'&')) => (TokenKind::AmpAmp, true),
+            (b'|', Some(b'|')) => (TokenKind::PipePipe, true),
+            (b'|', Some(b'>')) => (TokenKind::PipeGt, true),
+            (b'|', _) => (TokenKind::Pipe, false),
+            (b'&', _) => {
                 self.error(
                     "E0011",
                     start,
@@ -956,8 +1084,8 @@ impl Lexer<'_, '_> {
                 );
                 return;
             }
-            ('#', Some('!')) => {
-                self.bump();
+            (b'#', Some(b'!')) => {
+                self.pos = self.pos.saturating_add(1);
                 self.error(
                     "E0011",
                     start,
@@ -981,8 +1109,23 @@ impl Lexer<'_, '_> {
             }
         };
         if two {
-            self.bump();
+            self.pos = self.pos.saturating_add(1);
         }
         self.push(kind, start);
+    }
+
+    /// Lex an operator or punctuation token whose first char is `c` (non-ASCII fallback).
+    fn operator(&mut self, start: usize, _c: char) {
+        self.bump();
+        while self.peek().is_some_and(|n| !is_known_start(n)) {
+            self.bump();
+        }
+        let found = self.slice(start, self.pos).to_string();
+        self.error(
+            "E0011",
+            start,
+            self.pos,
+            format!("unexpected character(s) `{found}`"),
+        );
     }
 }

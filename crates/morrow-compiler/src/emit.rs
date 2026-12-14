@@ -36,6 +36,7 @@
 //!   with `Call` operands and test descriptors remapped. Importing a large module therefore
 //!   only ships the functions a program actually calls.
 
+use crate::sources::Sources;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -47,21 +48,21 @@ use morrow_bytecode::{
 };
 use morrow_core::sha256::sha256_hex;
 use morrow_core::{
-    OPTION_TYPE_ID, RESULT_TYPE_ID, SourceSet, Span, TrapKind, TypeId, TypeRef, canonicalize_float,
-    compute_line_col,
+    LineCol, OPTION_TYPE_ID, RESULT_TYPE_ID, SourceId, SourceSet, Span, TrapKind, TypeId, TypeRef,
+    canonicalize_float,
 };
 use morrow_syntax::{AssignOp, BinOp, UnaryOp};
 
 use crate::hir::{
     HirBlock, HirClause, HirConstValue, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep,
     HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
-    HirProgram, HirResultHofKind, HirStmt, HirStmtKind, direct_calls,
+    HirProgram, HirResultHofKind, HirStmt, HirStmtKind, visit_block, visit_expr,
 };
 
 /// New index of every function reachable from exports and tests (`None` when pruned).
 fn reachable_funcs(hir: &HirProgram) -> Vec<Option<u32>> {
     let mut keep = alloc::vec![false; hir.funcs.len()];
-    let mut work: Vec<u32> = Vec::new();
+    let mut work: Vec<u32> = Vec::with_capacity(hir.funcs.len());
     for (idx, func) in hir.funcs.iter().enumerate() {
         if func.is_export
             && let Ok(idx) = u32::try_from(idx)
@@ -82,7 +83,22 @@ fn reachable_funcs(hir: &HirProgram) -> Vec<Option<u32>> {
         }
         *slot = true;
         if let Some(func) = usize::try_from(idx).ok().and_then(|i| hir.funcs.get(i)) {
-            work.extend(direct_calls(func).0);
+            let mut push_call = |e: &HirExpr| {
+                if let HirExprKind::CallFn { func_idx, .. } = &e.kind
+                    && usize::try_from(*func_idx)
+                        .ok()
+                        .and_then(|i| keep.get(i).copied())
+                        == Some(false)
+                {
+                    work.push(*func_idx);
+                }
+            };
+            if let Some(contracts) = &func.contracts {
+                for clause in contracts.prologue.iter().chain(&contracts.ensures) {
+                    visit_expr(&clause.cond, &mut push_call);
+                }
+            }
+            visit_block(&func.body, &mut push_call);
         }
     }
     let mut next: u32 = 0;
@@ -128,7 +144,7 @@ pub fn local_tables(hir: &HirProgram) -> Vec<Vec<LocalSymbol>> {
 
 /// Emit a canonical, unoptimized `Program` from a checked `HirProgram`.
 pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
-    emit_impl(hir, sources, None)
+    emit_borrowed(hir, &Sources::new(sources), None)
 }
 
 /// Emit exactly the `Program` [`emit`] produces, plus a [`DebugSidecar`] describing it.
@@ -139,7 +155,7 @@ pub fn emit(hir: &HirProgram, sources: &SourceSet) -> Program {
 /// `encode(&program)` is byte-for-byte the plain emission.
 pub fn emit_with_sidecar(hir: &HirProgram, sources: &SourceSet) -> (Program, DebugSidecar) {
     let mut prov = Provenance::default();
-    let program = emit_impl(hir, sources, Some(&mut prov));
+    let program = emit_borrowed(hir, &Sources::new(sources), Some(&mut prov));
     let defaults = hir
         .field_defaults
         .iter()
@@ -168,7 +184,7 @@ fn source_idx(span: Span) -> u16 {
 
 /// Construction and branch sites collected while emitting (see [`emit_with_sidecar`]).
 #[derive(Debug, Default)]
-struct Provenance {
+pub(crate) struct Provenance {
     constructions: Vec<ConstructionSite>,
     branches: Vec<BranchSite>,
 }
@@ -196,11 +212,139 @@ impl Provenance {
     }
 }
 
-fn emit_impl(hir: &HirProgram, sources: &SourceSet, mut prov: Option<&mut Provenance>) -> Program {
+/// Byte offsets of line starts and UTF-8 continuation bytes. Count the latter
+/// to recover character columns without rescanning long non-ASCII lines.
+#[derive(Clone, Default)]
+struct Offsets {
+    starts: Vec<u32>,
+    continuations: Vec<u32>,
+}
+
+impl Offsets {
+    fn index(text: &str) -> Self {
+        let mut offsets = Self::default();
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                offsets.starts.push(len_u32(i.saturating_add(1)));
+            } else if b & 0xc0 == 0x80 {
+                offsets.continuations.push(len_u32(i));
+            }
+        }
+        offsets
+    }
+
+    fn location(&self, offset: u32) -> LineCol {
+        let n = self.starts.partition_point(|&start| start <= offset);
+        let start = n
+            .checked_sub(1)
+            .and_then(|i| self.starts.get(i))
+            .copied()
+            .unwrap_or(0);
+        let before = |end| self.continuations.partition_point(|&i| i < end);
+        let extra = len_u32(before(offset).saturating_sub(before(start)));
+        LineCol {
+            line: len_u32(n).saturating_add(1),
+            col: offset
+                .saturating_sub(start)
+                .saturating_sub(extra)
+                .saturating_add(1),
+        }
+    }
+}
+
+struct SourceLineIndex {
+    files: Vec<Option<Offsets>>,
+}
+
+impl SourceLineIndex {
+    fn new(file_count: usize) -> Self {
+        Self {
+            files: alloc::vec![None; file_count],
+        }
+    }
+
+    fn line_col(&mut self, sources: &Sources<'_>, source: SourceId, byte_offset: u32) -> LineCol {
+        let Some(file) = sources.get_by_id(source) else {
+            return LineCol::default();
+        };
+        let Some(slot) = usize::try_from(source.0)
+            .ok()
+            .and_then(|i| self.files.get_mut(i))
+        else {
+            return morrow_core::compute_line_col(file.text, byte_offset);
+        };
+        slot.get_or_insert_with(|| Offsets::index(file.text))
+            .location(byte_offset.min(len_u32(file.text.len())))
+    }
+}
+
+#[test]
+fn indexed_locations_match_scanning_at_every_byte() {
+    for s in ["", "\r\n\n", "ascii\n", "é\nλ 👩‍💻\r\n\nñ"] {
+        let offsets = Offsets::index(s);
+        for pos in 0..=len_u32(s.len()) {
+            assert_eq!(offsets.location(pos), morrow_core::compute_line_col(s, pos));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_fn_body(
+    func: &HirFn,
+    func_idx: u32,
+    emitter: &mut FnEmitter<'_>,
+    prov: Option<&mut Provenance>,
+    bad_bytecode: u32,
+    sources: &Sources<'_>,
+    line_index: &mut SourceLineIndex,
+    code: &mut Vec<u32>,
+    debug_entries: &mut Vec<DebugEntry>,
+) -> (u32, u32, u32, u32) {
+    // Compiler helpers have no source file in the user's SourceSet. Keep
+    // the caller's method span, without claiming guest lines or branches.
+    emitter.reset(
+        func.local_count,
+        prov.is_some() && func.span.source != crate::casing::SOURCE,
+    );
+    emitter.emit_fn(func);
+    emitter.finalize();
+    if let Some(prov) = prov {
+        let constructions = core::mem::take(&mut emitter.constructions);
+        let branches = core::mem::take(&mut emitter.branches);
+        prov.add(func_idx, constructions, branches);
+    }
+    let code_start = len_u32(code.len());
+    let code_len = len_u32(emitter.code.len());
+    code.reserve(emitter.code.len());
+    for &(op, operand) in &emitter.code {
+        code.push(encode_inst(op, operand).unwrap_or(bad_bytecode));
+    }
+    debug_entries.reserve(emitter.debug.len());
+    for &(pc, span) in &emitter.debug {
+        let pos = line_index.line_col(sources, span.source, span.start);
+        debug_entries.push(DebugEntry {
+            func_idx,
+            pc,
+            source_id: span.source.0,
+            byte_start: span.start,
+            byte_end: span.end,
+            line: pos.line,
+            col: pos.col,
+        });
+    }
+    (emitter.max_locals, emitter.max_stack, code_start, code_len)
+}
+
+pub(crate) fn emit_borrowed(
+    hir: &HirProgram,
+    sources: &Sources<'_>,
+    mut prov: Option<&mut Provenance>,
+) -> Program {
     let mut pool = Pool::default();
-    let mut code: Vec<u32> = Vec::new();
+    let mut code: Vec<u32> = Vec::with_capacity(hir.funcs.len().saturating_mul(16));
     let mut funcs: Vec<FuncDesc> = Vec::with_capacity(hir.funcs.len());
-    let mut debug_entries: Vec<DebugEntry> = Vec::new();
+    let mut debug_entries: Vec<DebugEntry> = Vec::with_capacity(hir.funcs.len().saturating_mul(4));
+    let mut line_index = SourceLineIndex::new(sources.files.len());
     let bad_bytecode = encode_inst(Op::Trap, TrapKind::BadBytecode.code()).unwrap_or(0);
     let remap = reachable_funcs(hir);
     let new_idx = |old: u32| {
@@ -210,48 +354,31 @@ fn emit_impl(hir: &HirProgram, sources: &SourceSet, mut prov: Option<&mut Proven
             .unwrap_or(u32::MAX)
     };
 
-    for (func, mapped) in hir.funcs.iter().zip(&remap) {
-        let Some(func_idx) = *mapped else {
-            continue;
-        };
-        let mut emitter = FnEmitter::new(&mut pool, func.local_count, &remap);
-        // Compiler helpers have no source file in the user's SourceSet. Keep
-        // the caller's method span, without claiming guest lines or branches.
-        emitter.provenance = prov.is_some() && func.span.source != crate::casing::SOURCE;
-        emitter.emit_fn(func);
-        let out = emitter.finish();
-        if let Some(prov) = prov.as_deref_mut() {
-            prov.add(func_idx, out.constructions, out.branches);
-        }
-        let code_start = u32::try_from(code.len()).unwrap_or(u32::MAX);
-        let code_len = u32::try_from(out.code.len()).unwrap_or(u32::MAX);
-        code.extend(
-            out.code
-                .iter()
-                .map(|&(op, operand)| encode_inst(op, operand).unwrap_or(bad_bytecode)),
-        );
-        funcs.push(FuncDesc {
-            name: func.name.clone(),
-            is_export: func.is_export,
-            sig: func.sig.clone(),
-            local_count: out.local_count,
-            max_stack: out.max_stack,
-            code_start,
-            code_len,
-        });
-        for (pc, span) in out.debug {
-            let pos = sources
-                .get_by_id(span.source)
-                .map(|file| compute_line_col(&file.text, span.start))
-                .unwrap_or_default();
-            debug_entries.push(DebugEntry {
+    {
+        let mut emitter = FnEmitter::new(&mut pool, 0, &remap);
+        for (func, mapped) in hir.funcs.iter().zip(&remap) {
+            let Some(func_idx) = *mapped else {
+                continue;
+            };
+            let (local_count, max_stack, code_start, code_len) = emit_fn_body(
+                func,
                 func_idx,
-                pc,
-                source_id: span.source.0,
-                byte_start: span.start,
-                byte_end: span.end,
-                line: pos.line,
-                col: pos.col,
+                &mut emitter,
+                prov.as_deref_mut(),
+                bad_bytecode,
+                sources,
+                &mut line_index,
+                &mut code,
+                &mut debug_entries,
+            );
+            funcs.push(FuncDesc {
+                name: func.name.clone(),
+                is_export: func.is_export,
+                sig: func.sig.clone(),
+                local_count,
+                max_stack,
+                code_start,
+                code_len,
             });
         }
     }
@@ -285,7 +412,7 @@ fn emit_impl(hir: &HirProgram, sources: &SourceSet, mut prov: Option<&mut Proven
         externs: hir.externs.clone(),
         funcs,
         code,
-        debug_sources: sources.files().iter().map(|f| f.name.clone()).collect(),
+        debug_sources: sources.files.iter().map(|f| String::from(f.name)).collect(),
         debug_entries,
         type_refs: pool.type_refs,
         tests: hir
@@ -500,15 +627,6 @@ fn pattern_bindings(pattern: &HirPattern, out: &mut Vec<u32>) {
     }
 }
 
-struct FnOutput {
-    code: Vec<(Op, u32)>,
-    local_count: u32,
-    max_stack: u32,
-    debug: Vec<(u32, Span)>,
-    constructions: Vec<FnConstruction>,
-    branches: Vec<FnBranch>,
-}
-
 /// A `MakeRecord` at function-relative `pc` (provenance only).
 struct FnConstruction {
     pc: u32,
@@ -574,8 +692,27 @@ impl<'p> FnEmitter<'p> {
         }
     }
 
-    fn finish(mut self) -> FnOutput {
-        for (code_idx, label) in core::mem::take(&mut self.fixups) {
+    fn reset(&mut self, local_count: u32, provenance: bool) {
+        self.code.clear();
+        self.labels.clear();
+        self.fixups.clear();
+        self.height = 0;
+        self.max_stack = 0;
+        self.reachable = true;
+        self.next_temp = local_count;
+        self.max_locals = local_count;
+        self.loops.clear();
+        self.span = Span::default();
+        self.debug.clear();
+        self.provenance = provenance;
+        self.branch_tag = None;
+        self.constructions.clear();
+        self.branches.clear();
+        self.epilogue = None;
+    }
+
+    fn finalize(&mut self) {
+        for &(code_idx, label) in &self.fixups {
             let target = self.labels.get(label).and_then(|l| l.pc).unwrap_or(0);
             if let Some(inst) = self.code.get_mut(code_idx) {
                 inst.1 = target;
@@ -624,14 +761,6 @@ impl<'p> FnEmitter<'p> {
             {
                 inst.1 = cur;
             }
-        }
-        FnOutput {
-            code: self.code,
-            local_count: self.max_locals,
-            max_stack: self.max_stack,
-            debug: self.debug,
-            constructions: self.constructions,
-            branches: self.branches,
         }
     }
 

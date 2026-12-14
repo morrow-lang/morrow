@@ -62,7 +62,7 @@ const RESERVED_VALUE_NAMES: [&str; 4] = ["Some", "None", "Ok", "Err"];
 /// Diagnostic sink that counts errors and respects `CompileLimits::max_diagnostics`.
 #[derive(Debug)]
 pub struct Diags<'d> {
-    pub sources: Option<&'d morrow_core::SourceSet>,
+    pub(crate) sources: Option<&'d crate::sources::Sources<'d>>,
     out: &'d mut Vec<Diagnostic>,
     max: usize,
     errors: usize,

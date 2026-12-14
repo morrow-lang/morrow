@@ -213,6 +213,9 @@ pub fn verify_capabilities(
     func_caps: &[Option<&ResolvedCaps>],
     d: &mut Diags<'_>,
 ) {
+    if g.externs.is_empty() {
+        return;
+    }
     let has_fn_caps = func_caps.iter().any(Option::is_some);
     let has_expect_caps = g
         .expect_fns
@@ -342,6 +345,9 @@ pub fn verify_pure_exprs(
     items: &[(String, Span, Vec<&HirExpr>)],
     d: &mut Diags<'_>,
 ) {
+    if g.externs.is_empty() || items.is_empty() {
+        return;
+    }
     let cg = CallGraph::build(g, funcs);
     let allowed = BTreeSet::new();
     for (what, span, exprs) in items {
