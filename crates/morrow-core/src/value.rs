@@ -119,19 +119,18 @@ impl HostValue {
     }
 
     /// Construct a canonical sorted `HostValue::Map` (later duplicate keys win).
-    pub fn map_from_entries(entries: Vec<(MapKey, Self)>) -> Self {
-        let mut sorted: Vec<(MapKey, Self)> = Vec::new();
-        for (k, v) in entries {
-            match sorted.binary_search_by(|(ek, _)| ek.cmp(&k)) {
-                Ok(pos) => {
-                    if let Some(slot) = sorted.get_mut(pos) {
-                        slot.1 = v;
-                    }
-                }
-                Err(pos) => sorted.insert(pos, (k, v)),
+    pub fn map_from_entries(mut entries: Vec<(MapKey, Self)>) -> Self {
+        // Stable sort preserves insertion order within each key. dedup_by passes
+        // the later item first and keeps the earlier slot.
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.dedup_by(|later, earlier| {
+            if later.0 != earlier.0 {
+                return false;
             }
-        }
-        Self::Map(sorted)
+            core::mem::swap(&mut earlier.1, &mut later.1);
+            true
+        });
+        Self::Map(entries)
     }
 
     /// Format this value in Morrow's canonical printable form (used by CLI & conformance).

@@ -49,23 +49,34 @@ impl JsonWriter {
     }
 
     pub fn push_str(&mut self, value: &str) {
-        self.buf.push('"');
-        for ch in value.chars() {
-            match ch {
-                '"' => self.buf.push_str("\\\""),
-                '\\' => self.buf.push_str("\\\\"),
-                '\x08' => self.buf.push_str("\\b"),
-                '\x0C' => self.buf.push_str("\\f"),
-                '\n' => self.buf.push_str("\\n"),
-                '\r' => self.buf.push_str("\\r"),
-                '\t' => self.buf.push_str("\\t"),
-                c if u32::from(c) < 0x20 => {
-                    let code = u32::from(c);
-                    let _ = write!(self.buf, "\\u{code:04x}");
-                }
-                c => self.buf.push(c),
+        Self::write_quoted(&mut self.buf, value);
+    }
+
+    /// Append one quoted JSON string to an existing buffer.
+    pub fn write_quoted(out: &mut String, value: &str) {
+        out.push('"');
+        let mut start = 0;
+        for (i, byte) in value.bytes().enumerate() {
+            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                continue;
             }
+            // Only ASCII escapes split a run, so both offsets are UTF-8 boundaries.
+            out.push_str(value.get(start..i).unwrap_or_default());
+            match byte {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                8 => out.push_str("\\b"),
+                12 => out.push_str("\\f"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                _ => {
+                    let _ = write!(out, "\\u{byte:04x}");
+                }
+            }
+            start = i.saturating_add(1);
         }
-        self.buf.push('"');
+        out.push_str(value.get(start..).unwrap_or_default());
+        out.push('"');
     }
 }
