@@ -12,7 +12,8 @@ if [[ ${1:-current} != current ]]; then
     root="$work/base"
     mkdir "$root"
     git archive "$1" | tar -xf - -C "$root"
-else
+fi
+if [[ ${1:-current} == current || ${2:-} == strict ]]; then
     features+=(--features strict)
     strict='"morrow/strict-config"'
 fi
@@ -40,5 +41,9 @@ morrow = { package = "morrow-lang", path = "$root/crates/morrow" }
 TOML
 cargo build --manifest-path "$work/host/Cargo.toml" --release "${features[@]}"
 for bin in config-host wide; do
+    if [[ -n ${CONFIG_BENCH_OUT:-} ]]; then
+        mkdir -p "$CONFIG_BENCH_OUT"
+        cp "$work/host/target/release/$bin" "$CONFIG_BENCH_OUT/$bin"
+    fi
     "$work/host/target/release/$bin"
 done

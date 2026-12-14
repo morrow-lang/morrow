@@ -1,6 +1,6 @@
 # Configuration measurements
 
-Run from the checkout on Linux. The scripts use a temporary Cargo project and pin `stats_alloc` 0.1.10 there. The SDK has no new dependency. The baseline uses a local Git archive and the same benchmark sources. Only the checkout run includes strict workloads.
+Run from the checkout on Linux. The scripts use a temporary Cargo project and pin `stats_alloc` 0.1.10 there. The SDK has no new dependency. The baseline uses a local Git archive and the same benchmark sources. Pass `strict` after a revision that already supports strict inputs to include those workloads. The checkout includes them by default.
 
 ```sh
 benchmarks/config/run.sh ea7e3c5
@@ -13,6 +13,35 @@ uv run --no-project --with jsonschema python benchmarks/config/check_schema.py
 The last command checks the machine schema with an independent Draft 2020-12 validator. It compares 21 complete machine inputs and 11 production patch inputs with strict CLI evaluation. It skips cross-field predicates that only the guest can evaluate.
 
 For paired startup and size, extract `git archive ea7e3c5` into an empty directory. Run `cargo build --release` there and give both binary paths to `startup.py`. Use `wc -c` on both binaries and shared libraries. The script alternates order and measures launch through exit over 51 trials after four warmups.
+
+## Release check for 1.4.0
+
+This comparison isolates the changes since `93e8e76`, which already had patches and strict layers. For the original 1.3.0 baseline, see the next section. Reproduce the release check on Linux with a free CPU in place of CPU 2.
+
+```sh
+CONFIG_BENCH_OUT=target/v14base benchmarks/config/run.sh 93e8e76 strict
+CONFIG_BENCH_OUT=target/v14now benchmarks/config/run.sh
+for round in 1 2 3 4 5; do
+    for build in base now; do
+        taskset -c 2 "target/v14$build/config-host" >"target/$build.$round"
+    done
+done
+```
+
+On the same Ryzen 7 PRO 7840U, the median of five runs per build gave these results. Each run takes the median of seven batches. Other builds ran on the machine, so small differences are inconclusive.
+
+| Workload | `93e8e76` | 1.4.0 candidate |
+| --- | ---: | ---: |
+| Compile a small service | 42.39 µs | 44.95 µs |
+| Compile with configuration metadata | 45.27 µs | 47.71 µs |
+| Unrelated prepared addition | 108 ns | 110 ns |
+| Prepared evaluation of 1,024 workers | 151.64 µs | 152.62 µs |
+| Compose 64 layers | 19.02 µs | 19.11 µs |
+| Compose 64 layers and track one input | 26.55 µs | 27.02 µs |
+| Compare plans with 1,024 workers | 1.880 ms | 1.891 ms |
+| Peak RSS of the whole benchmark | 24,256 KiB | 24,220 KiB |
+
+Both compilers produced the same 1,723-byte image (SHA-256 `4ffc8749de4af5fdcf051066ad4149c135e8ecfc2862d92c6765302b32629e41`). Both prepared runs used 32,063 fuel, 65,920 logical peak bytes, 1,029 allocations and 73,808 allocated bytes for 1,024 workers. The browser build grew from 792,079 to 862,789 bytes compressed with gzip as it gained strict configuration support. The VM-only build does not link that code.
 
 ## Original strict configuration run at `5e5ec23`
 
