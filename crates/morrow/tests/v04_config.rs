@@ -567,3 +567,51 @@ fn cache_envelope_round_trips_compiled_programs() {
     reordered.add("app", CONFIG).unwrap();
     assert_eq!(source_fingerprint(&reordered, "app"), changed);
 }
+
+#[test]
+fn compact_json_sorts_unsorted_host_maps_and_preserves_escaped_strings() {
+    use morrow::{MapKey, MapKeyType};
+    let p = program();
+    let ty = TypeRef::Map(MapKeyType::Int, Box::new(TypeRef::String));
+    let val = HostValue::Map(
+        [10, -5, 2]
+            .into_iter()
+            .map(|n| (MapKey::Int(n), HostValue::String(format!("λ\n\"{n}"))))
+            .collect(),
+    );
+    let json = value_to_typed_json(&p, &ty, &val).unwrap();
+    assert_eq!(json, r#"{"-5":"λ\n\"-5","2":"λ\n\"2","10":"λ\n\"10"}"#);
+    let pretty = format_value(&p, &ty, &val, ConfigFormat::JsonPretty).unwrap();
+    assert!(diff_json(&json, &pretty).unwrap().is_empty());
+}
+
+#[test]
+fn diff_interleaves_changes_in_byte_order_before_pointer_escaping() {
+    let a = r#"{"z":0,"x":{"unchanged":1},"~":2,"/":[1,2],"β":5}"#;
+    let b = r#"{"β":4,"/":[1,3],"a":2,"x":{"unchanged":1},"~":null}"#;
+    let diff = diff_json(a, b).unwrap();
+    let paths: Vec<_> = diff.entries.iter().map(|e| e.pointer.as_str()).collect();
+    assert_eq!(paths, ["/~1/1", "/a", "/z", "/~0", "/β"]);
+}
+
+#[test]
+fn legacy_fields_cannot_come_from_neighboring_objects() {
+    let p = morrow::compile_single(
+        "app",
+        r"
+record Row { a: Option<String>, b: Option<Int> }
+record Required { a: Int }
+pub pure fn rows(xs: List<Row>) -> List<Row> { xs }
+pub pure fn required(xs: List<Required>) -> List<Required> { xs }
+",
+    )
+    .unwrap();
+    let ty = export_output_type(&p, "rows").unwrap();
+    let rows = parse_typed_json_arg(&p, &ty, r#"[{},{"a":"\u03bb"},{"b":99}]"#).unwrap();
+    assert_eq!(
+        value_to_typed_json(&p, &ty, &rows).unwrap(),
+        r#"[{"a":null,"b":null},{"a":"λ","b":null},{"a":null,"b":99}]"#
+    );
+    let ty = export_output_type(&p, "required").unwrap();
+    assert!(parse_typed_json_arg(&p, &ty, r#"[{},{"a":42}]"#).is_err());
+}

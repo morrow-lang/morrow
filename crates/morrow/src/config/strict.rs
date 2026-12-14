@@ -3,13 +3,13 @@
 
 use std::{collections::BTreeMap, fmt, fmt::Write as _, sync::Arc};
 
-use morrow_compiler::config::{Metadata, Origin, Ranges};
+use morrow_compiler::config::{Bounds, Metadata, Origin, Ranges};
 use morrow_core::{FieldDef, Span, TypeId, compute_line_col};
 
 use super::{
-    CompileError, CompileOptions, ConfigError, ConfigFormat, DecodeRecords, HostValue, Json,
-    MAX_DEPTH, Program, SourceSet, TypeDef, TypeRef, compact, decode_err, from_node, json_read,
-    none_value, obj, s,
+    CompileError, CompileOptions, ConfigError, ConfigFormat, DecodeArenaRecords, HostValue, Json,
+    MAX_DEPTH, PathFrame, Program, SourceSet, TypeDef, TypeRef, compact, decode_err,
+    from_arena_node, json_read, none_value, obj, s,
 };
 
 mod derived;
@@ -25,6 +25,7 @@ mod provenance;
 mod ranges;
 mod schema;
 
+use json_read::{ArenaNode, JsonArena, NodeId};
 use provenance::{Found, Origin as Source, Route};
 
 const MAX_BYTES: usize = 4 << 20;
@@ -41,7 +42,9 @@ pub fn validate_config_json(text: &str) -> Result<(), ConfigError> {
         return Err(decode_err("configuration exceeds 4 MiB"));
     }
     let mut remaining = MAX_VALUES;
-    json_read::parse_limited(text, 63, &mut remaining)
+    let mut arena = JsonArena::new();
+    arena
+        .parse_limited(text, 63, &mut remaining)
         .map(drop)
         .map_err(decode_err)
 }
@@ -316,6 +319,56 @@ impl fmt::Display for ConfigExplanation {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum DefaultSlot {
+    None,
+    Value(usize),
+    Unmaterializable(Span),
+}
+
+const FLAG_HAS_ORIGIN: u8 = 1 << 0;
+const FLAG_CLEARABLE: u8 = 1 << 1;
+const FLAG_HAS_RANGES: u8 = 1 << 2;
+const FLAG_SKIP_EXPLICIT_RANGES: u8 = 1 << 3;
+
+#[derive(Debug, Clone, Copy)]
+struct FieldPlan {
+    default: DefaultSlot,
+    int_bounds: Option<Bounds>,
+    flags: u8,
+}
+
+impl FieldPlan {
+    #[inline]
+    const fn has_origin(self) -> bool {
+        (self.flags & FLAG_HAS_ORIGIN) != 0
+    }
+
+    #[inline]
+    const fn clearable(self) -> bool {
+        (self.flags & FLAG_CLEARABLE) != 0
+    }
+
+    #[inline]
+    const fn has_ranges(self) -> bool {
+        (self.flags & FLAG_HAS_RANGES) != 0
+    }
+
+    #[inline]
+    const fn skip_explicit_ranges(self) -> bool {
+        (self.flags & FLAG_SKIP_EXPLICIT_RANGES) != 0
+    }
+}
+
+type ParamSlices<'a> = (&'a [(String, Ranges)], &'a [TypeRef]);
+
+#[derive(Debug, Clone, Copy)]
+struct RecordSlot {
+    start: u32,
+    len: u32,
+    indexed: bool,
+}
+
 /// A verified immutable image and the source facts needed for strict configuration.
 #[derive(Debug)]
 pub struct ConfigProgram {
@@ -327,6 +380,9 @@ pub struct ConfigProgram {
     root: String,
     // Small records use a linear scan. Index wider records once per compilation.
     indexes: BTreeMap<TypeId, BTreeMap<String, usize>>,
+    // Flat O(1) lookup tables indexed by `TypeId.0 - USER_TYPE_START`.
+    record_slots: Vec<RecordSlot>,
+    field_plans: Vec<FieldPlan>,
 }
 
 impl ConfigProgram {
@@ -342,7 +398,7 @@ impl ConfigProgram {
     /// Encode a value for strict composition. Nested options remain distinct,
     /// and generated patches omit fields whose outer option is absent.
     pub fn value_json(&self, ty: &TypeRef, value: &HostValue) -> Result<String, ConfigError> {
-        self.input_node(ty, value).map(|node| compact(&node))
+        super::project_json(&self.program, ty, value, Some(&self.meta.patches))
     }
 
     /// Render a strict value. Use JSON for lossless round trips.
@@ -352,6 +408,11 @@ impl ConfigProgram {
         value: &HostValue,
         format: ConfigFormat,
     ) -> Result<String, ConfigError> {
+        if format == ConfigFormat::Json {
+            let mut text = self.value_json(ty, value)?;
+            text.push('\n');
+            return Ok(text);
+        }
         super::render_node(&self.input_node(ty, value)?, format)
     }
 
@@ -374,24 +435,7 @@ impl ConfigProgram {
             );
             return Err(CompileError::new(vec![diag], sources));
         }
-        let mut indexes = BTreeMap::new();
-        for (i, def) in program.types.defs().iter().enumerate() {
-            if let TypeDef::Record { fields, .. } = def
-                && fields.len() > 8
-                && let Some(id) = u16::try_from(i)
-                    .ok()
-                    .and_then(|i| morrow_core::USER_TYPE_START.checked_add(i))
-            {
-                indexes.insert(
-                    TypeId(id),
-                    fields
-                        .iter()
-                        .enumerate()
-                        .map(|(i, f)| (f.name.clone(), i))
-                        .collect(),
-                );
-            }
-        }
+        let (indexes, record_slots, field_plans) = build_record_plans(&program, &meta);
         Ok(Self {
             #[cfg(feature = "debug")]
             compile_options: *options,
@@ -400,7 +444,19 @@ impl ConfigProgram {
             meta,
             root: root.to_owned(),
             indexes,
+            record_slots,
+            field_plans,
         })
+    }
+
+    #[inline]
+    fn record_plan(&self, id: TypeId) -> Option<(RecordSlot, &[FieldPlan])> {
+        let idx = usize::from(id.0.checked_sub(morrow_core::USER_TYPE_START)?);
+        let slot = *self.record_slots.get(idx)?;
+        let start = usize::try_from(slot.start).ok()?;
+        let len = usize::try_from(slot.len).ok()?;
+        let end = start.checked_add(len)?;
+        Some((slot, self.field_plans.get(start..end)?))
     }
 
     pub const fn program(&self) -> &Arc<Program> {
@@ -447,10 +503,7 @@ impl ConfigProgram {
         Some(fields)
     }
 
-    fn params(
-        &self,
-        export: &str,
-    ) -> Result<impl Iterator<Item = (&str, &TypeRef, &Ranges)>, ConfigError> {
+    fn params_slices(&self, export: &str) -> Result<ParamSlices<'_>, ConfigError> {
         let Some((_, func)) = self.program.find_export(export) else {
             return Err(ConfigError::ExportNotFound(export.to_owned()));
         };
@@ -464,9 +517,17 @@ impl ConfigProgram {
                 "missing source parameter names for `{export}`"
             )));
         };
+        Ok((params.as_slice(), func.sig.params.as_slice()))
+    }
+
+    fn params(
+        &self,
+        export: &str,
+    ) -> Result<impl Iterator<Item = (&str, &TypeRef, &Ranges)>, ConfigError> {
+        let (params, tys) = self.params_slices(export)?;
         Ok(params
             .iter()
-            .zip(&func.sig.params)
+            .zip(tys)
             .map(|((name, b), ty)| (name.as_str(), ty, b)))
     }
 
@@ -495,6 +556,72 @@ impl ConfigProgram {
         }))
     }
 
+    #[inline]
+    fn default_from_plan(
+        &self,
+        id: TypeId,
+        i: usize,
+        plan: FieldPlan,
+    ) -> Result<Option<DefaultValue<'_>>, ConfigError> {
+        match plan.default {
+            DefaultSlot::None => Ok(None),
+            DefaultSlot::Value(pos) => {
+                let Some(d) = self.meta.defaults.get(pos) else {
+                    return Ok(None);
+                };
+                let Some(value) = d.value.as_ref() else {
+                    return Err(decode_err(format!(
+                        "cannot materialize default at {}",
+                        self.location(d.span)
+                    )));
+                };
+                let origin = if plan.has_origin() {
+                    self.meta.origins.get(&(id, i))
+                } else {
+                    None
+                };
+                Ok(Some(DefaultValue {
+                    value,
+                    span: d.span,
+                    origin,
+                }))
+            }
+            DefaultSlot::Unmaterializable(span) => Err(decode_err(format!(
+                "cannot materialize default at {}",
+                self.location(span)
+            ))),
+        }
+    }
+
+    #[inline]
+    fn field_default_planned<'a>(
+        &'a self,
+        parent: Option<DefaultValue<'a>>,
+        id: TypeId,
+        i: usize,
+        plan: FieldPlan,
+    ) -> Result<Option<DefaultValue<'a>>, ConfigError> {
+        if let Some(d) = parent
+            && let HostValue::Record { fields, .. } = d.value
+            && let Some(value) = fields.get(i)
+        {
+            let origin = d.origin.and_then(|o| o.explicit.get(&i));
+            if d.origin.is_some()
+                && origin.is_none()
+                && let Some(declared) = self.default_from_plan(id, i, plan)?
+            {
+                // Location information must never override the constructor's value.
+                return Ok(Some(DefaultValue { value, ..declared }));
+            }
+            return Ok(Some(DefaultValue {
+                value,
+                span: origin.map_or(d.span, |o| o.span),
+                origin,
+            }));
+        }
+        self.default_from_plan(id, i, plan)
+    }
+
     fn location(&self, span: Span) -> String {
         let Some(file) = self.sources.get_by_id(span.source) else {
             return String::from("unknown source");
@@ -520,11 +647,10 @@ impl ConfigProgram {
             return Err(ComposeError::limit("explanation path exceeds 4096 bytes"));
         }
         check_layer_limits(layers)?;
-        let params: Vec<_> = self
-            .params(export)
-            .map_err(|e| ComposeError::new(ComposeErrorKind::Export, e.to_string()))?
-            .collect();
-        let mut decoder = Strict {
+        let params = self
+            .params_slices(export)
+            .map_err(|e| ComposeError::new(ComposeErrorKind::Export, e.to_string()))?;
+        let mut decoder = ArenaStrict {
             cfg: self,
             deny: options.deny_conflicts,
             remaining: MAX_DEFAULT_BYTES,
@@ -535,52 +661,31 @@ impl ConfigProgram {
                 element: false,
                 present: false,
             }),
+            col_pool: Vec::new(),
+            write_pool: Vec::new(),
+            single_slots: Vec::new(),
         };
+        let mut arena = JsonArena::new();
         let mut remaining = MAX_VALUES;
-        let parsed = layers
-            .iter()
-            .map(|layer| {
-                let node =
-                    json_read::parse_limited(layer.json, 64, &mut remaining).map_err(|e| {
-                        ComposeError::new(ComposeErrorKind::InvalidDocument, e).at("", layer.name)
-                    })?;
-                let Json::Object(entries) = node else {
-                    return Err(ComposeError::new(
-                        ComposeErrorKind::InvalidDocument,
-                        "expected an object of named arguments",
-                    )
-                    .at("", layer.name));
-                };
-                Ok(entries)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut columns = vec![Column::Empty; params.len()];
-        for (entries, layer) in parsed.iter().zip(layers) {
-            for (key, node) in entries {
-                let Some(slot) = params
-                    .iter()
-                    .position(|(name, _, _)| name == key)
-                    .and_then(|i| columns.get_mut(i))
-                else {
-                    return Err(unknown(layer.name, "", key, params.iter().map(|p| p.0)));
-                };
-                slot.push(Write {
-                    source: layer.name,
-                    node,
-                });
-            }
-        }
-        let mut args = Vec::with_capacity(params.len());
-        for ((name, ty, bounds), writes) in params.into_iter().zip(columns) {
-            args.push(decoder.resolve(
-                ty,
-                writes.writes(),
-                None,
-                (bounds, false),
-                &mut name.to_owned(),
-                0,
-            )?);
-        }
+        let args = if let [layer] = layers {
+            compose_single_layer(
+                &mut decoder,
+                &mut arena,
+                *layer,
+                params,
+                options.explain,
+                &mut remaining,
+            )?
+        } else {
+            compose_multi_layers(
+                &mut decoder,
+                &mut arena,
+                layers,
+                params,
+                options.explain,
+                &mut remaining,
+            )?
+        };
         if let Some(h) = &decoder.history
             && h.events.is_empty()
         {
@@ -593,6 +698,284 @@ impl ConfigProgram {
     }
 }
 
+type RecordPlans = (
+    BTreeMap<TypeId, BTreeMap<String, usize>>,
+    Vec<RecordSlot>,
+    Vec<FieldPlan>,
+);
+
+fn build_record_plans(program: &Program, meta: &Metadata) -> RecordPlans {
+    let defs = program.types.defs();
+    let mut indexes = BTreeMap::new();
+    let total_fields: usize = defs
+        .iter()
+        .map(|d| match d {
+            TypeDef::Record { fields, .. } => fields.len(),
+            TypeDef::Enum { .. } => 0,
+        })
+        .sum();
+    let mut record_slots = Vec::with_capacity(defs.len());
+    let mut field_plans = Vec::with_capacity(total_fields);
+    let has_enum_payloads = !meta.payloads.is_empty();
+    for (i, def) in defs.iter().enumerate() {
+        let TypeDef::Record { fields, .. } = def else {
+            record_slots.push(RecordSlot {
+                start: 0,
+                len: 0,
+                indexed: false,
+            });
+            continue;
+        };
+        let type_id = u16::try_from(i)
+            .ok()
+            .and_then(|idx| morrow_core::USER_TYPE_START.checked_add(idx))
+            .map(TypeId);
+        let use_index = if fields.len() > 8
+            && let Some(id) = type_id
+        {
+            indexes.insert(
+                id,
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, f)| (f.name.clone(), fi))
+                    .collect(),
+            );
+            true
+        } else {
+            false
+        };
+        let is_patch = type_id.is_some_and(|id| meta.patches.contains(&id));
+        let start = u32::try_from(field_plans.len()).unwrap_or(0);
+        let len = u32::try_from(fields.len()).unwrap_or(0);
+        record_slots.push(RecordSlot {
+            start,
+            len,
+            indexed: use_index,
+        });
+        for (fi, field) in fields.iter().enumerate() {
+            let default = type_id
+                .and_then(|id| {
+                    let fidx = u32::try_from(fi).ok()?;
+                    let pos = meta
+                        .defaults
+                        .binary_search_by_key(&(id, fidx), |d| (d.type_id, d.field_idx))
+                        .ok()?;
+                    let d = meta.defaults.get(pos)?;
+                    Some(if d.value.is_some() {
+                        DefaultSlot::Value(pos)
+                    } else {
+                        DefaultSlot::Unmaterializable(d.span)
+                    })
+                })
+                .unwrap_or(DefaultSlot::None);
+            let field_ranges = type_id.and_then(|id| meta.fields.get(&(id, fi)));
+            let int_bounds = match (&field.ty, field_ranges) {
+                (TypeRef::Int, Some(Ranges::Alias(b))) => Some(*b),
+                _ => None,
+            };
+            let mut flags = 0u8;
+            if type_id.is_some_and(|id| meta.origins.contains_key(&(id, fi))) {
+                flags |= FLAG_HAS_ORIGIN;
+            }
+            if is_patch && matches!(&field.ty, TypeRef::Option(t) if super::nullable_payload(t)) {
+                flags |= FLAG_CLEARABLE;
+            }
+            if field_ranges.is_some() {
+                flags |= FLAG_HAS_RANGES;
+            }
+            if field_ranges.is_none_or(|r| matches!(r, Ranges::Empty))
+                && !explicit_nominal_checks(&field.ty, has_enum_payloads)
+            {
+                flags |= FLAG_SKIP_EXPLICIT_RANGES;
+            }
+            field_plans.push(FieldPlan {
+                default,
+                int_bounds,
+                flags,
+            });
+        }
+    }
+    (indexes, record_slots, field_plans)
+}
+
+fn compose_single_layer<'b>(
+    decoder: &mut ArenaStrict<'_, 'b>,
+    arena: &mut JsonArena<'b>,
+    layer: ConfigLayer<'b>,
+    (param_meta, param_tys): ParamSlices<'_>,
+    explain: Option<&str>,
+    remaining: &mut usize,
+) -> Result<Vec<HostValue>, ComposeError> {
+    let root = arena
+        .parse_limited(layer.json, 64, remaining)
+        .map_err(|e| ComposeError::new(ComposeErrorKind::InvalidDocument, e).at("", layer.name))?;
+    let ArenaNode::Object { start, len } = arena.node(root) else {
+        return Err(ComposeError::new(
+            ComposeErrorKind::InvalidDocument,
+            "expected an object of named arguments",
+        )
+        .at("", layer.name));
+    };
+    let param_count = param_meta.len();
+    let mut args = Vec::with_capacity(param_count);
+    let mut local = [None; 16];
+    let mut wide;
+    let slots: &mut [Option<NodeId>] = if param_count <= local.len() {
+        &mut local
+    } else {
+        wide = vec![None; param_count];
+        &mut wide
+    };
+    for offset in 0..len {
+        let Some((key_ref, val_id)) = arena.entry_at(start, offset) else {
+            continue;
+        };
+        let key = arena.str_ref(key_ref);
+        let pos = usize::try_from(offset)
+            .ok()
+            .filter(|&i| param_meta.get(i).is_some_and(|(n, _)| n == key))
+            .or_else(|| param_meta.iter().position(|(n, _)| n == key));
+        let Some(slot) = pos.and_then(|i| slots.get_mut(i)) else {
+            return Err(unknown(
+                layer.name,
+                "",
+                key,
+                param_meta.iter().map(|p| p.0.as_str()),
+            ));
+        };
+        *slot = Some(val_id);
+    }
+    for (i, ((name, bounds), ty)) in param_meta.iter().zip(param_tys).enumerate() {
+        let write = slots.get(i).copied().flatten().map(|node| ArenaWrite {
+            source: layer.name,
+            node,
+        });
+        let path = PathFrame::root(name);
+        let target = root_target(explain, name);
+        args.push(decoder.resolve_arena(
+            ty,
+            arena,
+            write.as_slice(),
+            None,
+            (bounds, false),
+            &path,
+            target,
+            0,
+        )?);
+    }
+    Ok(args)
+}
+
+fn compose_multi_layers<'b>(
+    decoder: &mut ArenaStrict<'_, 'b>,
+    arena: &mut JsonArena<'b>,
+    layers: &[ConfigLayer<'b>],
+    (param_meta, param_tys): ParamSlices<'_>,
+    explain: Option<&str>,
+    remaining: &mut usize,
+) -> Result<Vec<HostValue>, ComposeError> {
+    let mut parsed = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let root = arena
+            .parse_limited(layer.json, 64, remaining)
+            .map_err(|e| {
+                ComposeError::new(ComposeErrorKind::InvalidDocument, e).at("", layer.name)
+            })?;
+        let ArenaNode::Object { start, len } = arena.node(root) else {
+            return Err(ComposeError::new(
+                ComposeErrorKind::InvalidDocument,
+                "expected an object of named arguments",
+            )
+            .at("", layer.name));
+        };
+        parsed.push((start, len));
+    }
+    let mut columns = decoder.take_columns(param_meta.len());
+    for ((start, len), layer) in parsed.into_iter().zip(layers) {
+        for offset in 0..len {
+            let Some((key_ref, val_id)) = arena.entry_at(start, offset) else {
+                continue;
+            };
+            let key = arena.str_ref(key_ref);
+            let pos = usize::try_from(offset)
+                .ok()
+                .filter(|&i| param_meta.get(i).is_some_and(|(n, _)| n == key))
+                .or_else(|| param_meta.iter().position(|(n, _)| n == key));
+            let Some(slot) = pos.and_then(|i| columns.get_mut(i)) else {
+                decoder.return_columns(columns);
+                return Err(unknown(
+                    layer.name,
+                    "",
+                    key,
+                    param_meta.iter().map(|p| p.0.as_str()),
+                ));
+            };
+            slot.push(
+                ArenaWrite {
+                    source: layer.name,
+                    node: val_id,
+                },
+                &mut decoder.write_pool,
+            );
+        }
+    }
+    let mut args = Vec::with_capacity(param_meta.len());
+    for (((name, bounds), ty), writes) in param_meta.iter().zip(param_tys).zip(columns.iter()) {
+        let path = PathFrame::root(name);
+        let target = root_target(explain, name);
+        match decoder.resolve_arena(
+            ty,
+            arena,
+            writes.writes(),
+            None,
+            (bounds, false),
+            &path,
+            target,
+            0,
+        ) {
+            Ok(v) => args.push(v),
+            Err(e) => {
+                decoder.return_columns(columns);
+                return Err(e);
+            }
+        }
+    }
+    decoder.return_columns(columns);
+    Ok(args)
+}
+
+const fn explicit_nominal_checks(ty: &TypeRef, has_enum_payloads: bool) -> bool {
+    match ty {
+        TypeRef::Enum(_) => has_enum_payloads,
+        TypeRef::List(t) | TypeRef::Map(_, t) | TypeRef::Option(t) => {
+            explicit_nominal_checks(t, has_enum_payloads)
+        }
+        TypeRef::Result(a, b) => {
+            explicit_nominal_checks(a, has_enum_payloads)
+                || explicit_nominal_checks(b, has_enum_payloads)
+        }
+        _ => false,
+    }
+}
+
+#[inline]
+fn root_target<'a>(explain: Option<&'a str>, param: &str) -> Option<&'a str> {
+    explain
+        .and_then(|path| path.strip_prefix(param))
+        .filter(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+#[inline]
+fn field_target<'a>(parent: Option<&'a str>, field: &str) -> Option<&'a str> {
+    parent
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|rest| rest.strip_prefix(field))
+        .filter(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+#[cold]
+#[inline(never)]
 fn unknown<'a>(
     label: &str,
     path: &str,
@@ -614,9 +997,9 @@ fn unknown<'a>(
 }
 
 #[derive(Clone, Copy)]
-struct Write<'a> {
+struct ArenaWrite<'a> {
     source: &'a str,
-    node: &'a Json,
+    node: NodeId,
 }
 
 #[derive(Clone, Copy)]
@@ -629,23 +1012,31 @@ struct DefaultValue<'a> {
 // Most fields have at most one explicit value. Allocate a vector only
 // when a second layer also writes that field.
 #[derive(Clone, Default)]
-enum Column<'a> {
+enum ArenaColumn<'a> {
     #[default]
     Empty,
-    One(Write<'a>),
-    Many(Vec<Write<'a>>),
+    One(ArenaWrite<'a>),
+    Many(Vec<ArenaWrite<'a>>),
 }
 
-impl<'a> Column<'a> {
-    fn push(&mut self, w: Write<'a>) {
+impl<'a> ArenaColumn<'a> {
+    #[inline]
+    fn push(&mut self, w: ArenaWrite<'a>, pool: &mut Vec<Vec<ArenaWrite<'a>>>) {
         match self {
             Self::Empty => *self = Self::One(w),
-            Self::One(first) => *self = Self::Many(vec![*first, w]),
+            Self::One(first) => {
+                let mut all = pool.pop().unwrap_or_default();
+                all.clear();
+                all.push(*first);
+                all.push(w);
+                *self = Self::Many(all);
+            }
             Self::Many(all) => all.push(w),
         }
     }
 
-    fn writes(&self) -> &[Write<'a>] {
+    #[inline]
+    fn writes(&self) -> &[ArenaWrite<'a>] {
         match self {
             Self::Empty => &[],
             Self::One(w) => std::slice::from_ref(w),
@@ -654,36 +1045,70 @@ impl<'a> Column<'a> {
     }
 }
 
-struct Strict<'a> {
+struct ArenaStrict<'a, 'b> {
     cfg: &'a ConfigProgram,
     deny: bool,
     remaining: usize,
     history: Option<ConfigExplanation>,
+    col_pool: Vec<Vec<ArenaColumn<'b>>>,
+    write_pool: Vec<Vec<ArenaWrite<'b>>>,
+    single_slots: Vec<Option<NodeId>>,
 }
 
-impl DecodeRecords for Strict<'_> {
+impl DecodeArenaRecords for ArenaStrict<'_, '_> {
     const LOSSLESS: bool = true;
     type Error = ComposeError;
+
+    #[inline]
+    fn map_config_error(err: ConfigError, path: &PathFrame<'_>) -> ComposeError {
+        ComposeError::from(err).at(&path.render(), "")
+    }
+
     fn record(
         &mut self,
         _: &Program,
         id: TypeId,
-        entries: &[(String, Json)],
-        path: &mut String,
+        arena: &JsonArena<'_>,
+        start: u32,
+        len: u32,
+        path: &PathFrame<'_>,
         next: u32,
     ) -> Result<HostValue, ComposeError> {
-        self.record_layers(id, core::iter::once(("", entries)), None, path, next)
+        self.record_single_layer(id, "", arena, start, len, None, path, None, next)
     }
 }
 
-impl Strict<'_> {
-    fn resolve(
+impl<'b> ArenaStrict<'_, 'b> {
+    #[inline]
+    fn take_columns(&mut self, len: usize) -> Vec<ArenaColumn<'b>> {
+        let mut cols = self.col_pool.pop().unwrap_or_default();
+        cols.clear();
+        cols.resize_with(len, ArenaColumn::default);
+        cols
+    }
+
+    #[inline]
+    fn return_columns(&mut self, mut cols: Vec<ArenaColumn<'b>>) {
+        for col in &mut cols {
+            if let ArenaColumn::Many(mut v) = std::mem::take(col) {
+                v.clear();
+                self.write_pool.push(v);
+            }
+        }
+        cols.clear();
+        self.col_pool.push(cols);
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn resolve_arena<'a>(
         &mut self,
         ty: &TypeRef,
-        writes: &[Write<'_>],
+        arena: &JsonArena<'a>,
+        writes: &[ArenaWrite<'b>],
         default: Option<DefaultValue<'_>>,
         (bounds, clearable): (&Ranges, bool),
-        path: &mut String,
+        path: &PathFrame<'_>,
+        target: Option<&str>,
         depth: u32,
     ) -> Result<HostValue, ComposeError> {
         if depth > MAX_DEPTH {
@@ -694,25 +1119,66 @@ impl Strict<'_> {
         if let TypeRef::Record(id) = ty
             && (!writes.is_empty() || default.is_some())
         {
-            for w in writes {
-                if !matches!(w.node, Json::Object(_)) {
+            if let [w] = writes {
+                let ArenaNode::Object { start, len } = arena.node(w.node) else {
+                    let rendered = path.render();
                     return Err(ComposeError::new(
                         ComposeErrorKind::InvalidValue,
-                        format!("{path}: expected a record, found {}", w.node.kind()),
+                        format!(
+                            "{rendered}: expected a record, found {}",
+                            arena.kind(w.node)
+                        ),
                     )
-                    .at(path, w.source));
+                    .at(&rendered, w.source));
+                };
+                return self.record_single_layer(
+                    *id,
+                    w.source,
+                    arena,
+                    start,
+                    len,
+                    default,
+                    path,
+                    target,
+                    depth.saturating_add(1),
+                );
+            }
+            for w in writes {
+                if !matches!(arena.node(w.node), ArenaNode::Object { .. }) {
+                    let rendered = path.render();
+                    return Err(ComposeError::new(
+                        ComposeErrorKind::InvalidValue,
+                        format!(
+                            "{rendered}: expected a record, found {}",
+                            arena.kind(w.node)
+                        ),
+                    )
+                    .at(&rendered, w.source));
                 }
             }
-            let rows = writes.iter().filter_map(|w| match w.node {
-                Json::Object(entries) => Some((w.source, entries.as_slice())),
-                _ => None,
-            });
-            return self.record_layers(*id, rows, default, path, depth.saturating_add(1));
+            return self.record_multi_layers(
+                *id,
+                arena,
+                writes,
+                default,
+                path,
+                target,
+                depth.saturating_add(1),
+            );
         }
         let cfg = self.cfg;
         let program = &cfg.program;
-        let observing = self.history.as_ref().is_some_and(|h| h.path == *path);
-        let route = self.route(ty, path, clearable)?;
+        let observing = matches!(target, Some(""));
+        let route = if let Some(rest) = target
+            && !rest.is_empty()
+            && let Some(h) = &mut self.history
+        {
+            let r = provenance::route(cfg, ty, rest, &h.path, clearable)?;
+            h.element = true;
+            Some(r)
+        } else {
+            None
+        };
         let mut result = None;
         if writes.is_empty() || observing || route.is_some() {
             if let Some(d) = default {
@@ -724,10 +1190,11 @@ impl Strict<'_> {
                 if writes.is_empty() {
                     super::session::charge(d.value, depth, &mut self.remaining).ok_or_else(
                         || {
+                            let rendered = path.render();
                             ComposeError::limit(
                                 "expanded configuration exceeds record and default budget",
                             )
-                            .at(path, "")
+                            .at(&rendered, "")
                         },
                     )?;
                     result = Some(d.value.clone());
@@ -749,65 +1216,60 @@ impl Strict<'_> {
             let decoded = if let TypeRef::Option(inner) = ty
                 && clearable
             {
-                from_node(self, program, inner, w.node, path, depth.saturating_add(1))
-                    .map(super::some_value)
+                from_arena_node(
+                    self,
+                    program,
+                    inner,
+                    arena,
+                    w.node,
+                    path,
+                    depth.saturating_add(1),
+                )
+                .map(super::some_value)
             } else {
-                from_node(self, program, ty, w.node, path, depth)
+                from_arena_node(self, program, ty, arena, w.node, path, depth)
             };
             self.history = history;
-            let value = decoded.map_err(|e| e.at(path, w.source))?;
-            cfg.check_ranges(ty, bounds, &value, path, Some(w.source))?;
+            let value = decoded.map_err(|e| {
+                if e.path.is_none() {
+                    e.at(&path.render(), w.source)
+                } else {
+                    e.at("", w.source)
+                }
+            })?;
+            cfg.check_ranges_lazy(ty, bounds, &value, path, Some(w.source))?;
             if self.deny
                 && let Some(source) = previous
                 && result.as_ref() != Some(&value)
             {
+                let rendered = path.render();
                 let mut error = ComposeError::new(
                     ComposeErrorKind::Conflict,
                     format!(
-                        "{path}: conflicting values from `{source}` and `{}`",
+                        "{rendered}: conflicting values from `{source}` and `{}`",
                         w.source
                     ),
                 )
-                .at(path, w.source);
+                .at(&rendered, w.source);
                 error.previous_layer = Some(source.to_owned());
                 return Err(error);
             }
             if observing && let Some(h) = &mut self.history {
                 h.push(cfg, ty, &value, "set", w.source.to_owned())?;
             }
-            let at = Some((&value, Source::written(w.node)));
-            self.entry(route.as_ref(), at, Some(w.source), || w.source.to_owned())?;
+            if let Some(ref r) = route {
+                let json_node = arena.to_json(w.node);
+                let at = Some((&value, Source::written(&json_node)));
+                self.entry(Some(r), at, Some(w.source), || w.source.to_owned())?;
+            }
             previous = Some(w.source);
             result = Some(value);
         }
-        let value = result.ok_or_else(|| missing_value(ty, path, depth))?;
+        let value = result.ok_or_else(|| missing_value(ty, &path.render(), depth))?;
         if writes.is_empty() {
-            cfg.check_ranges(ty, bounds, &value, path, None)?;
+            cfg.check_ranges_lazy(ty, bounds, &value, path, None)?;
         }
         Ok(value)
-    }
-
-    /// The route to an observed entry inside the value at `path`, which replaces as a
-    /// unit. `None` when nothing below `path` is observed.
-    fn route(
-        &mut self,
-        ty: &TypeRef,
-        path: &str,
-        clearable: bool,
-    ) -> Result<Option<Route>, ComposeError> {
-        let Some(h) = &mut self.history else {
-            return Ok(None);
-        };
-        let Some(rest) = h
-            .path
-            .strip_prefix(path)
-            .filter(|rest| rest.starts_with(['.', '[']))
-        else {
-            return Ok(None);
-        };
-        let route = provenance::route(self.cfg, ty, rest, &h.path, clearable)?;
-        h.element = true;
-        Ok(Some(route))
     }
 
     /// Record what one write of an enclosing value did to the entry on `route`: the
@@ -860,12 +1322,17 @@ impl Strict<'_> {
         }
     }
 
-    fn record_layers<'a>(
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn record_single_layer<'a>(
         &mut self,
         id: TypeId,
-        rows: impl Iterator<Item = (&'a str, &'a [(String, Json)])>,
+        source: &'b str,
+        arena: &JsonArena<'a>,
+        start: u32,
+        len: u32,
         default: Option<DefaultValue<'_>>,
-        path: &mut String,
+        path: &PathFrame<'_>,
+        target: Option<&str>,
         next: u32,
     ) -> Result<HostValue, ComposeError> {
         let cfg = self.cfg;
@@ -873,42 +1340,99 @@ impl Strict<'_> {
             return Err(decode_err("unknown record").into());
         };
         self.spend(fields.len().saturating_mul(64).saturating_add(name.len()))?;
-        let mut columns = vec![Column::Empty; fields.len()];
-        for (source, entries) in rows {
-            for (key, node) in entries {
-                let i = cfg.indexes.get(&id).map_or_else(
-                    || fields.iter().position(|f| f.name == *key),
-                    |index| index.get(key).copied(),
-                );
-                let Some(column) = i.and_then(|i| columns.get_mut(i)) else {
-                    return Err(unknown(
-                        source,
-                        path,
-                        key,
-                        fields.iter().map(|f| f.name.as_str()),
-                    ));
-                };
-                column.push(Write { source, node });
-            }
+        let Some((slot_meta, plans)) = cfg.record_plan(id) else {
+            return Err(decode_err("unknown record").into());
+        };
+        let field_count = fields.len();
+        let mut local = [None; 16];
+        let mut wide = Vec::new();
+        let slots: &mut [Option<NodeId>] = if field_count <= local.len() {
+            &mut local
+        } else {
+            wide = std::mem::take(&mut self.single_slots);
+            wide.clear();
+            wide.resize(field_count, None);
+            &mut wide
+        };
+        let index = if slot_meta.indexed {
+            cfg.indexes.get(&id)
+        } else {
+            None
+        };
+        for offset in 0..len {
+            let Some((key_ref, val_id)) = arena.entry_at(start, offset) else {
+                continue;
+            };
+            let key = arena.str_ref(key_ref);
+            let field_idx = usize::try_from(offset)
+                .ok()
+                .filter(|&i| fields.get(i).is_some_and(|f| f.name == key))
+                .or_else(|| {
+                    index.map_or_else(
+                        || fields.iter().position(|f| f.name == key),
+                        |idx_map| idx_map.get(key).copied(),
+                    )
+                });
+            let Some(slot) = field_idx.and_then(|i| slots.get_mut(i)) else {
+                return Err(unknown(
+                    source,
+                    &path.render(),
+                    key,
+                    fields.iter().map(|f| f.name.as_str()),
+                ));
+            };
+            *slot = Some(val_id);
         }
-        let mut values = Vec::with_capacity(fields.len());
-        for (i, (FieldDef { name, ty }, writes)) in fields.iter().zip(columns).enumerate() {
-            let fallback = cfg.field_default(default, id, i)?;
-            let len = path.len();
-            path.push('.');
-            path.push_str(name);
-            values.push(self.resolve(
+        let mut values = Vec::with_capacity(field_count);
+        let no_history = self.history.is_none();
+        for (i, (FieldDef { name: fname, ty }, &plan)) in fields.iter().zip(plans).enumerate() {
+            let val_opt = slots.get(i).copied().flatten();
+            let child_path = path.field(fname);
+            if let Some(val_id) = val_opt
+                && no_history
+                && !matches!(ty, TypeRef::Record(_))
+                && !matches!(plan.default, DefaultSlot::Unmaterializable(_))
+            {
+                if next > MAX_DEPTH {
+                    return Err(ComposeError::limit(
+                        "configuration exceeds typed depth limit",
+                    ));
+                }
+                let value = self.decode_single_leaf(
+                    id,
+                    i,
+                    ty,
+                    plan,
+                    source,
+                    arena,
+                    val_id,
+                    &child_path,
+                    next,
+                )?;
+                values.push(value);
+                continue;
+            }
+            let fallback = cfg.field_default_planned(default, id, i, plan)?;
+            let write = val_opt.map(|node| ArenaWrite { source, node });
+            let bounds = if plan.has_ranges() {
+                cfg.meta.fields.get(&(id, i)).unwrap_or(&Ranges::Empty)
+            } else {
+                &Ranges::Empty
+            };
+            let child_target = field_target(target, fname);
+            values.push(self.resolve_arena(
                 ty,
-                writes.writes(),
+                arena,
+                write.as_slice(),
                 fallback,
-                (
-                    cfg.meta.fields.get(&(id, i)).unwrap_or(&Ranges::Empty),
-                    cfg.clearable(id, ty),
-                ),
-                path,
+                (bounds, plan.clearable()),
+                &child_path,
+                child_target,
                 next,
             )?);
-            path.truncate(len);
+        }
+        if wide.capacity() > self.single_slots.capacity() {
+            self.single_slots = wide;
         }
         Ok(HostValue::Record {
             type_name: name.clone(),
@@ -916,6 +1440,193 @@ impl Strict<'_> {
         })
     }
 
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_single_leaf(
+        &mut self,
+        record_id: TypeId,
+        field_idx: usize,
+        ty: &TypeRef,
+        plan: FieldPlan,
+        source: &str,
+        arena: &JsonArena<'_>,
+        val_id: NodeId,
+        path: &PathFrame<'_>,
+        depth: u32,
+    ) -> Result<HostValue, ComposeError> {
+        let cfg = self.cfg;
+        // Fast inline path for primitive Int / Bool fields (zero BTreeMap lookups).
+        match (ty, arena.node(val_id)) {
+            (TypeRef::Int, ArenaNode::Number(text)) => {
+                let n = super::parse_json_i64(text).map_err(|err| {
+                    let rendered = path.render();
+                    let msg = match err {
+                        super::IntParseErr::NotInteger => {
+                            format!("{rendered}: expected Int, found a number with a fraction or exponent")
+                        }
+                        super::IntParseErr::OutOfRange => {
+                            format!("{rendered}: integer out of range for Int")
+                        }
+                    };
+                    ComposeError::new(ComposeErrorKind::InvalidValue, msg).at(&rendered, source)
+                })?;
+                if let Some(b) = plan.int_bounds
+                    && !(b.min..=b.max).contains(&n)
+                {
+                    let rendered = path.render();
+                    return Err(ComposeError::new(
+                        ComposeErrorKind::OutOfRange,
+                        format!("{rendered}: expected {}..={}, found {n}", b.min, b.max),
+                    )
+                    .at(&rendered, source));
+                }
+                return Ok(HostValue::Int(n));
+            }
+            (TypeRef::Bool, ArenaNode::Bool(b)) => return Ok(HostValue::Bool(b)),
+            _ => {}
+        }
+        let program = &cfg.program;
+        let decoded = if let TypeRef::Option(inner) = ty
+            && plan.clearable()
+        {
+            from_arena_node(
+                self,
+                program,
+                inner,
+                arena,
+                val_id,
+                path,
+                depth.saturating_add(1),
+            )
+            .map(super::some_value)
+        } else {
+            from_arena_node(self, program, ty, arena, val_id, path, depth)
+        };
+        let value = decoded.map_err(|e| {
+            if e.path.is_none() {
+                e.at(&path.render(), source)
+            } else {
+                e.at("", source)
+            }
+        })?;
+        if !plan.skip_explicit_ranges() {
+            let bounds = if plan.has_ranges() {
+                cfg.meta
+                    .fields
+                    .get(&(record_id, field_idx))
+                    .unwrap_or(&Ranges::Empty)
+            } else {
+                &Ranges::Empty
+            };
+            cfg.check_ranges_lazy(ty, bounds, &value, path, Some(source))?;
+        }
+        Ok(value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_multi_layers<'a>(
+        &mut self,
+        id: TypeId,
+        arena: &JsonArena<'a>,
+        writes: &[ArenaWrite<'b>],
+        default: Option<DefaultValue<'_>>,
+        path: &PathFrame<'_>,
+        target: Option<&str>,
+        next: u32,
+    ) -> Result<HostValue, ComposeError> {
+        let cfg = self.cfg;
+        let Some(TypeDef::Record { name, fields }) = cfg.program.types.get(id) else {
+            return Err(decode_err("unknown record").into());
+        };
+        self.spend(fields.len().saturating_mul(64).saturating_add(name.len()))?;
+        let Some((slot_meta, plans)) = cfg.record_plan(id) else {
+            return Err(decode_err("unknown record").into());
+        };
+        let index = if slot_meta.indexed {
+            cfg.indexes.get(&id)
+        } else {
+            None
+        };
+        let mut columns = self.take_columns(fields.len());
+        for w in writes {
+            let ArenaNode::Object { start, len } = arena.node(w.node) else {
+                continue;
+            };
+            for offset in 0..len {
+                let Some((key_ref, val_id)) = arena.entry_at(start, offset) else {
+                    continue;
+                };
+                let key = arena.str_ref(key_ref);
+                let field_idx = usize::try_from(offset)
+                    .ok()
+                    .filter(|&i| fields.get(i).is_some_and(|f| f.name == key))
+                    .or_else(|| {
+                        index.map_or_else(
+                            || fields.iter().position(|f| f.name == key),
+                            |idx_map| idx_map.get(key).copied(),
+                        )
+                    });
+                let Some(column) = field_idx.and_then(|i| columns.get_mut(i)) else {
+                    self.return_columns(columns);
+                    return Err(unknown(
+                        w.source,
+                        &path.render(),
+                        key,
+                        fields.iter().map(|f| f.name.as_str()),
+                    ));
+                };
+                column.push(
+                    ArenaWrite {
+                        source: w.source,
+                        node: val_id,
+                    },
+                    &mut self.write_pool,
+                );
+            }
+        }
+        let mut values = Vec::with_capacity(fields.len());
+        for (i, ((FieldDef { name: fname, ty }, col), &plan)) in
+            fields.iter().zip(columns.iter()).zip(plans).enumerate()
+        {
+            let fallback = match cfg.field_default_planned(default, id, i, plan) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.return_columns(columns);
+                    return Err(e.into());
+                }
+            };
+            let bounds = if plan.has_ranges() {
+                cfg.meta.fields.get(&(id, i)).unwrap_or(&Ranges::Empty)
+            } else {
+                &Ranges::Empty
+            };
+            let child_path = path.field(fname);
+            let child_target = field_target(target, fname);
+            match self.resolve_arena(
+                ty,
+                arena,
+                col.writes(),
+                fallback,
+                (bounds, plan.clearable()),
+                &child_path,
+                child_target,
+                next,
+            ) {
+                Ok(v) => values.push(v),
+                Err(e) => {
+                    self.return_columns(columns);
+                    return Err(e);
+                }
+            }
+        }
+        self.return_columns(columns);
+        Ok(HostValue::Record {
+            type_name: name.clone(),
+            fields: values,
+        })
+    }
+
+    #[inline]
     fn spend(&mut self, bytes: usize) -> Result<(), ComposeError> {
         self.remaining = self.remaining.checked_sub(bytes).ok_or_else(|| {
             ComposeError::limit("expanded configuration exceeds record and default budget")
@@ -953,6 +1664,8 @@ impl ConfigProgram {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn missing_value(ty: &TypeRef, path: &str, depth: u32) -> ComposeError {
     let mut message = format!("{path}: missing required value");
     if matches!(ty, TypeRef::Record(_)) && depth == 0 {

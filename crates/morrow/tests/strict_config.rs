@@ -620,3 +620,46 @@ pub pure fn single() -> Port { 80 }
         assert!(doc.contains(r#""maximum": 65535"#), "{doc}");
     }
 }
+
+#[test]
+fn nested_enum_ranges_apply_to_every_layer() {
+    let p = compile(
+        r"
+type Port = Int where self >= 1 && self <= 65535
+enum Inner { One(Port) }
+enum Outer { Wrap(Inner) }
+pub pure fn main(o: List<Outer>) -> Int { o.len() }
+",
+    );
+    let err = p
+        .compose(
+            "main",
+            &[layer(r#"{"o":[{"Wrap":{"One":0}}]}"#), layer(r#"{"o":[]}"#)],
+            ComposeOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, morrow::config::ComposeErrorKind::OutOfRange);
+    assert_eq!(err.path.as_deref(), Some("o[0].Wrap.One"));
+}
+
+#[test]
+fn escaped_keys_keep_their_origin_inside_nested_collection_records() {
+    let p = compile(
+        r"
+record Inner { env: Map<String, Int> }
+record Outer { inner: Inner }
+pub pure fn main(items: List<Outer>) -> Int { items.len() }
+",
+    );
+    let layers = [layer(r#"{"items":[{"inner":{"env":{"\u0061":1}}}]}"#)];
+    let result = p
+        .compose(
+            "main",
+            &layers,
+            ComposeOptions::default().explain("items[0].inner.env.a"),
+        )
+        .unwrap();
+    let report = result.explanation.unwrap().to_json();
+    assert!(report.contains(r#""kind":"set""#), "{report}");
+    assert!(report.contains(r#""source":"profile""#), "{report}");
+}

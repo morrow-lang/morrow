@@ -435,6 +435,9 @@ fn type_name(program: &Program, ty: &TypeRef) -> String {
 
 /// Sorted, de-duplicated qualified names of the externs reachable from `func_idx`.
 fn reachable_names(program: &Program, func_idx: u32) -> Vec<String> {
+    if program.externs.is_empty() {
+        return Vec::new();
+    }
     let mut names: Vec<String> = program
         .reachable_externs(func_idx)
         .into_iter()

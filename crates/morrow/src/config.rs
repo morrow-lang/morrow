@@ -414,7 +414,19 @@ fn to_node(
     project_node(program, ty, value, depth, None)
 }
 
-#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
+mod projection;
+
+fn project_json(
+    program: &Program,
+    ty: &TypeRef,
+    value: &HostValue,
+    patches: Option<&std::collections::BTreeSet<morrow_core::TypeId>>,
+) -> Result<String, ConfigError> {
+    let mut writer = JsonWriter::new();
+    project(&mut writer, program, ty, value, 0, patches)?;
+    Ok(writer.into_string())
+}
+
 fn project_node(
     program: &Program,
     ty: &TypeRef,
@@ -422,39 +434,60 @@ fn project_node(
     depth: u32,
     patches: Option<&std::collections::BTreeSet<morrow_core::TypeId>>,
 ) -> Result<Json, ConfigError> {
+    project(&mut projection::Tree, program, ty, value, depth, patches)
+}
+
+#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
+fn project<S: projection::Sink>(
+    sink: &mut S,
+    program: &Program,
+    ty: &TypeRef,
+    value: &HostValue,
+    depth: u32,
+    patches: Option<&std::collections::BTreeSet<morrow_core::TypeId>>,
+) -> Result<S::Node, ConfigError> {
     if depth > MAX_DEPTH {
         return Err(depth_error());
     }
     let next = depth.saturating_add(1);
     let mismatch = || value_mismatch(program, ty, value);
     match (ty, value) {
-        (TypeRef::Unit, HostValue::Unit) => Ok(Json::Null),
-        (TypeRef::Bool, HostValue::Bool(b)) => Ok(Json::Bool(*b)),
-        (TypeRef::Int, HostValue::Int(n)) => Ok(Json::Number(n.to_string())),
+        (TypeRef::Unit, HostValue::Unit) => Ok(sink.null()),
+        (TypeRef::Bool, HostValue::Bool(b)) => Ok(sink.boolean(*b)),
+        (TypeRef::Int, HostValue::Int(n)) => Ok(sink.integer(*n)),
         (TypeRef::Float, HostValue::Float(f)) => {
             let f =
                 canonicalize_float(*f).map_err(|_| decode_err("Float values must be finite"))?;
-            Ok(Json::Number(format_float_canonical(f)))
+            Ok(sink.number(format_float_canonical(f)))
         }
-        (TypeRef::String, HostValue::String(s)) => Ok(Json::String(s.clone())),
-        (TypeRef::List(inner), HostValue::List(items)) => items
-            .iter()
-            .map(|item| project_node(program, inner, item, next, patches))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Json::Array),
+        (TypeRef::String, HostValue::String(s)) => Ok(sink.string(s)),
+        (TypeRef::List(inner), HostValue::List(items)) => {
+            let mut array = sink.array(items.len());
+            for item in items {
+                sink.item(&mut array, |s| {
+                    project(s, program, inner, item, next, patches)
+                })?;
+            }
+            Ok(sink.end_array(array))
+        }
         (TypeRef::Map(key_ty, val_ty), HostValue::Map(entries)) => {
-            let mut sorted: Vec<&(MapKey, HostValue)> = entries.iter().collect();
-            sorted.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut out = Vec::with_capacity(sorted.len());
-            for (key, val) in sorted {
+            let mut object = sink.object(entries.len());
+            // VM maps are canonical. Hosts can also supply unsorted entries.
+            for (key, val) in ordered_entries(entries) {
+                let digits;
                 let key = match (key_ty, key) {
-                    (MapKeyType::Int, MapKey::Int(n)) => n.to_string(),
-                    (MapKeyType::String, MapKey::String(s)) => s.clone(),
+                    (MapKeyType::Int, MapKey::Int(n)) => {
+                        digits = n.to_string();
+                        &digits
+                    }
+                    (MapKeyType::String, MapKey::String(s)) => s,
                     _ => return Err(mismatch()),
                 };
-                out.push((key, project_node(program, val_ty, val, next, patches)?));
+                sink.field(&mut object, key, |s| {
+                    project(s, program, val_ty, val, next, patches)
+                })?;
             }
-            Ok(Json::Object(out))
+            Ok(sink.end_object(object))
         }
         (
             TypeRef::Option(inner),
@@ -464,13 +497,13 @@ fn project_node(
                 fields,
             },
         ) if type_name == "Option" => match (variant_name.as_str(), fields.as_slice()) {
-            ("None", []) => Ok(Json::Null),
+            ("None", []) => Ok(sink.null()),
             ("Some", [payload]) => {
-                let node = project_node(program, inner, payload, next, patches)?;
+                let emit = |s: &mut S| project(s, program, inner, payload, next, patches);
                 if patches.is_some() && nullable_payload(inner) {
-                    Ok(obj(vec![("Some", node)]))
+                    sink.tagged("Some", emit)
                 } else {
-                    Ok(node)
+                    emit(sink)
                 }
             }
             _ => Err(mismatch()),
@@ -483,14 +516,12 @@ fn project_node(
                 fields,
             },
         ) if type_name == "Result" => match (variant_name.as_str(), fields.as_slice()) {
-            ("Ok", [payload]) => Ok(Json::Object(vec![(
-                String::from("Ok"),
-                project_node(program, ok, payload, next, patches)?,
-            )])),
-            ("Err", [payload]) => Ok(Json::Object(vec![(
-                String::from("Err"),
-                project_node(program, err, payload, next, patches)?,
-            )])),
+            ("Ok", [payload]) => {
+                sink.tagged("Ok", |s| project(s, program, ok, payload, next, patches))
+            }
+            ("Err", [payload]) => {
+                sink.tagged("Err", |s| project(s, program, err, payload, next, patches))
+            }
             _ => Err(mismatch()),
         },
         (TypeRef::Record(id), HostValue::Record { type_name, fields }) => {
@@ -500,7 +531,7 @@ fn project_node(
             if name != type_name || defs.len() != fields.len() {
                 return Err(mismatch());
             }
-            let mut out = Vec::with_capacity(defs.len());
+            let mut object = sink.object(defs.len());
             let sparse = patches.is_some_and(|ids| ids.contains(id));
             for (def, field) in defs.iter().zip(fields) {
                 // In a patch the field's presence itself carries the outer tag.
@@ -520,27 +551,19 @@ fn project_node(
                     match (variant_name.as_str(), fields.as_slice()) {
                         ("None", []) => continue,
                         ("Some", [payload]) => {
-                            out.push((
-                                def.name.clone(),
-                                project_node(
-                                    program,
-                                    inner,
-                                    payload,
-                                    next.saturating_add(1),
-                                    patches,
-                                )?,
-                            ));
+                            sink.field(&mut object, &def.name, |s| {
+                                project(s, program, inner, payload, next.saturating_add(1), patches)
+                            })?;
                             continue;
                         }
                         _ => return Err(mismatch()),
                     }
                 }
-                out.push((
-                    def.name.clone(),
-                    project_node(program, &def.ty, field, next, patches)?,
-                ));
+                sink.field(&mut object, &def.name, |s| {
+                    project(s, program, &def.ty, field, next, patches)
+                })?;
             }
-            Ok(Json::Object(out))
+            Ok(sink.end_object(object))
         }
         (
             TypeRef::Enum(id),
@@ -563,41 +586,45 @@ fn project_node(
                 return Err(mismatch());
             }
             match (fields.as_slice(), def.payload.as_slice()) {
-                ([], _) => Ok(Json::String(def.name.clone())),
-                ([field], [field_ty]) => Ok(Json::Object(vec![(
-                    def.name.clone(),
-                    project_node(program, field_ty, field, next, patches)?,
-                )])),
-                _ => {
-                    let items = fields
-                        .iter()
-                        .zip(&def.payload)
-                        .map(|(field, field_ty)| {
-                            project_node(program, field_ty, field, next, patches)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(Json::Object(vec![(def.name.clone(), Json::Array(items))]))
-                }
+                ([], _) => Ok(sink.string(&def.name)),
+                ([field], [field_ty]) => sink.tagged(&def.name, |s| {
+                    project(s, program, field_ty, field, next, patches)
+                }),
+                _ => sink.tagged(&def.name, |s| {
+                    let mut array = s.array(fields.len());
+                    for (field, field_ty) in fields.iter().zip(&def.payload) {
+                        s.item(&mut array, |writer| {
+                            project(writer, program, field_ty, field, next, patches)
+                        })?;
+                    }
+                    Ok(s.end_array(array))
+                }),
             }
         }
         _ => Err(mismatch()),
     }
 }
 
-// ----- JSON output ------------------------------------------------------------------------
-
-fn json_string(s: &str) -> String {
-    let mut w = JsonWriter::new();
-    w.push_str(s);
-    w.into_string()
+// Use borrowed slices on the common sorted path. Sort only references otherwise.
+fn ordered_entries<K: Ord, V>(entries: &[(K, V)]) -> impl Iterator<Item = &(K, V)> {
+    let (slice, refs) = if entries.is_sorted_by(|a, b| a.0 <= b.0) {
+        (entries, Vec::new())
+    } else {
+        let mut refs: Vec<_> = entries.iter().collect();
+        refs.sort_by(|a, b| a.0.cmp(&b.0));
+        (Default::default(), refs)
+    };
+    slice.iter().chain(refs)
 }
+
+// ----- JSON output ------------------------------------------------------------------------
 
 fn write_compact(node: &Json, out: &mut String) {
     match node {
         Json::Null => out.push_str("null"),
         Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Json::Number(text) => out.push_str(text),
-        Json::String(s) => out.push_str(&json_string(s)),
+        Json::String(s) => JsonWriter::write_quoted(out, s),
         Json::Array(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -614,7 +641,7 @@ fn write_compact(node: &Json, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&json_string(key));
+                JsonWriter::write_quoted(out, key);
                 out.push(':');
                 write_compact(value, out);
             }
@@ -658,7 +685,7 @@ fn write_pretty(node: &Json, indent: usize, out: &mut String) {
                     out.push_str(",\n");
                 }
                 pad(out, inner);
-                out.push_str(&json_string(key));
+                JsonWriter::write_quoted(out, key);
                 out.push_str(": ");
                 write_pretty(value, inner, out);
             }
@@ -1090,7 +1117,7 @@ pub fn value_to_typed_json(
     ty: &TypeRef,
     value: &HostValue,
 ) -> Result<String, ConfigError> {
-    to_node(program, ty, value, 0).map(|node| compact(&node))
+    project_json(program, ty, value, None)
 }
 
 /// Lowercase hex SHA-256 of [`value_to_typed_json`]: the identity of a config value,
@@ -1113,6 +1140,11 @@ pub fn format_value(
     value: &HostValue,
     format: ConfigFormat,
 ) -> Result<String, ConfigError> {
+    if format == ConfigFormat::Json {
+        let mut text = value_to_typed_json(program, ty, value)?;
+        text.push('\n');
+        return Ok(text);
+    }
     render_node(&to_node(program, ty, value, 0)?, format)
 }
 
@@ -1150,9 +1182,9 @@ pub fn parse_typed_json_arg(
     ty: &TypeRef,
     json: &str,
 ) -> Result<HostValue, ConfigError> {
-    let node = json_read::parse(json).map_err(decode_err)?;
-    let mut path = String::from("$");
-    from_node(&mut Legacy, program, ty, &node, &mut path, 0)
+    let (arena, root) = json_read::parse_doc(json).map_err(decode_err)?;
+    let path = PathFrame::root("$");
+    from_arena_node(&mut Legacy, program, ty, &arena, root, &path, 0)
 }
 
 fn none_value() -> HostValue {
@@ -1171,59 +1203,259 @@ fn some_value(value: HostValue) -> HostValue {
     }
 }
 
-fn node_mismatch(program: &Program, ty: &TypeRef, node: &Json, path: &str) -> ConfigError {
+#[derive(Clone, Copy)]
+pub(crate) enum PathStep<'a> {
+    Root(&'a str),
+    Field(&'a str),
+    Index(usize),
+    MapKey(&'a str),
+    IntMapKey(i64),
+    VariantIndex(&'a str, usize),
+}
+
+/// Zero-allocation stack-linked path materialized only on the error path.
+#[derive(Clone, Copy)]
+pub(crate) struct PathFrame<'a> {
+    parent: Option<&'a Self>,
+    step: PathStep<'a>,
+}
+
+impl<'a> PathFrame<'a> {
+    #[inline]
+    pub(crate) const fn root(name: &'a str) -> Self {
+        Self {
+            parent: None,
+            step: PathStep::Root(name),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn field(&'a self, name: &'a str) -> Self {
+        Self {
+            parent: Some(self),
+            step: PathStep::Field(name),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn index(&'a self, index: usize) -> Self {
+        Self {
+            parent: Some(self),
+            step: PathStep::Index(index),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn map_key(&'a self, key: &'a str) -> Self {
+        Self {
+            parent: Some(self),
+            step: PathStep::MapKey(key),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn int_map_key(&'a self, key: i64) -> Self {
+        Self {
+            parent: Some(self),
+            step: PathStep::IntMapKey(key),
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn variant_index(&'a self, tag: &'a str, index: usize) -> Self {
+        Self {
+            parent: Some(self),
+            step: PathStep::VariantIndex(tag, index),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn render(&self) -> String {
+        let mut steps = Vec::new();
+        let mut cur = Some(self);
+        while let Some(frame) = cur {
+            steps.push(frame.step);
+            cur = frame.parent;
+        }
+        let mut out = String::new();
+        for step in steps.into_iter().rev() {
+            match step {
+                PathStep::Root(name) => out.push_str(name),
+                PathStep::Field(name) => {
+                    out.push('.');
+                    out.push_str(name);
+                }
+                PathStep::Index(i) => {
+                    let _ = write!(out, "[{i}]");
+                }
+                PathStep::MapKey(key) => {
+                    if key.is_empty() || key.contains(['.', '[', ']', '"']) {
+                        let _ = write!(out, "[{}]", compact(&s(key)));
+                    } else {
+                        out.push('.');
+                        out.push_str(key);
+                    }
+                }
+                PathStep::IntMapKey(n) => {
+                    let _ = write!(out, ".{n}");
+                }
+                PathStep::VariantIndex(tag, i) => {
+                    let _ = write!(out, ".{tag}[{i}]");
+                }
+            }
+        }
+        out
+    }
+}
+
+enum IntParseErr {
+    NotInteger,
+    OutOfRange,
+}
+
+#[inline]
+fn parse_json_i64(text: &str) -> Result<i64, IntParseErr> {
+    let bytes = text.as_bytes();
+    let (neg, digits) = match bytes.first() {
+        Some(b'-') => (true, bytes.get(1..).unwrap_or(&[])),
+        _ => (false, bytes),
+    };
+    if !digits.is_empty() && digits.len() <= 18 {
+        let mut acc: i64 = 0;
+        let mut ok = true;
+        for &b in digits {
+            if b.is_ascii_digit() {
+                acc = acc
+                    .wrapping_mul(10)
+                    .wrapping_add(i64::from(b.wrapping_sub(b'0')));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return Ok(if neg { acc.wrapping_neg() } else { acc });
+        }
+    }
+    parse_json_i64_slow(text)
+}
+
+#[cold]
+#[inline(never)]
+fn parse_json_i64_slow(text: &str) -> Result<i64, IntParseErr> {
+    if text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        return Err(IntParseErr::NotInteger);
+    }
+    text.parse::<i64>().map_err(|_| IntParseErr::OutOfRange)
+}
+
+#[inline]
+fn parse_canonical_i64(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes == b"0" {
+        return Some(0);
+    }
+    let (neg, digits) = match bytes.first() {
+        Some(b'-') => (true, bytes.get(1..)?),
+        _ => (false, bytes),
+    };
+    let (&first, rest) = digits.split_first()?;
+    if !matches!(first, b'1'..=b'9') {
+        return None;
+    }
+    if digits.len() <= 18 {
+        let mut acc = i64::from(first.wrapping_sub(b'0'));
+        for &b in rest {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            acc = acc
+                .wrapping_mul(10)
+                .wrapping_add(i64::from(b.wrapping_sub(b'0')));
+        }
+        return Some(if neg { acc.wrapping_neg() } else { acc });
+    }
+    if !rest.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+#[cold]
+#[inline(never)]
+fn node_mismatch_kind(program: &Program, ty: &TypeRef, kind: &str, path: &str) -> ConfigError {
     decode_err(format!(
-        "{path}: expected {}, found {}",
+        "{path}: expected {}, found {kind}",
         ty.display_with(&program.types),
-        node.kind()
     ))
 }
 
-trait DecodeRecords {
+trait DecodeArenaRecords {
     const LOSSLESS: bool = false;
     type Error: From<ConfigError>;
+    fn map_config_error(err: ConfigError, path: &PathFrame<'_>) -> Self::Error;
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         program: &Program,
         id: crate::TypeId,
-        entries: &[(String, Json)],
-        path: &mut String,
+        arena: &json_read::JsonArena<'_>,
+        start: u32,
+        len: u32,
+        path: &PathFrame<'_>,
         next: u32,
     ) -> Result<HostValue, Self::Error>;
 }
 
 struct Legacy;
 
-impl DecodeRecords for Legacy {
+impl DecodeArenaRecords for Legacy {
     type Error = ConfigError;
+
+    #[inline]
+    fn map_config_error(err: ConfigError, _path: &PathFrame<'_>) -> ConfigError {
+        err
+    }
+
     fn record(
         &mut self,
         program: &Program,
         id: crate::TypeId,
-        entries: &[(String, Json)],
-        path: &mut String,
+        arena: &json_read::JsonArena<'_>,
+        start: u32,
+        len: u32,
+        path: &PathFrame<'_>,
         next: u32,
     ) -> Result<HostValue, ConfigError> {
         let Some(TypeDef::Record { name, fields }) = program.types.get(id) else {
-            return Err(decode_err(format!("{path}: unknown record type")));
+            return Err(decode_err(format!(
+                "{}: unknown record type",
+                path.render()
+            )));
         };
         let mut out = Vec::with_capacity(fields.len());
-        for field in fields {
-            let found = entries.iter().find(|(key, _)| *key == field.name);
+        let entries = arena.entries_slice(start, len);
+        for (i, field) in fields.iter().enumerate() {
+            let found = entries
+                .get(i)
+                .filter(|(k, _)| arena.str_ref(*k) == field.name)
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|(k, _)| arena.str_ref(*k) == field.name)
+                })
+                .map(|&(_, value)| value);
             let value = match (found, &field.ty) {
-                (Some((key, value)), field_ty) => from_child(
-                    self,
-                    program,
-                    field_ty,
-                    value,
-                    path,
-                    format_args!(".{key}"),
-                    next,
-                )?,
+                (Some(val_id), field_ty) => {
+                    let child_path = path.field(&field.name);
+                    from_arena_node(self, program, field_ty, arena, val_id, &child_path, next)?
+                }
                 (None, TypeRef::Option(_)) => none_value(),
                 (None, _) => {
                     return Err(decode_err(format!(
-                        "{path}: missing field `{}`",
+                        "{}: missing field `{}`",
+                        path.render(),
                         field.name
                     )));
                 }
@@ -1237,230 +1469,300 @@ impl DecodeRecords for Legacy {
     }
 }
 
-/// Decode `node` at `path` + `segment`, retaining the full path on error.
-fn from_child<D: DecodeRecords>(
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn from_arena_node<D: DecodeArenaRecords>(
     decoder: &mut D,
     program: &Program,
     ty: &TypeRef,
-    node: &Json,
-    path: &mut String,
-    segment: fmt::Arguments<'_>,
-    depth: u32,
-) -> Result<HostValue, D::Error> {
-    let len = path.len();
-    let _ = path.write_fmt(segment);
-    let result = from_node(decoder, program, ty, node, path, depth);
-    if result.is_ok() {
-        path.truncate(len);
-    }
-    result
-}
-
-#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
-fn from_node<D: DecodeRecords>(
-    decoder: &mut D,
-    program: &Program,
-    ty: &TypeRef,
-    node: &Json,
-    path: &mut String,
+    arena: &json_read::JsonArena<'_>,
+    node_id: json_read::NodeId,
+    path: &PathFrame<'_>,
     depth: u32,
 ) -> Result<HostValue, D::Error> {
     if depth > MAX_DEPTH {
-        return Err(depth_error().into());
+        return Err(D::map_config_error(depth_error(), path));
     }
     let next = depth.saturating_add(1);
+    let node = arena.node(node_id);
     match (ty, node) {
-        (TypeRef::Unit, Json::Null) => Ok(HostValue::Unit),
-        (TypeRef::Bool, Json::Bool(b)) => Ok(HostValue::Bool(*b)),
-        (TypeRef::Int, Json::Number(text)) => {
-            if text.contains(['.', 'e', 'E']) {
-                return Err(decode_err(format!(
-                    "{path}: expected Int, found a number with a fraction or exponent"
-                ))
-                .into());
-            }
-            text.parse::<i64>()
-                .map(HostValue::Int)
-                .map_err(|_| decode_err(format!("{path}: integer out of range for Int")).into())
-        }
-        (TypeRef::Float, Json::Number(text)) => text
+        (TypeRef::Unit, json_read::ArenaNode::Null) => Ok(HostValue::Unit),
+        (TypeRef::Bool, json_read::ArenaNode::Bool(b)) => Ok(HostValue::Bool(b)),
+        (TypeRef::Int, json_read::ArenaNode::Number(text)) => match parse_json_i64(text) {
+            Ok(n) => Ok(HostValue::Int(n)),
+            Err(IntParseErr::NotInteger) => Err(D::map_config_error(
+                decode_err(format!(
+                    "{}: expected Int, found a number with a fraction or exponent",
+                    path.render()
+                )),
+                path,
+            )),
+            Err(IntParseErr::OutOfRange) => Err(D::map_config_error(
+                decode_err(format!("{}: integer out of range for Int", path.render())),
+                path,
+            )),
+        },
+        (TypeRef::Float, json_read::ArenaNode::Number(text)) => text
             .parse::<f64>()
             .ok()
             .and_then(|f| canonicalize_float(f).ok())
             .map(HostValue::Float)
-            .ok_or_else(|| decode_err(format!("{path}: number out of range for Float")).into()),
-        (TypeRef::String, Json::String(s)) => Ok(HostValue::String(s.clone())),
-        (TypeRef::List(inner), Json::Array(items)) => {
+            .ok_or_else(|| {
+                D::map_config_error(
+                    decode_err(format!("{}: number out of range for Float", path.render())),
+                    path,
+                )
+            }),
+        (TypeRef::String, json_read::ArenaNode::String(s)) => {
+            Ok(HostValue::String(arena.str_ref(s).to_owned()))
+        }
+        (TypeRef::List(inner), json_read::ArenaNode::Array { start, len }) => {
+            let items = arena.items_slice(start, len);
             let mut out = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                out.push(from_child(
+            for (i, &item_id) in items.iter().enumerate() {
+                let child_path = path.index(i);
+                out.push(from_arena_node(
                     decoder,
                     program,
                     inner,
-                    item,
-                    path,
-                    format_args!("[{i}]"),
+                    arena,
+                    item_id,
+                    &child_path,
                     next,
                 )?);
             }
             Ok(HostValue::List(out))
         }
-        (TypeRef::Map(key_ty, val_ty), Json::Object(entries)) => {
+        (TypeRef::Map(key_ty, val_ty), json_read::ArenaNode::Object { start, len }) => {
+            let entries = arena.entries_slice(start, len);
             let mut out = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
-                let map_key = match key_ty {
-                    MapKeyType::String => MapKey::String(key.clone()),
-                    MapKeyType::Int => {
-                        let n = key
-                            .parse::<i64>()
-                            .ok()
-                            .filter(|n| n.to_string() == *key)
-                            .ok_or_else(|| {
-                                decode_err(format!(
-                                    "{path}: map key `{key}` is not a canonical Int"
-                                ))
-                            })?;
-                        MapKey::Int(n)
+            for &(key_ref, val_id) in entries {
+                match key_ty {
+                    MapKeyType::String => {
+                        let key_str = arena.str_ref(key_ref).to_owned();
+                        let child_path = path.map_key(&key_str);
+                        let value = from_arena_node(
+                            decoder,
+                            program,
+                            val_ty,
+                            arena,
+                            val_id,
+                            &child_path,
+                            next,
+                        )?;
+                        out.push((MapKey::String(key_str), value));
                     }
-                };
-                let value = if key.is_empty() || key.contains(['.', '[', ']', '"']) {
-                    from_child(
-                        decoder,
-                        program,
-                        val_ty,
-                        value,
-                        path,
-                        format_args!("[{}]", compact(&s(key))),
-                        next,
-                    )?
-                } else {
-                    from_child(
-                        decoder,
-                        program,
-                        val_ty,
-                        value,
-                        path,
-                        format_args!(".{key}"),
-                        next,
-                    )?
-                };
-                out.push((map_key, value));
+                    MapKeyType::Int => {
+                        let key_text = arena.str_ref(key_ref);
+                        let Some(n) = parse_canonical_i64(key_text) else {
+                            return Err(D::map_config_error(
+                                decode_err(format!(
+                                    "{}: map key `{key_text}` is not a canonical Int",
+                                    path.render()
+                                )),
+                                path,
+                            ));
+                        };
+                        let child_path = path.int_map_key(n);
+                        let value = from_arena_node(
+                            decoder,
+                            program,
+                            val_ty,
+                            arena,
+                            val_id,
+                            &child_path,
+                            next,
+                        )?;
+                        out.push((MapKey::Int(n), value));
+                    }
+                }
             }
             // The reader rejects duplicate keys, including escaped spellings.
             out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             Ok(HostValue::Map(out))
         }
-        (TypeRef::Option(_), Json::Null) => Ok(none_value()),
+        (TypeRef::Option(_), json_read::ArenaNode::Null) => Ok(none_value()),
         (TypeRef::Option(inner), _) => {
             if D::LOSSLESS && nullable_payload(inner) {
-                if let Json::Object(entries) = node
-                    && let [(key, payload)] = entries.as_slice()
-                    && key == "Some"
+                if let json_read::ArenaNode::Object { start, len: 1 } = node
+                    && let Some((key_ref, payload_id)) = arena.entry_at(start, 0)
+                    && arena.str_ref(key_ref) == "Some"
                 {
-                    return from_node(decoder, program, inner, payload, path, next).map(some_value);
+                    return from_arena_node(decoder, program, inner, arena, payload_id, path, next)
+                        .map(some_value);
                 }
-                return Err(decode_err(format!(
-                    "{path}: expected null or an object with exactly one Some payload"
-                ))
-                .into());
+                return Err(D::map_config_error(
+                    decode_err(format!(
+                        "{}: expected null or an object with exactly one Some payload",
+                        path.render()
+                    )),
+                    path,
+                ));
             }
-            from_node(decoder, program, inner, node, path, next).map(some_value)
+            from_arena_node(decoder, program, inner, arena, node_id, path, next).map(some_value)
         }
-        (TypeRef::Result(ok, err), Json::Object(entries)) => {
-            let [(tag, payload)] = entries.as_slice() else {
-                return Err(
-                    decode_err(format!("{path}: expected exactly one of `Ok` or `Err`")).into(),
-                );
+        (TypeRef::Result(ok, err), json_read::ArenaNode::Object { start, len }) => {
+            if len != 1 {
+                return Err(D::map_config_error(
+                    decode_err(format!(
+                        "{}: expected exactly one of `Ok` or `Err`",
+                        path.render()
+                    )),
+                    path,
+                ));
+            }
+            let Some((tag_ref, payload_id)) = arena.entry_at(start, 0) else {
+                return Err(D::map_config_error(
+                    decode_err(format!(
+                        "{}: expected exactly one of `Ok` or `Err`",
+                        path.render()
+                    )),
+                    path,
+                ));
             };
-            let payload_ty = match tag.as_str() {
-                "Ok" => ok,
-                "Err" => err,
-                _ => {
-                    return Err(decode_err(format!("{path}: unknown variant `{tag}`")).into());
+            let (tag_str, payload_ty) = match arena.str_ref(tag_ref) {
+                "Ok" => ("Ok", ok),
+                "Err" => ("Err", err),
+                other => {
+                    return Err(D::map_config_error(
+                        decode_err(format!("{}: unknown variant `{other}`", path.render())),
+                        path,
+                    ));
                 }
             };
-            let value = from_child(
+            let child_path = path.field(tag_str);
+            let value = from_arena_node(
                 decoder,
                 program,
                 payload_ty,
-                payload,
-                path,
-                format_args!(".{tag}"),
+                arena,
+                payload_id,
+                &child_path,
                 next,
             )?;
             Ok(HostValue::Variant {
                 type_name: String::from("Result"),
-                variant_name: tag.clone(),
+                variant_name: String::from(tag_str),
                 fields: vec![value],
             })
         }
-        (TypeRef::Record(id), Json::Object(entries)) => {
-            decoder.record(program, *id, entries, path, next)
+        (TypeRef::Record(id), json_read::ArenaNode::Object { start, len }) => {
+            decoder.record(program, *id, arena, start, len, path, next)
         }
-        (TypeRef::Enum(id), Json::String(_) | Json::Object(_)) => {
+        (
+            TypeRef::Enum(id),
+            json_read::ArenaNode::String(_) | json_read::ArenaNode::Object { .. },
+        ) => {
             let Some(TypeDef::Enum { name, variants }) = program.types.get(*id) else {
-                return Err(node_mismatch(program, ty, node, path).into());
+                return Err(D::map_config_error(
+                    node_mismatch_kind(program, ty, node.kind(), &path.render()),
+                    path,
+                ));
             };
-            let (tag, payload) = match node {
-                Json::String(tag) => (tag, None),
-                Json::Object(entries) => match entries.as_slice() {
-                    [(tag, payload)] => (tag, Some(payload)),
-                    _ => {
-                        return Err(decode_err(format!(
-                            "{path}: expected exactly one variant key"
-                        ))
-                        .into());
+            let (tag_ref, payload_id) = match node {
+                json_read::ArenaNode::String(tag_ref) => (tag_ref, None),
+                json_read::ArenaNode::Object { start, len: 1 } => {
+                    if let Some((tag_ref, payload_id)) = arena.entry_at(start, 0) {
+                        (tag_ref, Some(payload_id))
+                    } else {
+                        return Err(D::map_config_error(
+                            decode_err(format!(
+                                "{}: expected exactly one variant key",
+                                path.render()
+                            )),
+                            path,
+                        ));
                     }
-                },
-                _ => return Err(node_mismatch(program, ty, node, path).into()),
+                }
+                json_read::ArenaNode::Object { .. } => {
+                    return Err(D::map_config_error(
+                        decode_err(format!(
+                            "{}: expected exactly one variant key",
+                            path.render()
+                        )),
+                        path,
+                    ));
+                }
+                _ => {
+                    return Err(D::map_config_error(
+                        node_mismatch_kind(program, ty, node.kind(), &path.render()),
+                        path,
+                    ));
+                }
             };
-            let Some(def) = variants.iter().find(|v| v.name == *tag) else {
-                return Err(decode_err(format!("{path}: unknown variant `{tag}`")).into());
+            let tag_str = arena.str_ref(tag_ref);
+            let Some(def) = variants.iter().find(|v| v.name == tag_str) else {
+                return Err(D::map_config_error(
+                    decode_err(format!("{}: unknown variant `{tag_str}`", path.render())),
+                    path,
+                ));
             };
-            let fields = match (payload, def.payload.as_slice()) {
+            let fields = match (payload_id, def.payload.as_slice()) {
                 (None, []) => Vec::new(),
                 (None, _) => {
-                    return Err(decode_err(format!(
-                        "{path}: variant `{tag}` has a payload; expected an object"
-                    ))
-                    .into());
+                    return Err(D::map_config_error(
+                        decode_err(format!(
+                            "{}: variant `{}` has a payload; expected an object",
+                            path.render(),
+                            def.name
+                        )),
+                        path,
+                    ));
                 }
                 (Some(_), []) => {
-                    return Err(decode_err(format!(
-                        "{path}: variant `{tag}` has no payload; expected a string"
-                    ))
-                    .into());
+                    return Err(D::map_config_error(
+                        decode_err(format!(
+                            "{}: variant `{}` has no payload; expected a string",
+                            path.render(),
+                            def.name
+                        )),
+                        path,
+                    ));
                 }
-                (Some(value), [single]) => vec![from_child(
-                    decoder,
-                    program,
-                    single,
-                    value,
-                    path,
-                    format_args!(".{tag}"),
-                    next,
-                )?],
-                (Some(Json::Array(items)), many) if items.len() == many.len() => {
-                    let mut out = Vec::with_capacity(items.len());
-                    for (i, (item, item_ty)) in items.iter().zip(many).enumerate() {
-                        out.push(from_child(
-                            decoder,
-                            program,
-                            item_ty,
-                            item,
+                (Some(val_id), [single]) => {
+                    let child_path = path.field(&def.name);
+                    vec![from_arena_node(
+                        decoder,
+                        program,
+                        single,
+                        arena,
+                        val_id,
+                        &child_path,
+                        next,
+                    )?]
+                }
+                (Some(val_id), many) => {
+                    if let json_read::ArenaNode::Array { start, len } = arena.node(val_id)
+                        && usize::try_from(len).ok() == Some(many.len())
+                    {
+                        let mut out = Vec::with_capacity(many.len());
+                        for (i, item_ty) in many.iter().enumerate() {
+                            if let Ok(offset) = u32::try_from(i)
+                                && let Some(item_id) = arena.item_at(start, offset)
+                            {
+                                let child_path = path.variant_index(&def.name, i);
+                                out.push(from_arena_node(
+                                    decoder,
+                                    program,
+                                    item_ty,
+                                    arena,
+                                    item_id,
+                                    &child_path,
+                                    next,
+                                )?);
+                            }
+                        }
+                        out
+                    } else {
+                        return Err(D::map_config_error(
+                            decode_err(format!(
+                                "{}: variant `{}` expects an array of exactly {} payload values",
+                                path.render(),
+                                def.name,
+                                many.len()
+                            )),
                             path,
-                            format_args!(".{tag}[{i}]"),
-                            next,
-                        )?);
+                        ));
                     }
-                    out
-                }
-                (Some(_), many) => {
-                    return Err(decode_err(format!(
-                        "{path}: variant `{tag}` expects an array of exactly {} payload values",
-                        many.len()
-                    ))
-                    .into());
                 }
             };
             Ok(HostValue::Variant {
@@ -1469,7 +1771,10 @@ fn from_node<D: DecodeRecords>(
                 fields,
             })
         }
-        _ => Err(node_mismatch(program, ty, node, path).into()),
+        _ => Err(D::map_config_error(
+            node_mismatch_kind(program, ty, node.kind(), &path.render()),
+            path,
+        )),
     }
 }
 
@@ -1608,19 +1913,28 @@ fn diff_nodes(
     let len = pointer.len();
     match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
-            let a: BTreeMap<&[u8], (&str, &Json)> = a
-                .iter()
-                .map(|(k, v)| (k.as_bytes(), (k.as_str(), v)))
-                .collect();
-            let b: BTreeMap<&[u8], (&str, &Json)> = b
-                .iter()
-                .map(|(k, v)| (k.as_bytes(), (k.as_str(), v)))
-                .collect();
-            let mut keys: Vec<&[u8]> = a.keys().chain(b.keys()).copied().collect();
-            keys.sort_unstable();
-            keys.dedup();
-            for key in keys {
-                match (a.get(key), b.get(key)) {
+            // Flat rows are common in plans. Avoid sorting or constructing a
+            // pointer for unchanged rows without rescanning nested subtrees.
+            if a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| !matches!(x.1, Json::Array(_) | Json::Object(_)) && x == y)
+            {
+                return;
+            }
+            let mut left = ordered_entries(a).peekable();
+            let mut right = ordered_entries(b).peekable();
+            while left.peek().is_some() || right.peek().is_some() {
+                let key = match (left.peek().copied(), right.peek().copied()) {
+                    (Some(x), Some(y)) => (&x.0).min(&y.0),
+                    (Some(x), None) => &x.0,
+                    (None, Some(y)) => &y.0,
+                    (None, None) => break,
+                };
+                match (
+                    left.next_if(|x| x.0 == *key),
+                    right.next_if(|y| y.0 == *key),
+                ) {
                     (Some((name, x)), Some((_, y))) => {
                         push_pointer(pointer, name);
                         diff_nodes(pointer, x, y, out);

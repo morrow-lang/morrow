@@ -2,6 +2,7 @@
 //! declared default, or implicit `None`), and build deterministic, range-respecting
 //! single-input counterfactual mutations on [`HostValue`] trees.
 
+use crate::json_read::{ArenaNode, JsonArena};
 use std::fmt::Write as _;
 
 use morrow_compiler::config::{Bounds, Ranges};
@@ -13,10 +14,10 @@ use morrow_core::{
 use super::pointer::push_pointer;
 use super::{InputOrigin, InputOriginKind, InterventionKind};
 use crate::config::strict::{
-    Column, ComposeError, ComposeErrorKind, ConfigLayer, ConfigProgram, DefaultValue, Json,
-    MAX_DEPTH, MAX_VALUES, Write, json_read, none_value, provenance,
+    ArenaColumn as Column, ArenaWrite as Write, ComposeError, ComposeErrorKind, ConfigLayer,
+    ConfigProgram, DefaultValue, Json, MAX_DEPTH, MAX_VALUES, PathFrame, none_value, provenance,
 };
-use crate::config::strict::{MAX_DEFAULT_BYTES, Strict};
+use crate::config::strict::{ArenaStrict as Strict, MAX_DEFAULT_BYTES};
 use crate::config::{compact, s, session::charge, some_value};
 use crate::impact::SourceSite;
 
@@ -199,41 +200,42 @@ pub(super) fn discover_inputs(
         .map_err(|e| ComposeError::new(ComposeErrorKind::Export, e.to_string()))?
         .collect();
     let mut remaining = MAX_VALUES;
-    let parsed = layers
-        .iter()
-        .map(|layer| {
-            let node = json_read::parse_limited(layer.json, 64, &mut remaining).map_err(|e| {
+    let mut arena = JsonArena::new();
+    let mut columns = vec![Column::Empty; params.len()];
+    let mut pool = Vec::new();
+    for layer in layers {
+        let root = arena
+            .parse_limited(layer.json, 64, &mut remaining)
+            .map_err(|e| {
                 ComposeError::new(ComposeErrorKind::InvalidDocument, e).at("", layer.name)
             })?;
-            let Json::Object(entries) = node else {
-                return Err(ComposeError::new(
-                    ComposeErrorKind::InvalidDocument,
-                    "expected an object of named arguments",
-                )
-                .at("", layer.name));
-            };
-            Ok(entries)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut columns = vec![Column::Empty; params.len()];
-    for (entries, layer) in parsed.iter().zip(layers) {
-        for (key, node) in entries {
+        let ArenaNode::Object { start, len } = arena.node(root) else {
+            return Err(ComposeError::new(
+                ComposeErrorKind::InvalidDocument,
+                "expected an object of named arguments",
+            )
+            .at("", layer.name));
+        };
+        for &(key, node) in arena.entries_slice(start, len) {
             if let Some(slot) = params
                 .iter()
-                .position(|(name, _, _)| name == key)
+                .position(|(name, _, _)| *name == arena.str_ref(key))
                 .and_then(|i| columns.get_mut(i))
             {
-                slot.push(Write {
-                    source: layer.name,
-                    node,
-                });
+                slot.push(
+                    Write {
+                        source: layer.name,
+                        node,
+                    },
+                    &mut pool,
+                );
             }
         }
     }
 
     let mut collector = Collector {
         cfg,
+        arena,
         candidates: Vec::new(),
         skipped: 0,
         remaining: MAX_DEFAULT_BYTES,
@@ -278,6 +280,7 @@ struct PriorFound {
 }
 
 struct Collector<'a> {
+    arena: JsonArena<'a>,
     cfg: &'a ConfigProgram,
     candidates: Vec<InputCandidate>,
     skipped: usize,
@@ -360,18 +363,23 @@ impl Collector<'_> {
                 return Ok(());
             };
             let mut columns = vec![Column::Empty; defs.len()];
+            let mut pool = Vec::new();
             for w in writes {
-                if let Json::Object(entries) = w.node {
-                    for (key, node) in entries {
+                if let ArenaNode::Object { start, len } = self.arena.node(w.node) {
+                    for &(key, node) in self.arena.entries_slice(start, len) {
+                        let key = self.arena.str_ref(key);
                         let idx = self.cfg.indexes.get(id).map_or_else(
-                            || defs.iter().position(|f| f.name == *key),
+                            || defs.iter().position(|f| f.name == key),
                             |index| index.get(key).copied(),
                         );
                         if let Some(col) = idx.and_then(|i| columns.get_mut(i)) {
-                            col.push(Write {
-                                source: w.source,
-                                node,
-                            });
+                            col.push(
+                                Write {
+                                    source: w.source,
+                                    node,
+                                },
+                                &mut pool,
+                            );
                         }
                     }
                 }
@@ -414,6 +422,7 @@ impl Collector<'_> {
         }
 
         // Leaf or unit-replacing container (`List`, `Map`, `Option`, `Enum`, `Result`, scalar).
+        let written;
         let (origin, prov_origin, enclosing_layer) = if let Some(last) = writes.last() {
             (
                 InputOrigin {
@@ -422,7 +431,10 @@ impl Collector<'_> {
                     via_layer: None,
                     site: None,
                 },
-                provenance::Origin::written(last.node),
+                {
+                    written = self.arena.to_json(last.node);
+                    provenance::Origin::written(&written)
+                },
                 Some(last.source),
             )
         } else if let Some(d) = default {
@@ -517,15 +529,20 @@ impl Collector<'_> {
             deny: false,
             remaining: MAX_DEFAULT_BYTES,
             history: None,
+            col_pool: Vec::new(),
+            write_pool: Vec::new(),
+            single_slots: Vec::new(),
         };
         for w in writes.iter().rev().skip(1) {
             if let Some(decoded) = decoder
-                .resolve(
+                .resolve_arena(
                     ty,
+                    &self.arena,
                     std::slice::from_ref(w),
                     None,
                     (bounds, clearable),
-                    &mut path.to_owned(),
+                    &PathFrame::root(path),
+                    None,
                     0,
                 )
                 .ok()

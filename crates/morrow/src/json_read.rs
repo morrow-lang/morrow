@@ -5,9 +5,12 @@ use std::collections::BTreeSet;
 /// Maximum nesting of arrays and objects accepted by [`parse`].
 const MAX_DEPTH: u32 = 512;
 
-/// Maximum object size checked with a linear scan before allocating a sorted index.
-/// Keeps small objects free of extra key copies.
+/// Maximum object size checked with a linear scan before allocating a lookup index.
+/// Keeps small objects free of extra allocations.
 const LINEAR_KEY_LIMIT: usize = 16;
+
+/// Maximum open-addressing probes before switching a hostile object to a `BTreeSet`.
+const MAX_HASH_PROBES: usize = 64;
 
 /// Parsed JSON value. Numbers keep their source text so integers stay exact.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +46,270 @@ impl Json {
     }
 }
 
+/// Handle to a parsed value stored inside a [`JsonArena`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeId(u32);
+
+impl NodeId {
+    #[inline]
+    fn idx(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+/// A borrowed source string slice or an index into [`JsonArena::owned_strings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrRef<'a> {
+    Borrowed(&'a str),
+    Owned(u32),
+}
+
+impl<'a> StrRef<'a> {
+    #[inline]
+    fn resolve(self, owned: &'a [String]) -> &'a str {
+        match self {
+            StrRef::Borrowed(text) => text,
+            StrRef::Owned(i) => usize::try_from(i)
+                .ok()
+                .and_then(|idx| owned.get(idx))
+                .map_or("", String::as_str),
+        }
+    }
+}
+
+/// Arena-backed JSON node. `Copy` so arena teardown needs no per-node drop pass.
+#[derive(Debug, Clone, Copy)]
+pub enum ArenaNode<'a> {
+    Null,
+    Bool(bool),
+    Number(&'a str),
+    String(StrRef<'a>),
+    Array { start: u32, len: u32 },
+    Object { start: u32, len: u32 },
+}
+
+impl ArenaNode<'_> {
+    /// Short name of this value's JSON type, matching [`Json::kind`].
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool(_) => "a boolean",
+            Self::Number(_) => "a number",
+            Self::String(_) => "a string",
+            Self::Array { .. } => "an array",
+            Self::Object { .. } => "an object",
+        }
+    }
+}
+
+/// Flat arena holding one or more parsed JSON documents without per-node heap allocations.
+#[derive(Debug, Default)]
+pub struct JsonArena<'a> {
+    nodes: Vec<ArenaNode<'a>>,
+    items: Vec<NodeId>,
+    entries: Vec<(StrRef<'a>, NodeId)>,
+    owned_strings: Vec<String>,
+    item_scratch: Vec<NodeId>,
+    entry_scratch: Vec<(StrRef<'a>, NodeId)>,
+}
+
+impl<'a> JsonArena<'a> {
+    pub const fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            items: Vec::new(),
+            entries: Vec::new(),
+            owned_strings: Vec::new(),
+            item_scratch: Vec::new(),
+            entry_scratch: Vec::new(),
+        }
+    }
+
+    /// Parse `text` into this arena with depth and shared value-count budgets.
+    pub fn parse_limited(
+        &mut self,
+        text: &'a str,
+        max_depth: u32,
+        remaining: &mut usize,
+    ) -> Result<NodeId, String> {
+        self.item_scratch.clear();
+        self.entry_scratch.clear();
+        let mut p = Parser {
+            text,
+            pos: 0,
+            max_depth,
+            remaining: *remaining,
+            arena: self,
+        };
+        p.skip_ws();
+        let root = p.value(0)?;
+        p.skip_ws();
+        if p.pos < p.bytes().len() {
+            return Err(p.error("trailing characters after JSON value"));
+        }
+        *remaining = p.remaining;
+        Ok(root)
+    }
+
+    #[inline]
+    pub fn node(&self, id: NodeId) -> ArenaNode<'a> {
+        self.nodes.get(id.idx()).copied().unwrap_or(ArenaNode::Null)
+    }
+
+    #[inline]
+    #[cfg(feature = "strict-config")]
+    pub fn kind(&self, id: NodeId) -> &'static str {
+        self.node(id).kind()
+    }
+
+    #[inline]
+    pub fn str_ref(&self, s: StrRef<'a>) -> &str {
+        s.resolve(&self.owned_strings)
+    }
+
+    // Only the consuming DOM conversion may move a decoded escape out of
+    // the arena. Typed decoding and provenance share the same immutable data.
+    fn take_string(&mut self, s: StrRef<'a>) -> String {
+        match s {
+            StrRef::Borrowed(text) => text.to_owned(),
+            StrRef::Owned(i) => {
+                let Some(slot) = usize::try_from(i)
+                    .ok()
+                    .and_then(|idx| self.owned_strings.get_mut(idx))
+                else {
+                    return String::new();
+                };
+                std::mem::take(slot)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn items_slice(&self, start: u32, len: u32) -> &[NodeId] {
+        let Some(start) = usize::try_from(start).ok() else {
+            return &[];
+        };
+        let Some(len) = usize::try_from(len).ok() else {
+            return &[];
+        };
+        let Some(end) = start.checked_add(len) else {
+            return &[];
+        };
+        self.items.get(start..end).unwrap_or(&[])
+    }
+
+    #[inline]
+    pub fn item_at(&self, start: u32, offset: u32) -> Option<NodeId> {
+        let idx = usize::try_from(start)
+            .ok()?
+            .checked_add(usize::try_from(offset).ok()?)?;
+        self.items.get(idx).copied()
+    }
+
+    #[inline]
+    pub fn entry_at(&self, start: u32, offset: u32) -> Option<(StrRef<'a>, NodeId)> {
+        let idx = usize::try_from(start)
+            .ok()?
+            .checked_add(usize::try_from(offset).ok()?)?;
+        self.entries.get(idx).copied()
+    }
+
+    #[inline]
+    pub fn entries_slice(&self, start: u32, len: u32) -> &[(StrRef<'a>, NodeId)] {
+        let Some(start) = usize::try_from(start).ok() else {
+            return &[];
+        };
+        let Some(len) = usize::try_from(len).ok() else {
+            return &[];
+        };
+        let Some(end) = start.checked_add(len) else {
+            return &[];
+        };
+        self.entries.get(start..end).unwrap_or(&[])
+    }
+
+    /// Materialize the subtree at `id` as an owned [`Json`] value without mutating the arena.
+    #[cfg(feature = "strict-config")]
+    pub fn to_json(&self, id: NodeId) -> Json {
+        match self.node(id) {
+            ArenaNode::Null => Json::Null,
+            ArenaNode::Bool(b) => Json::Bool(b),
+            ArenaNode::Number(text) => Json::Number(text.to_owned()),
+            ArenaNode::String(s) => Json::String(self.str_ref(s).to_owned()),
+            ArenaNode::Array { start, len } => Json::Array(
+                self.items_slice(start, len)
+                    .iter()
+                    .map(|&child| self.to_json(child))
+                    .collect(),
+            ),
+            ArenaNode::Object { start, len } => Json::Object(
+                self.entries_slice(start, len)
+                    .iter()
+                    .map(|&(k, child)| (self.str_ref(k).to_owned(), self.to_json(child)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Consume the arena and materialize `root` as an owned [`Json`], moving owned strings.
+    pub fn into_json(mut self, root: NodeId) -> Json {
+        self.take_json(root)
+    }
+
+    fn take_json(&mut self, id: NodeId) -> Json {
+        match self.node(id) {
+            ArenaNode::Null => Json::Null,
+            ArenaNode::Bool(b) => Json::Bool(b),
+            ArenaNode::Number(text) => Json::Number(text.to_owned()),
+            ArenaNode::String(s) => Json::String(self.take_string(s)),
+            ArenaNode::Array { start, len } => {
+                let count = usize::try_from(len).unwrap_or(0);
+                let mut out = Vec::with_capacity(count);
+                for offset in 0..len {
+                    if let Some(child) = self.item_at(start, offset) {
+                        out.push(self.take_json(child));
+                    }
+                }
+                Json::Array(out)
+            }
+            ArenaNode::Object { start, len } => {
+                let count = usize::try_from(len).unwrap_or(0);
+                let mut out = Vec::with_capacity(count);
+                for offset in 0..len {
+                    if let Some((k, child)) = self.entry_at(start, offset) {
+                        let key = self.take_string(k);
+                        let value = self.take_json(child);
+                        out.push((key, value));
+                    }
+                }
+                Json::Object(out)
+            }
+        }
+    }
+
+    #[inline]
+    fn push_node(&mut self, node: ArenaNode<'a>) -> Option<NodeId> {
+        let id = u32::try_from(self.nodes.len()).ok()?;
+        self.nodes.push(node);
+        Some(NodeId(id))
+    }
+
+    #[inline]
+    fn push_owned_string(&mut self, s: String) -> Option<StrRef<'a>> {
+        let idx = u32::try_from(self.owned_strings.len()).ok()?;
+        self.owned_strings.push(s);
+        Some(StrRef::Owned(idx))
+    }
+}
+
+/// Parse `text` as exactly one JSON value into a flat arena.
+pub fn parse_doc(text: &str) -> Result<(JsonArena<'_>, NodeId), String> {
+    let mut arena = JsonArena::new();
+    let mut remaining = usize::MAX;
+    let root = arena.parse_limited(text, MAX_DEPTH, &mut remaining)?;
+    Ok((arena, root))
+}
+
 /// Parse `text` as exactly one JSON value (surrounding whitespace allowed).
 pub fn parse(text: &str) -> Result<Json, String> {
     parse_bounded(text, MAX_DEPTH)
@@ -56,30 +323,218 @@ pub fn parse_bounded(text: &str, max_depth: u32) -> Result<Json, String> {
 
 /// Count values before allocating them. Strict layers share one document budget.
 pub fn parse_limited(text: &str, max_depth: u32, remaining: &mut usize) -> Result<Json, String> {
-    let mut p = Parser {
-        text,
-        pos: 0,
-        max_depth,
-        remaining: *remaining,
-    };
-    p.skip_ws();
-    let value = p.value(0)?;
-    p.skip_ws();
-    if p.pos < p.bytes().len() {
-        return Err(p.error("trailing characters after JSON value"));
-    }
-    *remaining = p.remaining;
-    Ok(value)
+    let mut arena = JsonArena::new();
+    let root = arena.parse_limited(text, max_depth, remaining)?;
+    Ok(arena.into_json(root))
 }
 
-struct Parser<'a> {
+/// Deterministic 64-bit hash over UTF-8 bytes (no OS randomness).
+#[inline]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = u64::try_from(bytes.len()).unwrap_or(0).wrapping_mul(K);
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for &arr in chunks {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(arr)).wrapping_mul(K);
+    }
+    for &b in remainder {
+        h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+    }
+    h ^ (h >> 32)
+}
+
+#[inline]
+fn hash_low32(h: u64) -> u32 {
+    u32::try_from(h & 0xFFFF_FFFF).unwrap_or(0)
+}
+
+#[derive(Clone, Copy)]
+struct HashSlot {
+    hash: u32,
+    /// 1-based offset from `mark` into `entry_scratch`; 0 means empty.
+    idx_plus_one: u32,
+}
+
+/// Deterministic duplicate-key index for wide objects. Uses open addressing for O(1)
+/// lookups without cloning keys, falling back to a `BTreeSet` if probe chains grow long.
+enum KeyIndex {
+    Hash { slots: Vec<HashSlot>, len: usize },
+    Tree(BTreeSet<String>),
+}
+
+impl KeyIndex {
+    fn from_scratch(entries: &[(StrRef<'_>, NodeId)], owned: &[String]) -> Self {
+        let mut table = Self::Hash {
+            slots: vec![
+                HashSlot {
+                    hash: 0,
+                    idx_plus_one: 0,
+                };
+                64
+            ],
+            len: 0,
+        };
+        for (i, &(k, _)) in entries.iter().enumerate() {
+            let key = k.resolve(owned);
+            let _ = table.insert(key, i, entries, owned);
+        }
+        table
+    }
+
+    fn switch_to_tree(&mut self, entries: &[(StrRef<'_>, NodeId)], owned: &[String]) {
+        let mut tree = BTreeSet::new();
+        for &(k, _) in entries {
+            let key = k.resolve(owned);
+            tree.insert(key.to_owned());
+        }
+        *self = Self::Tree(tree);
+    }
+
+    /// Returns `true` if `key` is already present; otherwise records `entry_offset`.
+    fn insert(
+        &mut self,
+        key: &str,
+        entry_offset: usize,
+        entries: &[(StrRef<'_>, NodeId)],
+        owned: &[String],
+    ) -> bool {
+        match self {
+            Self::Tree(tree) => !tree.insert(key.to_owned()),
+            Self::Hash { slots, len } => {
+                if len.saturating_mul(2) >= slots.len()
+                    && !Self::rehash(slots, entries, owned, entry_offset)
+                {
+                    self.switch_to_tree(entries.get(..entry_offset).unwrap_or(entries), owned);
+                    return self.insert(key, entry_offset, entries, owned);
+                }
+                let Ok(idx_plus_one) = u32::try_from(entry_offset.saturating_add(1)) else {
+                    self.switch_to_tree(entries.get(..entry_offset).unwrap_or(entries), owned);
+                    return self.insert(key, entry_offset, entries, owned);
+                };
+                let h = hash_low32(hash_bytes(key.as_bytes()));
+                let mask = slots.len().saturating_sub(1);
+                let mut pos = usize::try_from(h).unwrap_or(0) & mask;
+                for _ in 0..MAX_HASH_PROBES {
+                    let Some(slot) = slots.get_mut(pos) else {
+                        break;
+                    };
+                    if slot.idx_plus_one == 0 {
+                        *slot = HashSlot {
+                            hash: h,
+                            idx_plus_one,
+                        };
+                        *len = len.saturating_add(1);
+                        return false;
+                    }
+                    if slot.hash == h {
+                        let existing_idx =
+                            usize::try_from(slot.idx_plus_one.saturating_sub(1)).unwrap_or(0);
+                        if let Some(&(existing_ref, _)) = entries.get(existing_idx) {
+                            let existing = existing_ref.resolve(owned);
+                            if existing == key {
+                                return true;
+                            }
+                        }
+                    }
+                    pos = pos.wrapping_add(1) & mask;
+                }
+                self.switch_to_tree(entries.get(..entry_offset).unwrap_or(entries), owned);
+                self.insert(key, entry_offset, entries, owned)
+            }
+        }
+    }
+
+    fn rehash(
+        slots: &mut Vec<HashSlot>,
+        entries: &[(StrRef<'_>, NodeId)],
+        owned: &[String],
+        count: usize,
+    ) -> bool {
+        let Some(new_cap) = slots.len().checked_mul(2) else {
+            return false;
+        };
+        let mut next = vec![
+            HashSlot {
+                hash: 0,
+                idx_plus_one: 0,
+            };
+            new_cap
+        ];
+        let mask = new_cap.saturating_sub(1);
+        for (i, &(k, _)) in entries.iter().take(count).enumerate() {
+            let key = k.resolve(owned);
+            let Ok(idx_plus_one) = u32::try_from(i.saturating_add(1)) else {
+                return false;
+            };
+            let h = hash_low32(hash_bytes(key.as_bytes()));
+            let mut pos = usize::try_from(h).unwrap_or(0) & mask;
+            let mut placed = false;
+            for _ in 0..MAX_HASH_PROBES {
+                if let Some(slot) = next.get_mut(pos)
+                    && slot.idx_plus_one == 0
+                {
+                    *slot = HashSlot {
+                        hash: h,
+                        idx_plus_one,
+                    };
+                    placed = true;
+                    break;
+                }
+                pos = pos.wrapping_add(1) & mask;
+            }
+            if !placed {
+                return false;
+            }
+        }
+        *slots = next;
+        true
+    }
+}
+
+/// Scan leading bytes that are valid unescaped JSON string bytes (`>= 0x20`, `!= '"'`, `!= '\\'`).
+#[inline]
+fn scan_plain_bytes(rest: &[u8]) -> usize {
+    const LO_20: u64 = 0x2020_2020_2020_2020;
+    const LO_01: u64 = 0x0101_0101_0101_0101;
+    const HI_80: u64 = 0x8080_8080_8080_8080;
+    const QUOTE: u64 = 0x2222_2222_2222_2222;
+    const BSLASH: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+
+    let mut offset = 0usize;
+    let (chunks, _) = rest.as_chunks::<8>();
+    for &arr in chunks {
+        let w = u64::from_ne_bytes(arr);
+        let lt20 = w.wrapping_sub(LO_20) & !w & HI_80;
+        let q = w ^ QUOTE;
+        let eq_quote = q.wrapping_sub(LO_01) & !q & HI_80;
+        let b = w ^ BSLASH;
+        let eq_bslash = b.wrapping_sub(LO_01) & !b & HI_80;
+        if (lt20 | eq_quote | eq_bslash) != 0 {
+            break;
+        }
+        offset = offset.saturating_add(8);
+    }
+    if let Some(tail) = rest.get(offset..) {
+        for &byte in tail {
+            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                offset = offset.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+    }
+    offset
+}
+
+struct Parser<'a, 'b> {
     text: &'a str,
     pos: usize,
     max_depth: u32,
     remaining: usize,
+    arena: &'b mut JsonArena<'a>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     const fn bytes(&self) -> &'a [u8] {
         self.text.as_bytes()
     }
@@ -90,14 +545,17 @@ impl<'a> Parser<'a> {
         format!("invalid JSON at byte {}: {message}", self.pos)
     }
 
+    #[inline]
     fn peek(&self) -> Option<u8> {
         self.bytes().get(self.pos).copied()
     }
 
+    #[inline]
     const fn bump(&mut self) {
         self.pos = self.pos.saturating_add(1);
     }
 
+    #[inline]
     fn next(&mut self) -> Option<u8> {
         let b = self.peek()?;
         self.bump();
@@ -123,6 +581,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline]
     fn expect(&mut self, byte: u8) -> Result<(), String> {
         if self.next() == Some(byte) {
             Ok(())
@@ -131,24 +590,31 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
+    #[inline]
+    fn push_node(&mut self, node: ArenaNode<'a>) -> Result<NodeId, String> {
+        self.arena
+            .push_node(node)
+            .ok_or_else(|| self.error("too many JSON values"))
+    }
+
+    fn literal(&mut self, word: &str, node: ArenaNode<'a>) -> Result<NodeId, String> {
         if self
             .bytes()
             .get(self.pos..)
             .is_some_and(|rest| rest.starts_with(word.as_bytes()))
         {
             self.pos = self.pos.saturating_add(word.len());
-            return Ok(value);
+            return self.push_node(node);
         }
         for &b in word.as_bytes() {
             if self.next() != Some(b) {
                 return Err(self.error(&format!("expected `{word}`")));
             }
         }
-        Ok(value)
+        self.push_node(node)
     }
 
-    fn value(&mut self, depth: u32) -> Result<Json, String> {
+    fn value(&mut self, depth: u32) -> Result<NodeId, String> {
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -157,10 +623,13 @@ impl<'a> Parser<'a> {
             return Err(self.error("nesting too deep"));
         }
         match self.peek() {
-            Some(b'n') => self.literal("null", Json::Null),
-            Some(b't') => self.literal("true", Json::Bool(true)),
-            Some(b'f') => self.literal("false", Json::Bool(false)),
-            Some(b'"') => self.string().map(Json::String),
+            Some(b'n') => self.literal("null", ArenaNode::Null),
+            Some(b't') => self.literal("true", ArenaNode::Bool(true)),
+            Some(b'f') => self.literal("false", ArenaNode::Bool(false)),
+            Some(b'"') => {
+                let s = self.string()?;
+                self.push_node(ArenaNode::String(s))
+            }
             Some(b'[') => self.array(depth),
             Some(b'{') => self.object(depth),
             Some(b'-' | b'0'..=b'9') => self.number(),
@@ -175,37 +644,51 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.error("nesting too deep"))
     }
 
-    fn array(&mut self, depth: u32) -> Result<Json, String> {
+    fn array(&mut self, depth: u32) -> Result<NodeId, String> {
         self.bump();
-        let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.bump();
-            return Ok(Json::Array(items));
+            return self.push_node(ArenaNode::Array { start: 0, len: 0 });
         }
         let next_depth = self.child_depth(depth)?;
+        let mark = self.arena.item_scratch.len();
         loop {
             self.skip_ws();
-            items.push(self.value(next_depth)?);
+            let item = self.value(next_depth)?;
+            self.arena.item_scratch.push(item);
             self.skip_ws();
             match self.next() {
                 Some(b',') => {}
-                Some(b']') => return Ok(Json::Array(items)),
+                Some(b']') => {
+                    let start = u32::try_from(self.arena.items.len())
+                        .map_err(|_| self.error("too many JSON values"))?;
+                    let slice = self.arena.item_scratch.get(mark..).unwrap_or(&[]);
+                    let len = u32::try_from(slice.len())
+                        .map_err(|_| self.error("too many JSON values"))?;
+                    if start == 0 && mark == 0 && len > 16 {
+                        core::mem::swap(&mut self.arena.items, &mut self.arena.item_scratch);
+                    } else {
+                        self.arena.items.extend_from_slice(slice);
+                        self.arena.item_scratch.truncate(mark);
+                    }
+                    return self.push_node(ArenaNode::Array { start, len });
+                }
                 _ => return Err(self.error("expected `,` or `]`")),
             }
         }
     }
 
-    fn object(&mut self, depth: u32) -> Result<Json, String> {
+    fn object(&mut self, depth: u32) -> Result<NodeId, String> {
         self.bump();
-        let mut entries: Vec<(String, Json)> = Vec::new();
-        let mut seen: Option<BTreeSet<String>> = None;
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.bump();
-            return Ok(Json::Object(entries));
+            return self.push_node(ArenaNode::Object { start: 0, len: 0 });
         }
         let next_depth = self.child_depth(depth)?;
+        let mark = self.arena.entry_scratch.len();
+        let mut seen: Option<KeyIndex> = None;
         loop {
             self.skip_ws();
             if self.peek() != Some(b'"') {
@@ -214,30 +697,57 @@ impl<'a> Parser<'a> {
             let key = self.string()?;
             // Reject duplicates before reading the value, including escaped spellings.
             // Switch once to a deterministic index, retaining source order in entries.
-            if entries.len() == LINEAR_KEY_LIMIT {
-                seen = Some(entries.iter().map(|(k, _)| k.clone()).collect());
+            let count = self.arena.entry_scratch.len().saturating_sub(mark);
+            if count == LINEAR_KEY_LIMIT {
+                let existing = self.arena.entry_scratch.get(mark..).unwrap_or(&[]);
+                seen = Some(KeyIndex::from_scratch(existing, &self.arena.owned_strings));
             }
-            let duplicate = seen.as_mut().map_or_else(
-                || entries.iter().any(|(k, _)| *k == key),
-                |index| !index.insert(key.clone()),
-            );
+            let duplicate = {
+                let key_str = self.arena.str_ref(key);
+                let existing = self.arena.entry_scratch.get(mark..).unwrap_or(&[]);
+                seen.as_mut().map_or_else(
+                    || {
+                        existing
+                            .iter()
+                            .any(|&(k, _)| self.arena.str_ref(k) == key_str)
+                    },
+                    |index| index.insert(key_str, count, existing, &self.arena.owned_strings),
+                )
+            };
             if duplicate {
-                return Err(self.error(&format!("duplicate key `{key}`")));
+                let key_str = self.arena.str_ref(key);
+                return Err(self.error(&format!("duplicate key `{key_str}`")));
             }
             self.skip_ws();
             self.expect(b':')?;
             self.skip_ws();
+            // Keep the key on this frame until its value is complete. A
+            // malformed chain of nested objects needs no scratch entries.
             let value = self.value(next_depth)?;
-            entries.push((key, value));
+            self.arena.entry_scratch.push((key, value));
             self.skip_ws();
             match self.next() {
                 Some(b',') => {}
-                Some(b'}') => return Ok(Json::Object(entries)),
+                Some(b'}') => {
+                    let start = u32::try_from(self.arena.entries.len())
+                        .map_err(|_| self.error("too many JSON values"))?;
+                    let slice = self.arena.entry_scratch.get(mark..).unwrap_or(&[]);
+                    let len = u32::try_from(slice.len())
+                        .map_err(|_| self.error("too many JSON values"))?;
+                    if start == 0 && mark == 0 && len > 16 {
+                        core::mem::swap(&mut self.arena.entries, &mut self.arena.entry_scratch);
+                    } else {
+                        self.arena.entries.extend_from_slice(slice);
+                        self.arena.entry_scratch.truncate(mark);
+                    }
+                    return self.push_node(ArenaNode::Object { start, len });
+                }
                 _ => return Err(self.error("expected `,` or `}`")),
             }
         }
     }
 
+    #[inline]
     fn digits(&mut self) -> usize {
         let Some(rest) = self.bytes().get(self.pos..) else {
             return 0;
@@ -254,7 +764,7 @@ impl<'a> Parser<'a> {
         count
     }
 
-    fn number(&mut self) -> Result<Json, String> {
+    fn number(&mut self) -> Result<NodeId, String> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.bump();
@@ -285,7 +795,7 @@ impl<'a> Parser<'a> {
             .text
             .get(start..self.pos)
             .ok_or_else(|| self.error("invalid number"))?;
-        Ok(Json::Number(text.to_owned()))
+        self.push_node(ArenaNode::Number(text))
     }
 
     fn hex4(&mut self) -> Result<u32, String> {
@@ -337,43 +847,44 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self) -> Result<StrRef<'a>, String> {
         self.bump();
         let start = self.pos;
         let rest = self.bytes().get(start..).unwrap_or(&[]);
-        for (offset, &b) in rest.iter().enumerate() {
-            if b >= 0x20 && b != b'"' && b != b'\\' {
-                continue;
+        let offset = scan_plain_bytes(rest);
+        let Some(&b) = rest.get(offset) else {
+            self.pos = self.bytes().len();
+            return Err(self.error("unterminated string"));
+        };
+        let end = start.saturating_add(offset);
+        match b {
+            b'"' => {
+                self.pos = end.saturating_add(1);
+                let slice = self
+                    .text
+                    .get(start..end)
+                    .ok_or_else(|| self.error("invalid UTF-8 in string"))?;
+                Ok(StrRef::Borrowed(slice))
             }
-            let end = start.saturating_add(offset);
-            match b {
-                b'"' => {
-                    self.pos = end.saturating_add(1);
-                    return self
-                        .text
-                        .get(start..end)
-                        .map(str::to_owned)
-                        .ok_or_else(|| self.error("invalid UTF-8 in string"));
-                }
-                b'\\' => {
-                    let prefix = self
-                        .text
-                        .get(start..end)
-                        .ok_or_else(|| self.error("invalid UTF-8 in string"))?;
-                    let cap = offset.saturating_add(offset.min(64)).saturating_add(16);
-                    let mut out = String::with_capacity(cap);
-                    out.push_str(prefix);
-                    self.pos = end.saturating_add(1);
-                    return self.string_escaped(out);
-                }
-                _ => {
-                    self.pos = end.saturating_add(1);
-                    return Err(self.error("control character in string"));
-                }
+            b'\\' => {
+                let prefix = self
+                    .text
+                    .get(start..end)
+                    .ok_or_else(|| self.error("invalid UTF-8 in string"))?;
+                let cap = offset.saturating_add(offset.min(64)).saturating_add(16);
+                let mut out = String::with_capacity(cap);
+                out.push_str(prefix);
+                self.pos = end.saturating_add(1);
+                let s = self.string_escaped(out)?;
+                self.arena
+                    .push_owned_string(s)
+                    .ok_or_else(|| self.error("too many JSON values"))
+            }
+            _ => {
+                self.pos = end.saturating_add(1);
+                Err(self.error("control character in string"))
             }
         }
-        self.pos = self.bytes().len();
-        Err(self.error("unterminated string"))
     }
 
     #[cold]
@@ -383,15 +894,8 @@ impl<'a> Parser<'a> {
         loop {
             let start = self.pos;
             let rest = self.bytes().get(start..).unwrap_or(&[]);
-            let mut found = None;
-            for (offset, &b) in rest.iter().enumerate() {
-                if b >= 0x20 && b != b'"' && b != b'\\' {
-                    continue;
-                }
-                found = Some((offset, b));
-                break;
-            }
-            let Some((offset, b)) = found else {
+            let offset = scan_plain_bytes(rest);
+            let Some(&b) = rest.get(offset) else {
                 self.pos = self.bytes().len();
                 return Err(self.error("unterminated string"));
             };
@@ -420,6 +924,29 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    #[test]
+    fn collision_fallback_keeps_the_original_keys() {
+        // Keep the low eight bits equal through both table doublings.
+        let bucket = hash_bytes(b"name10000") & 255;
+        let keys: Vec<_> = (10_000..100_000)
+            .map(|i| format!("name{i}"))
+            .filter(|s| hash_bytes(s.as_bytes()) & 255 == bucket)
+            .take(MAX_HASH_PROBES + 2)
+            .collect();
+        assert_eq!(keys.len(), MAX_HASH_PROBES + 2);
+        let mut object = String::from("{");
+        for key in &keys {
+            write!(object, "\"{key}\":0,").unwrap();
+        }
+        let first = keys.first().unwrap();
+        write!(object, "\"{first}\":1}}").unwrap();
+        assert!(
+            parse(&object)
+                .unwrap_err()
+                .contains(&format!("duplicate key `{first}`"))
+        );
+    }
 
     #[test]
     fn parses_nested_values() {
@@ -646,5 +1173,43 @@ mod tests {
                 Json::String("hé\n🌍é!".into()),
             ])
         );
+    }
+
+    #[test]
+    fn swar_scanner_handles_every_lane_position() {
+        for len in 0..=24 {
+            let prefix = "a".repeat(len);
+            let ok = format!("\"{prefix}\"");
+            assert_eq!(parse(&ok).unwrap(), Json::String(prefix.clone()));
+            let esc = format!("\"{prefix}\\n{prefix}\"");
+            assert_eq!(
+                parse(&esc).unwrap(),
+                Json::String(format!("{prefix}\n{prefix}"))
+            );
+            let ctrl = format!("\"{prefix}\u{1F}\"");
+            let err = parse(&ctrl).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "invalid JSON at byte {}: control character in string",
+                    len + 2
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn arena_parses_multiple_docs_sharing_budget() {
+        let mut arena = JsonArena::new();
+        let mut remaining = 5;
+        let a = arena.parse_limited("[1, 2]", 16, &mut remaining).unwrap();
+        assert_eq!(remaining, 2);
+        assert_eq!(arena.node(a).kind(), "an array");
+        let b = arena
+            .parse_limited(r#"{"x":3}"#, 16, &mut remaining)
+            .unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(arena.node(b).kind(), "an object");
+        assert!(arena.parse_limited("0", 16, &mut remaining).is_err());
     }
 }
