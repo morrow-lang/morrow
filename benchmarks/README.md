@@ -1,5 +1,7 @@
 # Morrow benchmarks
 
+See [Performance since Morrow 1.4.0](config/performance.md) for paired compiler, VM, configuration and CLI measurements.
+
 See the [Zeile plugin workload](zeile.md) for a separate check of editor behavior, fuel and peak memory.
 
 This suite compares Morrow with Lua 5.5.1, LuaJIT 2.1, Rhai, and native Rust on six workloads. It measures sandbox creation, cold and warm plugin calls, a JSON digest, and two compute workloads. It also measures binary footprint.

@@ -1,5 +1,7 @@
 # Configuration measurements
 
+See [Performance since Morrow 1.4.0](performance.md) for paired compiler, VM, configuration and CLI measurements.
+
 Run from the checkout on Linux. The scripts use a temporary Cargo project and pin `stats_alloc` 0.1.10 there. The SDK has no new dependency. The baseline uses a local Git archive and the same benchmark sources. Pass `strict` after a revision that already supports strict inputs to include those workloads. The checkout includes them by default.
 
 ```sh

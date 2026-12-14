@@ -1,13 +1,13 @@
 //! Microbenchmark for `parse_typed_json_arg` across small objects, wide maps,
 //! string-heavy payloads, and hostile inputs (deep nesting, shared prefixes, duplicates).
-//! Medians include allocator instrumentation via `stats_alloc`.
+//! Build separately for timing and allocation counts.
 use morrow::{Limits, SourceSet};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, fmt::Write as _, hint::black_box, time::Instant};
 
 mod rss;
 
-#[global_allocator]
+#[cfg_attr(feature = "count", global_allocator)]
 static ALLOC: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn measure<T>(name: &str, n: u32, mut f: impl FnMut() -> T) {

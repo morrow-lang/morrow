@@ -1,11 +1,11 @@
-//! Medians include allocator instrumentation. Logical VM bytes are reported separately.
+//! Build separately for timing and allocation counts. Logical VM bytes are reported separately.
 use morrow::{CacheEnvelope, Host, HostCtx, HostError, HostValue, Limits, Session, SourceSet};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, hint::black_box, time::Instant};
 
 mod rss;
 
-#[global_allocator]
+#[cfg_attr(feature = "count", global_allocator)]
 static ALLOC: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 struct Closed;
 impl Host for Closed {
@@ -81,6 +81,23 @@ fn main() {
         let args = [decode()];
         let call = || morrow::eval_pure_value(&p, "main", &args, limits).unwrap();
         println!("workers {count} {:?}", call().stats);
+        let encode = || morrow::value_to_typed_json(&p, ty, &args[0]).unwrap();
+        assert_eq!(encode(), json);
+        measure("encode", n, encode);
+        if count == 1024 {
+            let other = json.replacen("443", "8443", 1);
+            let diff = || morrow::diff_json(&json, &other).unwrap();
+            assert_eq!(diff().entries.len(), 1);
+            measure("diff one field", n, diff);
+            measure("map descending 4096", 2, || {
+                HostValue::map_from_entries(
+                    (0..4096)
+                        .rev()
+                        .map(|k| (morrow::MapKey::Int(k), HostValue::Bool(true)))
+                        .collect(),
+                )
+            });
+        }
         measure("decode", n, decode);
         measure("eval_pure_value", n, call);
         measure("prepared session", n, || {
@@ -102,6 +119,16 @@ fn strict(sources: &SourceSet) {
     use morrow::config::{ComposeOptions, ConfigLayer, ConfigProgram, ConfigSession};
     let compile = || ConfigProgram::compile(sources, "app", &Default::default()).unwrap();
     let p = compile();
+    let mut fleet = SourceSet::new();
+    fleet.add("fleet", include_str!("fleet.mr")).unwrap();
+    let compile_fleet = || ConfigProgram::compile(&fleet, "fleet", &Default::default()).unwrap();
+    let planner = compile_fleet();
+    println!(
+        "fleet image {} B sha256 {}",
+        morrow::encode(planner.program()).len(),
+        morrow::program_sha256(planner.program())
+    );
+    measure("compile fleet with metadata", 10, compile_fleet);
     measure("compile retaining sources", 200, || {
         morrow::compile_with_sources(sources, "app", &Default::default()).unwrap()
     });

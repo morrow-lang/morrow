@@ -18,7 +18,7 @@ if [[ ${1:-current} == current || ${2:-} == strict ]]; then
     strict='"morrow/strict-config"'
 fi
 mkdir "$work/host"
-cp benchmarks/config/{main,wide,rss}.rs "$work/host/"
+cp benchmarks/config/{main,wide,rss}.rs benchmarks/config/comparison/workloads/fleet.mr "$work/host/"
 sed -i "s|RECIPES_PATH|$PWD/crates/morrow/examples/recipes.rs|" "$work/host/main.rs"
 cat > "$work/host/Cargo.toml" <<TOML
 [workspace]
@@ -34,12 +34,20 @@ path = "main.rs"
 name = "wide"
 path = "wide.rs"
 [features]
+count = []
 strict = [$strict]
 [dependencies]
 stats_alloc = "=0.1.10"
 morrow = { package = "morrow-lang", path = "$root/crates/morrow" }
 TOML
-cargo build --manifest-path "$work/host/Cargo.toml" --release "${features[@]}"
+if [[ -n ${CONFIG_BENCH_OUT:-} ]]; then
+    mkdir -p "$CONFIG_BENCH_OUT"
+    cargo build --manifest-path "$work/host/Cargo.toml" --release "${features[@]}"
+    for bin in config-host wide; do
+        cp "$work/host/target/release/$bin" "$CONFIG_BENCH_OUT/$bin-time"
+    done
+fi
+cargo build --features count --manifest-path "$work/host/Cargo.toml" --release "${features[@]}"
 for bin in config-host wide; do
     if [[ -n ${CONFIG_BENCH_OUT:-} ]]; then
         mkdir -p "$CONFIG_BENCH_OUT"
