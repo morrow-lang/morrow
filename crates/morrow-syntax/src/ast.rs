@@ -78,6 +78,7 @@ pub struct ImplDecl {
 /// One method or associated function inside an `impl TypeName` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImplMethod {
+    pub is_patch_apply: bool,
     pub is_pub: bool,
     pub name: String,
     pub name_span: Span,
@@ -286,6 +287,37 @@ pub struct RecordDecl {
     pub is_pub: bool,
     pub name: String,
     pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+/// Typed patch declaration `[pub] patch Name for Target [{ field: SubPatch, ... }]`.
+///
+/// `patch` is contextual: only `patch Name for` at item level starts one. [`crate::parse`]
+/// lowers each patch to an ordinary `record Name` whose fields mirror `Target`'s as
+/// `Option<FieldType> = None` plus a generated `impl Name { pub pure fn apply(self, base:
+/// Target) -> Target }`. A body override `field: SubPatch` replaces the mirrored field with
+/// a nested patch (default `SubPatch()`) that `apply` applies to `base.field`.
+/// [`crate::parse_with_patches`] returns the declarations unlowered for source tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchDecl {
+    pub is_pub: bool,
+    /// Span of the contextual `patch` keyword.
+    pub keyword: Span,
+    pub name: Ident,
+    /// Record being patched; it must be declared in the same module.
+    pub target: Ident,
+    /// Explicit nested sub-patch fields, in source order.
+    pub overrides: Vec<PatchOverride>,
+    /// Span of the `{ ... }` body when one is written.
+    pub body: Option<Span>,
+    pub span: Span,
+}
+
+/// One `field: SubPatch` line in a patch body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchOverride {
+    pub field: Ident,
+    pub ty: TypeExpr,
     pub span: Span,
 }
 

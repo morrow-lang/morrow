@@ -1,4 +1,6 @@
+use crate::resolve::Nested;
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use morrow_bytecode::BuiltinId;
@@ -95,6 +97,10 @@ pub struct HirClause {
 /// `prologue` and `ensures` are emitted; the rest only feeds the static prover.
 #[derive(Debug, Clone, Default)]
 pub struct HirContracts {
+    pub(crate) nested_params: BTreeMap<usize, Nested>,
+    pub(crate) nested_return: Nested,
+    pub(crate) nested_locals: BTreeMap<u32, (Nested, Span)>,
+    pub(crate) checked_decodes: BTreeMap<u32, Nested>,
     /// Checks run on entry, in order: refinements of an export's refined parameters, then
     /// `requires` clauses.
     pub prologue: Vec<HirClause>,
@@ -118,7 +124,11 @@ pub struct HirContracts {
 impl HirContracts {
     /// Whether nothing would be emitted or proven for this function.
     pub fn is_empty(&self) -> bool {
-        self.prologue.is_empty()
+        self.nested_params.is_empty()
+            && self.nested_return.empty()
+            && self.nested_locals.is_empty()
+            && self.checked_decodes.is_empty()
+            && self.prologue.is_empty()
             && self.requires.is_empty()
             && self.ensures.is_empty()
             && self.ret_refine.is_none()

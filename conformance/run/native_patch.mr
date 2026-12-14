@@ -1,0 +1,12 @@
+//! call: main()
+//! expect: value [Web(80, Tls(true), Some("ready")), Web(443, Tls(false), None)]
+type Port = Int where self > 0 && self <= 65535
+record Tls { enabled: Bool = true }
+record Web { port: Port = 80, tls: Tls = Tls(), banner: Option<String> = Some("ready") }
+patch TlsPatch for Tls
+patch WebPatch for Web { tls: TlsPatch }
+pub pure fn main() -> List<Web> {
+    let base = Web()
+    let edit = WebPatch(port: Some(443), tls: TlsPatch(enabled: Some(false)), banner: Some(None))
+    [WebPatch().apply(base), edit.apply(base)]
+}

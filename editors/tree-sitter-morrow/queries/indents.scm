@@ -10,6 +10,7 @@
   (field_declaration_list)
   (enum_variant_list)
   (impl_body)
+  (patch_field_list)
   (import_list)
   (uses_clause)
   (variant_payload)

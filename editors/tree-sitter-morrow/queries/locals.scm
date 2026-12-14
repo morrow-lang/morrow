@@ -37,6 +37,9 @@
 (record_declaration
   name: (type_identifier) @local.definition.type)
 
+(patch_declaration
+  name: (type_identifier) @local.definition.type)
+
 (field_declaration
   name: (field_identifier) @local.definition.field)
 

@@ -38,7 +38,9 @@ use crate::hir::{
     HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
     HirResultHofKind, HirStmt, HirStmtKind, visit_expr,
 };
-use crate::resolve::{Diags, Globals};
+use crate::resolve::{Diags, Globals, Nested};
+mod nested;
+use nested::{item, items};
 
 /// Abstract evaluation steps allowed per function body.
 const FN_STEP_BUDGET: u32 = 200_000;
@@ -83,6 +85,7 @@ struct DefaultMark {
 #[derive(Debug, Clone, PartialEq)]
 enum Shape {
     Top,
+    Items(Option<alloc::boxed::Box<AVal>>),
     Bool(bool),
     Int(i64, i64),
     Str(StrFacts),
@@ -221,6 +224,10 @@ fn join(a: &AVal, b: &AVal) -> AVal {
         ) if f1.len() == f2.len() => Shape::Record {
             fields: f1.iter().zip(f2).map(|(x, y)| join(x, y)).collect(),
             site: if s1 == s2 { s1.clone() } else { None },
+        },
+        (Shape::Items(a), Shape::Items(b)) => match (a, b) {
+            (Some(a), Some(b)) => Shape::Items(Some(alloc::boxed::Box::new(join(a, b)))),
+            _ => Shape::Items(a.clone().or_else(|| b.clone())),
         },
         (Shape::Variant(m1), Shape::Variant(m2)) => {
             let mut out = m1.clone();
@@ -487,6 +494,7 @@ enum Ctx {
         param: String,
         is_extern: bool,
     },
+    Element(String),
     Let {
         ann: Span,
     },
@@ -551,6 +559,7 @@ pub fn prove_program(
         blind: false,
         out: Vec::new(),
     };
+    prover.prove_element_defaults();
     for func in funcs.iter().flatten() {
         prover.run_fn(func);
     }
@@ -571,6 +580,46 @@ pub fn prove_program(
 }
 
 impl<'p> Prover<'p, '_, '_> {
+    // Strict hosts can consume a declared default even if the source never
+    // constructs this record. Check nested introductions at the declaration.
+    fn prove_element_defaults(&mut self) {
+        let g = self.g;
+        if g.field_checks.is_empty() && g.payload_checks.is_empty() {
+            return;
+        }
+        for (index, fields) in g.field_defaults.decls.iter().enumerate() {
+            let Some(id) = crate::resolve::next_type_id(index) else {
+                continue;
+            };
+            for (field, decl) in fields.iter().enumerate() {
+                if decl.is_none() {
+                    continue;
+                }
+                let Some(crate::resolve::DefaultState::Done(Some(expr))) =
+                    g.field_defaults.state(index, field)
+                else {
+                    continue;
+                };
+                self.steps = 0;
+                self.dead = false;
+                self.env.clear();
+                let value = self.eval(&expr, false);
+                if let Some(shape) = g.field_checks.get(&id).and_then(|m| m.get(&field))
+                    && let Ok(idx) = u32::try_from(field)
+                {
+                    self.check_nested(shape, &value, expr.span, &self.field_ctx(id, idx));
+                }
+                if self.steps > self.budget {
+                    self.out.push(Diagnostic::error(
+                        "E0410",
+                        expr.span,
+                        "cannot prove the refinements of this default within the proof budget",
+                    ));
+                }
+            }
+        }
+    }
+
     fn run_fn(&mut self, func: &'p HirFn) {
         let start = self.out.len();
         self.blind = false;
@@ -615,6 +664,12 @@ impl<'p> Prover<'p, '_, '_> {
             return;
         };
         {
+            for (i, shape) in &contracts.nested_params {
+                if let Ok(slot) = u32::try_from(*i) {
+                    let value = self.element_facts(shape);
+                    self.env.insert(slot, value);
+                }
+            }
             for (i, refine) in contracts.param_refines.iter().enumerate() {
                 let (Some(refine), Ok(slot)) = (refine, u32::try_from(i)) else {
                     continue;
@@ -630,7 +685,9 @@ impl<'p> Prover<'p, '_, '_> {
         if self.dead {
             return;
         }
-        let ret = contracts.ret_refine.is_some() || !contracts.ensures.is_empty();
+        let ret = contracts.ret_refine.is_some()
+            || !contracts.ensures.is_empty()
+            || !contracts.nested_return.empty();
         let _ = self.block(&func.body, ret);
     }
 
@@ -720,7 +777,7 @@ impl<'p> Prover<'p, '_, '_> {
 
     fn havoc(&mut self, slots: &BTreeSet<u32>) {
         for slot in slots {
-            let mut v = top();
+            let mut v = self.element_facts(self.local_shape(*slot));
             if let Some((refine, _)) = self.let_refines.get(slot).copied() {
                 add_tag(&mut v, refine);
             }
@@ -787,6 +844,11 @@ impl<'p> Prover<'p, '_, '_> {
             Ctx::Arg { callee, param, .. } => {
                 diag = diag.with_note(format!(
                     "`{callee}` expects `{param}: {outer}`, which requires `{pred}`"
+                ));
+            }
+            Ctx::Element(site) => {
+                diag = diag.with_note(format!(
+                    "an element or payload of {site} must satisfy `{outer}`"
                 ));
             }
             Ctx::Let { ann } => {
@@ -968,6 +1030,7 @@ impl<'p> Prover<'p, '_, '_> {
         let Some(contracts) = self.contracts else {
             return;
         };
+        self.check_nested(&contracts.nested_return, v, span, &Ctx::Return);
         if let Some(refine) = contracts.ret_refine {
             self.check_refine(refine, v, span, &Ctx::Return);
         }
@@ -1015,6 +1078,12 @@ impl<'p> Prover<'p, '_, '_> {
                 let mut v = self.eval(value, false);
                 if let Some(slot) = slot {
                     self.slot_tys.insert(*slot, value.ty.clone());
+                    if let Some((shape, ann)) =
+                        self.contracts.and_then(|c| c.nested_locals.get(slot))
+                    {
+                        self.check_nested(shape, &v, value.span, &Ctx::Let { ann: *ann });
+                        v = self.element_facts(shape);
+                    }
                     if let Some((refine, ann)) = self.let_refines.get(slot).copied() {
                         self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
                         add_tag(&mut v, refine);
@@ -1030,8 +1099,8 @@ impl<'p> Prover<'p, '_, '_> {
                 list,
                 body,
             } => {
-                let _ = self.eval(list, false);
-                self.loop_body(body, None, &[(*item_slot, top())]);
+                let value = self.eval(list, false);
+                self.loop_body(body, None, &[(*item_slot, item(&value))]);
             }
             HirStmtKind::ForListIndexed {
                 index_slot,
@@ -1039,11 +1108,11 @@ impl<'p> Prover<'p, '_, '_> {
                 list,
                 body,
             } => {
-                let _ = self.eval(list, false);
+                let value = self.eval(list, false);
                 self.loop_body(
                     body,
                     None,
-                    &[(*index_slot, int(0, i64::MAX)), (*item_slot, top())],
+                    &[(*index_slot, int(0, i64::MAX)), (*item_slot, item(&value))],
                 );
             }
             HirStmtKind::ForMap {
@@ -1052,8 +1121,8 @@ impl<'p> Prover<'p, '_, '_> {
                 map,
                 body,
             } => {
-                let _ = self.eval(map, false);
-                self.loop_body(body, None, &[(*key_slot, top()), (*val_slot, top())]);
+                let value = self.eval(map, false);
+                self.loop_body(body, None, &[(*key_slot, top()), (*val_slot, item(&value))]);
             }
             HirStmtKind::ForRange {
                 var_slot,
@@ -1190,6 +1259,11 @@ impl<'p> Prover<'p, '_, '_> {
             }
             None => top(),
         };
+        let shape = self.place_shape(target);
+        self.check_nested(&shape, &new_leaf, span, &Ctx::Let { ann: target.span });
+        if !self.local_shape(root).empty() {
+            next = self.element_facts(self.local_shape(root));
+        }
         self.env.insert(root, next.clone());
         self.place_obligations(target, Some((&new_leaf, value.span)), span);
         if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
@@ -1301,18 +1375,20 @@ impl<'p> Prover<'p, '_, '_> {
                 of(Shape::Str(StrFacts::default()))
             }
             HirExprKind::Local(slot) => self.env.get(slot).cloned().unwrap_or_else(top),
-            HirExprKind::List(items) => {
-                for item in items {
-                    let _ = self.eval(item, false);
+            HirExprKind::List(values) => {
+                let mut acc = None;
+                for value in values {
+                    nested::collect(&mut acc, self.eval(value, false));
                 }
-                top()
+                items(acc)
             }
             HirExprKind::Map(entries) => {
+                let mut acc = None;
                 for (k, v) in entries {
                     let _ = self.eval(k, false);
-                    let _ = self.eval(v, false);
+                    nested::collect(&mut acc, self.eval(v, false));
                 }
-                top()
+                items(acc)
             }
             HirExprKind::RecordInit {
                 type_id,
@@ -1337,6 +1413,14 @@ impl<'p> Prover<'p, '_, '_> {
                         let ctx = self.field_ctx(*type_id, *idx);
                         self.check_refine(*refine, &v, value.span, &ctx);
                     }
+                    if let Some(shape) = self
+                        .g
+                        .field_checks
+                        .get(type_id)
+                        .and_then(|c| c.get(&usize::try_from(*idx).ok()?))
+                    {
+                        self.check_nested(shape, &v, value.span, &self.field_ctx(*type_id, *idx));
+                    }
                     if !set_path(&mut b, &[*idx], v) {
                         b = top();
                     }
@@ -1344,9 +1428,18 @@ impl<'p> Prover<'p, '_, '_> {
                 b
             }
             HirExprKind::VariantInit {
-                variant_idx, args, ..
+                type_id,
+                variant_idx,
+                args,
             } => {
                 let vals: Vec<AVal> = args.iter().map(|a| self.eval(a, false)).collect();
+                if let Some(checks) = self.g.payload_checks.get(type_id) {
+                    for (i, (v, arg)) in vals.iter().zip(args).enumerate() {
+                        if let Some(shape) = checks.get(&(*variant_idx, i)) {
+                            self.check_nested(shape, v, arg.span, &Ctx::Let { ann: e.span });
+                        }
+                    }
+                }
                 let mut map = BTreeMap::new();
                 map.insert(*variant_idx, Some(vals));
                 of(Shape::Variant(map))
@@ -1367,24 +1460,10 @@ impl<'p> Prover<'p, '_, '_> {
             HirExprKind::Binary { op, left, right } => self.binary(*op, left, right),
             HirExprKind::FieldGet { target, field_idx } => {
                 let t = self.eval(target, false);
-                let mut v = match &t.shape {
-                    Shape::Record { fields, .. } => usize::try_from(*field_idx)
-                        .ok()
-                        .and_then(|i| fields.get(i))
-                        .cloned()
-                        .unwrap_or_else(top),
+                match target.ty {
+                    TypeRef::Record(id) => self.field_value(&t, id, *field_idx),
                     _ => top(),
-                };
-                if let TypeRef::Record(id) = target.ty
-                    && let Some(Some(refine)) = self
-                        .g
-                        .field_refines
-                        .get(&id)
-                        .and_then(|r| usize::try_from(*field_idx).ok().and_then(|i| r.get(i)))
-                {
-                    add_tag(&mut v, *refine);
                 }
-                v
             }
             HirExprKind::ListLen(inner) | HirExprKind::MapLen(inner) => {
                 let _ = self.eval(inner, false);
@@ -1395,9 +1474,9 @@ impl<'p> Prover<'p, '_, '_> {
                 index: b,
             }
             | HirExprKind::MapGet { target: a, key: b } => {
-                let _ = self.eval(a, false);
+                let value = self.eval(a, false);
                 let _ = self.eval(b, false);
-                top()
+                item(&value)
             }
             HirExprKind::CallFn { func_idx, args } => self.call_fn(*func_idx, args, e.span),
             HirExprKind::CallExtern { extern_idx, args } => {
@@ -1413,23 +1492,34 @@ impl<'p> Prover<'p, '_, '_> {
                         let _ = self.eval(i, false);
                     }
                 }
-                match &**op {
-                    HirMutOp::ListPush(a) | HirMutOp::MapRemove { key: a } => {
-                        let _ = self.eval(a, false);
+                let shape = self.place_shape(target);
+                let ctx = Ctx::Let { ann: target.span };
+                if let Nested::Alias(id) = shape {
+                    self.check_refine(id, &top(), e.span, &ctx);
+                }
+                let replacement = match &**op {
+                    HirMutOp::ListPush(value) => Some(value),
+                    HirMutOp::MapRemove { key } => {
+                        let _ = self.eval(key, false);
+                        None
                     }
-                    HirMutOp::ListPop => {}
-                    HirMutOp::ListSet { index: a, value: b }
-                    | HirMutOp::MapInsert { key: a, value: b } => {
-                        let _ = self.eval(a, false);
-                        let _ = self.eval(b, false);
+                    HirMutOp::ListPop => None,
+                    HirMutOp::ListSet { index, value }
+                    | HirMutOp::MapInsert { key: index, value } => {
+                        let _ = self.eval(index, false);
+                        Some(value)
                     }
+                };
+                if let Some(value) = replacement {
+                    let v = self.eval(value, false);
+                    self.check_nested(shape.item(), &v, value.span, &ctx);
                 }
                 // Invalidate the mutated container in the environment BEFORE checking
                 // `place_obligations`, so refined fields and enclosing refined records are
                 // re-checked against the post-mutation unknown value rather than the stale
                 // pre-mutation tag.
                 let root = target.root_slot;
-                let mut next = top();
+                let mut next = self.element_facts(self.local_shape(root));
                 self.env.insert(root, next.clone());
                 self.place_obligations(target, None, e.span);
                 if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
@@ -1448,55 +1538,95 @@ impl<'p> Prover<'p, '_, '_> {
             } => return self.if_expr(cond, then_block, else_expr.as_deref(), ret, e.span),
             HirExprKind::Match { scrutinee, arms } => return self.match_expr(scrutinee, arms, ret),
             HirExprKind::Block(block) => {
+                if let [
+                    HirStmt {
+                        kind:
+                            HirStmtKind::Let {
+                                slot: Some(slot), ..
+                            },
+                        ..
+                    },
+                ] = block.stmts.as_slice()
+                    && let Some(shape) = self.contracts.and_then(|c| c.checked_decodes.get(slot))
+                {
+                    let _ = self.block(block, false);
+                    let value = self.element_facts(shape);
+                    if ret {
+                        self.ret_obligations(&value, e.span);
+                    }
+                    return value;
+                }
                 let mut v = self.block(block, ret);
                 self.tag_of_site(e.span, &mut v);
                 return v;
             }
             HirExprKind::ListHof { list, kind } => {
-                let _ = self.eval(list, false);
-                self.list_hof(kind);
-                top()
+                let value = self.eval(list, false);
+                if self.dead {
+                    return top();
+                }
+                self.list_hof(kind, &value)
             }
             HirExprKind::OptionHof { opt, kind } => {
-                let _ = self.eval(opt, false);
+                let input = self.eval(opt, false);
+                if self.dead {
+                    return top();
+                }
                 let saved = self.env.clone();
-                match kind {
+                let inner = nested::payload(&input, 1);
+                let result = match kind {
                     HirOptionHofKind::Map { val_slot, body }
                     | HirOptionHofKind::AndThen { val_slot, body } => {
-                        self.env.insert(*val_slot, top());
-                        let _ = self.eval(body, false);
+                        self.env.insert(*val_slot, inner);
+                        let v = self.eval(body, false);
+                        if matches!(kind, HirOptionHofKind::Map { .. }) {
+                            nested::optional(v)
+                        } else {
+                            nested::optional(nested::payload(&v, 1))
+                        }
                     }
-                    HirOptionHofKind::OkOr { err } => {
-                        let _ = self.eval(err, false);
-                    }
-                }
+                    HirOptionHofKind::OkOr { err } => nested::result(inner, self.eval(err, false)),
+                };
                 self.env = saved;
                 self.dead = false;
                 let mut changed = BTreeSet::new();
                 assigned_in_expr(e, &mut changed);
                 self.havoc(&changed);
-                top()
+                result
             }
             HirExprKind::ResultHof { res, kind } => {
-                let _ = self.eval(res, false);
+                let input = self.eval(res, false);
+                if self.dead {
+                    return top();
+                }
                 let saved = self.env.clone();
-                match kind {
+                let ok = nested::payload(&input, 0);
+                let err = nested::payload(&input, 1);
+                let result = match kind {
                     HirResultHofKind::Map { val_slot, body }
                     | HirResultHofKind::AndThen { val_slot, body } => {
-                        self.env.insert(*val_slot, top());
-                        let _ = self.eval(body, false);
+                        self.env.insert(*val_slot, ok);
+                        let v = self.eval(body, false);
+                        if matches!(kind, HirResultHofKind::Map { .. }) {
+                            nested::result(v, err)
+                        } else {
+                            nested::result(
+                                nested::payload(&v, 0),
+                                join(&err, &nested::payload(&v, 1)),
+                            )
+                        }
                     }
                     HirResultHofKind::MapErr { err_slot, body } => {
-                        self.env.insert(*err_slot, top());
-                        let _ = self.eval(body, false);
+                        self.env.insert(*err_slot, err);
+                        nested::result(ok, self.eval(body, false))
                     }
-                }
+                };
                 self.env = saved;
                 self.dead = false;
                 let mut changed = BTreeSet::new();
                 assigned_in_expr(e, &mut changed);
                 self.havoc(&changed);
-                top()
+                result
             }
             HirExprKind::JsonDecode { input: inner, .. }
             | HirExprKind::JsonEncode { value: inner, .. }
@@ -1516,10 +1646,14 @@ impl<'p> Prover<'p, '_, '_> {
         !self.blind && self.steps > self.budget
     }
 
-    fn list_hof(&mut self, kind: &HirListHofKind) {
+    fn list_hof(&mut self, kind: &HirListHofKind, value: &AVal) -> AVal {
+        let mut result = top();
         // The initial accumulator runs exactly once, before the loop: its effects persist.
         if let HirListHofKind::Fold { init, .. } = kind {
             let _ = self.eval(init, false);
+            if self.dead {
+                return top();
+            }
         }
         // The body runs any number of times: whatever it may change is unknown in it and
         // after it.
@@ -1545,7 +1679,7 @@ impl<'p> Prover<'p, '_, '_> {
                 ..
             } => {
                 self.env.insert(*acc_slot, top());
-                self.env.insert(*item_slot, top());
+                self.env.insert(*item_slot, item(value));
                 let _ = self.eval(body, false);
             }
             HirListHofKind::Map { item_slot, body }
@@ -1556,12 +1690,22 @@ impl<'p> Prover<'p, '_, '_> {
             | HirListHofKind::FlatMap { item_slot, body }
             | HirListHofKind::SortByKey { item_slot, body }
             | HirListHofKind::GroupBy { item_slot, body } => {
-                self.env.insert(*item_slot, top());
-                let _ = self.eval(body, false);
+                self.env.insert(*item_slot, item(value));
+                let mapped = self.eval(body, false);
+                result = match kind {
+                    HirListHofKind::Map { .. } => items(Some(mapped)),
+                    HirListHofKind::Find { .. } => nested::optional(item(value)),
+                    HirListHofKind::Filter { .. } | HirListHofKind::SortByKey { .. } => {
+                        of(value.shape.clone())
+                    }
+                    HirListHofKind::FlatMap { .. } => of(mapped.shape),
+                    _ => top(),
+                };
             }
         }
         self.env = saved;
         self.dead = false;
+        result
     }
 
     /// The `Some` payload of a `Type.of(x)` result satisfies the refinement.
@@ -1625,6 +1769,14 @@ impl<'p> Prover<'p, '_, '_> {
             insert_at: explicit_end.unwrap_or_else(|| span.end.saturating_sub(1)),
             has_explicit: explicit_end.is_some(),
         };
+        if let Some(checks) = self.g.field_checks.get(&type_id) {
+            for (&i, shape) in checks {
+                if let (Some(v), Some(f), Ok(idx)) = (vals.get(i), fields.get(i), u32::try_from(i))
+                {
+                    self.check_nested(shape, v, f.span, &self.field_ctx(type_id, idx));
+                }
+            }
+        }
         if let Some(refines) = self.g.field_refines.get(&type_id).cloned() {
             for (i, refine) in refines.iter().enumerate() {
                 let (Some(refine), Some(v), Some(f), Ok(idx)) =
@@ -1690,6 +1842,16 @@ impl<'p> Prover<'p, '_, '_> {
             return top();
         };
         if self.checking && !self.dead {
+            for (&i, shape) in &contracts.nested_params {
+                if let (Some(v), Some(arg)) = (vals.get(i), args.get(i)) {
+                    let ctx = Ctx::Arg {
+                        callee: callee.name.clone(),
+                        param: self.callee_param_name(func_idx, i),
+                        is_extern: false,
+                    };
+                    self.check_nested(shape, v, arg.span, &ctx);
+                }
+            }
             for (i, refine) in contracts.param_refines.iter().enumerate() {
                 let (Some(refine), Some(v), Some(arg)) = (refine, vals.get(i), args.get(i)) else {
                     continue;
@@ -1714,7 +1876,7 @@ impl<'p> Prover<'p, '_, '_> {
                 }
             }
         }
-        let mut result = top();
+        let mut result = self.element_facts(&contracts.nested_return);
         if let Some(refine) = contracts.ret_refine {
             self.assume_refined(&mut result, refine);
         }
@@ -1731,6 +1893,16 @@ impl<'p> Prover<'p, '_, '_> {
             .map_or_else(String::new, |e| e.qualified_name.clone());
         let refine = self.g.extern_refines.get(i).cloned().unwrap_or_default();
         if self.checking && !self.dead {
+            for (&k, shape) in &refine.nested {
+                if let (Some(v), Some(arg)) = (vals.get(k), args.get(k)) {
+                    let ctx = Ctx::Arg {
+                        callee: name.clone(),
+                        param: format!("#{k}"),
+                        is_extern: true,
+                    };
+                    self.check_nested(shape, v, arg.span, &ctx);
+                }
+            }
             for (k, r) in refine.params.iter().enumerate() {
                 let (Some(r), Some(v), Some(arg)) = (r, vals.get(k), args.get(k)) else {
                     continue;
@@ -1764,7 +1936,7 @@ impl<'p> Prover<'p, '_, '_> {
                 }
             }
         }
-        let mut result = top();
+        let mut result = self.element_facts(&refine.returned);
         if let Some(r) = refine.ret {
             self.assume_refined(&mut result, r);
         }
@@ -1778,6 +1950,24 @@ impl<'p> Prover<'p, '_, '_> {
             _ => None,
         };
         match id {
+            // Preserve element facts, never whole-container tags: sorting a
+            // value can invalidate a predicate on the order of its items.
+            BuiltinId::ListUnique
+            | BuiltinId::ListSort
+            | BuiltinId::ListReverse
+            | BuiltinId::ListSlice
+            | BuiltinId::MapValues => vals.first().map_or_else(top, |v| of(v.shape.clone())),
+            BuiltinId::ListConcat | BuiltinId::MapMerge => match vals.as_slice() {
+                [a, b] => of(join(a, b).shape),
+                _ => top(),
+            },
+            BuiltinId::ListFirst
+            | BuiltinId::ListLast
+            | BuiltinId::ListGetOpt
+            | BuiltinId::MapGetOpt => nested::optional(vals.first().map_or_else(top, item)),
+            BuiltinId::OptionUnwrapOr | BuiltinId::ResultUnwrapOr => {
+                nested::unwrap_or(&vals, u8::from(id == BuiltinId::OptionUnwrapOr))
+            }
             BuiltinId::StringIsEmpty => {
                 let Some(f) = facts(0) else {
                     return top();
@@ -1866,7 +2056,12 @@ impl<'p> Prover<'p, '_, '_> {
                     }
                     of(Shape::Variant(only))
                 }
-                _ => top(),
+                // Only the failure variant propagates. An unknown Err payload
+                // still has to meet any obligation on the error branch.
+                _ => of(Shape::Variant(BTreeMap::from([(
+                    fail,
+                    (fail == 0).then(Vec::new),
+                )]))),
             };
             self.ret_obligations(&failure, span);
         }
@@ -2006,6 +2201,25 @@ impl<'p> Prover<'p, '_, '_> {
         self.merge(outs, before)
     }
 
+    // A pattern and a field access read the same checked value. Preserve
+    // declared facts even if the record arrived as an opaque parameter.
+    fn field_value(&mut self, record: &AVal, id: TypeId, idx: u32) -> AVal {
+        let Ok(i) = usize::try_from(idx) else {
+            return top();
+        };
+        if let Some(shape) = self.g.field_checks.get(&id).and_then(|c| c.get(&i)) {
+            return self.element_facts(shape);
+        }
+        let mut v = match &record.shape {
+            Shape::Record { fields, .. } => fields.get(i).cloned().unwrap_or_else(top),
+            _ => top(),
+        };
+        if let Some(Some(refine)) = self.g.field_refines.get(&id).and_then(|r| r.get(i)) {
+            add_tag(&mut v, *refine);
+        }
+        v
+    }
+
     /// Bind `pattern`'s variables from `v`; `false` when the pattern cannot match.
     fn bind_pattern(&mut self, pattern: &HirPattern, v: &AVal) -> bool {
         match &pattern.kind {
@@ -2039,7 +2253,9 @@ impl<'p> Prover<'p, '_, '_> {
                 _ => true,
             },
             HirPatternKind::Variant {
-                variant_idx, args, ..
+                type_id,
+                variant_idx,
+                args,
             } => {
                 let payload = match &v.shape {
                     Shape::Variant(map) => match map.get(variant_idx) {
@@ -2050,22 +2266,23 @@ impl<'p> Prover<'p, '_, '_> {
                 };
                 let mut ok = true;
                 for (i, arg) in args.iter().enumerate() {
-                    let pv = payload.get(i).cloned().unwrap_or_else(top);
+                    let pv = self
+                        .g
+                        .payload_checks
+                        .get(type_id)
+                        .and_then(|m| m.get(&(*variant_idx, i)))
+                        .map_or_else(
+                            || payload.get(i).cloned().unwrap_or_else(top),
+                            |shape| self.element_facts(shape),
+                        );
                     ok &= self.bind_pattern(arg, &pv);
                 }
                 ok
             }
-            HirPatternKind::Record { fields, .. } => {
+            HirPatternKind::Record { type_id, fields } => {
                 let mut ok = true;
                 for (idx, p) in fields {
-                    let fv = match &v.shape {
-                        Shape::Record { fields: fs, .. } => usize::try_from(*idx)
-                            .ok()
-                            .and_then(|i| fs.get(i))
-                            .cloned()
-                            .unwrap_or_else(top),
-                        _ => top(),
-                    };
+                    let fv = self.field_value(v, *type_id, *idx);
                     ok &= self.bind_pattern(p, &fv);
                 }
                 ok

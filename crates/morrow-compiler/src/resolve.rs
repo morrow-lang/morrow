@@ -45,6 +45,10 @@ use morrow_syntax::{
 
 use crate::hir::HirExpr;
 
+mod nested;
+pub(crate) use nested::Nested;
+use nested::obligations;
+
 /// Maximum number of type aliases expanded through one another before resolution gives up.
 const MAX_ALIAS_CHAIN: usize = 64;
 
@@ -459,6 +463,17 @@ impl<'a> FnSource<'a> {
         }
     }
 
+    pub const fn patch_id(&self) -> Option<TypeId> {
+        match self {
+            Self::ImplMethod {
+                decl,
+                self_ty: Some(TypeRef::Record(id)),
+                ..
+            } if decl.is_patch_apply => Some(*id),
+            _ => None,
+        }
+    }
+
     pub const fn self_param(&self) -> Option<Span> {
         match self {
             Self::Fn(_) => None,
@@ -495,12 +510,17 @@ impl<'a> FnSource<'a> {
 pub struct SigRefine {
     pub params: Vec<Option<u32>>,
     pub ret: Option<u32>,
+    pub(crate) nested: BTreeMap<usize, Nested>,
+    pub(crate) returned: Nested,
 }
 
 impl SigRefine {
     /// Whether no parameter and not the return type is refined.
     pub fn is_empty(&self) -> bool {
-        self.ret.is_none() && self.params.iter().all(Option::is_none)
+        self.ret.is_none()
+            && self.params.iter().all(Option::is_none)
+            && self.nested.is_empty()
+            && self.returned.empty()
     }
 }
 
@@ -619,9 +639,9 @@ pub struct FieldDefaults<'a> {
     /// user type table; enums and fields without a default hold `None`).
     pub decls: Vec<Vec<Option<(usize, &'a Expr)>>>,
     state: RefCell<Vec<Vec<DefaultState>>>,
-    /// Strict hosts request a bounded copy of the complete set of defaults.
-    #[cfg(feature = "config")]
+    /// Aggregate budget for strict metadata and generated patch defaults.
     pub(crate) expansion: core::cell::Cell<Option<usize>>,
+    pub(crate) patch_program: core::cell::Cell<bool>,
 }
 
 impl<'a> FieldDefaults<'a> {
@@ -633,8 +653,8 @@ impl<'a> FieldDefaults<'a> {
         Self {
             decls,
             state: RefCell::new(state),
-            #[cfg(feature = "config")]
             expansion: core::cell::Cell::new(None),
+            patch_program: core::cell::Cell::new(false),
         }
     }
 
@@ -685,6 +705,10 @@ enum AliasState {
 pub struct AliasTable<'a> {
     /// `(defining module, declaration)` per alias index.
     pub decls: Vec<(usize, &'a TypeAliasDecl)>,
+    checks: RefCell<BTreeMap<u32, Nested>>,
+    // Charge repeated references before copying the erased type or its proof tree.
+    nested_sizes: RefCell<BTreeMap<u32, usize>>,
+    expanded: core::cell::Cell<usize>,
     state: RefCell<Vec<AliasState>>,
     depth: core::cell::Cell<usize>,
 }
@@ -694,6 +718,9 @@ impl<'a> AliasTable<'a> {
         let state = alloc::vec![AliasState::Unresolved; decls.len()];
         Self {
             decls,
+            checks: RefCell::default(),
+            nested_sizes: RefCell::default(),
+            expanded: core::cell::Cell::new(0),
             state: RefCell::new(state),
             depth: core::cell::Cell::new(0),
         }
@@ -715,11 +742,35 @@ impl<'a> AliasTable<'a> {
     }
 }
 
+// Count both arms, including unrefined branches omitted in the sparse checks.
+fn expanded_nodes(ty: &TypeRef) -> usize {
+    match ty {
+        TypeRef::List(t) | TypeRef::Map(_, t) | TypeRef::Option(t) => {
+            expanded_nodes(t).saturating_add(1)
+        }
+        TypeRef::Result(a, b) => expanded_nodes(a)
+            .saturating_add(expanded_nodes(b))
+            .saturating_add(1),
+        _ => 1,
+    }
+}
+
 /// Resolve (and memoize) the target of type alias `idx`.
 fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Option<TypeRef> {
     let aliases = scope.aliases();
     let i = usize::try_from(idx).ok()?;
     let (module, decl) = *aliases.decls.get(i)?;
+    if let Some(size) = aliases.nested_sizes.borrow().get(&idx) {
+        let total = aliases.expanded.get().saturating_add(*size);
+        if total > 262_144 {
+            if aliases.checks.borrow_mut().remove(&idx).is_some() {
+                diags.error("E0111", decl.span, "nested refinement aliases exceed the compilation budget of 262144 expanded nodes");
+                aliases.set(i, AliasState::Done(None));
+            }
+            return None;
+        }
+        aliases.expanded.set(total);
+    }
     let current = aliases.state.borrow().get(i).cloned()?;
     match current {
         AliasState::Done(target) => return target,
@@ -756,6 +807,35 @@ fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Opti
         Some(AliasState::Done(None)) => None,
         _ => target,
     };
+    if final_target.is_some() {
+        let mut shape = obligations(scope, module, &decl.ty, None);
+        if matches!(shape, Nested::Item(_) | Nested::Some(_) | Nested::Result(_)) {
+            let size = final_target.as_ref().map_or(0, expanded_nodes);
+            if size > 4096 {
+                diags.error(
+                    "E0111",
+                    decl.span,
+                    "nested refinement alias exceeds 4096 expanded type nodes",
+                );
+                aliases.set(i, AliasState::Done(None));
+                return None;
+            }
+            aliases.nested_sizes.borrow_mut().insert(idx, size);
+        }
+        if decl.refinement.is_some() {
+            if matches!(shape, Nested::Item(_) | Nested::Some(_) | Nested::Result(_)) {
+                diags.error(
+                    "E0413",
+                    decl.ty.span,
+                    "a refined alias cannot also refine its container elements",
+                );
+            }
+            shape = Nested::Alias(idx);
+        }
+        if !shape.empty() {
+            aliases.checks.borrow_mut().insert(idx, shape);
+        }
+    }
     aliases.set(i, AliasState::Done(final_target.clone()));
     final_target
 }
@@ -789,6 +869,8 @@ pub struct Globals<'a> {
     pub refines: BTreeMap<u32, RefineEntry<'a>>,
     /// Per record type, the refinement of each field (declaration order).
     pub field_refines: BTreeMap<TypeId, Vec<Option<u32>>>,
+    pub(crate) field_checks: BTreeMap<TypeId, BTreeMap<usize, Nested>>,
+    pub(crate) payload_checks: BTreeMap<TypeId, BTreeMap<(u8, usize), Nested>>,
     pub consts: Vec<Option<ConstEntry<'a>>>,
     /// Declared record field defaults, lowered lazily by the typechecker.
     pub field_defaults: FieldDefaults<'a>,
@@ -913,6 +995,18 @@ impl Globals<'_> {
         out
     }
 
+    pub(crate) fn nested(
+        &self,
+        module: usize,
+        ty: &TypeExpr,
+        params: Option<&BTreeMap<String, TypeRef>>,
+    ) -> Nested {
+        if self.aliases.checks.borrow().is_empty() {
+            return Nested::Empty;
+        }
+        obligations(self, module, ty, params).container()
+    }
+
     /// Refinements of a signature written in `module`.
     pub fn sig_refine(
         &self,
@@ -929,6 +1023,17 @@ impl Globals<'_> {
         SigRefine {
             params: out,
             ret: ret.and_then(|t| self.refine_of(module, t)),
+            nested: params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let shape = self.nested(module, &p.ty, None);
+                    (!shape.empty()).then_some((i.saturating_add(usize::from(receiver)), shape))
+                })
+                .collect(),
+            returned: ret
+                .map(|t| self.nested(module, t, None))
+                .unwrap_or_default(),
         }
     }
 
@@ -1233,8 +1338,8 @@ fn refine_of(scope: &impl TypeScope, module: usize, ty: &TypeExpr) -> Option<u32
 }
 
 /// Report `E0413` (once per span) when `ty` names a refined alias in a position where v1.0
-/// cannot enforce its predicate: a type argument of `List` / `Map` / `Option` / `Result`, an
-/// enum variant payload, a generic signature, a constant, a lambda or property-test
+/// cannot enforce its predicate, such as a map key, generic signature, constant or lambda
+/// or property-test
 /// parameter. Names bound as type parameters are never aliases. Returns whether it reported.
 fn reject_refined(
     scope: &impl TypeScope,
@@ -1244,6 +1349,17 @@ fn reject_refined(
     place: &str,
     diags: &mut Diags<'_>,
 ) -> bool {
+    if !obligations(scope, module, ty, type_params)
+        .container()
+        .empty()
+    {
+        diags.error(
+            "E0413",
+            ty.span,
+            format!("nested refinements cannot be {place}"),
+        );
+        return true;
+    }
     let written = match &ty.kind {
         TypeExprKind::Named { module: None, name } => {
             if type_params.is_some_and(|env| env.contains_key(name)) {
@@ -1285,40 +1401,6 @@ fn reject_refined(
     }
     diags.report(diag);
     true
-}
-
-/// `E0413` for each type argument of `List` / `Map` / `Option` / `Result` in `ty` (one level;
-/// deeper levels are reached as the arguments resolve) that names a refined alias.
-fn reject_refined_args(
-    scope: &impl TypeScope,
-    module: usize,
-    ty: &TypeExpr,
-    type_params: Option<&BTreeMap<String, TypeRef>>,
-    diags: &mut Diags<'_>,
-) {
-    let (container, args): (&str, [Option<&TypeExpr>; 2]) = match &ty.kind {
-        TypeExprKind::List(inner) => ("List", [Some(inner), None]),
-        TypeExprKind::Option(inner) => ("Option", [Some(inner), None]),
-        TypeExprKind::Map(key, value) => ("Map", [Some(key), Some(value)]),
-        TypeExprKind::Result(ok, err) => ("Result", [Some(ok), Some(err)]),
-        TypeExprKind::Named { .. } => return,
-    };
-    let place = format!("nested inside `{container}<...>`");
-    for arg in args.into_iter().flatten() {
-        reject_refined(scope, module, arg, type_params, &place, diags);
-    }
-}
-
-/// Resolve an enum variant payload type, rejecting a refined alias (`E0413`).
-fn resolve_payload(
-    scope: &impl TypeScope,
-    module: usize,
-    ty: &TypeExpr,
-    diags: &mut Diags<'_>,
-) -> TypeRef {
-    let place = "used as an enum variant payload";
-    reject_refined(scope, module, ty, None, place, diags);
-    resolve_type_in(scope, module, ty, diags).unwrap_or(TypeRef::Unit)
 }
 
 fn type_candidates(scope: &impl TypeScope, module: usize) -> Vec<&str> {
@@ -1366,7 +1448,9 @@ fn resolve_type_in_env(
     type_params: Option<&BTreeMap<String, TypeRef>>,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
-    reject_refined_args(scope, module, ty, type_params, diags);
+    if let TypeExprKind::Map(key, _) = &ty.kind {
+        reject_refined(scope, module, key, type_params, "used as a map key", diags);
+    }
     match &ty.kind {
         TypeExprKind::Named { module: None, name } => {
             if let Some(bound) = type_params.and_then(|env| env.get(name)) {
@@ -1699,6 +1783,8 @@ pub fn collect_globals<'a>(
         }
     }
 
+    let mut field_checks: BTreeMap<TypeId, BTreeMap<usize, Nested>> = BTreeMap::new();
+    let mut payload_checks: BTreeMap<TypeId, BTreeMap<(u8, usize), Nested>> = BTreeMap::new();
     // Pass 1c: refined aliases and the refinements of record fields.
     let mut refines: BTreeMap<u32, RefineEntry<'a>> = BTreeMap::new();
     let mut field_refines: BTreeMap<TypeId, Vec<Option<u32>>> = BTreeMap::new();
@@ -1725,9 +1811,27 @@ pub fn collect_globals<'a>(
             );
         }
         for (i, pending) in pending_types.iter().enumerate() {
-            let (Item::Record(decl), Some(id)) = (pending.item, next_type_id(i)) else {
+            let Some(id) = next_type_id(i) else { continue };
+            if let Item::Enum(decl) = pending.item {
+                for (v, variant) in decl.variants.iter().enumerate() {
+                    let Ok(v) = u8::try_from(v) else { continue };
+                    for (n, ty) in variant.payload.iter().enumerate() {
+                        let shape = obligations(&scope, pending.module, ty, None);
+                        if !shape.empty() {
+                            payload_checks.entry(id).or_default().insert((v, n), shape);
+                        }
+                    }
+                }
+            }
+            let Item::Record(decl) = pending.item else {
                 continue;
             };
+            for (n, f) in decl.fields.iter().enumerate() {
+                let shape = obligations(&scope, pending.module, &f.ty, None).container();
+                if !shape.empty() {
+                    field_checks.entry(id).or_default().insert(n, shape);
+                }
+            }
             let per_field: Vec<Option<u32>> = decl
                 .fields
                 .iter()
@@ -1801,6 +1905,8 @@ pub fn collect_globals<'a>(
         extern_refines: Vec::new(),
         refines,
         field_refines,
+        field_checks,
+        payload_checks,
         consts: Vec::new(),
         field_defaults: FieldDefaults::new(field_defaults),
         expect_fns: Vec::new(),
@@ -1890,6 +1996,13 @@ pub fn collect_globals<'a>(
         );
         let caps = resolve_caps(&globals, decl.caps.as_ref(), diags);
         let refine = globals.sig_refine(module_idx, false, &decl.params, decl.ret_ty.as_ref());
+        if !refine.nested.is_empty() || !refine.returned.empty() {
+            diags.error(
+                "E0413",
+                decl.span,
+                "nested refinements are not supported in expect signatures",
+            );
+        }
         globals.expect_fns.push(ExpectFnEntry {
             module: module_idx,
             sig,
@@ -2415,6 +2528,13 @@ fn resolve_expect_const(
     decl: &ExpectConstDecl,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
+    if !globals.nested(module, &decl.ty, None).empty() {
+        diags.error(
+            "E0413",
+            decl.ty.span,
+            "nested refinements are not supported in expected constants",
+        );
+    }
     let ty = globals.resolve_annotation(module, &decl.ty, diags)?;
     if !is_pub_const_type(&ty) {
         diags.error_hint(
@@ -2440,7 +2560,7 @@ fn import_span(module: &Module, name: &str) -> Option<Span> {
     })
 }
 
-fn next_type_id(count: usize) -> Option<TypeId> {
+pub(crate) fn next_type_id(count: usize) -> Option<TypeId> {
     let idx = u16::try_from(count).ok()?;
     USER_TYPE_START.checked_add(idx).map(TypeId)
 }
@@ -2521,7 +2641,9 @@ fn resolve_type_def<'a>(
                 let payload = variant
                     .payload
                     .iter()
-                    .map(|ty| resolve_payload(scope, pending.module, ty, diags))
+                    .map(|ty| {
+                        resolve_type_in(scope, pending.module, ty, diags).unwrap_or(TypeRef::Unit)
+                    })
                     .collect();
                 variants.push(VariantDef {
                     name: variant.name.clone(),

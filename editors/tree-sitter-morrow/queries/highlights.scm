@@ -55,6 +55,18 @@
 (impl_declaration
   type: (type_identifier) @type)
 
+(patch_declaration
+  name: (type_identifier) @type.definition)
+
+(patch_declaration
+  target: (type_identifier) @type)
+
+(patch_declaration
+  "patch" @keyword.type)
+
+(patch_field
+  name: (field_identifier) @property)
+
 (enum_variant
   name: (identifier) @constructor)
 

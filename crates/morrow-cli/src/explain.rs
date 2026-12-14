@@ -278,8 +278,8 @@ expands through too many other aliases. Flatten it with a named record.",
     },
     Entry {
         code: "E0112",
-        title: "strict configuration defaults are too large",
-        explanation: "Repeated nesting can expand a short source file into many copies of a default. Strict configuration limits the total expanded defaults. Supply large collections as inputs or construct them once in a metered function.",
+        title: "patch declarations or configuration defaults are too large",
+        explanation: "Repeated nesting can expand a short source file into many copies of a default. The compiler limits generated patch fields and the defaults expanded by patch or strict configuration programs. Supply large collections as inputs or construct them once in a metered function.",
         broken: "record Group { a: Child = Child(), b: Child = Child() } // repeated at many levels",
         fixed: "record Group { children: List<Child> = [] }",
         verify: Verify::No,
@@ -568,18 +568,13 @@ the required field. The runtime check before the host call stays in place either
     Entry {
         code: "E0413",
         title: "refined type used where its predicate is not checked",
-        explanation: "Morrow checks a refined type's predicate on function and `extern fn` \
-parameters and results, record fields, and `let` bindings. It cannot check the predicate for \
-every element of a container or in a generic signature, so v1.0 rejects a refined type in \
-these places: a type argument of `List`, `Map`, `Option`, or `Result` (also through a plain \
-alias such as `type Levels = List<Percent>`), an enum variant payload, a generic function \
-signature, a constant, a lambda or mock parameter, and a property test parameter. Use the \
-base type there and check each value with `Percent.of(value)` where you use it, or wrap the \
-value in a record with a `Percent` field. Records are checked: a host argument, a host \
-result, or a `parse_json` result whose record fields hold refined types is checked at runtime \
-at any depth, including inside lists and options.",
-        broken: "type Percent = Int where self >= 0 && self <= 100\n\nextern fn set_levels(levels: List<Percent>)\n\nfn run() {\n    set_levels([10, 20])\n}",
-        fixed: "type Percent = Int where self >= 0 && self <= 100\n\nrecord Level {\n    value: Percent,\n}\n\nextern fn set_levels(levels: List<Level>)\n\nfn run() {\n    set_levels([Level(value: 10), Level(value: 20)])\n}",
+        explanation: "Morrow checks refined fields, collection elements, map values and variant payloads. \
+Map keys, generic signatures, constants, lambda parameters, mock annotations and property test \
+parameters still need base types. Use the refined type as a map value, or check a key with \
+Percent.of(key) before insertion. Recursive boundaries that need an unbounded predicate walk \
+also require explicit validation.",
+        broken: "type Percent = Int where self >= 0 && self <= 100\n\npub fn count(xs: Map<Percent, String>) -> Int { xs.len() }",
+        fixed: "type Percent = Int where self >= 0 && self <= 100\n\npub fn count(xs: Map<String, Percent>) -> Int { xs.len() }",
         verify: Verify::Both,
     },
     Entry {

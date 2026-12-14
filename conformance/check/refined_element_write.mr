@@ -1,0 +1,6 @@
+//! expect: diagnostics E0410
+type Port = Int where self > 0
+pub fn bad() {
+    let mut xs: List<Port> = [80]
+    xs[0] = 0
+}

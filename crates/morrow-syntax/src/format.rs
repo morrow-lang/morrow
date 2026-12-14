@@ -29,12 +29,12 @@ use morrow_core::{CompileLimits, Diagnostic, Severity, SourceId, Span};
 use crate::ast::{
     AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstItem, ConstLit, ContractClause,
     ContractMessage, EnumDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FnDecl, Ident, ImplDecl,
-    ImplMethod, Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind,
+    ImplMethod, Item, LValue, LValueStep, MockDecl, Module, Param, PatchDecl, Pattern, PatternKind,
     RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind,
     UnaryOp,
 };
 use crate::lexer::{lex, shebang_line};
-use crate::parser::parse;
+use crate::parser::parse_with_patches;
 use crate::token::TokenKind;
 
 /// Canonically format Morrow source text (4-space indent, idempotent).
@@ -50,7 +50,7 @@ pub fn format_source(
         ..*limits
     };
     let mut diags = Vec::new();
-    let module = parse(source, text, &limits, &mut diags);
+    let parsed = parse_with_patches(source, text, &limits, &mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return Err(diags);
     }
@@ -81,7 +81,7 @@ pub fn format_source(
         raw_strings,
         out: String::new(),
     };
-    formatter.module(&module);
+    formatter.module(&parsed.module, &parsed.patches);
     Ok(with_shebang(text, formatter.out))
 }
 
@@ -456,18 +456,33 @@ impl Formatter<'_> {
 
     // ----- items -------------------------------------------------------------
 
-    fn module(&mut self, module: &Module) {
+    fn module(&mut self, module: &Module, patches: &[(usize, PatchDecl)]) {
         let mut last_end: Option<u32> = None;
         let mut prev_item = false;
-        for item in &module.items {
-            let span = item_span(item);
+        let mut pending = patches.iter().peekable();
+        let mut tops: Vec<(Span, Option<&Item>, Option<&PatchDecl>)> = Vec::new();
+        for (idx, item) in module.items.iter().enumerate() {
+            while let Some((_, patch)) = pending.next_if(|(at, _)| *at <= idx) {
+                tops.push((patch.span, None, Some(patch)));
+            }
+            tops.push((item_span(item), Some(item), None));
+        }
+        for (_, patch) in pending {
+            tops.push((patch.span, None, Some(patch)));
+        }
+        for (span, item, patch) in tops {
             self.top_comments(span.start, &mut last_end, &mut prev_item);
             if let Some(end) = last_end
                 && (prev_item || self.blank_between(end, span.start))
             {
                 self.out.push('\n');
             }
-            self.item(item);
+            if let Some(item) = item {
+                self.item(item);
+            }
+            if let Some(patch) = patch {
+                self.patch_decl(patch);
+            }
             let mut seq = Seq::default();
             self.seq_end(&mut seq, span.end, 0);
             last_end = seq.last_end;
@@ -1068,6 +1083,33 @@ impl Formatter<'_> {
             }
             self.push(",");
             self.seq_end(&mut seq, field.span.end, 1);
+        }
+        self.seq_comments(&mut seq, d.span.end, 1);
+        self.push("}");
+    }
+
+    fn patch_decl(&mut self, d: &PatchDecl) {
+        self.visibility(d.is_pub);
+        self.push("patch ");
+        self.push(&d.name.name);
+        self.push(" for ");
+        self.push(&d.target.name);
+        let Some(body) = d.body else {
+            return;
+        };
+        let has_comment = self.has_comment_in(body.start, body.end);
+        if d.overrides.is_empty() && !has_comment {
+            return;
+        }
+        self.push(" {\n");
+        let mut seq = Seq::default();
+        for o in &d.overrides {
+            self.seq_start(&mut seq, o.span.start, 1);
+            self.push(&o.field.name);
+            self.push(": ");
+            self.type_expr(&o.ty);
+            self.push(",");
+            self.seq_end(&mut seq, o.span.end, 1);
         }
         self.seq_comments(&mut seq, d.span.end, 1);
         self.push("}");

@@ -7,7 +7,7 @@
 - **Shebang:** A file may start with a shebang line: `#!` at byte offset 0 up to (not including) the first `\n` or end of file, for example `#!/usr/bin/env morrow`. It is trivia: it produces no token, and every later token keeps its exact byte offset so diagnostics point at the original file. `#!` anywhere else is lexical error `E0011` ("a shebang (`#!`) is only allowed on the first line"); `#!` inside a string literal is ordinary text.
 - **Identifiers:** `[A-Za-z_][A-Za-z0-9_]*`.
 - **Keywords:** `import`, `pub`, `const`, `type`, `record`, `enum`, `impl`, `self`, `fn`, `extern`, `let`, `mut`, `if`, `else`, `match`, `for`, `in`, `while`, `break`, `continue`, `return`, `true`, `false`.
-- **Contextual keywords:** `as` (in `import`), `expect` (before `pub` at item level), `test` (before a string literal at item level), `mock` (inside a `test` body), `pure` (directly before `fn`), `uses` (directly before `[` on `fn`, `expect pub fn`, or `impl` method signatures), `where` (after the type of a `type` alias), and `requires` / `ensures` (after the signature of a `fn`, `impl` method, `extern fn`, or `expect pub fn`). `where`, `requires`, and `ensures` act as keywords only in those positions and only when the next token is not `=`, `:`, `,`, `}`, `;`, a newline, or the end of the file. Outside those positions all of them remain ordinary identifiers, so `fn requires(where: Int) -> Int` is valid.
+- **Contextual keywords:** `patch` (introducing a patch declaration), `as` (in `import`), `expect` (before `pub` at item level), `test` (before a string literal at item level), `mock` (inside a `test` body), `pure` (directly before `fn`), `uses` (directly before `[` on `fn`, `expect pub fn`, or `impl` method signatures), `where` (after the type of a `type` alias), and `requires` / `ensures` (after the signature of a `fn`, `impl` method, `extern fn`, or `expect pub fn`). `where`, `requires`, and `ensures` act as keywords only in those positions and only when the next token is not `=`, `:`, `,`, `}`, `;`, a newline, or the end of the file. Outside those positions all of them remain ordinary identifiers, so `fn requires(where: Int) -> Int` is valid.
 - **Contextual names:** `result` names the return value inside an `ensures` clause, and `assume` is a prelude function that is valid only inside a `test` body (Section 3). Both are ordinary identifiers everywhere else.
 - **Reserved words (deferred):** `async`, `await`, `trait`, `comptime`, `defer`, `loop`, `struct`, `Self`.
 - **Statement termination:** Statements terminate at a newline or `;`. A newline is suppressed (does not terminate a statement) when:
@@ -41,7 +41,7 @@ Nothing executes at module load time. Every module consists of top-level items:
 
 ```ebnf
 Module          = Item* ;
-Item            = ImportDecl | ConstDecl | TypeAliasDecl | RecordDecl | EnumDecl | ImplDecl
+Item            = ImportDecl | ConstDecl | TypeAliasDecl | RecordDecl | PatchDecl | EnumDecl | ImplDecl
                 | FnDecl | ExternFnDecl | TestDecl | ExpectFnDecl | ExpectConstDecl ;
 
 ImportDecl      = "import" ModulePath ["as" IDENT | "{" IDENT ("," IDENT)* [","] "}"] ;
@@ -50,6 +50,8 @@ ConstDecl       = ["pub"] "const" IDENT [":" TypeExpr] "=" ConstLiteral ;
 TypeAliasDecl   = ["pub"] "type" IDENT "=" TypeExpr [Refinement] ;
 Refinement      = "where" Expr [ElseMessage] ;
 RecordDecl      = ["pub"] "record" IDENT "{" FieldDecl* "}" ;
+PatchDecl       = ["pub"] "patch" IDENT "for" IDENT ["{" PatchField* "}"] ;
+PatchField      = IDENT ":" [IDENT "."] IDENT [","] ;
 FieldDecl       = IDENT ":" TypeExpr ["=" DefaultExpr] [","] ;
 EnumDecl        = ["pub"] "enum" IDENT "{" VariantDecl* "}" ;
 VariantDecl     = IDENT ["(" TypeExpr ("," TypeExpr)* [","] ")"] [","] ;
@@ -74,6 +76,7 @@ Param           = IDENT ":" TypeExpr ;
 
 - **Imports:** `import a.b` binds the last segment (`b`) for qualified access (`b.item`, `b.Enum::Variant`); `import a.b as x` binds `x` instead. Selective imports (`import a.b { Candidate, Kind, helper }`) bind only the listed non-extern items (types, constants, and plain functions) directly in the importing module without binding the module name. Selectively importing an `extern fn` is rejected (`E0106`) so host calls remain module-qualified at every call site. Import cycles are a compile error.
 - **Type aliases:** `[pub] type Name = TypeExpr` introduces a transparent alias resolved during compilation. Recursive aliases are rejected (`E0110`).
+- **Typed patches.** `patch Edit for Web` declares a record named `Edit` and a pure method `apply(self, base: Web) -> Web`. Both follow the visibility of the declaration. The nonempty target record must be in the same module. Each target field `f: T` becomes `f: Option<T> = None` in declaration order. Application takes the payload of `Some` or keeps the base field for `None`. Thus `Some(None)` clears an optional field. A body entry `tls: TlsEdit` instead declares `tls: TlsEdit = TlsEdit()` and applies that edit to `base.tls`. The named patch must target that field's record type. Patches cannot nest cyclically, repeat fields, supply defaults or collide with `apply`. The compiler uses ordinary records, calls and refinement checks. The module expansion budget is 16 MiB, charging 1,024 per mirrored field plus the target declaration's source bytes per patch. The [default expression budget](configuration.md#explanations-and-limits) also applies. See the [executable example](../conformance/run/native_patch.mr).
 - **Refined types (`where`):** `[pub] type Name = Base where pred [else "message"]` declares a refined type: the values of `Base` for which `pred` is `true`. Inside `pred`, `self` is the value being checked. `pred` must have type `Bool` (`E0200`) and must be pure: it cannot reach any `extern fn` (`E0342`). It may use literals, constants, operators, built-in methods, and pure functions. `ElseMessage` is a plain string literal used as the diagnostic headline. A refined type may refine another refined type; a value must then satisfy every predicate in the chain. Refinements erase to `Base` in bytecode (see [types.md](types.md) Section 8).
   - **Smart constructor:** `Name.of(x)` (or `mod.Name.of(x)`) checks `pred` at runtime and returns `Option<Name>`: `Some(x)` when `x` satisfies it, otherwise `None`.
   - **Formatting:** `morrow fmt` keeps the author's line breaks. A clause written on the alias line stays there (`type Percent = Int where self >= 0 && self <= 100`). A `where` or `else` written on its own line stays on its own line, indented by 4 spaces.

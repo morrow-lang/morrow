@@ -23,6 +23,9 @@
 //! of a test block and when followed by an identifier. `where` (after a type alias)
 //! and `requires` / `ensures` (after a function signature) are recognized only in those
 //! positions, so locals and functions with these names keep parsing unchanged.
+//! `patch` starts a typed patch declaration only as `[pub] patch Name for ...` at item
+//! level; [`parse`] lowers it to an ordinary record and `impl` block (see
+//! [`crate::PatchDecl`]).
 //!
 //! Module-qualified calls: when `m` names a module imported with `import m`,
 //! `m.f(args)` parses as [`ExprKind::Call`] whose callee is
@@ -40,9 +43,9 @@ use crate::ast::{
     ContractClause, ContractKind, ContractMessage, EnumDecl, ExpectConstDecl, ExpectFnDecl, Expr,
     ExprKind, ExternFnDecl, FieldDecl, FnDecl, FormatAlign, FormatRadix, FormatSpec, Ident,
     ImplDecl, ImplMethod, ImportDecl, Item, LValue, LValueStep, MAX_FORMAT_PRECISION,
-    MAX_FORMAT_WIDTH, MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl,
-    RecordUpdateExpr, Refinement, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr,
-    TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
+    MAX_FORMAT_WIDTH, MatchArm, MockDecl, Module, Param, PatchDecl, PatchOverride, Pattern,
+    PatternKind, RecordDecl, RecordUpdateExpr, Refinement, Stmt, StmtKind, StringPart, TestDecl,
+    TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::{lex, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -58,6 +61,37 @@ pub fn parse(
     limits: &CompileLimits,
     diags: &mut Vec<Diagnostic>,
 ) -> Module {
+    parse_inner(source, text, limits, diags, true).module
+}
+
+/// A parsed module whose `patch` declarations are kept apart instead of lowered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchedModule {
+    /// Every item except the patches, in source order.
+    pub module: Module,
+    /// Each patch declaration with the index in `module.items` it precedes. After
+    /// [`parse`] lowering these are also present in `module.items` as records and `impl`s.
+    pub patches: Vec<(usize, PatchDecl)>,
+}
+
+/// Parse like [`parse`] but keep `patch` declarations as written, for source tools such
+/// as the formatter. Patch targets and nested patches are not validated.
+pub fn parse_with_patches(
+    source: SourceId,
+    text: &str,
+    limits: &CompileLimits,
+    diags: &mut Vec<Diagnostic>,
+) -> PatchedModule {
+    parse_inner(source, text, limits, diags, false)
+}
+
+fn parse_inner(
+    source: SourceId,
+    text: &str,
+    limits: &CompileLimits,
+    diags: &mut Vec<Diagnostic>,
+    lower: bool,
+) -> PatchedModule {
     let len = u32::try_from(text.len()).ok();
     let Some(len) = len.filter(|_| text.len() <= limits.max_source_bytes) else {
         if limits.max_diagnostics > 0 {
@@ -71,9 +105,12 @@ pub fn parse(
                 ),
             ));
         }
-        return Module {
-            items: Vec::new(),
-            span: Span::new(source, 0, 0),
+        return PatchedModule {
+            module: Module {
+                items: Vec::new(),
+                span: Span::new(source, 0, 0),
+            },
+            patches: Vec::new(),
         };
     };
     let mut lex_diags = Vec::new();
@@ -83,10 +120,19 @@ pub fn parse(
     for diag in lex_diags {
         parser.report(diag);
     }
-    let items = parser.parse_items();
-    Module {
-        items,
-        span: Span::new(source, 0, len),
+    let (mut items, patches) = parser.parse_items();
+    if lower && !patches.is_empty() {
+        let had_errors = parser.emitted > 0;
+        items = crate::patch::lower(source, items, &patches, had_errors, &mut |diag| {
+            parser.report(diag);
+        });
+    }
+    PatchedModule {
+        module: Module {
+            items,
+            span: Span::new(source, 0, len),
+        },
+        patches,
     }
 }
 
@@ -602,6 +648,7 @@ impl<'d> Parser<'d> {
                     && (is_item_start(kind)
                         || self.is_test_start(i)
                         || self.is_expect_start(i)
+                        || self.is_patch_start(i)
                         || self.is_pure_fn_start(i)))
             {
                 break;
@@ -666,6 +713,16 @@ impl<'d> Parser<'d> {
             && matches!(self.kind_at(i.saturating_add(1)), T::Pub)
     }
 
+    /// Whether token `i` starts a contextual `patch Name for ...` declaration.
+    ///
+    /// `patch` is not a keyword: locals, functions, fields, and methods named `patch` keep
+    /// working because only `patch <ident> for` at item level starts a declaration.
+    fn is_patch_start(&self, i: usize) -> bool {
+        matches!(self.kind_at(i), T::Ident(name) if name == "patch")
+            && matches!(self.kind_at(i.saturating_add(1)), T::Ident(_))
+            && matches!(self.kind_at(i.saturating_add(2)), T::For)
+    }
+
     /// Whether token `i` starts a contextual `pure fn ...` declaration.
     fn is_pure_fn_start(&self, i: usize) -> bool {
         matches!(self.kind_at(i), T::Ident(name) if name == "pure")
@@ -682,20 +739,104 @@ impl<'d> Parser<'d> {
             )
     }
 
-    fn parse_items(&mut self) -> Vec<Item> {
+    fn parse_items(&mut self) -> (Vec<Item>, Vec<(usize, PatchDecl)>) {
         let mut items = Vec::new();
+        let mut patches = Vec::new();
         loop {
             self.skip_separators();
             if matches!(self.peek(), T::Eof) {
                 break;
             }
             let start = self.pos;
+            let at = self.effective();
+            let pub_patch =
+                matches!(self.kind_at(at), T::Pub) && self.is_patch_start(at.saturating_add(1));
+            if pub_patch || self.is_patch_start(at) {
+                match self.parse_patch(pub_patch) {
+                    Some(patch) => patches.push((items.len(), patch)),
+                    None => self.recover_item(start),
+                }
+                continue;
+            }
             match self.parse_item() {
                 Some(item) => items.push(item),
                 None => self.recover_item(start),
             }
         }
-        items
+        (items, patches)
+    }
+
+    /// Parse `[pub] patch Name for Target [{ field: SubPatch, ... }]`.
+    fn parse_patch(&mut self, is_pub: bool) -> Option<PatchDecl> {
+        let start = self.peek_span();
+        if is_pub {
+            self.bump();
+        }
+        let keyword = self.bump().span;
+        let (name, name_span) = self.expect_ident("patch name after `patch`")?;
+        self.expect(&T::For, "`for` after the patch name")?;
+        let (target, target_span) = self.expect_ident("record name after `for`")?;
+        if self.at(&T::Dot) {
+            let dot_span = self.peek_span();
+            self.report(
+                Diagnostic::error(
+                    "E0030",
+                    target_span.merge(dot_span),
+                    "a `patch` target must be a record declared in the same module",
+                )
+                .with_hint("declare the patch next to the record it patches"),
+            );
+            return None;
+        }
+        let next = self.skip_newlines_from(self.pos);
+        let (overrides, body) = if matches!(self.kind_at(next), T::LBrace) {
+            let open = self.span_at(next);
+            let overrides = self.braced_members("patch field", |p| {
+                let (field, field_span) = p.expect_ident("field name in `patch` body")?;
+                p.expect(&T::Colon, "`:` and a nested patch type")?;
+                let ty = p.parse_type()?;
+                if p.at(&T::Eq) {
+                    let eq = p.peek_span();
+                    p.report(
+                        Diagnostic::error(
+                            "E0030",
+                            eq,
+                            "a `patch` field cannot have a default value",
+                        )
+                        .with_hint(
+                            "a nested patch field defaults to the empty sub-patch automatically",
+                        ),
+                    );
+                    return None;
+                }
+                Some(PatchOverride {
+                    field: Ident {
+                        name: field,
+                        span: field_span,
+                    },
+                    ty,
+                    span: p.span_from(field_span),
+                })
+            })?;
+            (overrides, Some(self.span_from(open)))
+        } else {
+            (Vec::new(), None)
+        };
+        Some(PatchDecl {
+            is_pub,
+            keyword,
+            name: Ident {
+                name,
+                span: name_span,
+            },
+            target: Ident {
+                name: target,
+                span: target_span,
+            },
+            overrides,
+            body,
+            span: self.span_from(start),
+        })
     }
 
     fn parse_item(&mut self) -> Option<Item> {
@@ -735,7 +876,7 @@ impl<'d> Parser<'d> {
             }
             _ => {
                 self.error_expected(
-                    "an item (`import`, `const`, `type`, `record`, `enum`, `fn`, `extern fn`, or `test`)",
+                    "an item (`import`, `const`, `type`, `record`, `enum`, `patch`, `fn`, `extern fn`, or `test`)",
                 );
                 None
             }
@@ -1247,6 +1388,7 @@ impl<'d> Parser<'d> {
                     let contracts = p.parse_contracts()?;
                     let body = p.parse_block()?;
                     methods.push(ImplMethod {
+                        is_patch_apply: false,
                         is_pub,
                         name,
                         name_span,

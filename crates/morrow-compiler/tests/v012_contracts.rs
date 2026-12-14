@@ -1358,63 +1358,95 @@ fn assert_e0413(body: &str, written: &str, place: &str) {
 }
 
 #[test]
-fn refined_types_inside_containers_are_e0413() {
-    assert_e0413(
-        "extern fn send(xs: List<Positive>) -> Int\n",
-        "Positive",
-        "nested inside `List<...>`",
+fn nested_refinements_are_checked_at_construction_and_mutation() {
+    for body in [
+        "pub fn bad() -> List<Positive> { [1, 0] }",
+        "pub fn bad() -> Option<Percent> { Some(101) }",
+        "pub fn bad() -> Result<Percent, Positive> { Err(0) }",
+        "pub fn bad(x: Int) -> List<Positive> { [x] }",
+        "pub fn bad() { let mut xs: List<Positive> = [2]\n xs.push(0) }",
+        "pub fn bad() { let mut xs: List<Positive> = [2]\n xs[0] = 0 }",
+        "pub fn bad() { let mut xs: List<Positive> = [2]\n xs[0] -= 2 }",
+        "pub fn bad() { let mut xs: List<Positive> = [2]\n xs = [0] }",
+        "pub fn bad() { let mut xs: List<Positive> = [2]\n let _ = xs.set(0, 0) }",
+        "pub fn bad() { let mut xs: Map<String,Positive> = [:]\n let _ = xs.insert(\"x\", 0) }",
+        "record S { xs: List<Positive> = [] }\npub fn bad() { let mut s=S()\n s.xs.push(0) }",
+        "record S { xs: List<Positive> = [0] }\npub fn bad() -> S { S() }",
+        "record S { xs: List<Positive> = [] }\npub fn bad() -> S { S(..S(), xs: [0]) }",
+        "enum E { P(Positive) }\npub fn bad() -> E { E::P(0) }",
+        "extern fn submit(xs: List<Positive>)\npub fn bad() { submit([0]) }",
+        "fn need(xs: List<Positive>) {}\npub fn bad() { need([0]) }",
+        "fn id<T>(v:T)->T {v}\npub fn bad() -> List<Positive> { id([0]) }",
+        "pub fn bad() -> List<Positive> { [1].map(|x| 0) }",
+        "pub fn bad(v: Result<Int, Int>) -> Result<Int, Positive> { Ok(v?) }",
+        "pub fn bad() { let _: List<Positive> = [0] }",
+        "record S { n:Int }\ntype Valid = S where self.n > 0\npub fn bad() { let mut xs: List<Valid> = [S(n:1)]\n xs[0].n = 0 }",
+    ] {
+        assert_code(body, "E0410");
+    }
+}
+
+#[test]
+fn nested_refinements_flow_through_aliases_patterns_loops_and_methods() {
+    let source = format!(
+        r"{POSITIVE}
+type Ports = List<Positive>
+record R {{ ports: Ports = [1, 2] }}
+enum Input {{ Tcp(Positive), NoneHere }}
+pub fn first(xs: Ports) -> Positive {{ xs[0] }}
+pub fn from_enum(input: Input) -> Positive {{
+    match input {{
+        Input::Tcp(n) => n,
+        Input::NoneHere => 1,
+    }}
+}}
+pub fn keep(input: Option<Positive>) -> Positive {{
+    match input {{
+        Some(n) => n,
+        None => 1,
+    }}
+}}
+pub fn test_ports(xs: Ports) -> Ports {{
+    let mut ports: Ports = xs
+    ports.push(1)
+    ports[0] = 5
+    for p in ports {{ let _ = take(p) }}
+    ports.filter(|n| n > 0).map(|p| p)
+}}
+pub fn read(r: R) -> Positive {{ first(r.ports) }}
+pub fn destructure(r: R) -> Positive {{ let R(ports) = r
+ ports[0] }}
+pub fn ok(x: Int) -> Option<Positive> {{ Positive.of(x) }}
+"
     );
-    assert_e0413(
-        "extern fn set_level(level: Option<Percent>)\n",
-        "Percent",
-        "nested inside `Option<...>`",
+    let p = compile(&source);
+    assert_eq!(
+        run(&p, "first", vec![V::List(vec![V::Int(1)])]),
+        Ok(V::Int(1))
     );
-    assert_e0413(
-        "extern fn coupon(code: String) -> Option<Percent>\n",
-        "Percent",
-        "nested inside `Option<...>`",
-    );
-    assert_e0413(
-        "pub fn levels() -> Map<String, Percent> {\n    {}\n}\n",
-        "Percent",
-        "nested inside `Map<...>`",
-    );
-    assert_e0413(
-        "fn parse(x: Int) -> Result<Percent, String> {\n    Ok(x)\n}\n",
-        "Percent",
-        "nested inside `Result<...>`",
-    );
-    assert_e0413(
-        "record Levels {\n    all: List<Percent>,\n}\n",
-        "Percent",
-        "nested inside `List<...>`",
-    );
-    // A plain alias of a container of a refined type is reported once, at the alias.
-    assert_e0413(
-        "type Levels = List<Percent>\n\npub fn f(xs: Levels) -> Int {\n    xs.len()\n}\n\npub fn g(xs: Levels) -> Int {\n    xs.len()\n}\n",
-        "Percent",
-        "nested inside `List<...>`",
-    );
-    assert_e0413(
-        "pub fn f() -> Int {\n    let x: Option<Percent> = Percent.of(5)\n    0\n}\n",
-        "Percent",
-        "nested inside `Option<...>`",
-    );
-    // A plain alias of a refined type is still a refined type.
-    assert_e0413(
-        "type Level = Percent\n\nextern fn send(xs: List<Level>)\n",
-        "Level",
-        "nested inside `List<...>`",
-    );
+    assert!(trapped(&run(&p, "first", vec![V::List(vec![V::Int(0)])])));
+    assert!(trapped(&run(&p, "keep", vec![V::some(V::Int(0))])));
+    assert_eq!(run(&p, "keep", vec![V::none()]), Ok(V::Int(1)));
+}
+
+#[test]
+fn unsupported_nested_positions_are_rejected() {
+    for body in [
+        "pure fn accepts(xs: List<Positive>) -> Bool { true }\npub fn bad() requires accepts([0]) {}",
+        "enum E { P(Positive) }\npub fn bad() requires E::P(0) == E::P(0) {}",
+        "pub fn bad(xs: Map<Positive, String>) {}",
+        "type Bad = List<Positive> where self.len() > 0",
+        "type Ports=List<Positive>\nconst BAD:Ports = [0]",
+        "fn bad<T>(x:T, xs:List<Positive>) {}",
+        "pub fn bad(xs:List<List<Int>>) { let _=xs.map(|p: List<Positive>| p) }",
+        "test \"bad\"(p:List<Positive>) { assert(true) }",
+    ] {
+        assert_code(body, "E0413");
+    }
 }
 
 #[test]
 fn refined_types_in_unenforced_positions_are_e0413() {
-    assert_e0413(
-        "enum Reading {\n    Level(Percent),\n    Off,\n}\n",
-        "Percent",
-        "used as an enum variant payload",
-    );
     // Reported once at the declaration, not again at every instantiation.
     assert_e0413(
         "fn pick<T>(x: T, p: Percent) -> Int {\n    p\n}\n\npub fn f() -> Int {\n    pick(1, 5) + pick(\"a\", 6)\n}\n",
@@ -1853,4 +1885,97 @@ pub fn main() -> Int {
         diags.iter().any(|d| d.code == "E0410"),
         "expected E0410 on `o.inner.xs.pop()` for refined enclosing record `Valid`: {diags:#?}"
     );
+}
+
+#[test]
+fn nested_aliases_follow_the_declaring_module_and_validate_host_replies() {
+    let program = compile_with(
+        &[
+            ("net", "pub type Port = Int where self > 0"),
+            ("api", "import net\npub type Ports = List<net.Port>"),
+            (
+                "main",
+                "import api\nextern fn fetch() -> api.Ports\npub fn read() -> api.Ports { fetch() }\npub fn first(xs: api.Ports) -> Int { xs[0] }",
+            ),
+        ],
+        false,
+    );
+    for n in [0, 1] {
+        let v = V::List(vec![V::Int(n)]);
+        let mut host = |_: &str, _: Vec<V>| -> Result<V, String> { Ok(v.clone()) };
+        let result = run_with(&program, "read", vec![], &mut host);
+        assert_eq!(trapped(&result), n == 0);
+        let first = run(&program, "first", vec![v]);
+        assert_eq!(trapped(&first), n == 0);
+    }
+}
+
+#[test]
+fn nested_host_arguments_are_checked_before_dispatch() {
+    let p = compile(
+        "type Port = Int where self > 0\nextern fn submit(xs: List<Port>)\npub fn send(xs: List<Port>) { submit(xs) }",
+    );
+    let mut calls = 0;
+    let mut host = |_: &str, _: Vec<V>| -> Result<V, String> {
+        calls += 1;
+        Ok(V::Unit)
+    };
+    for n in [1, 0] {
+        let v = V::List(vec![V::Int(1), V::Int(n)]);
+        assert_eq!(trapped(&run_with(&p, "send", vec![v], &mut host)), n == 0);
+    }
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn failure_propagation_and_mixed_literals_preserve_nested_proofs() {
+    compile(
+        r"type Port = Int where self > 0 && self <= 65535
+pub fn first(xs: List<Port>) -> Port { xs.get(0).unwrap_or(80) }
+pub fn many(xs: List<Port>) -> List<Port> { xs.concat([80]) }
+pub fn mapped(xs: List<Port>) -> List<Port> { xs.map(|x| if x > 100 { x } else { 80 }) }
+pub fn maybe(o: Option<Int>) -> Option<Port> {
+    let n = o?
+    Port.of(n)
+}
+pub fn parse(text: String) -> Result<Port,String> {
+    let _: Int = text.parse_json()?
+    Ok(80)
+}",
+    );
+    error(
+        "type P=Int where self>0\npub fn bad(r:Result<Int,Int>)->Result<Int,P>{ Ok(r?) }",
+        "E0410",
+    );
+}
+
+#[test]
+fn nested_alias_expansion_is_bounded_even_for_shallow_dags() {
+    use std::fmt::Write as _;
+    let mut source = String::from("type A0 = Int where self > 0\n");
+    for i in 1..=25 {
+        let prev = i - 1;
+        writeln!(source, "type A{i} = Result<A{prev}, A{prev}>").unwrap();
+        if i == 8 {
+            let mut many = source.clone();
+            for j in 0..550 {
+                writeln!(many, "type B{j} = A8").unwrap();
+            }
+            error(&many, "E0111");
+        }
+    }
+    error(&source, "E0111");
+}
+
+#[test]
+fn declarations_check_nested_defaults_without_a_constructor() {
+    for decl in [
+        "record R { values: List<Even> = [3] }",
+        "enum E { N(Even) } record R { value: E = E::N(3) }",
+    ] {
+        error(
+            &format!("type Even = Int where self % 2 == 0\n{decl}\npub fn main() -> Int {{ 0 }}"),
+            "E0410",
+        );
+    }
 }

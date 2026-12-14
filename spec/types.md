@@ -171,7 +171,7 @@ A refined type `type R = B where pred` is not a new runtime type. The compiler e
 Refinement subtyping is one-directional and needs no conversion code:
 
 - **Refined to base (free):** A value of `R` is accepted anywhere `B` is expected (`let n: Int = percent`, passing a `Percent` to `fn f(n: Int)`). No check runs.
-- **Base to refined (proven or checked):** A value of `B` is accepted where `R` is expected only when the compiler proves it satisfies `pred`. Otherwise the program must check it at runtime with `R.of(x)`, which returns `Option<R>`. Bind the result without an annotation (`let p = R.of(x)`) and match on it: `Option<R>` cannot be written as a type (see the next section).
+- **Base to refined (proven or checked):** A value of `B` is accepted where `R` is expected only when the compiler proves it satisfies `pred`. Otherwise the program must check it at runtime with `R.of(x)`, which returns `Option<R>`. Bind the result as `let p: Option<R> = R.of(x)` and match on it.
 - A value of one refined type is accepted where a different refined type is expected only when the compiler proves the target predicate.
 
 ### Where refined types may appear
@@ -182,16 +182,20 @@ A refined type, or a plain alias of one (`type Level = Percent`), may be written
 - the type of a record field;
 - the annotation of a `let` binding.
 
-The compiler enforces the predicate in each of these places, statically or at runtime (see below). Anywhere else, v1.0 cannot check the predicate for every value, so writing a refined type there is `E0413`:
+List elements, map values, option payloads, either branch of a result and enum payloads can carry refinements. These positions compose, including through plain aliases declared in other modules. For example, `type Ports = List<Port>` is valid, as is `Map<String, Option<Ports>>`. Ordinary functions, methods, record fields, annotated locals and extern signatures support these types.
 
-- a type argument of `List`, `Map`, `Option`, or `Result`, at any depth (`List<Percent>`, `Option<Percent>`, `Map<String, Percent>`, `Result<Percent, E>`), including through a plain alias (`type Levels = List<Percent>` is rejected at the alias);
-- an enum variant payload;
+An alias carrying nested element obligations may expand to at most 4,096 type nodes. Resolution charges at most 262,144 expanded nodes across repeated uses of these aliases. Both result arms count, even if only one carries a predicate. Exceeding either limit reports `E0111`. The compiler also checks nested introductions in field defaults even when the program never constructs the record.
+
+The compiler rejects positions where it cannot enforce the predicate with `E0413`. These include
+
+- refined map keys, a further `where` clause over a container of refined elements, and nested refinement annotations in `expect` signatures,
+- introducing refined elements in a contract or predicate through typed bindings, direct construction, mutation or calls requiring those elements (move the operation into a pure helper),
 - a parameter or result of a generic function or generic `impl` method (`fn f<T>(p: Percent)`);
 - the type of a constant;
 - a lambda or `mock` parameter annotation;
 - a property test parameter (take the base type and discard inputs with `assume(...)`).
 
-A configuration can accept a list of base values and call `Port.of` at each index, returning the index of the first invalid value. A record with a refined field preserves the stronger type across later operations. See [configuration inputs](configuration.md).
+At an internal use the compiler must prove all possible elements satisfy the expected predicate. An empty collection contributes no obligation. Reads, iteration, payload bindings, filtering and sorting preserve known element facts. A map operation producing new values requires proof for its result. Generic substitution uses the erased base type and can lose facts. There is no implicit runtime scan to convert an arbitrary `List<Int>` to `List<Port>`. For dynamic data, call `Port.of` on each value and append the successful payloads to a typed list. A wrapper record also preserves the checked field through generic calls.
 
 A boundary that would need recursive validation of refined fields is rejected with `E0413`. Otherwise a record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
 
@@ -213,6 +217,7 @@ The compiler requires a proof (`E0410` otherwise, or `E0412` for a host policy) 
 - arguments to `fn` and `impl` method parameters, and returned values;
 - annotated `let` bindings, at the binding and at every later assignment or mutation of the variable;
 - record fields at construction (including omitted fields that take a default) and in `Name(..base, f: v)` updates;
+- enum construction, collection writes (including push, set, insert and indexed assignment), and replacement of a collection or an enclosing value,
 - field assignments `r.f = v` and compound assignments `r.f += v` (and `-=`, `*=`, `/=`, `%=`): the new value must satisfy the refinement of field `f`. In addition, every record field on the path whose type is refined, such as `o.inner` in `o.inner.p = v` where `inner: Valid` and `type Valid = Raw where self.p > 0`, must still satisfy its refinement with the updated value. A path through a list or map index (`xs[i].inner.p = v`) makes the updated value unknown, so only a refinement provable without facts passes there.
 
 ### Runtime checks
@@ -232,6 +237,8 @@ Every check is ordinary bytecode: evaluate the predicate, `JumpIfTrue` past a `T
 | `ensures` clause | On every normal return: tail value, `return`, and `?`. On an `extern fn`, after the host replies. |
 | `R.of(x)` | At the call; produces `Some(x)` or `None` instead of trapping. |
 
+The same boundary rules apply to refined elements and enum payloads. Validate each present payload, list member and map value before use. For direct container types a typed `parse_json()` binding or function result provides the target, including `let xs: List<Port> = text.parse_json()?`. Invalid elements return `Err`. If a use lacks a checked target and the compiler cannot prove the elements, it rejects the program. These loops and branches consume ordinary fuel. [Strict input decoding](configuration.md) also reports paths for representable integer bounds. The VM assertion itself does not include an element path.
+
 A function with `ensures` clauses routes every return path through one shared epilogue: the return value is stored once in a result slot, the clauses run, and the function ends in its only `Ret`. Functions without contracts keep their previous lowering.
 
 A failed check traps with `AssertionFailed`. The trap's innermost frame points at the clause (or the refinement's `where` clause), so diagnostics and stack traces show which rule failed.
@@ -246,7 +253,7 @@ The runtime checks live in the guest's compiled bytecode. The VM does not know a
 | --- | --- |
 | `E0410` | A value where a refined type is expected definitely breaks its predicate (`value does not satisfy refined type ...`), or the compiler cannot prove it holds (`cannot prove value satisfies refined type ...`, with a `Type.of(value)` hint). |
 | `E0412` | A call always breaks a host policy: a refined `extern fn` parameter, or a refined type with `else "message"`. The message is the policy's `else` text. When an omitted record field default causes it, the diagnostic names the default and offers a machine-applicable fix that adds the required field. |
-| `E0413` | A refined type is written where v1.0 cannot enforce it (``refined type `R` cannot be nested inside `List<...>` in v1.0``, ``refined type `R` cannot be used as an enum variant payload in v1.0``, and so on; see "Where refined types may appear"). The hint suggests the base type plus `R.of(value)`, or a record with a field of the refined type. |
+| `E0413` | A refinement appears where the compiler cannot enforce it. See "Where refined types may appear". Use the base type with `R.of` or a record with a refined field. |
 | `E0420` | A call's arguments always break the callee's `requires` clause. The message is the clause's `else` text when present. |
 | `E0421` | A returned value always breaks the function's `ensures` clause. |
 | `E0430` | `assume(...)` appears outside a `test` body. |

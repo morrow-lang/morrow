@@ -34,6 +34,16 @@
   "impl" @context
   type: (_) @name) @item
 
+(patch_declaration
+  (visibility_modifier)? @context
+  "patch" @context
+  name: (_) @name
+  "for" @context
+  target: (_) @context) @item
+
+(patch_field
+  name: (_) @name) @item
+
 (method_declaration
   (visibility_modifier)? @context
   (pure_modifier)? @context

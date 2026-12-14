@@ -21,9 +21,9 @@ pub const KEYWORDS: &[&str] = &[
 ];
 
 /// Contextual keywords: reserved only in their position (`pure fn`, `uses [...]`,
-/// `type T = U where ...`, `fn f() requires ... ensures ...`), so they stay valid identifiers
-/// but are still offered as completions.
-pub const CONTEXTUAL_KEYWORDS: &[&str] = &["pure", "uses", "where", "requires", "ensures"];
+/// `type T = U where ...`, `fn f() requires ... ensures ...`, `patch P for R`), so they stay
+/// valid identifiers but are still offered as completions.
+pub const CONTEXTUAL_KEYWORDS: &[&str] = &["pure", "uses", "where", "requires", "ensures", "patch"];
 
 /// Whether `name` is a valid, non-keyword Morrow identifier.
 pub fn is_identifier(name: &str) -> bool {
@@ -126,11 +126,13 @@ impl<'a> Hit<'a> {
 }
 
 /// The innermost reference or definition name touching byte `off`.
+///
+/// Empty spans mark compiler-generated code (such as a lowered `patch`), so they never hit.
 pub fn hit_at(module: &ModuleAnalysis, off: usize) -> Option<Hit<'_>> {
     let by_ref = module
         .refs
         .iter()
-        .filter(|r| touches(r.span, off))
+        .filter(|r| span_len(r.span) > 0 && touches(r.span, off))
         .min_by_key(|r| span_len(r.span));
     if let Some(r) = by_ref {
         return Some(Hit::Ref(r));
@@ -138,7 +140,7 @@ pub fn hit_at(module: &ModuleAnalysis, off: usize) -> Option<Hit<'_>> {
     module
         .symbols
         .iter()
-        .filter(|s| touches(s.def_span, off))
+        .filter(|s| span_len(s.def_span) > 0 && touches(s.def_span, off))
         .min_by_key(|s| span_len(s.def_span))
         .map(Hit::Def)
 }
@@ -518,6 +520,12 @@ fn reference_spans(snap: &Snapshot, target: Span) -> Vec<Span> {
     spans
 }
 
+/// Source text covered by `span`, if it is in range.
+fn span_text(snap: &Snapshot, span: Span) -> Option<&str> {
+    snap.source_text(span.source)
+        .get(usize_of(span.start)..usize_of(span.end))
+}
+
 pub fn references(server: &Server, params: &JsonValue) -> Result<JsonValue, RpcError> {
     let Some((snap, module, off)) = at_cursor(server, params)? else {
         return Ok(JsonValue::Null);
@@ -537,7 +545,7 @@ pub fn references(server: &Server, params: &JsonValue) -> Result<JsonValue, RpcE
     spans.extend(
         reference_spans(snap, target)
             .into_iter()
-            .filter(|s| *s != target),
+            .filter(|s| *s != target && span_len(*s) > 0),
     );
     Ok(JsonValue::Array(
         spans.into_iter().filter_map(|s| snap.location(s)).collect(),
@@ -598,11 +606,15 @@ pub fn rename(server: &Server, params: &JsonValue) -> Result<JsonValue, RpcError
     let Some((snap, module, off)) = at_cursor(server, params)? else {
         return Ok(JsonValue::Null);
     };
-    let target = rename_target(snap, module, off)?.target();
+    let hit = rename_target(snap, module, off)?;
+    let (target, old_name) = (hit.target(), hit.name());
     let mut spans = reference_spans(snap, target);
     spans.push(target);
     spans.sort();
     spans.dedup();
+    // Generated code (a lowered `patch`) may reference a symbol from a span that does not
+    // spell its name; only rewrite spans that do.
+    spans.retain(|span| span_text(snap, *span) == Some(old_name));
     let mut changes: BTreeMap<String, JsonValue> = BTreeMap::new();
     for span in spans {
         let Some(uri) = snap.uri_of(span.source) else {
@@ -637,6 +649,20 @@ const fn lsp_symbol_kind(kind: SymbolKind) -> u32 {
         SymbolKind::Param | SymbolKind::Local => 13,
         SymbolKind::Import => 2,
     }
+}
+
+/// Whether a record's `detail` (`record R { a: Int, b: T }`) lists the member `member`
+/// (`a: Int`). A lowered `patch` mirrors its target's field spans, so containment alone would
+/// also list the patch's fields under the target record.
+fn lists_member(detail: &str, member: &str) -> bool {
+    detail.match_indices(member).any(|(at, _)| {
+        let before = detail.get(..at).unwrap_or_default();
+        let after = detail
+            .get(at.saturating_add(member.len())..)
+            .unwrap_or_default();
+        (before.ends_with("{ ") || before.ends_with(", "))
+            && (after.starts_with(", ") || after.starts_with(" }"))
+    })
 }
 
 fn document_symbol(
@@ -684,7 +710,11 @@ pub fn document_symbols(server: &Server, params: &JsonValue) -> Result<JsonValue
             module
                 .symbols
                 .iter()
-                .filter(|c| c.kind == kind && within(c.full_span, symbol.full_span))
+                .filter(|c| {
+                    c.kind == kind
+                        && within(c.full_span, symbol.full_span)
+                        && (kind != SymbolKind::Field || lists_member(&symbol.detail, &c.detail))
+                })
                 .map(|c| document_symbol(snap, c, Vec::new()).1)
                 .collect()
         });

@@ -119,6 +119,27 @@
           }
         },
         {
+          "comment": "contextual [pub] patch Name for Target",
+          "match": "^\\s*(?:(pub)\\s+)?(patch)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(for)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.morrow"
+            },
+            "2": {
+              "name": "storage.type.patch.morrow"
+            },
+            "3": {
+              "name": "entity.name.type.morrow"
+            },
+            "4": {
+              "name": "keyword.other.for.morrow"
+            },
+            "5": {
+              "name": "entity.name.type.morrow"
+            }
+          }
+        },
+        {
           "comment": "impl TypeName",
           "match": "\\b(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {

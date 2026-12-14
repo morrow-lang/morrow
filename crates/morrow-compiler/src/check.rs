@@ -13,7 +13,7 @@
 //! | `E0105` | Duplicate or empty `test` name. |
 //! | `E0110` | Unproductive type or cyclic field default. |
 //! | `E0111` | Type nests deeper than `CompileLimits::max_type_depth`. |
-//! | `E0112` | Strict configuration defaults exceed the expansion budget. |
+//! | `E0112` | Configuration or patch defaults exceed the expansion budget. |
 //! | `E0200` | Type mismatch. |
 //! | `E0201` | Type cannot be inferred; annotation required. |
 //! | `E0202` | Wrong number of arguments. |
@@ -81,7 +81,7 @@ use crate::hir::{
 };
 use crate::prove::expr_text;
 use crate::resolve::{
-    DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup,
+    DefaultState, Diags, FnEntry, FnSource, Globals, ImplMethodEntry, ItemKind, Lookup, Nested,
     ResolvedCaps, SigRefine, build_module_graph_with, collect_globals, type_index, with_suggestion,
 };
 
@@ -769,6 +769,36 @@ pub(crate) fn analyze_bodies(
     out
 }
 
+// The syntax pass marks the generated apply method with an empty receiver
+// span. Only a declared patch can supply the empty edit for a nested field.
+// Check after name resolution so this includes module-qualified fields.
+fn check_patch_fields(g: &Globals<'_>, d: &mut Diags<'_>) {
+    let patches: BTreeSet<_> = g.fns.iter().filter_map(|f| f.source.patch_id()).collect();
+    if patches.is_empty() {
+        return;
+    }
+    // A short tree of nested defaults can expand a shared subtree many times.
+    g.field_defaults.patch_program.set(true);
+    g.field_defaults.expansion.set(Some(16 << 20));
+    for id in &patches {
+        let Some(TypeDef::Record { fields, .. }) = g.table.get(*id) else {
+            continue;
+        };
+        for (i, field) in fields.iter().enumerate() {
+            if let TypeRef::Record(child) = field.ty
+                && !patches.contains(&child)
+                && let Some((_, expr)) = type_index(*id).and_then(|n| g.field_defaults.decl(n, i))
+            {
+                d.error(
+                    "E0030",
+                    expr.span,
+                    "a nested edit must name a declared patch",
+                );
+            }
+        }
+    }
+}
+
 /// Validate and lower every declared record field default once, reporting its diagnostics
 /// at the declaration (see [`crate::resolve::FieldDefaults`]).
 ///
@@ -779,6 +809,7 @@ pub(crate) fn lower_field_defaults(
     d: &mut Diags<'_>,
     record: bool,
 ) -> Vec<BodyFacts> {
+    check_patch_fields(g, d);
     let mut out = Vec::new();
     for (ty, fields) in g.field_defaults.decls.iter().enumerate() {
         let Some(id) = u16::try_from(ty)
@@ -1372,6 +1403,10 @@ struct Fcx<'g, 'a, 'x, 'd> {
     /// Whether the test body called `assume(...)`.
     saw_assume: bool,
     /// `let` bindings with a refined annotation: `(slot, alias index, annotation span)`.
+    nested_return: Nested,
+    nested_locals: BTreeMap<u32, (Nested, Span)>,
+    decode_slots: BTreeSet<u32>,
+    checked_decodes: BTreeMap<u32, Nested>,
     let_refines: Vec<(u32, u32, Span)>,
     /// `Type.of(x)` sites: `(call span, alias index)`.
     of_sites: Vec<(Span, u32)>,
@@ -1409,6 +1444,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             pred_ctx: false,
             in_test: false,
             saw_assume: false,
+            nested_return: Nested::Empty,
+            nested_locals: BTreeMap::new(),
+            decode_slots: BTreeSet::new(),
+            checked_decodes: BTreeMap::new(),
             let_refines: Vec::new(),
             of_sites: Vec::new(),
         }
@@ -1467,6 +1506,17 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     /// reported at the declaration).
     fn field_default(&mut self, id: TypeId, field: usize) -> Option<HirExpr> {
         let ty = type_index(id)?;
+        // Once exhausted, avoid cloning the same large default at every
+        // subsequent call site while recovering from the first error.
+        if self.g.field_defaults.expansion.get() == Some(0) {
+            let (_, expr) = self.g.field_defaults.decl(ty, field)?;
+            self.d.error(
+                "E0112",
+                expr.span,
+                "record defaults exceed the expansion budget",
+            );
+            return None;
+        }
         let value = match self.g.field_defaults.state(ty, field)? {
             DefaultState::Done(hir) => hir,
             DefaultState::Lowering => {
@@ -1500,14 +1550,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }?;
         // Never assemble a single huge list of repeated constructors before
         // applying the aggregate limit to the completed declaration.
-        #[cfg(feature = "config")]
-        if self.in_default && !self.charge_default(&value) {
+        if (self.in_default || self.g.field_defaults.patch_program.get())
+            && !self.charge_default(&value)
+        {
             return None;
         }
         Some(value)
     }
 
-    #[cfg(feature = "config")]
     fn charge_default(&mut self, value: &HirExpr) -> bool {
         let Some(left) = self.g.field_defaults.expansion.get() else {
             return true;
@@ -1523,10 +1573,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             self.g.field_defaults.expansion.set(Some(rest));
             true
         } else {
+            self.g.field_defaults.expansion.set(Some(0));
             self.d.error(
                 "E0112",
                 value.span,
-                "strict configuration defaults exceed the expansion budget",
+                "record defaults exceed the expansion budget",
             );
             false
         }
@@ -1544,7 +1595,6 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let hir = self.check_default(expr, &want, record);
         // Bound the expanded tree before saving it or copying it into another
         // constructor. The ordinary compiler and debug sidecars do no extra walk.
-        #[cfg(feature = "config")]
         let hir = hir.filter(|value| self.charge_default(value));
         self.g
             .field_defaults
@@ -1892,6 +1942,9 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let param_spans: Vec<Span> = params.iter().map(|p| p.span).collect();
         let contracts = self.fn_contracts(src, is_export, sig, first_slot, (&param_spans, span));
         self.ret_span = ret_ty_span;
+        if let Some(refine) = src.refine {
+            self.nested_return.clone_from(&refine.returned);
+        }
         let ret = sig.ret.clone();
         let start = self.d.len();
         let body = self.block_against(body_ast, &ret);
@@ -1905,8 +1958,12 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
         self.note_end(span.end);
         self.pop_scope();
-        let contracts = self.take_body_facts(contracts?);
-        let (body, _) = body?;
+        let (mut body, _) = body?;
+        let contracts = contracts?;
+        if let Some(tail) = body.tail.as_mut() {
+            self.guard_decode(tail, &contracts.nested_return);
+        }
+        let contracts = self.take_body_facts(contracts);
         let locals = self.locals.take().map(|t| t.done).unwrap_or_default();
         Some(HirFn {
             name: String::from(name),
@@ -2047,7 +2104,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     self.bind(name, None, *mutable, site);
                     return None;
                 }
-                let slot = if name == "_" {
+                let nested = ty
+                    .as_ref()
+                    .map(|te| self.g.nested(self.module, te, self.type_params.as_ref()))
+                    .unwrap_or_default();
+                let slot = if name == "_" && nested.empty() {
                     None
                 } else {
                     Some(self.bind(name, Some(bound_ty), *mutable, site))
@@ -2056,6 +2117,21 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     && let Some(refine) = self.g.refine_of(self.module, te)
                 {
                     self.let_refines.push((slot, refine, te.span));
+                }
+                let mut checked = checked;
+                if let (Some(te), Some(slot)) = (ty, slot)
+                    && !nested.empty()
+                {
+                    if self.pred_ctx {
+                        self.d.error(
+                            "E0413",
+                            te.span,
+                            "move this refined binding into a pure helper function",
+                        );
+                        return None;
+                    }
+                    self.guard_decode(&mut checked.e, &nested);
+                    self.nested_locals.insert(slot, (nested, te.span));
                 }
                 mk(
                     HirStmtKind::Let {
@@ -2196,7 +2272,8 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         );
                         self.label_mismatch(start, value.span, ret_span, &msg);
                     }
-                    let value = checked?;
+                    let mut value = checked?;
+                    self.guard_decode(&mut value.e, &self.nested_return.clone());
                     mk(HirStmtKind::Return(Some(value.e)), true)
                 } else {
                     if ret != TypeRef::Unit {
@@ -2598,6 +2675,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         Some((HirStmt { kind, span }, false))
     }
 
+    #[allow(clippy::too_many_lines)]
     /// Resolve an assignable place `root.steps...`, returning it and whether its root is mutable.
     fn lvalue(
         &mut self,
@@ -2660,6 +2738,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         return None;
                     };
                     let (idx, field_ty) = self.field_of(id, name, step_span)?;
+                    if self.pred_ctx && self.g.field_checks.contains_key(&id) {
+                        self.d.error(
+                            "E0413",
+                            step_span,
+                            "move this record mutation into a pure helper function",
+                        );
+                        return None;
+                    }
                     hir_steps.push(HirLValueStep::Field {
                         field_idx: idx,
                         field_ty: field_ty.clone(),
@@ -5827,6 +5913,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let Some(clause) = self.refined_fields_clause(slot, &ty, span) else {
             return Some(Ck::new(decode.kind, ty, span, recv.div));
         };
+        self.decode_slots.insert(slot);
         let message = format!(
             "JSON value does not satisfy the refined fields of `{}`",
             self.display(&target)
@@ -7933,6 +8020,8 @@ fn unify_type_expr(
     }
 }
 
+mod nested;
+
 // ----- refinements, contracts, and `assume` -----------------------------------------------
 
 /// Refinement predicates and extern / `expect` contracts, each checked once on its own.
@@ -8094,6 +8183,25 @@ fn verify_pure_contracts(
     if items.is_empty() {
         return;
     }
+    // The prover interprets predicates without discharging obligations inside
+    // them. Keep new introductions in ordinary function bodies it does check.
+    for expr in items.iter().flat_map(|(_, _, exprs)| exprs) {
+        crate::hir::visit_expr(expr, &mut |node| {
+            let unchecked = match &node.kind {
+                HirExprKind::RecordInit { type_id, .. }
+                | HirExprKind::RecordUpdate { type_id, .. } => g.field_checks.contains_key(type_id),
+                HirExprKind::VariantInit { type_id, .. } => g.payload_checks.contains_key(type_id),
+                HirExprKind::CallFn { func_idx, .. } => usize::try_from(*func_idx)
+                    .ok()
+                    .and_then(|i| all_funcs.get(i)?.as_ref()?.contracts.as_deref())
+                    .is_some_and(|c| !c.nested_params.is_empty()),
+                _ => false,
+            };
+            if unchecked {
+                d.error("E0413", node.span, "move construction or calls with refined elements out of the predicate into a pure helper function");
+            }
+        });
+    }
     crate::caps::verify_pure_exprs(g, all_funcs, &items, d);
 }
 
@@ -8152,9 +8260,14 @@ fn find_in_type<'a, T>(
 
 /// External values containing a refined field require a generated runtime check.
 pub(crate) fn carries_refined_fields(g: &Globals<'_>, ty: &TypeRef) -> bool {
-    !g.field_refines.is_empty()
+    !(g.field_refines.is_empty() && g.field_checks.is_empty() && g.payload_checks.is_empty())
         && find_in_type(g, ty, |node| match node {
-            TypeRef::Record(id) if g.field_refines.contains_key(id) => Some(()),
+            TypeRef::Record(id)
+                if g.field_refines.contains_key(id) || g.field_checks.contains_key(id) =>
+            {
+                Some(())
+            }
+            TypeRef::Enum(id) if g.payload_checks.contains_key(id) => Some(()),
             _ => None,
         })
         .is_some()
@@ -8233,6 +8346,14 @@ impl Fcx<'_, '_, '_, '_> {
             TypeRef::Record(id) | TypeRef::Enum(id) => Some(*id),
             _ => None,
         };
+        if self.next_slot >= morrow_core::limits::MAX_FRAME_SLOTS {
+            self.d.error(
+                "E0413",
+                span,
+                "refinement checks exceed the function slot limit",
+            );
+            return None;
+        }
         if depth > morrow_core::limits::MAX_TYPE_DEPTH
             || nominal.is_some_and(|id| g.type_graph.is_cyclic(id))
         {
@@ -8317,7 +8438,8 @@ impl Fcx<'_, '_, '_, '_> {
             let Ok(idx) = u32::try_from(i) else {
                 continue;
             };
-            if refine.is_none() && !carries_refined_fields(g, &field.ty) {
+            let shape = g.field_checks.get(&id).and_then(|checks| checks.get(&i));
+            if refine.is_none() && shape.is_none() && !carries_refined_fields(g, &field.ty) {
                 continue;
             }
             let field_slot = self.fresh_slot();
@@ -8341,6 +8463,11 @@ impl Fcx<'_, '_, '_, '_> {
                         .into_iter()
                         .map(|c| c.cond),
                 );
+            }
+            if let Some(shape) = shape
+                && let Some(cond) = self.nested_condition(shape, field_slot, &field.ty, span)
+            {
+                conds.push(cond);
             }
             if let Some(nested) =
                 self.refined_fields_check(local(field_slot, field.ty.clone()), next)
@@ -8399,13 +8526,15 @@ impl Fcx<'_, '_, '_, '_> {
         let ty = value.ty.clone();
         let mut arms = Vec::new();
         for (variant_idx, payload) in cases {
-            if !payload.iter().any(|t| carries_refined_fields(g, t)) {
+            let checks = g.payload_checks.get(&type_id);
+            if checks.is_none() && !payload.iter().any(|t| carries_refined_fields(g, t)) {
                 continue;
             }
             let mut args = Vec::with_capacity(payload.len());
             let mut conds = Vec::new();
-            for pty in payload {
-                if !carries_refined_fields(g, pty) {
+            for (i, pty) in payload.iter().enumerate() {
+                let shape = checks.and_then(|m| m.get(&(*variant_idx, i)));
+                if shape.is_none() && !carries_refined_fields(g, pty) {
                     args.push(HirPattern {
                         kind: HirPatternKind::Wildcard,
                         ty: pty.clone(),
@@ -8419,6 +8548,11 @@ impl Fcx<'_, '_, '_, '_> {
                     ty: pty.clone(),
                     span,
                 });
+                if let Some(shape) = shape
+                    && let Some(cond) = self.nested_condition(shape, slot, pty, span)
+                {
+                    conds.push(cond);
+                }
                 if let Some(cond) = self.refined_fields_check(
                     HirExpr {
                         kind: HirExprKind::Local(slot),
@@ -8576,6 +8710,8 @@ impl Fcx<'_, '_, '_, '_> {
         if let Some(refine) = src.refine {
             out.param_refines.clone_from(&refine.params);
             out.ret_refine = refine.ret;
+            out.nested_params.clone_from(&refine.nested);
+            out.nested_return.clone_from(&refine.returned);
         }
         let param_slot = |i: usize| u32::try_from(i).ok().map(|i| first_slot.saturating_add(i));
         if is_export {
@@ -8590,6 +8726,11 @@ impl Fcx<'_, '_, '_, '_> {
                     out.prologue.extend(checks);
                 }
                 let at = param_spans.get(i).copied().unwrap_or(fn_span);
+                if let Some(shape) = out.nested_params.get(&i)
+                    && let Some(clause) = self.nested_clause(shape, slot, ty, at)
+                {
+                    out.prologue.push(clause);
+                }
                 if let Some(clause) = self.refined_fields_clause(slot, ty, at) {
                     out.prologue.push(clause);
                 }
@@ -8648,6 +8789,8 @@ impl Fcx<'_, '_, '_, '_> {
     /// Final contracts of a checked body: `base` plus the `let` refinements and `Type.of`
     /// sites recorded while checking it; `None` when there is nothing to keep.
     fn take_body_facts(&mut self, mut base: HirContracts) -> Option<Box<HirContracts>> {
+        base.nested_locals = core::mem::take(&mut self.nested_locals);
+        base.checked_decodes = core::mem::take(&mut self.checked_decodes);
         base.let_refines = core::mem::take(&mut self.let_refines);
         base.of_sites = core::mem::take(&mut self.of_sites);
         (!base.is_empty()).then(|| bx(base))
@@ -8785,6 +8928,12 @@ impl Fcx<'_, '_, '_, '_> {
             }
             let r = refine.params.get(k).copied().flatten();
             stmts.extend(self.boundary_checks(r, slot, &arg_ty, arg_span));
+            if let Some(shape) = refine.nested.get(&k) {
+                stmts.extend(
+                    self.nested_clause(shape, slot, &arg_ty, arg_span)
+                        .map(assert_stmt),
+                );
+            }
         }
         let clauses: &[ContractClause] = match (decl, clauses_ok) {
             (Some(decl), true) => &decl.contracts,
@@ -8792,12 +8941,10 @@ impl Fcx<'_, '_, '_, '_> {
         };
         for clause in clauses.iter().filter(|c| c.kind == ContractKind::Requires) {
             if let Some(cond) = self.inline_check(module, &binds, &clause.pred) {
-                stmts.push(assert_stmt(HirClause {
-                    cond,
+                stmts.push(HirStmt {
+                    kind: HirStmtKind::Assert { cond },
                     span: clause.span,
-                    message: None,
-                    text: String::new(),
-                }));
+                });
             }
         }
         let result = self.fresh_slot();
@@ -8816,15 +8963,17 @@ impl Fcx<'_, '_, '_, '_> {
             span,
         });
         stmts.extend(self.boundary_checks(refine.ret, result, &sig.ret, span));
+        stmts.extend(
+            self.nested_clause(&refine.returned, result, &sig.ret, span)
+                .map(assert_stmt),
+        );
         binds.push((String::from("result"), result, sig.ret.clone()));
         for clause in clauses.iter().filter(|c| c.kind == ContractKind::Ensures) {
             if let Some(cond) = self.inline_check(module, &binds, &clause.pred) {
-                stmts.push(assert_stmt(HirClause {
-                    cond,
+                stmts.push(HirStmt {
+                    kind: HirStmtKind::Assert { cond },
                     span: clause.span,
-                    message: None,
-                    text: String::new(),
-                }));
+                });
             }
         }
         let tail = HirExpr {

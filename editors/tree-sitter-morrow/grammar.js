@@ -10,7 +10,7 @@
  * `_newline` token only when the parse state accepts it, and also lexes raw
  * strings `r#"..."#` with any number of `#`s.
  *
- * Contextual keywords (`pure`, `uses`, `where`, `requires`, `ensures`) are
+ * Contextual keywords (`pure`, `uses`, `where`, `requires`, `ensures`, `patch`) are
  * keyword tokens only where the parse state accepts them, so they stay valid
  * identifiers everywhere else, as in the reference parser.
  */
@@ -101,6 +101,7 @@ module.exports = grammar({
       $.record_declaration,
       $.enum_declaration,
       $.impl_declaration,
+      $.patch_declaration,
       $.function_declaration,
       $.extern_function_declaration,
       $.expect_fn_declaration,
@@ -210,6 +211,29 @@ module.exports = grammar({
     ),
 
     variant_payload: $ => seq('(', commaSep($._type), ')'),
+
+    // `[pub] patch Name for Target [{ field: SubPatch, ... }]`: a typed sparse change to a
+    // record, lowered by the compiler to a record of optional fields plus `apply`.
+    patch_declaration: $ => seq(
+      optional($.visibility_modifier),
+      'patch',
+      field('name', $._type_identifier),
+      'for',
+      field('target', $._type_identifier),
+      optional(field('body', $.patch_field_list)),
+    ),
+
+    patch_field_list: $ => seq(
+      '{',
+      repeat(seq($.patch_field, optional(','))),
+      '}',
+    ),
+
+    patch_field: $ => seq(
+      field('name', $._field_identifier),
+      ':',
+      field('type', $._type),
+    ),
 
     impl_declaration: $ => seq(
       'impl',

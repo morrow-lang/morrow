@@ -1,0 +1,184 @@
+//! Collection facts describe every possible item, never a particular index.
+//! Mutation discards inferred facts and retains declared ones only after the
+//! proof obligation on the new value has been checked.
+use super::{
+    AVal, BTreeMap, Ctx, HirLValue, HirLValueStep, Nested, Prover, Shape, Span, TypeRef, add_tag,
+    join, of, top,
+};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+
+pub(super) fn items(value: Option<AVal>) -> AVal {
+    of(Shape::Items(value.map(Box::new)))
+}
+
+pub(super) fn item(value: &AVal) -> AVal {
+    match &value.shape {
+        Shape::Items(Some(fact)) => (**fact).clone(),
+        _ => top(),
+    }
+}
+
+pub(super) fn collect(acc: &mut Option<AVal>, next: AVal) {
+    *acc = Some(match acc {
+        Some(prev) => join(prev, &next),
+        None => next,
+    });
+}
+
+pub(super) fn payload(value: &AVal, branch: u8) -> AVal {
+    if let Shape::Variant(map) = &value.shape
+        && let Some(Some(fields)) = map.get(&branch)
+        && let Some(v) = fields.first()
+    {
+        v.clone()
+    } else {
+        top()
+    }
+}
+
+pub(super) fn optional(some: AVal) -> AVal {
+    of(Shape::Variant(BTreeMap::from([
+        (0, Some(Vec::new())),
+        (1, Some(vec![some])),
+    ])))
+}
+
+pub(super) fn result(ok: AVal, err: AVal) -> AVal {
+    of(Shape::Variant(BTreeMap::from([
+        (0, Some(vec![ok])),
+        (1, Some(vec![err])),
+    ])))
+}
+
+impl<'p> Prover<'p, '_, '_> {
+    pub(super) fn element_facts(&mut self, shape: &Nested) -> AVal {
+        match shape {
+            Nested::Empty => top(),
+            Nested::Alias(alias) => {
+                let mut v = top();
+                // Narrow the same way as for scalar parameters. Avoid re-entering
+                // predicate evaluation when a predicate itself reads a field.
+                if self.checking {
+                    self.checking = false;
+                    self.assume_refined(&mut v, *alias);
+                    self.checking = true;
+                } else {
+                    add_tag(&mut v, *alias);
+                }
+                v
+            }
+            Nested::Item(child) => items(Some(self.element_facts(child))),
+            Nested::Some(child) => optional(self.element_facts(child)),
+            Nested::Result(pair) => {
+                result(self.element_facts(&pair.0), self.element_facts(&pair.1))
+            }
+        }
+    }
+
+    pub(super) fn check_nested(&mut self, shape: &Nested, v: &AVal, span: Span, ctx: &Ctx) {
+        if self.dead || !self.checking {
+            return;
+        }
+        match shape {
+            Nested::Empty => {}
+            Nested::Alias(alias) => {
+                let site = match ctx {
+                    Ctx::Field { record, field } => format!("field `{record}.{field}`"),
+                    Ctx::Return => format!("the result of `{}`", self.func_name),
+                    Ctx::Arg { callee, param, .. } => format!("argument `{param}` of `{callee}`"),
+                    _ => String::from("this value"),
+                };
+                self.check_refine(*alias, v, span, &Ctx::Element(site));
+            }
+            Nested::Item(child) => match &v.shape {
+                Shape::Items(None) => {}
+                Shape::Items(Some(value)) => self.check_nested(child, value, span, ctx),
+                _ => self.check_nested(child, &top(), span, ctx),
+            },
+            Nested::Some(_) | Nested::Result(_) => {
+                for branch in 0..=1 {
+                    let child = shape.branch(branch);
+                    if child.empty() {
+                        continue;
+                    }
+                    let payload = if let Shape::Variant(map) = &v.shape {
+                        let Some(p) = map.get(&branch) else { continue };
+                        p.as_ref().and_then(|a| a.first())
+                    } else {
+                        None
+                    };
+                    self.check_nested(child, payload.unwrap_or(&top()), span, ctx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn local_shape(&self, slot: u32) -> &'p Nested {
+        self.contracts
+            .and_then(|c| c.nested_locals.get(&slot))
+            .map_or(&Nested::Empty, |p| &p.0)
+    }
+
+    // Follow the same typed path as the emitter. An update *below* a refined
+    // element must preserve its entire predicate, even if the leaf is plain.
+    pub(super) fn place_shape(&mut self, target: &HirLValue) -> Nested {
+        let mut shape = self.local_shape(target.root_slot).clone();
+        let Some(mut ty) = self.slot_tys.get(&target.root_slot).cloned() else {
+            return Nested::Empty;
+        };
+        for step in &target.steps {
+            if let Nested::Alias(id) = shape {
+                self.check_refine(id, &top(), target.span, &Ctx::Let { ann: target.span });
+            }
+            match step {
+                HirLValueStep::Field {
+                    field_idx,
+                    field_ty,
+                    ..
+                } => {
+                    let index = usize::try_from(*field_idx).ok();
+                    shape = match ty {
+                        TypeRef::Record(id) => self
+                            .g
+                            .field_checks
+                            .get(&id)
+                            .and_then(|m| m.get(&index?))
+                            .cloned()
+                            .unwrap_or_default(),
+                        _ => Nested::Empty,
+                    };
+                    ty = field_ty.clone();
+                }
+                HirLValueStep::ListIndex { elem_ty, .. }
+                | HirLValueStep::MapIndex {
+                    val_ty: elem_ty, ..
+                } => {
+                    shape = shape.item().clone();
+                    ty = elem_ty.clone();
+                }
+            }
+        }
+        shape
+    }
+}
+
+pub(super) fn unwrap_or(vals: &[AVal], success: u8) -> AVal {
+    let [value, fallback] = vals else {
+        return top();
+    };
+    let Shape::Variant(map) = &value.shape else {
+        return top();
+    };
+
+    let Some(payload) = map.get(&success) else {
+        return fallback.clone();
+    };
+    let Some(inner) = payload.as_ref().and_then(|fields| fields.first()) else {
+        return top();
+    };
+    if map.len() == 1 {
+        inner.clone()
+    } else {
+        join(inner, fallback)
+    }
+}

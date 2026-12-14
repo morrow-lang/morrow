@@ -1291,3 +1291,95 @@ fn completion_offers_of_on_imported_refined_aliases() {
     }
     assert!(!labels(&items(c_plain)).contains(&"of"));
 }
+
+// ----- typed patches ---------------------------------------------------------------------------
+
+const PATCH: &str = "record Web {\n    host: String,\n    port: Int = 80,\n}\n\n\
+/// Sparse Web changes.\npub patch WebPatch for Web\n\n\
+pub fn main() -> Web {\n    let p = WebPatch(host: Some(\"x\"))\n    p.apply(Web(host: \"a\"))\n}\n";
+
+/// Each edit's `(line, character, replaced length)`, sorted.
+fn edit_sites(rename: &JsonValue, uri: &str) -> Vec<(i64, i64, i64)> {
+    let mut sites: Vec<(i64, i64, i64)> = arr(rename.path(&["changes", uri]).unwrap())
+        .iter()
+        .map(|e| {
+            let range = e.get("range").unwrap();
+            let (line, col) = start(range);
+            assert_eq!(n(range, &["end", "line"]), line, "edit spans lines: {e}");
+            (line, col, n(range, &["end", "character"]) - col)
+        })
+        .collect();
+    sites.sort_unstable();
+    sites
+}
+
+#[test]
+fn patches_navigate_rename_and_outline_through_their_lowering() {
+    let uri = "file:///tmp/morrow-lsp-test/patch.mr";
+    let mut session = Session::new();
+    session.initialize("{}", "[]");
+    session.open(uri, PATCH);
+    // Position one character into the first occurrence of `needle`.
+    let inside = |needle: &str| {
+        let (line, col) = pos_of(PATCH, needle);
+        (
+            u32::try_from(line).unwrap(),
+            u32::try_from(col).unwrap() + 1,
+        )
+    };
+    let (l, c) = inside("WebPatch for");
+    let patch_hover = session.at("textDocument/hover", uri, l, c, "");
+    let (l, c) = inside("WebPatch(host");
+    let use_def = session.at("textDocument/definition", uri, l, c, "");
+    let (l, c) = inside("host: \"a\"");
+    let rename_field = session.at("textDocument/rename", uri, l, c, r#","newName":"name""#);
+    let (l, c) = inside("Web(host");
+    let rename_record = session.at("textDocument/rename", uri, l, c, r#","newName":"Site""#);
+    let symbols = session.request(
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    session.change(
+        uri,
+        2,
+        "record Web { host: String }\npatch WebPatch for Missing\n",
+    );
+    let out = session.finish();
+
+    assert_eq!(start(out.result(use_def).get("range").unwrap()), (6, 10));
+    let hover = s(out.result(patch_hover), &["contents", "value"]);
+    assert!(
+        hover.contains("record WebPatch { host: Option<String>, port: Option<Int> }"),
+        "{hover}"
+    );
+    assert!(hover.contains("Sparse Web changes."), "{hover}");
+
+    // Renaming the target field renames the mirrored patch field's uses too.
+    assert_eq!(
+        edit_sites(out.result(rename_field), uri),
+        [(1, 4, 4), (9, 21, 4), (10, 16, 4)]
+    );
+    assert_eq!(
+        edit_sites(out.result(rename_record), uri),
+        [(0, 7, 3), (6, 23, 3), (8, 17, 3), (10, 12, 3)]
+    );
+
+    let symbols = arr(out.result(symbols));
+    let names: Vec<&str> = symbols.iter().map(|s_| s(s_, &["name"])).collect();
+    assert_eq!(names, ["Web", "WebPatch", "apply", "main"]);
+    assert_eq!(
+        s(&symbols[2], &["detail"]),
+        "pure fn WebPatch.apply(self, base: Web) -> Web"
+    );
+    let fields: Vec<&str> = arr(symbols[0].get("children").unwrap())
+        .iter()
+        .map(|c| s(c, &["name"]))
+        .collect();
+    assert_eq!(fields, ["host", "port"]);
+
+    let diagnostics = out.diagnostics(uri);
+    let last = diagnostics.last().unwrap();
+    assert_eq!(last.len(), 1, "{last:?}");
+    assert_eq!(s(&last[0], &["code"]), "E0103");
+    assert_eq!(start(last[0].get("range").unwrap()), (1, 19));
+}

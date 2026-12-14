@@ -122,7 +122,7 @@ Not guaranteed:
 
 - **Hostile bytecode:** The checks are ordinary instructions inside the guest image. The VM and the bytecode verifier do not know about refinements or contracts. A hand-crafted or modified `.mrb` can leave the checks out and still load. A host that runs bytecode it did not compile itself must re-validate every privileged input inside its own `extern fn` callback.
 - **Interface contracts:** Refinements erase to their base types in the program schema, `morrow bindgen` output, and the contract digest (`morrow-contract` v1 records `(Int) -> Int` for a `Percent` parameter). `requires` and `ensures` clauses are not part of the contract either. Contract verification therefore cannot detect a guest that dropped or weakened a predicate.
-- **Internal refinements:** Refined arguments to internal functions, refined return values, annotated `let` bindings, and record fields rely on the static proof and have no runtime check. Their correctness depends on the prover being sound. Host boundaries and exports are always checked at runtime.
+- **Internal refinements:** Refined arguments to internal functions, refined return values, annotated `let` bindings, record fields, collection elements and enum payloads rely on the static proof and have no runtime check. Their correctness depends on the prover being sound. Host boundaries and exports are always checked at runtime.
 
 ## Surfaces outside this contract
 

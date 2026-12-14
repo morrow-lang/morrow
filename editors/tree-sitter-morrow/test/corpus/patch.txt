@@ -1,0 +1,66 @@
+================================================================================
+Patch declarations
+================================================================================
+
+/// Sparse changes to a web server.
+pub patch WebPatch for Web {
+    tls: TlsPatch,
+    proxy: net.ProxyPatch
+}
+
+patch TlsPatch for Tls
+
+patch Empty for Thing {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (doc_comment)
+  (patch_declaration
+    (visibility_modifier)
+    (type_identifier)
+    (type_identifier)
+    (patch_field_list
+      (patch_field
+        (field_identifier)
+        (type_identifier))
+      (patch_field
+        (field_identifier)
+        (qualified_type
+          (identifier)
+          (type_identifier)))))
+  (patch_declaration
+    (type_identifier)
+    (type_identifier))
+  (patch_declaration
+    (type_identifier)
+    (type_identifier)
+    (patch_field_list)))
+
+================================================================================
+Patch stays a valid identifier
+================================================================================
+
+fn patch(patch: Int) -> Int {
+    let patch = patch + 1
+    patch
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (block
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (identifier)))))

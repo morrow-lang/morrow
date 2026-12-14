@@ -146,6 +146,10 @@
         "named": true
       },
       {
+        "type": "patch_declaration",
+        "named": true
+      },
+      {
         "type": "record_declaration",
         "named": true
       },
@@ -1949,6 +1953,93 @@
     }
   },
   {
+    "type": "patch_declaration",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "patch_field_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "target": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "visibility_modifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "patch_field",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "field_identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "patch_field_list",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "patch_field",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "pipe_expression",
     "named": true,
     "fields": {
@@ -2860,6 +2951,10 @@
   {
     "type": "mutable_specifier",
     "named": true
+  },
+  {
+    "type": "patch",
+    "named": false
   },
   {
     "type": "pure_modifier",

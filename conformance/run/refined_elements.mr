@@ -1,0 +1,14 @@
+//! call: main()
+//! expect: value [80, 443]
+type Port = Int where self > 0 && self <= 65535
+enum Bind { Tcp(Port) }
+fn port(b: Bind) -> Port {
+    match b {
+        Bind::Tcp(n) => n,
+    }
+}
+pub pure fn main() -> List<Port> {
+    let mut xs: List<Port> = [80]
+    xs.push(port(Bind::Tcp(443)))
+    xs
+}
