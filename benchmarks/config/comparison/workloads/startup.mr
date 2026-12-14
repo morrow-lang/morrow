@@ -1,0 +1,7 @@
+pub record OkFlag {
+    ok: Bool = true,
+}
+
+pub pure fn main() -> OkFlag {
+    OkFlag()
+}

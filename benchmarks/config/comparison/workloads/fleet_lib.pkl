@@ -1,0 +1,208 @@
+/// Shared typed schema and pure derivation logic for the Pkl fleet benchmark.
+module fleet_lib
+
+typealias Port = Int(isBetween(1, 65535))
+typealias Positive = Int(isPositive)
+typealias MemoryMb = Int(isBetween(64, 65536))
+typealias Tier = "edge" | "api" | "worker"
+
+class Network {
+  region: String = "us-east-1"
+  domain: String = "local.example"
+  ingressPort: Port = 8080
+  extraPorts: List<Port> = List()
+}
+
+class Policy {
+  requireTls: Boolean = false
+  minReplicas: Positive = 1
+  defaultMemoryMb: MemoryMb = 256
+  basePackages: List<String> = List("ca-certificates")
+}
+
+class ServiceSpec {
+  name: String(!isEmpty)
+  tier: Tier
+  enabled: Boolean = true
+  public: Boolean = false
+  port: Port = 8080
+  replicas: Positive = 1
+  memoryMb: MemoryMb? = null
+}
+
+class ServiceOverride {
+  name: String(!isEmpty)
+  enabled: Boolean? = null
+  public: Boolean? = null
+  port: Port? = null
+  replicas: Positive? = null
+  memoryMb: MemoryMb? = null
+}
+
+class ClusterConfig {
+  network: Network = new {}
+  policy: Policy = new {}
+  services: List<ServiceSpec> = List()
+  overrides: List<ServiceOverride> = List()
+}
+
+class ResolvedService {
+  name: String
+  tier: String
+  public: Boolean
+  port: Int
+  replicas: Int
+  memoryMb: Int
+  totalMemoryMb: Int
+  endpoint: String
+}
+
+class Summary {
+  enabledCount: Int
+  disabledCount: Int
+  publicCount: Int
+  edgeCount: Int
+  apiCount: Int
+  workerCount: Int
+  totalReplicas: Int
+  totalMemoryMb: Int
+}
+
+class Plan {
+  region: String
+  domain: String
+  firewallPorts: List<Int>
+  packages: List<String>
+  services: List<ResolvedService>
+  summary: Summary
+}
+
+function checkAllowedKeys(m: Mapping<String, Any?>, allowed: Set<String>, ctx: String): Boolean =
+  let (bad = m.keys.filter((k) -> !allowed.contains(k)))
+    if (bad.isEmpty) true else throw("\(ctx): unknown key \(bad.first)")
+
+function parseNetwork(base: Network, raw: Mapping<String, Any?>): Network =
+  let (_ = checkAllowedKeys(raw, Set("region", "domain", "ingressPort", "extraPorts"), "config.network"))
+    new Network {
+      region = if (raw.containsKey("region")) raw["region"] else base.region
+      domain = if (raw.containsKey("domain")) raw["domain"] else base.domain
+      ingressPort = if (raw.containsKey("ingressPort")) raw["ingressPort"] else base.ingressPort
+      extraPorts = if (raw.containsKey("extraPorts")) (raw["extraPorts"] as Listing).toList() else base.extraPorts
+    }
+
+function parsePolicy(base: Policy, raw: Mapping<String, Any?>): Policy =
+  let (_ = checkAllowedKeys(raw, Set("requireTls", "minReplicas", "defaultMemoryMb", "basePackages"), "config.policy"))
+    new Policy {
+      requireTls = if (raw.containsKey("requireTls")) raw["requireTls"] else base.requireTls
+      minReplicas = if (raw.containsKey("minReplicas")) raw["minReplicas"] else base.minReplicas
+      defaultMemoryMb = if (raw.containsKey("defaultMemoryMb")) raw["defaultMemoryMb"] else base.defaultMemoryMb
+      basePackages = if (raw.containsKey("basePackages")) (raw["basePackages"] as Listing).toList() else base.basePackages
+    }
+
+local serviceKeys = Set("name", "tier", "enabled", "public", "port", "replicas", "memoryMb")
+
+local overrideKeys = Set("name", "enabled", "public", "port", "replicas", "memoryMb")
+
+function parseService(raw: Mapping<String, Any?>): ServiceSpec =
+  let (_ = checkAllowedKeys(raw, serviceKeys, "service"))
+    new ServiceSpec {
+      name = raw["name"]
+      tier = raw["tier"]
+      enabled = if (raw.containsKey("enabled")) raw["enabled"] else true
+      public = if (raw.containsKey("public")) raw["public"] else false
+      port = if (raw.containsKey("port")) raw["port"] else 8080
+      replicas = if (raw.containsKey("replicas")) raw["replicas"] else 1
+      memoryMb = if (raw.containsKey("memoryMb")) raw["memoryMb"] else null
+    }
+
+function parseOverride(raw: Mapping<String, Any?>): ServiceOverride =
+  let (_ = checkAllowedKeys(raw, overrideKeys, "override"))
+    new ServiceOverride {
+      name = raw["name"]
+      enabled = if (raw.containsKey("enabled")) raw["enabled"] else null
+      public = if (raw.containsKey("public")) raw["public"] else null
+      port = if (raw.containsKey("port")) raw["port"] else null
+      replicas = if (raw.containsKey("replicas")) raw["replicas"] else null
+      memoryMb = if (raw.containsKey("memoryMb")) raw["memoryMb"] else null
+    }
+
+function applyJsonLayer(acc: ClusterConfig, doc: Mapping<String, Any?>): ClusterConfig =
+  let (_ = checkAllowedKeys(doc, Set("config"), "layer"))
+  let (cfg = if (doc.containsKey("config")) (doc["config"] as Mapping<String, Any?>) else new Mapping<String, Any?> {})
+  let (_2 = checkAllowedKeys(cfg, Set("network", "policy", "services", "overrides"), "config"))
+    new ClusterConfig {
+      network = if (cfg.containsKey("network")) parseNetwork(acc.network, cfg["network"] as Mapping<String, Any?>) else acc.network
+      policy = if (cfg.containsKey("policy")) parsePolicy(acc.policy, cfg["policy"] as Mapping<String, Any?>) else acc.policy
+      services = if (cfg.containsKey("services")) (cfg["services"] as Listing).toList().map((it) -> parseService(it as Mapping<String, Any?>)) else acc.services
+      overrides = if (cfg.containsKey("overrides")) (cfg["overrides"] as Listing).toList().map((it) -> parseOverride(it as Mapping<String, Any?>)) else acc.overrides
+    }
+
+function resolveService(svc: ServiceSpec, ov: ServiceOverride?, net: Network, pol: Policy): ResolvedService? =
+  let (effEnabled = ov?.enabled ?? svc.enabled)
+  let (effPublic = ov?.public ?? svc.public)
+  let (effPort = ov?.port ?? svc.port)
+  let (effReplicas = ov?.replicas ?? svc.replicas)
+  let (effMem = ov?.memoryMb ?? svc.memoryMb ?? pol.defaultMemoryMb)
+  if (effPublic && !effEnabled) throw("service \(svc.name): public requires enabled")
+  else if (!effEnabled) null
+  else
+    let (finalReplicas = if (svc.tier != "worker" && effReplicas < pol.minReplicas) pol.minReplicas else effReplicas)
+    let (scheme = if (pol.requireTls && effPublic) "https" else "http")
+    new ResolvedService {
+      name = svc.name
+      tier = svc.tier
+      public = effPublic
+      port = effPort
+      replicas = finalReplicas
+      memoryMb = effMem
+      totalMemoryMb = finalReplicas * effMem
+      endpoint = "\(scheme)://\(svc.name).\(net.domain):\(effPort)"
+    }
+
+function derivePlan(cfg: ClusterConfig): Plan =
+  let (net = cfg.network)
+  let (pol = cfg.policy)
+  let (ovMap = cfg.overrides.toMap((ov) -> ov.name, (ov) -> ov))
+  let (_ovUnique = if (ovMap.length == cfg.overrides.length) true else throw("duplicate override name"))
+  let (svcNames = cfg.services.map((s) -> s.name).toSet())
+  let (_svcUnique = if (svcNames.length == cfg.services.length) true else throw("duplicate service name"))
+  let (_ovTargets = if (ovMap.keys.every((k) -> svcNames.contains(k))) true else throw("override targets unknown service"))
+  let (maybeResolved = cfg.services.map((s) -> resolveService(s, ovMap.getOrNull(s.name), net, pol)))
+  let (enabled = maybeResolved.filterNonNull().sortBy((s) -> s.name))
+  let (nEnabled = enabled.length)
+  let (nDisabled = cfg.services.length - nEnabled)
+  let (publicSvcs = enabled.filter((s) -> s.public))
+  let (nPublic = publicSvcs.length)
+  let (nEdge = enabled.count((s) -> s.tier == "edge"))
+  let (nApi = enabled.count((s) -> s.tier == "api"))
+  let (nWorker = enabled.count((s) -> s.tier == "worker"))
+  let (sumReplicas = enabled.fold(0, (acc, s) -> acc + s.replicas))
+  let (sumMemoryMb = enabled.fold(0, (acc, s) -> acc + s.totalMemoryMb))
+  let (firewallSet = (
+    net.extraPorts
+    + (if (nPublic > 0) List(net.ingressPort) else List())
+    + publicSvcs.map((s) -> s.port)
+  ).toSet())
+  let (pkgSet = (
+    pol.basePackages
+    + (if (nPublic > 0) List("nginx") else List())
+    + (if (nWorker > 0) List("worker-runtime") else List())
+    + (if (pol.requireTls) List("tls-certs") else List())
+  ).toSet())
+    new Plan {
+      region = net.region
+      domain = net.domain
+      firewallPorts = firewallSet.toList().sort()
+      packages = pkgSet.toList().sort()
+      services = enabled
+      summary = new Summary {
+        enabledCount = nEnabled
+        disabledCount = nDisabled
+        publicCount = nPublic
+        edgeCount = nEdge
+        apiCount = nApi
+        workerCount = nWorker
+        totalReplicas = sumReplicas
+        totalMemoryMb = sumMemoryMb
+      }
+    }

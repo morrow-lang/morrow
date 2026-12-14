@@ -143,6 +143,28 @@ fn strict(sources: &SourceSet) {
         };
         let args = decode().args;
         if count == 1024 {
+            let layers = [
+                ConfigLayer {
+                    name: "workers",
+                    json: &json,
+                },
+                ConfigLayer {
+                    name: "profile",
+                    json: r#"{"opts":{"web":{"port":80}}}"#,
+                },
+            ];
+            measure("observe worker 1023", n, || {
+                p.compose(
+                    "main",
+                    &layers[..1],
+                    ComposeOptions::default().explain("opts.workers[1023].port"),
+                )
+                .unwrap()
+            });
+            measure("compare plans 1024", n, || {
+                p.explain_layer("main", &layers, "profile", Default::default(), limits)
+                    .unwrap()
+            });
             // All keys differ only in the final worker. Varying the limit alone
             // would reject each candidate before comparing any argument data.
             for capacity in [0, 64] {
@@ -239,6 +261,80 @@ fn strict(sources: &SourceSet) {
             });
         }
     }
+    // Measure decoding separately from guest boundary checks. The unrelated
+    // enum used to force every collection through the host range walker.
+    let nums = (0..1024)
+        .map(|i| format!(r#""k{i}":443"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let texts = (0..1024)
+        .map(|i| format!(r#""k{i}":"443""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let list = vec!["443"; 1024].join(",");
+    let mut source = SourceSet::new();
+    source
+        .add(
+            "app",
+            r#"
+type Port = Int where self >= 1 && self <= 65535
+type NonEmpty = String where self.byte_len() > 0
+enum Entry { Open(Port), Named(NonEmpty) }
+pub pure fn ports(xs:List<Port>) -> Int { xs.len() }
+pub pure fn by_name(xs:Map<String,Port>) -> Int { xs.len() }
+pub pure fn names(xs:Map<String,NonEmpty>) -> Int { xs.len() }
+pub pure fn plain(xs:Map<String,String>) -> Int { xs.len() }
+pub pure fn raw(xs:List<Int>) -> Int { xs.len() }
+pub pure fn entries(xs:List<Entry>) -> Int { xs.len() }
+"#,
+        )
+        .unwrap();
+    let cfg = ConfigProgram::compile(&source, "app", &Default::default()).unwrap();
+    for (name, doc) in [
+        ("raw", format!("[{list}]")),
+        ("ports", format!("[{list}]")),
+        ("by_name", format!("{{{nums}}}")),
+        ("plain", format!("{{{texts}}}")),
+        ("names", format!("{{{texts}}}")),
+        (
+            "entries",
+            format!("[{}]", vec![r#"{"Open":443}"#; 1024].join(",")),
+        ),
+    ] {
+        let json = format!(r#"{{"xs":{doc}}}"#);
+        let layers = [ConfigLayer {
+            name: "input",
+            json: &json,
+        }];
+        let compose = || {
+            cfg.compose(name, &layers, ComposeOptions::default())
+                .unwrap()
+        };
+        measure(&format!("compose {name} 1024"), 40, compose);
+        if name == "ports" {
+            measure("compose + evaluate ports", 40, || {
+                morrow::eval_pure_value(cfg.program(), name, &compose().args, limits).unwrap()
+            });
+        }
+    }
+    for (label, declaration) in [
+        (
+            "manual patch",
+            "record Edit { port: Option<Int> = None, enabled: Option<Bool> = None }\nimpl Edit { pure fn apply(self, base: Web) -> Web { Web(port: self.port.unwrap_or(base.port), enabled: self.enabled.unwrap_or(base.enabled)) } }",
+        ),
+        ("declared patch", "patch Edit for Web"),
+    ] {
+        let source = format!(
+            "record Web {{ port: Int = 80, enabled: Bool = false }}\n{declaration}\npub pure fn main() -> Int {{ let mut base = Web()\nfor i in 0..64 {{ base = Edit(port: Some(i)).apply(base) }}\nbase.port }}"
+        );
+        let p = morrow::compile_single("edits", &source).unwrap();
+        let mut run = Session::new(p.clone());
+        let mut call = || run.call(&mut Closed, "main", &[], limits).unwrap();
+        let outcome = call();
+        assert_eq!(outcome.value, HostValue::Int(63));
+        println!("{label} {} B {:?}", morrow::encode(&p).len(), outcome.stats);
+        measure(label, 100, call);
+    }
     for (kind, ty, check) in [
         ("raw", "Int", ""),
         (
@@ -247,6 +343,7 @@ fn strict(sources: &SourceSet) {
             "requires xs.all(|x| x >= 1 && x <= 65535)",
         ),
         ("wrapper", "Checked", ""),
+        ("native", "Port", ""),
     ] {
         let source = format!(
             "type Port = Int where self >= 1 && self <= 65535\nrecord Checked {{ port: Port }}\npub fn main(xs: List<{ty}>) -> Int {check} {{ xs.len() }}"

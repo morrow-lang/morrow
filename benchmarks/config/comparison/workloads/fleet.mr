@@ -1,0 +1,263 @@
+/// Derived multi-layer fleet configuration planner for cross-evaluator comparison.
+/// Composes three sparse layers (base, prod, node) via strict Morrow config inputs,
+/// validates port/resource/exposure invariants, and derives the normalized deployment plan.
+
+pub type Port = Int where self >= 1 && self <= 65535
+
+pub type Positive = Int where self >= 1
+
+pub type MemoryMb = Int where self >= 64 && self <= 65536
+
+pub record Network {
+    region: String = "us-east-1",
+    domain: String = "local.example",
+    ingressPort: Port = 8080,
+    extraPorts: List<Port> = [],
+}
+
+pub record Policy {
+    requireTls: Bool = false,
+    minReplicas: Positive = 1,
+    defaultMemoryMb: MemoryMb = 256,
+    basePackages: List<String> = ["ca-certificates"],
+}
+
+pub record ServiceSpec {
+    name: String,
+    tier: String,
+    enabled: Bool = true,
+    public: Bool = false,
+    port: Port = 8080,
+    replicas: Positive = 1,
+    memoryMb: Option<MemoryMb> = None,
+}
+
+pub record ServiceOverride {
+    name: String,
+    enabled: Option<Bool> = None,
+    public: Option<Bool> = None,
+    port: Option<Port> = None,
+    replicas: Option<Positive> = None,
+    memoryMb: Option<MemoryMb> = None,
+}
+
+pub record ClusterConfig {
+    network: Network = Network(),
+    policy: Policy = Policy(),
+    services: List<ServiceSpec> = [],
+    overrides: List<ServiceOverride> = [],
+}
+
+pub record ResolvedService {
+    name: String,
+    tier: String,
+    public: Bool,
+    port: Int,
+    replicas: Int,
+    memoryMb: Int,
+    totalMemoryMb: Int,
+    endpoint: String,
+}
+
+pub record Summary {
+    enabledCount: Int,
+    disabledCount: Int,
+    publicCount: Int,
+    edgeCount: Int,
+    apiCount: Int,
+    workerCount: Int,
+    totalReplicas: Int,
+    totalMemoryMb: Int,
+}
+
+pub record Plan {
+    region: String,
+    domain: String,
+    firewallPorts: List<Int>,
+    packages: List<String>,
+    services: List<ResolvedService>,
+    summary: Summary,
+}
+
+pure fn sorted_unique_ints(values: List<Int>) -> List<Int> {
+    let mut out: List<Int> = []
+    for v in values.sort() {
+        if out.last() != Some(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+pure fn sorted_unique_strings(values: List<String>) -> List<String> {
+    let mut out: List<String> = []
+    for v in values.sort() {
+        if out.last() != Some(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+pub pure fn main(config: ClusterConfig) -> Result<Plan, String> {
+    let net = config.network
+    let pol = config.policy
+
+    // Index overrides and reject duplicate targets.
+    let mut ov_map: Map<String, ServiceOverride> = [:]
+    for ov in config.overrides {
+        if ov.name == "" {
+            return Err("override name must be non-empty")
+        }
+        if ov_map.get(ov.name).is_some() {
+            return Err(f"duplicate override for service {ov.name}")
+        }
+        ov_map.insert(ov.name, ov)
+    }
+
+    let mut seen: Map<String, Bool> = [:]
+    let mut resolved: List<ResolvedService> = []
+    let mut firewall: List<Int> = []
+    for p in net.extraPorts {
+        firewall.push(p)
+    }
+
+    let mut enabled_count = 0
+    let mut disabled_count = 0
+    let mut public_count = 0
+    let mut edge_count = 0
+    let mut api_count = 0
+    let mut worker_count = 0
+    let mut total_replicas = 0
+    let mut total_memory_mb = 0
+
+    for svc in config.services {
+        if svc.name == "" {
+            return Err("service name must be non-empty")
+        }
+        if seen.get(svc.name).is_some() {
+            return Err(f"duplicate service {svc.name}")
+        }
+        seen.insert(svc.name, true)
+
+        if svc.tier != "edge" && svc.tier != "api" && svc.tier != "worker" {
+            return Err(f"service {svc.name}: unknown tier {svc.tier}")
+        }
+        let mut eff_enabled = svc.enabled
+        let mut eff_public = svc.public
+        let mut eff_port: Int = svc.port
+        let mut eff_replicas: Int = svc.replicas
+        let mut eff_mem = svc.memoryMb.unwrap_or(pol.defaultMemoryMb)
+
+        if let Some(ov) = ov_map.get(svc.name) {
+            if let Some(v) = ov.enabled {
+                eff_enabled = v
+            }
+            if let Some(v) = ov.public {
+                eff_public = v
+            }
+            if let Some(v) = ov.port {
+                eff_port = v
+            }
+            if let Some(v) = ov.replicas {
+                eff_replicas = v
+            }
+            if let Some(v) = ov.memoryMb {
+                eff_mem = v
+            }
+        }
+
+        if eff_public && !eff_enabled {
+            return Err(f"service {svc.name}: public requires enabled")
+        }
+
+        if !eff_enabled {
+            disabled_count = disabled_count + 1
+            continue
+        }
+
+        let final_replicas = if svc.tier != "worker" && eff_replicas < pol.minReplicas {
+            pol.minReplicas
+        } else {
+            eff_replicas
+        }
+        let scheme = if pol.requireTls && eff_public { "https" } else { "http" }
+        let endpoint = f"{scheme}://{svc.name}.{net.domain}:{eff_port}"
+        let svc_total_mem = final_replicas * eff_mem
+
+        enabled_count = enabled_count + 1
+        total_replicas = total_replicas + final_replicas
+        total_memory_mb = total_memory_mb + svc_total_mem
+
+        if eff_public {
+            public_count = public_count + 1
+            firewall.push(eff_port)
+        }
+        if svc.tier == "edge" {
+            edge_count = edge_count + 1
+        } else if svc.tier == "api" {
+            api_count = api_count + 1
+        } else {
+            worker_count = worker_count + 1
+        }
+
+        resolved.push(
+            ResolvedService(
+                name: svc.name,
+                tier: svc.tier,
+                public: eff_public,
+                port: eff_port,
+                replicas: final_replicas,
+                memoryMb: eff_mem,
+                totalMemoryMb: svc_total_mem,
+                endpoint: endpoint,
+            ),
+        )
+    }
+
+    // Reject overrides targeting non-existent services.
+    for ov in config.overrides {
+        if seen.get(ov.name).is_none() {
+            return Err(f"override targets unknown service {ov.name}")
+        }
+    }
+
+    if public_count > 0 {
+        firewall.push(net.ingressPort)
+    }
+
+    let mut pkgs: List<String> = []
+    for pkg in pol.basePackages {
+        pkgs.push(pkg)
+    }
+    if public_count > 0 {
+        pkgs.push("nginx")
+    }
+    if worker_count > 0 {
+        pkgs.push("worker-runtime")
+    }
+    if pol.requireTls {
+        pkgs.push("tls-certs")
+    }
+
+    let sorted_services = resolved.sort_by_key(|s| s.name)
+    Ok(
+        Plan(
+            region: net.region,
+            domain: net.domain,
+            firewallPorts: sorted_unique_ints(firewall),
+            packages: sorted_unique_strings(pkgs),
+            services: sorted_services,
+            summary: Summary(
+                enabledCount: enabled_count,
+                disabledCount: disabled_count,
+                publicCount: public_count,
+                edgeCount: edge_count,
+                apiCount: api_count,
+                workerCount: worker_count,
+                totalReplicas: total_replicas,
+                totalMemoryMb: total_memory_mb,
+            ),
+        ),
+    )
+}

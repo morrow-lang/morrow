@@ -1,0 +1,11 @@
+/// Base module for native Pkl amends-based layering.
+/// Generated base.pkl -> prod.pkl -> node.pkl amend this module directly.
+open module fleet_native
+
+import "fleet_lib.pkl" as lib
+
+hidden config: lib.ClusterConfig = new {}
+
+output {
+  value = lib.derivePlan(config)
+}

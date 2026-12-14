@@ -1,0 +1,17 @@
+import "pkl:json"
+import "fleet_lib.pkl" as lib
+
+local parser = new json.Parser { useMapping = true }
+
+local baseDoc = parser.parse(read(read("prop:base")).text) as Mapping<String, Any?>
+local prodDoc = parser.parse(read(read("prop:prod")).text) as Mapping<String, Any?>
+local nodeDoc = parser.parse(read(read("prop:node")).text) as Mapping<String, Any?>
+
+local c0 = new lib.ClusterConfig {}
+local c1 = lib.applyJsonLayer(c0, baseDoc)
+local c2 = lib.applyJsonLayer(c1, prodDoc)
+local c3 = lib.applyJsonLayer(c2, nodeDoc)
+
+output {
+  value = lib.derivePlan(c3)
+}
