@@ -53,7 +53,7 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 ## Layout
 
-The 163 cases include 54 in `check/`, 83 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
+The 164 cases include 54 in `check/`, 84 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
 runner fails if any directory has fewer cases than that.
 
 - `check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, byte-literal, refinement, host policy, and function contract diagnostics.

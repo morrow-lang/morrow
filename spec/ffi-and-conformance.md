@@ -94,7 +94,7 @@ Layout:
 
 ### Corpus coverage
 
-The corpus contains 54 `check/`, 83 `run/`, 13 `limits/` and 13 `host/` cases. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
+The corpus contains 54 `check/`, 84 `run/`, 13 `limits/` and 13 `host/` cases. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
 
 | Area | Cases |
 | --- | --- |
