@@ -4,7 +4,9 @@
 //!
 //!     mise x zig@0.16.0 -- zig build test
 //!
-//! Pass `-Dmorrow-lib=<path to libmorrow_ffi.a>` to link a different build.
+//! Pass `-Dmorrow-lib=<path to libmorrow_ffi.a>` to link a different build. Pass
+//! `-Dconfig=true` to also test strict configuration, which needs a library built with
+//! `cargo build -p morrow-ffi --features config`.
 
 const std = @import("std");
 
@@ -16,6 +18,11 @@ pub fn build(b: *std.Build) void {
         "morrow-lib",
         "Path to libmorrow_ffi.a (default: ../target/debug/libmorrow_ffi.a)",
     ) orelse "../target/debug/libmorrow_ffi.a";
+    const with_config = b.option(
+        bool,
+        "config",
+        "Also test strict configuration (needs a library built with --features config)",
+    ) orelse false;
 
     const morrow = b.addModule("morrow", .{
         .root_source_file = b.path("morrow.zig"),
@@ -30,9 +37,22 @@ pub fn build(b: *std.Build) void {
         morrow.linkSystemLibrary("unwind", .{});
     }
 
+    const test_step = b.step("test", "Run the Morrow Zig binding tests");
+    addTests(b, test_step, morrow, "smoke_test.zig", target, optimize);
+    if (with_config) addTests(b, test_step, morrow, "config_test.zig", target, optimize);
+}
+
+fn addTests(
+    b: *std.Build,
+    step: *std.Build.Step,
+    morrow: *std.Build.Module,
+    root: []const u8,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) void {
     const tests = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("smoke_test.zig"),
+            .root_source_file = b.path(root),
             .target = target,
             .optimize = optimize,
             .imports = &.{.{ .name = "morrow", .module = morrow }},
@@ -44,8 +64,5 @@ pub fn build(b: *std.Build) void {
         tests.use_lld = true;
         tests.use_llvm = true;
     }
-
-    const run_tests = b.addRunArtifact(tests);
-    const test_step = b.step("test", "Run the Morrow Zig binding tests");
-    test_step.dependOn(&run_tests.step);
+    step.dependOn(&b.addRunArtifact(tests).step);
 }

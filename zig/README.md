@@ -91,6 +91,18 @@ A sliced run uses exactly the same fuel and peak memory as `Vm.call`. `Vm.cancel
 
 `Program.reachesJson("complete")` returns a JSON array of every extern an export can call, before the plugin runs. `Program.schemaJson()` returns a JSON manifest of all exports (with their `may_call` lists), externs, and types, plus the SHA-256 of the bytecode.
 
+## Strict configuration
+
+`morrow.Config` composes ordered JSON layers into the typed arguments of a pure export, then runs it under your limits. It needs a library built with `cargo build -p morrow-ffi --features config`. Zig compiles only the functions you call, so other programs link against a default build as before.
+
+```sh
+cargo build -p morrow-ffi --features config
+cd zig
+mise x zig@0.16.0 -- zig build test -Dconfig=true --summary all
+```
+
+See [Strict configuration from C, Python, Go and Zig](../docs/configuration-bindings.md).
+
 ## Ownership rules
 
 - `Value.push`, `insertInt`, `insertStr`, `record`, and `variant` take ownership of the values you pass in, even when they fail. Do not `deinit()` those values afterwards.

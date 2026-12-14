@@ -19,6 +19,13 @@ pub struct morrow_sources {
     set: SourceSet,
 }
 
+impl morrow_sources {
+    #[cfg(feature = "config")]
+    pub const fn set(&self) -> &SourceSet {
+        &self.set
+    }
+}
+
 /// Immutable compiled and verified program (`morrow_program`).
 #[derive(Debug)]
 pub struct morrow_program {
@@ -26,6 +33,11 @@ pub struct morrow_program {
 }
 
 impl morrow_program {
+    #[cfg(feature = "config")]
+    pub const fn new(program: Arc<Program>) -> Self {
+        Self { program }
+    }
+
     pub const fn program(&self) -> &Arc<Program> {
         &self.program
     }
@@ -36,6 +48,16 @@ impl morrow_program {
 pub struct morrow_diagnostics {
     count: usize,
     json: String,
+}
+
+impl morrow_diagnostics {
+    #[cfg(feature = "config")]
+    pub fn new(diags: &[morrow::Diagnostic], sources: &SourceSet) -> Self {
+        Self {
+            count: diags.len(),
+            json: morrow::diagnostics_to_json(diags, Some(sources)),
+        }
+    }
 }
 
 /// Create an empty source set. Returns `NULL` only on internal failure.

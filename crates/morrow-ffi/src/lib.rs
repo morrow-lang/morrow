@@ -29,6 +29,8 @@
 
 mod buffer;
 mod compile;
+#[cfg(feature = "config")]
+mod config;
 mod contract;
 mod link;
 mod replay;
@@ -46,6 +48,12 @@ pub use compile::{
     morrow_program_load, morrow_program_logical_size, morrow_program_reaches_json,
     morrow_program_schema_json, morrow_sources, morrow_sources_add, morrow_sources_free,
     morrow_sources_new,
+};
+#[cfg(feature = "config")]
+pub use config::{
+    MORROW_CONFIG_DENY_CONFLICTS, morrow_config, morrow_config_compile, morrow_config_evaluate,
+    morrow_config_explain_json, morrow_config_free, morrow_config_input_schema_json,
+    morrow_config_layer, morrow_config_program,
 };
 pub use contract::{morrow_program_reach_diff_json, morrow_program_verify_contract_report_json};
 pub use link::{
@@ -89,4 +97,11 @@ pub const MORROW_ABI_VERSION: u32 = 1;
 #[unsafe(no_mangle)]
 pub const extern "C" fn morrow_abi_version() -> u32 {
     MORROW_ABI_VERSION
+}
+
+/// Returns one when this build includes the optional strict configuration API.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub const extern "C" fn morrow_config_supported() -> u32 {
+    if cfg!(feature = "config") { 1 } else { 0 }
 }

@@ -96,6 +96,16 @@ A sliced run uses exactly the same fuel and peak memory as `VM.Call`. `VM.Cancel
 
 `Program.Reaches("complete")` lists every extern an export can call through any call path, before the plugin runs. `Program.SchemaJSON()` returns a JSON manifest of all exports (with their `may_call` lists), externs, and types, plus the SHA-256 of the bytecode.
 
+## Strict configuration
+
+`Config` composes ordered JSON layers into the typed arguments of a pure export, then runs it under your limits. Build the library with `cargo build -p morrow-ffi --features config` and your Go code with `-tags morrow_config`:
+
+```sh
+cd go && go test -tags morrow_config ./...
+```
+
+See [Strict configuration from C, Python, Go and Zig](../docs/configuration-bindings.md).
+
 ## Ownership rules
 
 - `Push`, `InsertInt`, `InsertStr`, `Record`, and `Variant` consume the values you pass in, even when they fail. Do not `Close()` those values afterwards.

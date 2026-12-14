@@ -20,6 +20,9 @@ default = ["compiler", "stdlib", "regex"]
 compiler = ["morrow/compiler"]
 stdlib = ["compiler", "morrow/stdlib"]
 regex = ["morrow/regex"]
+# Strict configuration composition (`morrow_config_*`). Off by default; the symbols exist
+# only in builds that enable it.
+config = ["compiler", "morrow/strict-config"]
 
 [dependencies]
 # Checkpoints are part of C ABI v1, so the symbols exist in every build of this library.

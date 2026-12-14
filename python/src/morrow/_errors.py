@@ -24,6 +24,7 @@ class Status(enum.IntEnum):
     NON_FINITE = 10
     BAD_STATE = 11
     CHECKPOINT = 12
+    CONFIG = 13
     INTERNAL = 255
 
 
@@ -89,6 +90,24 @@ class TrapError(MorrowError):
             self.kind = TrapKind.NONE
         self.json = trap_json
         self.stats = stats
+
+
+class ConfigError(MorrowError):
+    """Strict configuration failed to compose or evaluate.
+
+    ``kind`` is a stable category such as ``"unknown_field"``, ``"conflict"``,
+    ``"out_of_range"``, ``"missing_value"`` or ``"domain"`` (the export returned
+    ``Err``). ``path``, ``layer`` and ``previous_layer`` locate the failure when known.
+    """
+
+    def __init__(self, status: int, report: dict[str, Any]) -> None:
+        message = str(report.get("message", ""))
+        super().__init__(status, message)
+        self.kind: str = str(report.get("kind", "other"))
+        self.path: str | None = report.get("path")
+        self.layer: str | None = report.get("layer")
+        self.previous_layer: str | None = report.get("previous_layer")
+        self.report = report
 
 
 class HostCallError(MorrowError):

@@ -76,7 +76,7 @@ Terms used here:
 
 - **Symbol signatures:** Existing `morrow_*` functions keep their names, parameters, return types, and calling convention. New functions may be added.
 - **Struct layouts:** `morrow_str`, `morrow_bytes`, `morrow_limits`, and `morrow_stats` keep their fields, size, and alignment.
-- **Status codes:** `MORROW_OK` (`0`) through `MORROW_ERR_CHECKPOINT` (`12`) and `MORROW_ERR_INTERNAL` (`255`) keep their numbers. New codes get new numbers. Hosts treat unknown non-zero codes as errors.
+- **Status codes:** `MORROW_OK` (`0`) through `MORROW_ERR_CONFIG` (`13`) and `MORROW_ERR_INTERNAL` (`255`) keep their numbers. New codes get new numbers. Hosts treat unknown non-zero codes as errors.
 - **Ownership:** Owned, borrowed, and transferred handles, buffers, and strings keep the rules in `morrow.h`.
 
 ## Versioned JSON reports

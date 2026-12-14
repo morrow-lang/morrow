@@ -50,6 +50,7 @@ var (
 	ErrNonFinite   = errors.New("morrow: non-finite float")
 	ErrBadState    = errors.New("morrow: bad state")
 	ErrCheckpoint  = errors.New("morrow: invalid checkpoint")
+	ErrConfig      = errors.New("morrow: configuration rejected")
 	ErrInternal    = errors.New("morrow: internal error")
 )
 
@@ -82,6 +83,8 @@ func statusErr(op string, status C.morrow_status) error {
 		base = ErrBadState
 	case C.MORROW_ERR_CHECKPOINT:
 		base = ErrCheckpoint
+	case C.MORROW_ERR_CONFIG:
+		base = ErrConfig
 	default:
 		base = ErrInternal
 	}

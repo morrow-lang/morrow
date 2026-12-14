@@ -142,3 +142,15 @@ while True:
 ## Schema and reachability
 
 `program.schema()` returns the capability manifest as a dict: every export with the externs it may call, every extern, every user type, and the SHA-256 of the bytecode. `program.export_reaches("f")` returns the sorted externs one export can reach. `schema_json()` and `export_reaches_json()` return the raw JSON text.
+
+## Strict configuration
+
+`morrow.ConfigProgram` composes ordered JSON layers into the typed arguments of a pure export, then runs it under your limits. It needs a library built with `cargo build -p morrow-ffi --features config`. `morrow.config_supported()` tells you whether the loaded library has it.
+
+```python
+config = morrow.ConfigProgram.compile({"app": source}, "app")
+result = config.evaluate("main", [("base.json", {"web": {"port": 443}})], deny_conflicts=True)
+print(result.json(), result.stats.fuel_used)
+```
+
+Rejected input raises `morrow.ConfigError` with `kind`, `path` and `layer`. The tests in `tests/test_config.py` skip when the feature is missing. See [Strict configuration from C, Python, Go and Zig](../docs/configuration-bindings.md).

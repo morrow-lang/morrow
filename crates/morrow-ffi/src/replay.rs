@@ -49,6 +49,12 @@ pub fn set_last_error(message: &str) {
     });
 }
 
+/// Whether the calling thread has no recorded error.
+#[cfg(feature = "config")]
+pub fn last_error_is_empty() -> bool {
+    LAST_ERROR.with(|error| error.borrow().is_empty())
+}
+
 /// Borrow the calling thread's last recorder, replay, or checkpoint error.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

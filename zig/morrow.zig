@@ -692,3 +692,174 @@ pub const Value = extern struct {
         c.morrow_value_free(self.handle);
     }
 };
+
+// ---------------------------------------------------------------------------
+// Strict configuration. Needs a library built with
+// `cargo build -p morrow-ffi --features config`; nothing here is linked unless used.
+// ---------------------------------------------------------------------------
+
+/// One named sparse JSON document of export arguments. Both slices are borrowed for a call.
+pub const ConfigLayer = c.morrow_config_layer;
+
+pub fn configLayer(name: []const u8, json: []const u8) ConfigLayer {
+    return .{ .name = toStr(name), .json = toStr(json) };
+}
+
+pub const ConfigFormat = enum(u32) {
+    json = c.MORROW_CONFIG_JSON,
+    json_pretty = c.MORROW_CONFIG_JSON_PRETTY,
+    yaml = c.MORROW_CONFIG_YAML,
+    toml = c.MORROW_CONFIG_TOML,
+    kdl = c.MORROW_CONFIG_KDL,
+};
+
+pub const ConfigOptions = struct {
+    /// Reject distinct explicit writes to one input leaf.
+    deny_conflicts: bool = false,
+    /// Bounds for the export's run; `null` uses the library defaults.
+    limits: ?Limits = null,
+    format: ConfigFormat = .json,
+
+    fn flags(self: ConfigOptions) u32 {
+        return if (self.deny_conflicts) c.MORROW_CONFIG_DENY_CONFLICTS else 0;
+    }
+};
+
+pub const ConfigCompileResult = union(enum) {
+    config: Config,
+    diagnostics: Diagnostics,
+};
+
+/// Result of `Config.explainJson`. `.rejected` holds the JSON error report
+/// (`{"kind","message","path","layer","previous_layer"}`).
+pub const ConfigReport = union(enum) {
+    ok: Buffer,
+    rejected: Buffer,
+
+    pub fn deinit(self: ConfigReport) void {
+        switch (self) {
+            inline else => |buf| buf.deinit(),
+        }
+    }
+};
+
+/// Result of `Config.evaluate`. Rejected input and `Err` results come back as
+/// `.rejected` with the JSON error report.
+pub const ConfigOutcome = union(enum) {
+    ok: struct { value: Value, text: Buffer, stats: Stats },
+    trap: Trap,
+    rejected: Buffer,
+
+    pub fn deinit(self: ConfigOutcome) void {
+        switch (self) {
+            .ok => |ok| {
+                ok.value.deinit();
+                ok.text.deinit();
+            },
+            .trap => |trap| trap.deinit(),
+            .rejected => |buf| buf.deinit(),
+        }
+    }
+};
+
+/// A configuration compiled once with its source defaults and integer bounds.
+pub const Config = struct {
+    handle: *c.morrow_config,
+
+    /// Compile `sources` from `root`. Compile errors come back as `.diagnostics`.
+    pub fn compile(sources: Sources, root: []const u8) Error!ConfigCompileResult {
+        var config: ?*c.morrow_config = null;
+        var diags: ?*c.morrow_diagnostics = null;
+        check(c.morrow_config_compile(sources.handle, toStr(root), &config, &diags)) catch |err| switch (err) {
+            error.Compile => return .{ .diagnostics = .{ .handle = diags orelse return error.Internal } },
+            else => return err,
+        };
+        return .{ .config = .{ .handle = config orelse return error.Internal } };
+    }
+
+    pub fn deinit(self: Config) void {
+        c.morrow_config_free(self.handle);
+    }
+
+    /// The compiled image as an independently owned `Program`.
+    pub fn program(self: Config) Error!Program {
+        var out: ?*c.morrow_program = null;
+        try check(c.morrow_config_program(self.handle, &out));
+        return .{ .handle = out orelse return error.Internal };
+    }
+
+    /// JSON Schema (draft 2020-12) of one complete input document for `export_name`.
+    pub fn inputSchemaJson(self: Config, export_name: []const u8) Error!Buffer {
+        var out: ?*c.morrow_buffer = null;
+        try check(c.morrow_config_input_schema_json(self.handle, toStr(export_name), &out));
+        return .{ .handle = out orelse return error.Internal };
+    }
+
+    /// Every write to the input leaf `path` (e.g. "web.port") across `layers`.
+    pub fn explainJson(
+        self: Config,
+        export_name: []const u8,
+        layers: []const ConfigLayer,
+        path: []const u8,
+        deny_conflicts: bool,
+    ) Error!ConfigReport {
+        var out: ?*c.morrow_buffer = null;
+        var report: ?*c.morrow_buffer = null;
+        const opts = ConfigOptions{ .deny_conflicts = deny_conflicts };
+        check(c.morrow_config_explain_json(
+            self.handle,
+            toStr(export_name),
+            layers.ptr,
+            layers.len,
+            opts.flags(),
+            toStr(path),
+            &out,
+            &report,
+        )) catch |err| {
+            if (report) |r| return .{ .rejected = .{ .handle = r } };
+            return err;
+        };
+        return .{ .ok = .{ .handle = out orelse return error.Internal } };
+    }
+
+    /// Compose `layers` in order and run the pure `export_name`.
+    pub fn evaluate(
+        self: Config,
+        export_name: []const u8,
+        layers: []const ConfigLayer,
+        options: ConfigOptions,
+    ) Error!ConfigOutcome {
+        var text: ?*c.morrow_buffer = null;
+        var value: ?*c.morrow_value = null;
+        var stats: Stats = undefined;
+        var trap: ?*c.morrow_trap = null;
+        var report: ?*c.morrow_buffer = null;
+        const limits_ptr: ?*const Limits = if (options.limits) |*l| l else null;
+        check(c.morrow_config_evaluate(
+            self.handle,
+            toStr(export_name),
+            layers.ptr,
+            layers.len,
+            options.flags(),
+            limits_ptr,
+            @intFromEnum(options.format),
+            &text,
+            &value,
+            &stats,
+            &trap,
+            &report,
+        )) catch |err| {
+            if (trap) |t| {
+                if (report) |r| c.morrow_buffer_free(r);
+                return .{ .trap = .{ .handle = t } };
+            }
+            if (report) |r| return .{ .rejected = .{ .handle = r } };
+            return err;
+        };
+        return .{ .ok = .{
+            .value = .{ .handle = value orelse return error.Internal },
+            .text = .{ .handle = text orelse return error.Internal },
+            .stats = stats,
+        } };
+    }
+};

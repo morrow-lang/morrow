@@ -52,6 +52,12 @@ class MorrowStats(Structure):
     _fields_ = [("fuel_used", c_uint64), ("mem_peak", c_uint64)]
 
 
+class MorrowConfigLayer(Structure):
+    """``morrow_config_layer``: a named JSON layer, both views borrowed for one call."""
+
+    _fields_ = [("name", MorrowStr), ("json", MorrowStr)]
+
+
 # C enums are int-sized; every Morrow enum value is small and non-negative.
 c_status = c_int
 c_enum = c_int
@@ -231,6 +237,48 @@ _PROTOTYPES: list[tuple[str, object, list[object]]] = [
 ]
 
 
+# Strict configuration. Present only when the library is built with the `config`
+# Cargo feature, so these are bound when found and never required.
+_CONFIG_PROTOTYPES: list[tuple[str, object, list[object]]] = [
+    ("morrow_config_compile", c_status, [c_handle, MorrowStr, c_handle_p, c_handle_p]),
+    ("morrow_config_free", None, [c_handle]),
+    ("morrow_config_program", c_status, [c_handle, c_handle_p]),
+    ("morrow_config_input_schema_json", c_status, [c_handle, MorrowStr, c_handle_p]),
+    (
+        "morrow_config_explain_json",
+        c_status,
+        [
+            c_handle,
+            MorrowStr,
+            POINTER(MorrowConfigLayer),
+            c_size_t,
+            c_uint32,
+            MorrowStr,
+            c_handle_p,
+            c_handle_p,
+        ],
+    ),
+    (
+        "morrow_config_evaluate",
+        c_status,
+        [
+            c_handle,
+            MorrowStr,
+            POINTER(MorrowConfigLayer),
+            c_size_t,
+            c_uint32,
+            POINTER(MorrowLimits),
+            c_uint32,
+            c_handle_p,
+            c_handle_p,
+            POINTER(MorrowStats),
+            c_handle_p,
+            c_handle_p,
+        ],
+    ),
+]
+
+
 def _bind(cdll: ctypes.CDLL) -> ctypes.CDLL:
     for name, restype, argtypes in _PROTOTYPES:
         fn = getattr(cdll, name)
@@ -239,7 +287,19 @@ def _bind(cdll: ctypes.CDLL) -> ctypes.CDLL:
     return cdll
 
 
+def _bind_optional(cdll: ctypes.CDLL, prototypes: list[tuple[str, object, list[object]]]) -> bool:
+    """Bind every prototype, or none when the library lacks any of them."""
+    if not all(hasattr(cdll, name) for name, _, _ in prototypes):
+        return False
+    for name, restype, argtypes in prototypes:
+        fn = getattr(cdll, name)
+        fn.restype = restype
+        fn.argtypes = argtypes
+    return True
+
+
 lib = _bind(_load())
+has_config = _bind_optional(lib, _CONFIG_PROTOTYPES)
 
 _found_version = lib.morrow_abi_version()
 if _found_version != ABI_VERSION:

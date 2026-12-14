@@ -138,6 +138,10 @@ const DEFAULT_LIMITS: morrow_limits = morrow_limits {
 #[test]
 fn abi_version_and_layout_match_header() {
     assert_eq!(morrow_abi_version(), 1);
+    assert_eq!(
+        morrow_config_supported(),
+        u32::from(cfg!(feature = "config"))
+    );
     assert_eq!(MORROW_ABI_VERSION, 1);
     assert_eq!(size_of::<morrow_str>(), 2 * size_of::<usize>());
     assert_eq!(size_of::<morrow_bytes>(), 2 * size_of::<usize>());
@@ -150,6 +154,7 @@ fn abi_version_and_layout_match_header() {
     assert_eq!(morrow_status::MORROW_ERR_NON_FINITE as u32, 10);
     assert_eq!(morrow_status::MORROW_ERR_BAD_STATE as u32, 11);
     assert_eq!(morrow_status::MORROW_ERR_CHECKPOINT as u32, 12);
+    assert_eq!(morrow_status::MORROW_ERR_CONFIG as u32, 13);
     assert_eq!(morrow_trap_kind::MORROW_TRAP_BAD_BYTECODE as u32, 11);
     assert_eq!(morrow_value_kind::MORROW_VAL_VARIANT as u32, 8);
 }
@@ -159,6 +164,7 @@ fn header_declares_every_exported_symbol() {
     let header = include_str!("../../../c/include/morrow.h");
     let exported = [
         "morrow_abi_version",
+        "morrow_config_supported",
         "morrow_buffer_bytes",
         "morrow_buffer_free",
         "morrow_sources_new",
@@ -233,6 +239,13 @@ fn header_declares_every_exported_symbol() {
         "morrow_value_variant_name",
         "morrow_value_format_canonical",
         "morrow_value_free",
+        // Strict configuration, exported only with the `config` feature (tests/config.rs).
+        "morrow_config_compile",
+        "morrow_config_free",
+        "morrow_config_program",
+        "morrow_config_input_schema_json",
+        "morrow_config_explain_json",
+        "morrow_config_evaluate",
     ];
     let declared: Vec<&str> = header
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

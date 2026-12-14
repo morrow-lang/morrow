@@ -22,6 +22,7 @@ pub enum morrow_status {
     MORROW_ERR_NON_FINITE = 10,
     MORROW_ERR_BAD_STATE = 11,
     MORROW_ERR_CHECKPOINT = 12,
+    MORROW_ERR_CONFIG = 13,
     MORROW_ERR_INTERNAL = 255,
 }
 

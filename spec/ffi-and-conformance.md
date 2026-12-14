@@ -49,13 +49,17 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
   - Calling `morrow_vm_call` re-entrantly on the active VM returns `MORROW_ERR_REENTRANT`.
 - **Panic safety:** All FFI entry points guard against NULL pointers, validate UTF-8 and finite floats, and catch Rust unwinds returning `MORROW_ERR_INTERNAL`.
 
+### Optional configuration functions
+
+Building `morrow-ffi` with `--features config` adds six `morrow_config_*` symbols. Compile a source set once, then evaluate ordered JSON layers, explain an input or request its schema. The program accessor returns a separately owned handle. Free the configuration handle with `morrow_config_free`. Rejected configurations return `MORROW_ERR_CONFIG` (13) with an optional JSON report. VM traps retain their own status. Hosts using the extension must link a build that includes it. See [C, Python, Go and Zig](../docs/configuration-bindings.md) and [input rules](configuration.md).
+
 ### C ABI v1 compatibility guarantee
 
 `MORROW_ABI_VERSION` stays `1` for all of v1.x. Within ABI v1, changes are additive only:
 
 - **Symbols:** Every exported `morrow_*` function keeps its name, parameter list, return type, and calling convention. New functions may be added. No function is removed or renamed.
 - **Struct layouts:** Public structs in `morrow.h` (`morrow_str`, `morrow_bytes`, `morrow_limits`, and `morrow_stats`) keep their field order, field types, size, and alignment. New data goes into new structs or new functions, never into existing structs.
-- **Status codes:** `morrow_status` values `0` through `12` and `255` keep their numbers and meanings. New codes may be added with new numbers. Hosts should treat an unknown non-zero code as an error.
+- **Status codes:** `morrow_status` values `0` through `13` and `255` keep their numbers and meanings. New codes may be added with new numbers. Hosts should treat an unknown non-zero code as an error.
 - **Enum values:** `TrapKind` codes `1` through `12` and step kinds keep their numbers. v1.0 adds no trap kinds; refinement and contract failures use `AssertionFailed` (`12`).
 - **Ownership:** Which side owns, borrows, or frees each handle, buffer, and string stays as documented in `morrow.h` and in this section.
 - **JSON outputs:** C functions that return JSON follow the versioned report rules in [compatibility.md](compatibility.md).

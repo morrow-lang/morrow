@@ -95,6 +95,9 @@ jobs:
           MORROW_WASM="$PWD/target/wasm32-unknown-unknown/size/morrow_wasm.wasm" \
             node --test js/test/smoke.test.mjs
 
+      - name: Strict configuration (C99, Go, Python, Zig)
+        run: mise run test-ffi-config
+
   ffi-extra-linux:
     name: FFI Extra (Ruby, Julia, Crystal, Odin, D, Nim, Ada)
     runs-on: ubuntu-latest

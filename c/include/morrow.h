@@ -34,6 +34,7 @@ typedef enum morrow_status {
     MORROW_ERR_NON_FINITE = 10,
     MORROW_ERR_BAD_STATE = 11,
     MORROW_ERR_CHECKPOINT = 12,
+    MORROW_ERR_CONFIG = 13,
     MORROW_ERR_INTERNAL = 255
 } morrow_status;
 
@@ -105,6 +106,8 @@ typedef struct morrow_buffer morrow_buffer;
 
 /* ABI version */
 uint32_t morrow_abi_version(void);
+/* Always available in builds with this header. Returns 1 with the config feature, else 0. */
+uint32_t morrow_config_supported(void);
 
 /* Owned byte buffer returned by serialization helpers */
 morrow_bytes morrow_buffer_bytes(const morrow_buffer *buf);
@@ -420,6 +423,91 @@ morrow_status morrow_value_type_name(const morrow_value *val, morrow_str *out);
 morrow_status morrow_value_variant_name(const morrow_value *val, morrow_str *out);
 morrow_status morrow_value_format_canonical(const morrow_value *val, morrow_buffer **out_buf);
 void morrow_value_free(morrow_value *val);
+
+
+/* Strict configuration (optional; present only when libmorrow_ffi is built with the
+ * `config` Cargo feature: `cargo build -p morrow-ffi --features config`).
+ *
+ * Compile a configuration once, then fold ordered sparse JSON layers into the typed
+ * arguments of a pure export. Records merge field by field; lists, maps, options and
+ * tagged values replace as a unit; omitted fields take the source defaults. Unknown
+ * fields, wrong types, out-of-range integers, and (with MORROW_CONFIG_DENY_CONFLICTS)
+ * distinct writes to one leaf are rejected before the export runs. The export's own
+ * predicates and contracts run under the caller's limits.
+ *
+ * Failures set morrow_last_error(). Composition and evaluation failures return
+ * MORROW_ERR_CONFIG (or MORROW_ERR_TRAP / MORROW_ERR_NOT_FOUND) and, when out_error_json
+ * is non-NULL, a caller-owned report:
+ *   {"kind":"conflict","message":"..","path":"web.port"|null,"layer":"local"|null,
+ *    "previous_layer":"base"|null}
+ * Composition kinds: invalid_document, invalid_value, unknown_field, missing_value,
+ * conflict, out_of_range, limit, unobserved, export. Evaluation kinds: trap, domain
+ * (the export returned Result::Err), impure_export, arity, decode, format, link. */
+typedef struct morrow_config morrow_config;
+
+typedef struct morrow_config_layer {
+    morrow_str name; /* label used in reports, e.g. a file name */
+    morrow_str json; /* one JSON object of named export arguments */
+} morrow_config_layer;
+
+#define MORROW_CONFIG_DENY_CONFLICTS 1u
+
+typedef enum morrow_config_format {
+    MORROW_CONFIG_JSON = 0,        /* compact typed JSON, newline-terminated */
+    MORROW_CONFIG_JSON_PRETTY = 1,
+    MORROW_CONFIG_YAML = 2,
+    MORROW_CONFIG_TOML = 3,        /* record or map results only */
+    MORROW_CONFIG_KDL = 4          /* record or map results only */
+} morrow_config_format;
+
+/* Returns MORROW_ERR_COMPILE with *out_diags (when non-NULL) on failure. */
+morrow_status morrow_config_compile(
+    const morrow_sources *sources,
+    morrow_str root_module,
+    morrow_config **out_config,
+    morrow_diagnostics **out_diags
+);
+void morrow_config_free(morrow_config *config);
+/* Share the compiled image as an ordinary program; the caller owns *out_program. */
+morrow_status morrow_config_program(const morrow_config *config, morrow_program **out_program);
+/* JSON Schema (draft 2020-12) of one complete input document, with source defaults and
+ * integer bounds. Returns MORROW_ERR_NOT_FOUND for an unknown export. */
+morrow_status morrow_config_input_schema_json(
+    const morrow_config *config,
+    morrow_str export_name,
+    morrow_buffer **out_json
+);
+/* Report every write to the input leaf PATH (e.g. "settings.web.port") across LAYERS:
+ *   {"format":"morrow-config-explanation","version":1,"path":"..",
+ *    "events":[{"kind":"default"|"absent"|"set","source":"..","value":<typed JSON>},..]}
+ * FLAGS is 0 or MORROW_CONFIG_DENY_CONFLICTS. */
+morrow_status morrow_config_explain_json(
+    const morrow_config *config,
+    morrow_str export_name,
+    const morrow_config_layer *layers,
+    size_t layer_count,
+    uint32_t flags,
+    morrow_str path,
+    morrow_buffer **out_json,
+    morrow_buffer **out_error_json
+);
+/* Compose LAYERS and run the pure export on a fresh VM. LIMITS may be NULL for the
+ * defaults; FORMAT is a morrow_config_format. Every out-parameter may be NULL. On
+ * MORROW_ERR_TRAP, *out_trap holds the trap and *out_stats its counters. */
+morrow_status morrow_config_evaluate(
+    const morrow_config *config,
+    morrow_str export_name,
+    const morrow_config_layer *layers,
+    size_t layer_count,
+    uint32_t flags,
+    const morrow_limits *limits,
+    uint32_t format,
+    morrow_buffer **out_text,
+    morrow_value **out_value,
+    morrow_stats *out_stats,
+    morrow_trap **out_trap,
+    morrow_buffer **out_error_json
+);
 
 #ifdef __cplusplus
 }

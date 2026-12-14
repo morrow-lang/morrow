@@ -31,8 +31,10 @@ from typing import Any, Awaitable, Callable, Union
 
 from . import _abi
 from ._abi import ABI_VERSION, MorrowLimits, MorrowStats, MorrowStr, lib
+from ._config import ConfigProgram, ConfigResult, config_supported
 from ._errors import (
     CompileError,
+    ConfigError,
     HostCallError,
     MorrowError,
     Stats,
@@ -62,6 +64,9 @@ __all__ = [
     "UNLIMITED_SLICE",
     "CallResult",
     "CompileError",
+    "ConfigError",
+    "ConfigProgram",
+    "ConfigResult",
     "HostCallError",
     "HostFunction",
     "I64_MAX",
@@ -87,6 +92,7 @@ __all__ = [
     "Vm",
     "abi_version",
     "canonical",
+    "config_supported",
 ]
 
 UNLIMITED_SLICE = 2**64 - 1
