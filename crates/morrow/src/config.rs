@@ -1160,7 +1160,9 @@ fn from_node(
                 let value = from_child(program, val_ty, value, path, format_args!(".{key}"), next)?;
                 out.push((map_key, value));
             }
-            Ok(HostValue::map_from_entries(out))
+            // The reader rejects duplicate keys, including escaped spellings.
+            out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            Ok(HostValue::Map(out))
         }
         (TypeRef::Option(_), Json::Null) => Ok(none_value()),
         (TypeRef::Option(inner), _) => from_node(program, inner, node, path, next).map(some_value),
