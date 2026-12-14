@@ -950,6 +950,28 @@ test("release picker links to each version and closes on selection", async () =>
   await page.close();
 });
 
+test("the configuration patch drives the firewall and rejects invalid ports", async () => {
+  const page = await open("/playground.html#config");
+  await page.waitFor(labSettled.config);
+  const source = await page.evaluate("document.querySelector('#pg-input').value");
+  await page.click('[data-cfg-fmt="json"]');
+  async function checkPort(port) {
+    await page.waitFor(`document.querySelector('#cfg-out').textContent.includes('${port}')`);
+    const plan = JSON.parse(await page.text("#cfg-out"));
+    assert.equal(plan.port, port);
+    assert.deepEqual(plan.firewall, [port]);
+  }
+  await checkPort(8080);
+  await page.click('[data-cfg-tweak="port=9090"]');
+  await checkPort(9090);
+  await page.fill("#pg-input", source.replace("Some(8080)", "Some(443)"));
+  await checkPort(443);
+  await page.fill("#pg-input", source.replace("Some(8080)", "Some(65536)"));
+  await page.waitFor("document.querySelector('#cfg-out').textContent.includes('E0410')");
+  await assertClean(page, "configuration patch");
+  await page.close();
+});
+
 test("config studio: compare a production edit, diagnose a typo and reset", async () => {
   const page = await open("/config.html", 375);
   await page.waitFor("!document.querySelector('#studio-save').disabled");

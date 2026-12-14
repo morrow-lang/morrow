@@ -7,7 +7,7 @@ A GitHub release can be live while the playground and package managers still ser
 Set `tag` to the release you want to check. Run these commands from the repository root in Bash.
 
 ```sh
-tag=v1.3.0
+tag=v1.4.0
 version=${tag#v}
 dist=$(mktemp -d)
 gh release download "$tag" --dir "$dist" || exit 1
@@ -20,7 +20,7 @@ Generate fresh Python and TypeScript projects with the downloaded CLI. Follow ea
 
 ## Check the website
 
-The production site uses [Cloudflare Workers static assets](../site/wrangler.jsonc). Pushing a tag does not deploy it. Run `mise run test-site` and check that the worker and versioned WebAssembly file agree. Review the upload from the intended checkout.
+The production site uses [Cloudflare Workers static assets](../site/wrangler.jsonc). Pushing a tag does not deploy it. Run `mise run test-site` and check that the worker and versioned WebAssembly file agree. Review the upload from the intended checkout. Keep Chrome’s temporary directory short enough for its Unix socket paths. On Linux, run `env -u TMPDIR CHROME_BIN=/usr/bin/google-chrome-stable mise run test-site` when the build uses a long absolute `TMPDIR`.
 
 ```sh
 rg -F "morrow_wasm-$version.wasm" site/wasm-worker.js
@@ -36,6 +36,8 @@ for domain in morrow-lang.org www.morrow-lang.org; do
   done
 done
 ```
+
+Check the [configuration lab](https://morrow-lang.org/playground.html#config). Change `Some(8080)` to `Some(443)` and confirm that the port and firewall both change. Try `Some(65536)` and look for `E0410`.
 
 Follow the [organization profile](https://github.com/morrow-lang/.github/blob/main/profile/README.md) from a fresh [playground](https://morrow-lang.org/playground.html) tab. Each example selects a function and its arguments. Autocomplete calls `complete(prefix)`, while Methods calls `main()`. Check that the instructions select the right example and produce the advertised result.
 

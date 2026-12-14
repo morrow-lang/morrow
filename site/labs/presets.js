@@ -306,13 +306,17 @@ pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
 import std.size
 import std.net
 
+pub type Port = Int where self >= 1 && self <= 65535
+
 record Web {
-    port: Int = 8000,
+    port: Port = 8000,
     public: Bool = false,
 }
 
+patch WebPatch for Web
+
 pure fn production(base: Web) -> Web {
-    Web(..base, public: true)
+    WebPatch(public: Some(true)).apply(base)
 }
 
 pub record Probe {
@@ -324,8 +328,8 @@ pub record Deployment {
     name: String,
     image: String,
     replicas: Int,
-    port: Int,
-    firewall: List<Int>,
+    port: Port,
+    firewall: List<Port>,
     timeout_ms: Int,
     memory_limit_bytes: Int,
     allow_cidrs: List<String>,
@@ -343,7 +347,7 @@ pub fn main() -> Result<Deployment, String> {
     if replicas < 1 || replicas > 20 {
         return Err("replicas must be between 1 and 20")
     }
-    let web = Web(..production(Web()), port: 8080)
+    let web = WebPatch(port: Some(8080)).apply(production(Web()))
     Ok(Deployment(
         name: "checkout-api",
         image: "ghcr.io/acme/checkout:1.42.0",
@@ -565,7 +569,7 @@ export function toggleNetFetch(source) {
 
 // Replace the number after `field:` or `field =` in a config source.
 export function tweakConfig(source, field, value) {
-  const re = new RegExp(`(\\b${field}\\s*[:=]\\s*)\\d+`);
+  const re = new RegExp(`(\\b${field}\\s*[:=]\\s*(?:Some\\(\\s*)?)\\d+`);
   return re.test(source) ? source.replace(re, `$1${value}`) : null;
 }
 

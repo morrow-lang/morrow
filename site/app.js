@@ -819,13 +819,13 @@ nix run github:morrow-lang/morrow -- run -e '1 + 2'
 
 # Or install into your profile
 nix profile install github:morrow-lang/morrow`,
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-1.3.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.3.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-1.3.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.3.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-1.3.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.4.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.4.0-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-1.3.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
+.\\morrow-1.4.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
     cargo: `# Install the morrow CLI and LSP from crates.io (Rust 1.97+)
 cargo install morrow-lang-cli
 morrow --version`

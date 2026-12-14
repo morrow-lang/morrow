@@ -15,7 +15,7 @@ Morrow is a small, statically typed programming language you embed in your app. 
 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
-[Morrow 1.3.0](https://github.com/morrow-lang/morrow/releases/tag/v1.3.0) lets plugins return trees and infer collection constants. Rust hosts can [reuse a session](crates/morrow/examples/session.rs) across events. See the [migration guide](docs/migrating-to-1.3.md) and [Zeile measurements](benchmarks/zeile.md).
+[Morrow 1.4.0](https://github.com/morrow-lang/morrow/releases/tag/v1.4.0) adds [typed patches](docs/patches.md), refined collections and [strict configuration layers](docs/configuration.md). Trace a setting to its source or compare plans with and without an override. See the [migration guide](docs/migrating-to-1.4.md).
 
 ## One language, three apps
 
@@ -38,11 +38,11 @@ With Homebrew, run `brew install niklas-heer/tap/morrow`.
 You can also install the [Morrow CLI](https://crates.io/crates/morrow-lang-cli) with Rust 1.97 or newer.
 
 ```sh
-cargo install morrow-lang-cli --version 1.3.0 --locked
+cargo install morrow-lang-cli --version 1.4.0 --locked
 morrow --version
 ```
 
-Or [download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/tag/v1.3.0). The release includes the [JavaScript package](js/README.md#install), [Python wheels](python/README.md#install) and [VS Code extension](editors/README.md#vs-code).
+Or [download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/tag/v1.4.0). The release includes the [JavaScript package](js/README.md#install), [Python wheels](python/README.md#install) and [VS Code extension](editors/README.md#vs-code).
 
 For Arch Linux or Nix, follow the [platform instructions](https://morrow-lang.org/#install) and check `morrow --version`. To build from a checkout, run `cargo build --release -p morrow-lang-cli`.
 
@@ -101,7 +101,7 @@ cargo run -- --watch
 
 The last command starts the host and requires Rust and Cargo. Edit `plugins/sample.mr` while it runs. The host checks the interface, permissions and tests before switching to the new code. If a check fails, the previous version keeps running.
 
-To embed Morrow in an existing Rust app, add `morrow-lang = "1.3"` to your dependencies and import `morrow` in your code.
+To embed Morrow in an existing Rust app, add `morrow-lang = "1.4"` to your dependencies and import `morrow` in your code.
 
 Use `--template agent` for a support agent or `--template rules` for pricing rules.
 

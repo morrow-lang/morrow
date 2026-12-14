@@ -3,7 +3,7 @@
 import { h, tok } from "./dom.js";
 
 const KEYWORDS = new Set([
-  "import", "pub", "const", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
+  "import", "pub", "const", "patch", "record", "enum", "fn", "extern", "let", "mut", "if", "else",
   "match", "for", "in", "while", "break", "continue", "return", "true", "false", "test", "mock",
   "impl", "pure", "uses", "self", "expect", "type", "as",
 ]);

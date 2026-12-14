@@ -69,7 +69,7 @@ jobs:
           if [ -n "${USERPROFILE:-}" ]; then REMAP="${REMAP} --remap-path-prefix=${USERPROFILE}=/home"; fi
           if [ -n "${CARGO_HOME:-}" ]; then REMAP="${REMAP} --remap-path-prefix=${CARGO_HOME}=/cargo"; fi
           RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${REMAP}" \
-            cargo build --locked --profile size --target ${{ matrix.target }} -p morrow-lang-cli -p morrow-ffi
+            cargo build --locked --profile size --target ${{ matrix.target }} -p morrow-lang-cli -p morrow-ffi --features morrow-ffi/config
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash

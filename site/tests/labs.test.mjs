@@ -69,13 +69,16 @@ test("a machine override changes the service and firewall together", async () =>
   const { call } = await loadRuntime();
   const preset = PRESETS.config;
   for (const port of [8080, 443]) {
-    const source = preset.source.replace("port: 8080", `port: ${port}`);
+    const source = preset.source.replace("Some(8080)", `Some(${port})`);
     const result = await call("config_eval", { root: preset.root, sources: sourcesFor(preset, source) });
     assert.equal(result.ok, true, JSON.stringify(result));
     const plan = JSON.parse(result.json);
     assert.equal(plan.port, port);
     assert.deepEqual(plan.firewall, [port]);
   }
+  const invalid = await compilePreset(call, "config", preset.source.replace("Some(8080)", "Some(65536)"));
+  assert.equal(invalid.ok, false);
+  assert.match(JSON.stringify(invalid), /E0410/);
 });
 
 test("the module imports nothing from its host", async () => {

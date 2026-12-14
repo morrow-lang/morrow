@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.3.0 changelog">v1.3.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.4.0 changelog">v1.4.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,7 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
-              <a href="#unreleased"><code>Unreleased</code> Configuration layers</a>
+              <a href="#v1.4.0"><code>v1.4.0</code> Configuration layers</a>
               <a href="#v1.3.0"><code>v1.3.0</code> Plugin trees and Rust sessions</a>
               <a href="#v1.2.0"><code>v1.2.0</code> Editor navigation</a>
               <a href="#v1.1.0"><code>v1.1.0</code> Unicode case conversion</a>
@@ -96,18 +96,45 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry" id="unreleased">
-            <h2>Unreleased</h2>
-            <p>Compose <a href="/config.html#layers">strict configuration layers</a>, apply record defaults and explain which input set a field. Rust hosts can enable <code>strict-config</code> to reuse pure sessions and cache successful outcomes. Existing scripts and typed JSON calls keep their behavior.</p>
-            <p>Declare <a href="/docs.html#typed-patches">typed patches</a> and use refined types inside lists, map values, options, results and enums. Follow an entry through collection replacements or compare plans with <code>config explain --without-layer</code>. The optional C library extension brings strict inputs to C, Python, Go and Zig.</p>
+          <article class="cl-entry is-latest" id="v1.4.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.4.0" target="_blank" rel="noopener">v1.4.0</a>
+                <time datetime="2026-12-14">2026-12-14</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.4.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Compose a configuration and trace its settings</h2>
+              <p class="cl-summary">Set a service port once. Morrow can check it, derive firewall rules from it and show which profile supplied it.</p>
+              <p class="release-links"><a href="/config.html#layers">Try strict layers →</a> · <a href="/docs.html#typed-patches">Write a typed patch →</a></p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge language">Language</span>
+                  <ul>
+                    <li>Give a record a named patch. Keep omitted fields, set explicit values and clear optional settings.</li>
+                    <li>Use refinements inside collections, options, results and enum payloads. The compiler checks edits before erasing the types.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge">Configuration</span>
+                  <ul>
+                    <li>Use <code>--strict</code> to apply defaults, reject unknown fields and generate matching JSON schemas. Existing scripts keep their behavior.</li>
+                    <li>Follow a setting through collection replacements or compare plans with <code>config explain --without-layer</code>.</li>
+                    <li>Reuse pure evaluations in Rust, C, Python, Go and Zig. The release libraries include configuration support.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
           </article>
 
-          <article class="cl-entry is-latest" id="v1.3.0">
+          <article class="cl-entry" id="v1.3.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.3.0" target="_blank" rel="noopener">v1.3.0</a>
                 <time datetime="2026-12-14">2026-12-14</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.3.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -793,7 +820,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.3.0 &middot; MIT License</div>
+      <div>Morrow v1.4.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
