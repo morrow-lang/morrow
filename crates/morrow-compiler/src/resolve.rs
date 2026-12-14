@@ -8,12 +8,12 @@
 //!    functions, and externs in the emitted program.
 //! 2. [`collect_globals`] registers every top-level item in one per-module namespace,
 //!    resolves record fields, enum payloads, function and extern signatures, and constants,
-//!    rejects recursive types (`E0110`), overly deep types (`E0111`), and invalid map keys
-//!    (`E0205`). Record field default expressions are kept with their declaring module in
-//!    [`Globals::field_defaults`]; the typechecker validates and lowers them once every type
-//!    and constant is known (see [`FieldDefaults`]). Contextual `expect pub fn` and
-//!    `expect pub const` interface contracts are resolved into [`Globals::expect_fns`] and
-//!    [`Globals::expect_consts`]; they emit no code.
+//!    rejects unproductive recursive types and alias cycles (`E0110`), overly deep types
+//!    (`E0111`), and invalid map keys (`E0205`). Record field default expressions are kept with
+//!    their declaring module in [`Globals::field_defaults`]; the typechecker validates and
+//!    lowers them once every type and constant is known (see [`FieldDefaults`]). Contextual
+//!    `expect pub fn` and `expect pub const` interface contracts are resolved into
+//!    [`Globals::expect_fns`] and [`Globals::expect_consts`]; they emit no code.
 //!
 //! Imports may be dotted (`import a.b`) and aliased (`import a.b as c`). A module is found
 //! by its exact canonical dotted name and bound locally under the alias or its final path
@@ -34,8 +34,8 @@ use core::cell::RefCell;
 
 use morrow_core::{
     Applicability, CompileLimits, Diagnostic, ExternSig, FieldDef, Fix, FnSig, MapKeyType,
-    Severity, SourceId, Span, TypeDef, TypeId, TypeRef, TypeTable, USER_TYPE_START, VariantDef,
-    closest, unique_closest,
+    Severity, SourceId, Span, TypeDef, TypeGraph, TypeId, TypeRef, TypeTable, USER_TYPE_START,
+    VariantDef, closest, unique_closest,
 };
 use morrow_syntax::{
     CapSpec, ConstLit, ContractClause, ExpectConstDecl, ExpectFnDecl, Expr, ExternFnDecl, FnDecl,
@@ -58,6 +58,7 @@ const RESERVED_VALUE_NAMES: [&str; 4] = ["Some", "None", "Ok", "Err"];
 /// Diagnostic sink that counts errors and respects `CompileLimits::max_diagnostics`.
 #[derive(Debug)]
 pub struct Diags<'d> {
+    pub sources: Option<&'d morrow_core::SourceSet>,
     out: &'d mut Vec<Diagnostic>,
     max: usize,
     errors: usize,
@@ -74,6 +75,7 @@ impl<'d> Diags<'d> {
             max,
             errors,
             muted: false,
+            sources: None,
         }
     }
 
@@ -790,8 +792,8 @@ pub struct Globals<'a> {
     /// `expect pub const` contracts of every reachable module, in module then source order.
     pub expect_consts: Vec<ExpectConstEntry<'a>>,
     pub max_type_depth: u32,
-    /// Exact nesting depth of each user type (`None` for recursive types).
-    type_depths: Vec<Option<u32>>,
+    /// Analyzed nominal type graph (SCCs, finite inhabitation, and bounded depths).
+    pub type_graph: TypeGraph,
 }
 
 /// Outcome of looking up a (possibly module-qualified) item name.
@@ -1072,20 +1074,20 @@ impl Globals<'_> {
 
     /// Report `E0111` if `ty` nests deeper than the configured limit.
     pub fn check_depth(&self, ty: &TypeRef, span: Span, diags: &mut Diags<'_>) -> bool {
-        match type_ref_depth(ty, &self.type_depths) {
-            Some(depth) if depth > self.max_type_depth => {
-                diags.error(
-                    "E0111",
-                    span,
-                    format!(
-                        "type `{}` nests {depth} levels deep (maximum is {})",
-                        ty.display_with(&self.table),
-                        self.max_type_depth
-                    ),
-                );
-                false
-            }
-            _ => true,
+        let depth = self.type_graph.type_ref_depth(ty);
+        if depth > self.max_type_depth {
+            diags.error(
+                "E0111",
+                span,
+                format!(
+                    "type `{}` nests {depth} levels deep (maximum is {})",
+                    ty.display_with(&self.table),
+                    self.max_type_depth
+                ),
+            );
+            false
+        } else {
+            true
         }
     }
 
@@ -1478,42 +1480,6 @@ pub fn type_index(id: TypeId) -> Option<usize> {
     id.0.checked_sub(USER_TYPE_START).map(usize::from)
 }
 
-/// Depth of a type reference given exact depths of user types (`None` if any are unknown).
-fn type_ref_depth(ty: &TypeRef, user: &[Option<u32>]) -> Option<u32> {
-    let inner = match ty {
-        TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => 0,
-        TypeRef::List(t) | TypeRef::Option(t) | TypeRef::Map(_, t) => type_ref_depth(t, user)?,
-        TypeRef::Result(a, b) => type_ref_depth(a, user)?.max(type_ref_depth(b, user)?),
-        TypeRef::Record(id) | TypeRef::Enum(id) => {
-            return user.get(type_index(*id)?).copied().flatten();
-        }
-    };
-    Some(inner.saturating_add(1))
-}
-
-fn collect_nominals(ty: &TypeRef, out: &mut BTreeSet<usize>) {
-    match ty {
-        TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => {}
-        TypeRef::List(t) | TypeRef::Option(t) | TypeRef::Map(_, t) => collect_nominals(t, out),
-        TypeRef::Result(a, b) => {
-            collect_nominals(a, out);
-            collect_nominals(b, out);
-        }
-        TypeRef::Record(id) | TypeRef::Enum(id) => {
-            if let Some(idx) = type_index(*id) {
-                out.insert(idx);
-            }
-        }
-    }
-}
-
-fn def_member_types(def: &TypeDef) -> Vec<&TypeRef> {
-    match def {
-        TypeDef::Record { fields, .. } => fields.iter().map(|f| &f.ty).collect(),
-        TypeDef::Enum { variants, .. } => variants.iter().flat_map(|v| v.payload.iter()).collect(),
-    }
-}
-
 struct PendingType<'a> {
     module: usize,
     name: String,
@@ -1786,34 +1752,13 @@ pub fn collect_globals<'a>(
         }
     }
 
-    // Pass 3: reject recursive types, then compute exact depths.
-    let edges: Vec<BTreeSet<usize>> = defs
-        .iter()
-        .map(|def| {
-            let mut out = BTreeSet::new();
-            for ty in def_member_types(def) {
-                collect_nominals(ty, &mut out);
-            }
-            out
-        })
-        .collect();
+    // Pass 3: analyze nominal type graph, reject unproductive cycles, and check depths.
+    let type_graph = TypeGraph::analyze(&defs);
     for (idx, pending) in pending_types.iter().enumerate() {
-        if reaches(&edges, idx, idx) {
-            diags.error_hint(
-                "E0110",
-                pending.span,
-                format!(
-                    "recursive type `{}` is not supported in v0.1",
-                    pending.name
-                ),
-                "recursive records and enums (directly or through List, Map, Option, or Result) are deferred past v0.1",
-            );
-        }
-    }
-    let type_depths = compute_type_depths(&defs);
-    for (idx, pending) in pending_types.iter().enumerate() {
-        if let Some(Some(depth)) = type_depths.get(idx)
-            && *depth > limits.max_type_depth
+        if type_graph.is_unproductive_index(idx) {
+            report_unproductive_cycle(&type_graph, &pending_types, idx, pending, diags);
+        } else if let Some(depth) = type_graph.decl_depth(idx)
+            && depth > limits.max_type_depth
         {
             diags.error(
                 "E0111",
@@ -1856,7 +1801,7 @@ pub fn collect_globals<'a>(
         expect_fns: Vec::new(),
         expect_consts: Vec::new(),
         max_type_depth: limits.max_type_depth,
-        type_depths,
+        type_graph,
     };
 
     // Pass 4a: externs first so capability clauses (`uses [...]`) can resolve canonical names.
@@ -2596,77 +2541,250 @@ fn resolve_type_def<'a>(
     }
 }
 
-/// Type of a scalar literal, or `None` (after reporting `E0204`) for a non-finite float.
-fn const_lit_type(
+/// Type of a constant literal checked against `expected`, reporting one diagnostic per
+/// problem.
+///
+/// Without an expected type a non-empty list or map takes its element (or value) type from
+/// the first element whose type does not depend on context: `["a", "b"]` is
+/// `List<String>`, `[[], [1]]` is `List<List<Int>>`, and `["a": [1.5]]` is
+/// `Map<String, List<Float>>`. Every other element is then checked against that type, so
+/// `[1, 2.5]` reports the `Float` element. An empty `[]` or `[:]` needs an expected type.
+fn const_type(
+    globals: &Globals<'_>,
+    name: &str,
     lit: &ConstLit,
     span: Span,
-    what: &str,
+    expected: Option<&TypeRef>,
     diags: &mut Diags<'_>,
 ) -> Option<TypeRef> {
-    Some(match lit {
-        ConstLit::Unit => TypeRef::Unit,
-        ConstLit::Bool(_) => TypeRef::Bool,
-        ConstLit::Int(_) => TypeRef::Int,
+    let scalar = match lit {
+        ConstLit::Unit => Some(TypeRef::Unit),
+        ConstLit::Bool(_) => Some(TypeRef::Bool),
+        ConstLit::Int(_) => Some(TypeRef::Int),
         ConstLit::Float(f) => {
             if !f.is_finite() {
-                diags.error("E0204", span, format!("{what} must be finite"));
+                diags.error("E0204", span, "float constants must be finite");
                 return None;
             }
-            TypeRef::Float
+            Some(TypeRef::Float)
         }
-        ConstLit::String(_) => TypeRef::String,
-        ConstLit::StringList(_) => TypeRef::List(alloc::boxed::Box::new(TypeRef::String)),
-    })
+        ConstLit::String(_) => Some(TypeRef::String),
+        ConstLit::StringList(_) | ConstLit::List(_) | ConstLit::Map(_) => None,
+    };
+    if let Some(found) = scalar {
+        return match expected {
+            Some(want) if *want != found => {
+                let msg = format!(
+                    "expected `{}`, found `{}`",
+                    globals.display(want),
+                    globals.display(&found)
+                );
+                if *want == TypeRef::Float && found == TypeRef::Int {
+                    diags.error_hint(
+                        "E0200",
+                        span,
+                        msg,
+                        "every element of a constant collection has one type; write a Float literal such as `2.0`",
+                    );
+                } else {
+                    diags.error(
+                        "E0200",
+                        span,
+                        format!("{msg}; every element of a constant collection has one type"),
+                    );
+                }
+                None
+            }
+            _ => Some(found),
+        };
+    }
+    let items: Vec<(&ConstLit, Span)> = match lit {
+        ConstLit::StringList(items) => items
+            .iter()
+            .map(|i| (&STRING_PLACEHOLDER, i.span))
+            .collect(),
+        ConstLit::List(items) => items.iter().map(|i| (&i.value, i.span)).collect(),
+        ConstLit::Map(entries) => {
+            return const_map_type(globals, name, entries, span, expected, diags);
+        }
+        _ => Vec::new(),
+    };
+    let elem = match expected {
+        Some(TypeRef::List(elem)) => (**elem).clone(),
+        Some(other) => {
+            diags.error(
+                "E0200",
+                span,
+                format!("expected `{}`, found a list", globals.display(other)),
+            );
+            return None;
+        }
+        None => {
+            let Some(&(seed, seed_span)) = items.iter().find(|(lit, _)| const_is_inferable(lit))
+            else {
+                diags.error_hint(
+                    "E0201",
+                    span,
+                    if items.is_empty() {
+                        "cannot infer the element type of an empty list"
+                    } else {
+                        "cannot infer the element type of a list of empty collections"
+                    },
+                    format!("annotate the constant, e.g. `const {name}: List<String> = []`"),
+                );
+                return None;
+            };
+            const_type(globals, name, seed, seed_span, None, diags)?
+        }
+    };
+    let mut ok = true;
+    for (item, item_span) in items {
+        ok &= const_type(globals, name, item, item_span, Some(&elem), diags).is_some();
+    }
+    ok.then(|| TypeRef::List(alloc::boxed::Box::new(elem)))
 }
 
-/// Whether `target` is reachable from `start` through at least one edge.
-fn reaches(edges: &[BTreeSet<usize>], start: usize, target: usize) -> bool {
-    let mut visited = BTreeSet::new();
-    let mut work: Vec<usize> = edges
-        .get(start)
-        .map(|e| e.iter().copied().collect())
-        .unwrap_or_default();
-    while let Some(node) = work.pop() {
-        if node == target {
-            return true;
+/// Stand-in for the elements of a [`ConstLit::StringList`], which are always strings.
+static STRING_PLACEHOLDER: ConstLit = ConstLit::String(String::new());
+
+fn const_map_type(
+    globals: &Globals<'_>,
+    name: &str,
+    entries: &[(morrow_syntax::ConstItem, morrow_syntax::ConstItem)],
+    span: Span,
+    expected: Option<&TypeRef>,
+    diags: &mut Diags<'_>,
+) -> Option<TypeRef> {
+    let (key, value) = match expected {
+        Some(TypeRef::Map(k, v)) => (*k, (**v).clone()),
+        Some(other) => {
+            diags.error(
+                "E0200",
+                span,
+                format!("expected `{}`, found a map", globals.display(other)),
+            );
+            return None;
         }
-        if visited.insert(node)
-            && let Some(next) = edges.get(node)
-        {
-            work.extend(next.iter().copied());
+        None => {
+            let Some((first_key, _)) = entries.first() else {
+                diags.error_hint(
+                    "E0201",
+                    span,
+                    "cannot infer the key and value types of an empty map",
+                    format!(
+                        "annotate the constant, e.g. `const {name}: Map<String, String> = [:]`"
+                    ),
+                );
+                return None;
+            };
+            let key = match first_key.value {
+                ConstLit::Int(_) => MapKeyType::Int,
+                ConstLit::String(_) => MapKeyType::String,
+                _ => {
+                    diags.error(
+                        "E0205",
+                        first_key.span,
+                        "map keys must be `Int` or `String`",
+                    );
+                    return None;
+                }
+            };
+            let Some((_, seed)) = entries.iter().find(|(_, v)| const_is_inferable(&v.value)) else {
+                diags.error_hint(
+                    "E0201",
+                    span,
+                    "cannot infer the value type of a map of empty collections",
+                    format!("annotate the constant, e.g. `const {name}: Map<String, List<String>> = ...`"),
+                );
+                return None;
+            };
+            (
+                key,
+                const_type(globals, name, &seed.value, seed.span, None, diags)?,
+            )
         }
+    };
+    let key_ty = match key {
+        MapKeyType::Int => TypeRef::Int,
+        MapKeyType::String => TypeRef::String,
+    };
+    let mut ok = true;
+    for (k, v) in entries {
+        ok &= const_type(globals, name, &k.value, k.span, Some(&key_ty), diags).is_some();
+        ok &= const_type(globals, name, &v.value, v.span, Some(&value), diags).is_some();
     }
-    false
+    ok.then(|| TypeRef::Map(key, alloc::boxed::Box::new(value)))
 }
 
-/// Exact depth of every acyclic user type, computed by iterative relaxation (no recursion
-/// through nominal types, so pathological type chains cannot exhaust the native stack).
-fn compute_type_depths(defs: &[TypeDef]) -> Vec<Option<u32>> {
-    let mut depths: Vec<Option<u32>> = alloc::vec![None; defs.len()];
-    loop {
-        let mut progress = false;
-        for (idx, def) in defs.iter().enumerate() {
-            if depths.get(idx).copied().flatten().is_some() {
-                continue;
-            }
-            let mut max_inner: Option<u32> = Some(0);
-            for ty in def_member_types(def) {
-                max_inner = match (max_inner, type_ref_depth(ty, &depths)) {
-                    (Some(acc), Some(d)) => Some(acc.max(d)),
-                    _ => None,
-                };
-            }
-            if let Some(inner) = max_inner
-                && let Some(slot) = depths.get_mut(idx)
-            {
-                *slot = Some(inner.saturating_add(1));
-                progress = true;
-            }
-        }
-        if !progress {
-            return depths;
-        }
+/// Whether a constant literal has a type without any expected type: scalars, and
+/// collections with at least one element (or value) that does.
+fn const_is_inferable(lit: &ConstLit) -> bool {
+    match lit {
+        ConstLit::StringList(items) => !items.is_empty(),
+        ConstLit::List(items) => items.iter().any(|i| const_is_inferable(&i.value)),
+        ConstLit::Map(entries) => entries.iter().any(|(_, v)| const_is_inferable(&v.value)),
+        _ => true,
     }
+}
+
+/// Report `E0110` for a user type in an unproductive cycle.
+fn report_unproductive_cycle(
+    type_graph: &TypeGraph,
+    pending_types: &[PendingType<'_>],
+    idx: usize,
+    pending: &PendingType<'_>,
+    diags: &mut Diags<'_>,
+) {
+    let kind = match pending.item {
+        Item::Enum(_) => "enum",
+        _ => "record",
+    };
+    let partners: Vec<&PendingType<'_>> = type_graph
+        .scc_members(idx)
+        .iter()
+        .copied()
+        .filter(|&member| member != idx)
+        .filter_map(|member| pending_types.get(member))
+        .take(5)
+        .collect();
+    let message = if partners.is_empty() {
+        format!("recursive {kind} `{}` has no finite value", pending.name)
+    } else {
+        let mut names = String::new();
+        for (i, partner) in partners.iter().take(4).enumerate() {
+            if i > 0 {
+                names.push_str(", ");
+            }
+            names.push('`');
+            names.push_str(&partner.name);
+            names.push('`');
+        }
+        if partners.len() > 4 {
+            names.push_str(", ...");
+        }
+        format!(
+            "recursive {kind} `{}` has no finite value (cycles through {names})",
+            pending.name
+        )
+    };
+    let hint = match pending.item {
+        Item::Enum(_) => {
+            "add a base variant with a finite payload, or wrap the recursive payload in `Option<...>`, `List<...>`, `Map<K, ...>`, or a `Result` with a finite side"
+        }
+        _ => {
+            "break the cycle through `Option<...>`, `List<...>`, `Map<K, ...>`, a `Result` with a finite side, or an `enum` with a finite base variant"
+        }
+    };
+    let mut diag = Diagnostic::error("E0110", pending.span, message)
+        .with_label("values of this type cannot terminate")
+        .with_hint(hint);
+    if let Some(first) = partners.first() {
+        diag = diag.with_secondary_label(
+            first.span,
+            format!("cycle also passes through `{}`", first.name),
+        );
+    }
+    diags.report(diag);
 }
 
 fn resolve_sig(
@@ -2708,44 +2826,70 @@ fn resolve_const<'a>(
     decl: &'a morrow_syntax::ConstDecl,
     diags: &mut Diags<'_>,
 ) -> Option<ConstEntry<'a>> {
-    let lit_ty = const_lit_type(&decl.value, decl.span, "float constants", diags)?;
-    if decl.ty.is_none() && matches!(decl.value, ConstLit::StringList(_)) {
-        diags.error(
-            "E0034",
-            decl.span,
-            format!(
-                "constant `{}` needs an explicit `List<String>` type annotation",
-                decl.name
-            ),
-        );
-        return None;
-    }
-    if let Some(ann) = &decl.ty {
-        reject_refined(
+    let want = match &decl.ty {
+        Some(ann) => {
+            reject_refined(
+                globals,
+                module,
+                ann,
+                None,
+                "used as the type of a constant",
+                diags,
+            );
+            Some(globals.resolve_annotation(module, ann, diags)?)
+        }
+        None => None,
+    };
+    let collection = matches!(
+        decl.value,
+        ConstLit::StringList(_) | ConstLit::List(_) | ConstLit::Map(_)
+    );
+    let ty = if collection {
+        const_type(
             globals,
-            module,
-            ann,
-            None,
-            "used as the type of a constant",
+            &decl.name,
+            &decl.value,
+            decl.span,
+            want.as_ref(),
             diags,
-        );
-        let want = globals.resolve_annotation(module, ann, diags)?;
-        if want != lit_ty {
+        )?
+    } else {
+        let found = const_type(globals, &decl.name, &decl.value, decl.span, None, diags)?;
+        if let Some(want) = &want
+            && *want != found
+        {
             diags.error(
                 "E0200",
                 decl.span,
                 format!(
                     "constant `{}` is annotated `{}` but its value has type `{}`",
                     decl.name,
-                    globals.display(&want),
-                    globals.display(&lit_ty)
+                    globals.display(want),
+                    globals.display(&found)
                 ),
             );
             return None;
         }
+        found
+    };
+    if want.is_none() && !globals.check_depth(&ty, decl.span, diags) {
+        return None;
+    }
+    if decl.is_pub && module == globals.graph.root && !is_pub_const_type(&ty) {
+        diags.error_hint(
+            "E0034",
+            decl.span,
+            format!(
+                "root `pub const {}` has type `{}`, which program metadata cannot store",
+                decl.name,
+                globals.display(&ty)
+            ),
+            "a root `pub const` must be `Unit`, `Bool`, `Int`, `Float`, `String`, or `List<String>`; drop `pub`, or return the value from a `pub fn`",
+        );
+        return None;
     }
     Some(ConstEntry {
         value: &decl.value,
-        ty: lit_ty,
+        ty,
     })
 }

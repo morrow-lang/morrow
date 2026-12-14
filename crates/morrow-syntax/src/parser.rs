@@ -36,13 +36,13 @@ use alloc::vec::Vec;
 use morrow_core::{Applicability, CompileLimits, Diagnostic, Fix, SourceId, Span, TextEdit};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, CapName, CapSpec, ConstDecl, ConstLit, ConstStr, ContractClause,
-    ContractKind, ContractMessage, EnumDecl, ExpectConstDecl, ExpectFnDecl, Expr, ExprKind,
-    ExternFnDecl, FieldDecl, FnDecl, FormatAlign, FormatRadix, FormatSpec, Ident, ImplDecl,
-    ImplMethod, ImportDecl, Item, LValue, LValueStep, MAX_FORMAT_PRECISION, MAX_FORMAT_WIDTH,
-    MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl, RecordUpdateExpr,
-    Refinement, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr, TypeExprKind,
-    UnaryOp, VariantDecl, WhileLetStmt,
+    AssignOp, BinOp, Block, CapName, CapSpec, ConstDecl, ConstItem, ConstLit, ConstStr,
+    ContractClause, ContractKind, ContractMessage, EnumDecl, ExpectConstDecl, ExpectFnDecl, Expr,
+    ExprKind, ExternFnDecl, FieldDecl, FnDecl, FormatAlign, FormatRadix, FormatSpec, Ident,
+    ImplDecl, ImplMethod, ImportDecl, Item, LValue, LValueStep, MAX_FORMAT_PRECISION,
+    MAX_FORMAT_WIDTH, MatchArm, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl,
+    RecordUpdateExpr, Refinement, Stmt, StmtKind, StringPart, TestDecl, TypeAliasDecl, TypeExpr,
+    TypeExprKind, UnaryOp, VariantDecl, WhileLetStmt,
 };
 use crate::lexer::{lex, lex_with_base};
 use crate::token::{FStringTokenPart, Token, TokenKind as T};
@@ -934,7 +934,7 @@ impl<'d> Parser<'d> {
         };
         self.expect(&T::Eq, "`=`")?;
         let value = if self.at(&T::LBracket) {
-            self.parse_const_list(ty.is_some())?
+            self.parse_const_collection()?
         } else {
             self.parse_const_lit()?
         };
@@ -990,38 +990,95 @@ impl<'d> Parser<'d> {
         Some(value)
     }
 
-    /// Parse a `List<String>` constant literal; the current token is `[`.
-    fn parse_const_list(&mut self, annotated: bool) -> Option<ConstLit> {
+    /// Parse a constant list or map literal; the current token is `[`.
+    ///
+    /// Elements are constant literals or nested collections. A list whose elements are all
+    /// plain strings (including `[]`) stays a [`ConstLit::StringList`]; the resolver infers
+    /// and checks element types.
+    fn parse_const_collection(&mut self) -> Option<ConstLit> {
         let open = self.bump();
-        if !annotated {
-            self.error(
-                "E0034",
-                open.span,
-                "a list `const` needs an explicit `List<String>` type annotation",
-            );
-        }
-        let (items, _) = self.comma_list(&T::RBracket, "`]`", |p| {
-            let span = p.peek_span();
-            if let T::String(value) = p.peek().clone() {
-                p.bump();
-                Some(ConstStr { value, span })
-            } else {
-                p.error(
-                    "E0034",
-                    span,
-                    "list `const` elements must be plain String literals",
-                );
-                None
-            }
-        })?;
-        Some(ConstLit::StringList(items))
+        self.guarded(|p| {
+            p.grow(open.span)?;
+            p.with_mode(Mode::Delim, |p| {
+                if p.eat(&T::Colon) {
+                    p.expect(&T::RBracket, "`]`")?;
+                    return Some(ConstLit::Map(Vec::new()));
+                }
+                let mut items: Vec<ConstItem> = Vec::new();
+                let mut entries: Vec<(ConstItem, ConstItem)> = Vec::new();
+                let mut is_map: Option<bool> = None;
+                while !p.at(&T::RBracket) {
+                    if matches!(p.peek(), T::Eof) {
+                        p.error_expected("`]`");
+                        return None;
+                    }
+                    let item = p.parse_const_item()?;
+                    let map_entry = p.at(&T::Colon);
+                    match is_map {
+                        None => is_map = Some(map_entry),
+                        Some(expected) if expected != map_entry => {
+                            let span = p.peek_span();
+                            p.error(
+                                "E0034",
+                                if map_entry { span } else { item.span },
+                                "a constant collection cannot mix list elements and `key: value` map entries",
+                            );
+                            return None;
+                        }
+                        Some(_) => {}
+                    }
+                    if map_entry {
+                        p.bump();
+                        let value = p.parse_const_item()?;
+                        entries.push((item, value));
+                    } else {
+                        items.push(item);
+                    }
+                    if !p.eat(&T::Comma) {
+                        break;
+                    }
+                }
+                p.expect(&T::RBracket, "`]`")?;
+                if is_map == Some(true) {
+                    return Some(ConstLit::Map(entries));
+                }
+                if items.iter().all(|i| matches!(i.value, ConstLit::String(_))) {
+                    let strings = items
+                        .into_iter()
+                        .filter_map(|i| match i.value {
+                            ConstLit::String(value) => Some(ConstStr {
+                                value,
+                                span: i.span,
+                            }),
+                            _ => None,
+                        })
+                        .collect();
+                    return Some(ConstLit::StringList(strings));
+                }
+                Some(ConstLit::List(items))
+            })
+        })
+    }
+
+    /// One element, key, or value inside a constant collection literal.
+    fn parse_const_item(&mut self) -> Option<ConstItem> {
+        let start = self.peek_span();
+        let value = if self.at(&T::LBracket) {
+            self.parse_const_collection()?
+        } else {
+            self.parse_const_lit()?
+        };
+        Some(ConstItem {
+            value,
+            span: self.span_from(start),
+        })
     }
 
     fn const_error(&mut self, span: Span) {
         self.error(
             "E0034",
             span,
-            "`const` value must be a Unit, Bool, Int, Float, or plain String literal",
+            "`const` value must be a Unit, Bool, Int, Float, or plain String literal, or a list or map of them",
         );
     }
 

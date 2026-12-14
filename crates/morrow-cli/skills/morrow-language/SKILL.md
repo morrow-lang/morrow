@@ -56,7 +56,7 @@ Pass `--lib name=path/to/iface.mr` (repeatable) if no `morrow.toml` sits in or a
 - **Function contracts (`requires` / `ensures`):** write them between the signature and the body (`requires b != 0 else "b must not be zero"`, `ensures result >= 0`). `result` names the return value. They always run, on entry and on every return path. A call that always breaks a precondition is `E0420`; a return that always breaks a postcondition is `E0421`. A runtime failure traps with `AssertionFailed` at the broken clause; the `else` message appears in compile-time diagnostics.
 - **Property tests with `assume(cond)`:** a `test "name"(x: Int, ...)` with typed parameters runs on generated inputs and shrinks failures. `assume(cond)` discards inputs that miss a precondition. Outside a `test` block it is `E0430`; use `requires` or an early return instead.
 - **Ordinal mock lambdas:** a `mock` may take one extra trailing `Int`, the 0-based ordinal of this call among the test's calls to that extern: `mock charge = |cents, call| if call == 0 { Ok("ch_1") } else { Err("declined") }`. Generated tests from `morrow impact --save-test` and `morrow replay --save-test` use this for repeated calls.
-- **No recursive user types:** Built-in generics (`List`, `Map`, `Option`, `Result`) plus flat records and enums avoid cycles, so the VM runs with reference counting and zero GC pauses.
+- **Trees.** Give recursive records and enums a finite base case such as `children: List<Section> = []` or `None`. Use `const FAVORITES = ["dark", "light"]` for literal lists and `plugins.concat(["night_only"])` to append. Annotate empty lists when context cannot determine the element type.
 
 ## Verified module example
 

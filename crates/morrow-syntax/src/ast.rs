@@ -239,8 +239,19 @@ pub enum ConstLit {
     Int(i64),
     Float(f64),
     String(String),
-    /// `["git", "gh"]`; only valid as the value of a `const` annotated `List<String>`.
+    /// `["git", "gh"]` or an empty `[]`: a list whose elements are all plain strings.
     StringList(Vec<ConstStr>),
+    /// `[1, 2]`, `[["a"], []]`: a list with at least one element that is not a plain string.
+    List(Vec<ConstItem>),
+    /// `[:]`, `["rs": "rust"]`, `[1: [2.0]]`: a map literal of constant keys and values.
+    Map(Vec<(ConstItem, ConstItem)>),
+}
+
+/// One element, key, or value of a constant collection literal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstItem {
+    pub value: ConstLit,
+    pub span: Span,
 }
 
 /// One plain string element of a [`ConstLit::StringList`].

@@ -64,16 +64,18 @@ pub struct CanonicalSignature {
 impl CanonicalSignature {
     /// Render `sig` against `types`.
     pub fn of(types: &TypeTable, sig: &FnSig) -> Self {
-        let mut defs = BTreeMap::new();
+        let defs = reachable_defs(types, sig.params.iter().chain([&sig.ret]))
+            .map(|def| (def.name().to_owned(), canonical_type_def(types, def)))
+            .collect();
         let mut out = String::from("(");
         for (i, param) in sig.params.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
             }
-            render_type(types, param, &mut defs, &mut out);
+            render_type(types, param, &mut out);
         }
         out.push_str(") -> ");
-        render_type(types, &sig.ret, &mut defs, &mut out);
+        render_type(types, &sig.ret, &mut out);
         Self {
             signature: out,
             types: defs,
@@ -161,12 +163,48 @@ fn check_parts<'a>(
     Ok(())
 }
 
-fn render_type(
-    types: &TypeTable,
-    ty: &TypeRef,
-    defs: &mut BTreeMap<String, String>,
-    out: &mut String,
-) {
+/// Follow nominal edges on a worklist. Each definition renders its members by
+/// name, so neither long cycles nor shared subgraphs expand the native stack.
+pub(crate) fn reachable_defs<'a>(
+    types: &'a TypeTable,
+    roots: impl IntoIterator<Item = &'a TypeRef>,
+) -> impl Iterator<Item = &'a TypeDef> {
+    let mut work: Vec<_> = roots.into_iter().collect();
+    work.reverse();
+    let mut seen = std::collections::BTreeSet::new();
+    std::iter::from_fn(move || {
+        while let Some(ty) = work.pop() {
+            match ty {
+                TypeRef::List(t) | TypeRef::Map(_, t) | TypeRef::Option(t) => work.push(t),
+                TypeRef::Result(a, b) => {
+                    work.push(b);
+                    work.push(a);
+                }
+                TypeRef::Record(id) | TypeRef::Enum(id) => {
+                    let Some(def) = types.get(*id) else {
+                        continue;
+                    };
+                    if !seen.insert(def.name()) {
+                        continue;
+                    }
+                    match def {
+                        TypeDef::Record { fields, .. } => {
+                            work.extend(fields.iter().rev().map(|f| &f.ty));
+                        }
+                        TypeDef::Enum { variants, .. } => {
+                            work.extend(variants.iter().flat_map(|v| &v.payload).rev());
+                        }
+                    }
+                    return Some(def);
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+fn render_type(types: &TypeTable, ty: &TypeRef, out: &mut String) {
     match ty {
         TypeRef::Unit => out.push_str("Unit"),
         TypeRef::Bool => out.push_str("Bool"),
@@ -175,7 +213,7 @@ fn render_type(
         TypeRef::String => out.push_str("String"),
         TypeRef::List(inner) => {
             out.push_str("List<");
-            render_type(types, inner, defs, out);
+            render_type(types, inner, out);
             out.push('>');
         }
         TypeRef::Map(key, value) => {
@@ -183,19 +221,19 @@ fn render_type(
                 MapKeyType::Int => "Map<Int, ",
                 MapKeyType::String => "Map<String, ",
             });
-            render_type(types, value, defs, out);
+            render_type(types, value, out);
             out.push('>');
         }
         TypeRef::Option(inner) => {
             out.push_str("Option<");
-            render_type(types, inner, defs, out);
+            render_type(types, inner, out);
             out.push('>');
         }
         TypeRef::Result(ok, err) => {
             out.push_str("Result<");
-            render_type(types, ok, defs, out);
+            render_type(types, ok, out);
             out.push_str(", ");
-            render_type(types, err, defs, out);
+            render_type(types, err, out);
             out.push('>');
         }
         TypeRef::Record(id) | TypeRef::Enum(id) => {
@@ -203,15 +241,7 @@ fn render_type(
                 out.push_str("<unknown type>");
                 return;
             };
-            let name = def.name();
-            out.push_str(name);
-            if defs.contains_key(name) {
-                return;
-            }
-            // Reserve the name first so recursive types terminate.
-            defs.insert(name.to_owned(), String::new());
-            let text = render_def(types, def, defs);
-            defs.insert(name.to_owned(), text);
+            out.push_str(def.name());
         }
     }
 }
@@ -219,10 +249,6 @@ fn render_type(
 /// Canonical structural form of one nominal type: `record { x: Int, y: Int }` or
 /// `enum { A, B(Int) }`. Nested nominal types appear by name.
 pub fn canonical_type_def(types: &TypeTable, def: &TypeDef) -> String {
-    render_def(types, def, &mut BTreeMap::new())
-}
-
-fn render_def(types: &TypeTable, def: &TypeDef, defs: &mut BTreeMap<String, String>) -> String {
     let mut out = String::new();
     match def {
         TypeDef::Record { fields, .. } => {
@@ -231,7 +257,7 @@ fn render_def(types: &TypeTable, def: &TypeDef, defs: &mut BTreeMap<String, Stri
                 out.push_str(if i == 0 { " " } else { ", " });
                 out.push_str(&field.name);
                 out.push_str(": ");
-                render_type(types, &field.ty, defs, &mut out);
+                render_type(types, &field.ty, &mut out);
             }
             out.push_str(if fields.is_empty() { "}" } else { " }" });
         }
@@ -246,7 +272,7 @@ fn render_def(types: &TypeTable, def: &TypeDef, defs: &mut BTreeMap<String, Stri
                         if j > 0 {
                             out.push_str(", ");
                         }
-                        render_type(types, ty, defs, &mut out);
+                        render_type(types, ty, &mut out);
                     }
                     out.push(')');
                 }

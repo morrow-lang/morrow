@@ -289,3 +289,45 @@ pub fn board_scan() -> Bool uses [editor.line_count, editor.line_text] {
     );
     check(&board, "board_scan", &[], true);
 }
+
+#[test]
+#[ignore = "requires ZEILE_REPO with commit 3624604"]
+fn inferred_start_page_and_config_extension() {
+    const PIN: &str = "3624604d14aad63b0e7602430a49ee13451393df";
+    let repo = std::env::var_os("ZEILE_REPO").unwrap();
+    let editor = blob(&repo, PIN, "plugins/editor.mr");
+    let start = blob(&repo, PIN, "plugins/zeile_start.mr");
+    let inferred = start.replace("const FAVORITES: List<String>", "const FAVORITES");
+    assert_ne!(inferred, start);
+    let build = |text: &str| {
+        let mut sources = SourceSet::new();
+        sources.add("editor", &editor).unwrap();
+        sources.add("main", text).unwrap();
+        compile(&sources, "main", &morrow::CompileLimits::default())
+    };
+    assert!(build(&inferred).unwrap().find_export("view").is_some());
+    let extension = r#"
+import editor
+pub fn main() -> Bool {
+    let base = editor.EditorConfig()
+    let extra = editor.EditorConfig(..base, plugins: base.plugins.concat(["night_only"]))
+    extra.plugins.len() == base.plugins.len() + 1 && extra.plugins.last() == Some("night_only")
+}
+"#;
+    let broken = extension.replace(".concat([\"night_only\"])", " + [\"night_only\"]");
+    let error = build(&broken).unwrap_err();
+    let diag = error
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "E0204")
+        .unwrap();
+    assert!(diag.hint.as_deref().unwrap().contains(".concat("));
+    let mut session = morrow::Session::new(build(extension).unwrap());
+    assert_eq!(
+        session
+            .call(&mut morrow::NoopHost, "main", &[], LIMITS)
+            .unwrap()
+            .value,
+        HostValue::Bool(true)
+    );
+}

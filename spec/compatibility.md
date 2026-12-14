@@ -35,6 +35,7 @@ Terms used here:
 
 - `MRBC` format versions `2` and `3` and builtin table versions `2` and `3` are frozen. v1.x adds no opcodes, builtins, sections, header flags, or trap kinds (see [bytecode.md](bytecode.md) Section 6).
 - **Decoding:** Every v1.x decoder accepts every image the v1.0 decoder accepts. Every v1.x VM runs it with the same value or trap, `fuel_used`, and `mem_peak`.
+- **Recursive declarations since 1.3.** A type ID can refer back to a record or enum with a finite base case. Earlier verifiers reject such images. Upgrade all readers before distributing them. Existing images use the same representation and keep their behavior.
 - **Encoding:** `encode` keeps writing the lowest version that can represent the program, so `encode(decode(bytes)) == bytes`.
 - **Identical-image reproducibility:** The same image, arguments, limits, and host replies give bit-for-bit identical results on every v1.x VM, platform, and port. This is the guarantee to rely on.
 - **Cross-release recompilation:** Compiling the same source with two different releases may produce different images, and so different `fuel_used` and `mem_peak`. Canonical lowering is fixed within a release, not across releases. Hosts that set exact fuel or memory budgets, store fuel goldens, or keep checkpoints and transcripts should ship and pin the image, not the source.

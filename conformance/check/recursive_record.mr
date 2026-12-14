@@ -1,7 +1,7 @@
 //! expect: diagnostics E0110
 record Node {
     value: Int,
-    next: Option<Node>,
+    next: Node,
 }
 
 pub fn main() -> Int {

@@ -17,7 +17,7 @@ use std::fmt;
 
 use morrow_bytecode::Program;
 use morrow_core::json::JsonWriter;
-use morrow_core::{FnSig, MapKeyType, TypeDef, TypeRef, TypeTable};
+use morrow_core::{FnSig, TypeDef, TypeTable};
 
 use crate::json_read::{self, Json};
 
@@ -35,119 +35,16 @@ pub struct Signature {
 
 /// Render `sig` in canonical structural form.
 pub fn signature(types: &TypeTable, sig: &FnSig) -> Signature {
-    let mut defs = BTreeMap::new();
-    let mut out = String::from("(");
-    for (i, param) in sig.params.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        render_type(types, param, &mut defs, &mut out);
-    }
-    out.push_str(") -> ");
-    render_type(types, &sig.ret, &mut defs, &mut out);
+    let canonical = crate::schema::CanonicalSignature::of(types, sig);
     Signature {
-        signature: out,
-        types: defs,
+        signature: canonical.signature,
+        types: canonical.types,
     }
 }
 
-fn render_type(
-    types: &TypeTable,
-    ty: &TypeRef,
-    defs: &mut BTreeMap<String, String>,
-    out: &mut String,
-) {
-    match ty {
-        TypeRef::Unit => out.push_str("Unit"),
-        TypeRef::Bool => out.push_str("Bool"),
-        TypeRef::Int => out.push_str("Int"),
-        TypeRef::Float => out.push_str("Float"),
-        TypeRef::String => out.push_str("String"),
-        TypeRef::List(inner) => {
-            out.push_str("List<");
-            render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        TypeRef::Map(key, value) => {
-            out.push_str(match key {
-                MapKeyType::Int => "Map<Int, ",
-                MapKeyType::String => "Map<String, ",
-            });
-            render_type(types, value, defs, out);
-            out.push('>');
-        }
-        TypeRef::Option(inner) => {
-            out.push_str("Option<");
-            render_type(types, inner, defs, out);
-            out.push('>');
-        }
-        TypeRef::Result(ok, err) => {
-            out.push_str("Result<");
-            render_type(types, ok, defs, out);
-            out.push_str(", ");
-            render_type(types, err, defs, out);
-            out.push('>');
-        }
-        TypeRef::Record(id) | TypeRef::Enum(id) => {
-            let Some(def) = types.get(*id) else {
-                out.push_str("<unknown type>");
-                return;
-            };
-            let name = def.name();
-            out.push_str(name);
-            if defs.contains_key(name) {
-                return;
-            }
-            defs.insert(name.to_owned(), String::new());
-            let text = render_def_into(types, def, defs);
-            defs.insert(name.to_owned(), text);
-        }
-    }
-}
-
-/// Canonical structural form of one nominal type definition, such as
-/// `record { x: Int, y: Float }` or `enum { A, B(Int) }`.
+/// Canonical structural form of one nominal type definition.
 pub fn render_def(types: &TypeTable, def: &TypeDef) -> String {
-    render_def_into(types, def, &mut BTreeMap::new())
-}
-
-fn render_def_into(
-    types: &TypeTable,
-    def: &TypeDef,
-    defs: &mut BTreeMap<String, String>,
-) -> String {
-    let mut out = String::new();
-    match def {
-        TypeDef::Record { fields, .. } => {
-            out.push_str("record {");
-            for (i, field) in fields.iter().enumerate() {
-                out.push_str(if i == 0 { " " } else { ", " });
-                out.push_str(&field.name);
-                out.push_str(": ");
-                render_type(types, &field.ty, defs, &mut out);
-            }
-            out.push_str(if fields.is_empty() { "}" } else { " }" });
-        }
-        TypeDef::Enum { variants, .. } => {
-            out.push_str("enum {");
-            for (i, variant) in variants.iter().enumerate() {
-                out.push_str(if i == 0 { " " } else { ", " });
-                out.push_str(&variant.name);
-                if !variant.payload.is_empty() {
-                    out.push('(');
-                    for (j, ty) in variant.payload.iter().enumerate() {
-                        if j > 0 {
-                            out.push_str(", ");
-                        }
-                        render_type(types, ty, defs, &mut out);
-                    }
-                    out.push(')');
-                }
-            }
-            out.push_str(if variants.is_empty() { "}" } else { " }" });
-        }
-    }
-    out
+    crate::schema::canonical_type_def(types, def)
 }
 
 /// One extern or export of a [`Contract`].

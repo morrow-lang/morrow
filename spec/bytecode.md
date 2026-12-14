@@ -1,4 +1,4 @@
-# Morrow v1.2 Bytecode Format & ISA
+# Morrow v1.3 Bytecode Format & ISA
 
 ## 1. Instruction Encoding
 
@@ -178,7 +178,7 @@ Little-endian binary layout:
 - **Direct list slice loops.** In `for x in xs.slice(lo, hi)`, the compiler evaluates the receiver and bounds once in source order. It retains the original list snapshot and visits only the clamped half-open interval. Indexed loops expose a zero-based index relative to the slice. Empty and inverted ranges have no iterations. The loop uses existing integer and list instructions and allocates no slice. Mutating the original list can still copy it. A slice used as a value retains normal allocation semantics. Recompilation can change fuel and peak memory.
 - **Loops:** `for x in list` evaluates `list` into a hidden local snapshot, loops `idx = 0..len` via `Load snap; Load idx; ListGet`. `for k, v in map` uses `MapEntryAt`. `for i in lo..hi` evaluates `lo` and `hi` once.
 - **Verification on load (`decode` / `validate`):**
-  1. Checks magic, minimal required versions, exact total length, hard caps (4 MiB image, 4,096 locals+stack per frame, type depth <= 32, acyclic type graph).
+  1. Checks magic, minimal required versions, exact total length, hard caps (4 MiB image, 4,096 locals+stack per frame, type depth <= 32, a finite base case for each cyclic record or enum as defined in [types.md](types.md#type-graph-constraints)).
   2. Checks every UTF-8 string, finite normalized float constant, and table index bound.
   3. Verifies every function's jump targets, fallthrough termination (`Ret` or `Trap`), builtin table version compatibility, and abstract stack-height consistency at every PC and control-flow join (zero underflow, never exceeds `max_stack`).
   4. Only validated images produce a `Program`.

@@ -178,7 +178,7 @@ rejected instead of silently comparing a `Bool` with `c`. Combine the tests with
         code: "E0034",
         title: "value is not a constant expression",
         explanation: "`const` values and record field defaults are evaluated without running \
-code. A `const` must be a Unit, Bool, Int, Float, plain String, or List<String> literal. A \
+code. Use scalar literals or homogeneous lists and maps of literals. Annotate ambiguous empty collections. Root `pub const` metadata supports Unit, Bool, Int, Float, plain String and List<String>. A \
 record field default may also be `None`, `Some(..)`, `Ok(..)`, `Err(..)`, an enum variant, a \
 list or map literal (`[]` and `[:]` take their types from the field), a nested record \
 constructor such as `Plugins()` or `Plugins(allow_env: [\"HOME\"])` (which fills its own \
@@ -257,11 +257,14 @@ module-qualified at every call site so capability usage stays visible.",
     },
     Entry {
         code: "E0110",
-        title: "recursive type or alias",
-        explanation: "A type alias expands to itself, or a record or enum contains itself. \
-Values must have a finite, statically known shape; refer to related values by id instead.",
-        broken: "type Id = Id",
-        fixed: "type Id = Int",
+        title: "infinite recursive type, cyclic alias, or cyclic default",
+        explanation: "A type alias expands to itself, a recursive record or enum has no finite \
+value, or a record field default evaluates itself in a cycle. Recursive records and enums are \
+allowed when each recursive type has a finite value. Break the cycle through `Option<...>`, `List<...>`, \
+`Map<K, ...>`, a `Result` with a finite side, or an `enum` with a finite base variant. Type \
+aliases expand transparently, so they can never be cyclic.",
+        broken: "record Node {\n    value: Int,\n    next: Node,\n}",
+        fixed: "record Node {\n    value: Int,\n    next: Option<Node>,\n}",
         verify: Verify::Both,
     },
     Entry {
@@ -313,7 +316,7 @@ The hint suggests the closest existing name; methods are called with `()`.",
         code: "E0204",
         title: "invalid operation for this type",
         explanation: "An operator, compound assignment, or loop form does not apply to the \
-operand types, for example `-=` on a `String`, or two loop variables over a range.",
+operand types, for example `-=` on a `String`, or two loop variables over a range. Join lists with `left.concat(right)` instead of `+`.",
         broken: "fn sum() -> Int {\n    let mut total = 0\n    for i, x in 0..3 {\n        total += x\n    }\n    total\n}",
         fixed: "fn sum() -> Int {\n    let mut total = 0\n    for x in 0..3 {\n        total += x\n    }\n    total\n}",
         verify: Verify::Both,

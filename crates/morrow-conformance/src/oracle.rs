@@ -656,17 +656,10 @@ impl Interp<'_> {
                 if name == "None" {
                     return Ok(Val::none());
                 }
-                match self.defs.consts.get(name.as_str()) {
-                    Some(ConstLit::Unit) => Ok(Val::Unit),
-                    Some(ConstLit::Bool(b)) => Ok(Val::Bool(*b)),
-                    Some(ConstLit::Int(n)) => Ok(Val::Int(*n)),
-                    Some(ConstLit::Float(f)) => canon(*f),
-                    Some(ConstLit::String(s)) => Ok(Val::Str(s.clone())),
-                    Some(ConstLit::StringList(items)) => Ok(Val::List(
-                        items.iter().map(|i| Val::Str(i.value.clone())).collect(),
-                    )),
-                    None => unsupported(format!("unresolved name `{name}`")),
-                }
+                self.defs.consts.get(name.as_str()).map_or_else(
+                    || unsupported(format!("unresolved name `{name}`")),
+                    |lit| const_val(lit),
+                )
             }
             ExprKind::VariantPath {
                 module: None,
@@ -1617,6 +1610,32 @@ fn list_method(mut items: Vec<Val>, method: &str, args: &[Val]) -> R<Val> {
             Ok(Val::List(out))
         }
         _ => unsupported(format!("List.{method}")),
+    }
+}
+
+/// Value of a constant literal; collections are rebuilt at every use.
+fn const_val(lit: &ConstLit) -> R<Val> {
+    match lit {
+        ConstLit::Unit => Ok(Val::Unit),
+        ConstLit::Bool(b) => Ok(Val::Bool(*b)),
+        ConstLit::Int(n) => Ok(Val::Int(*n)),
+        ConstLit::Float(f) => canon(*f),
+        ConstLit::String(s) => Ok(Val::Str(s.clone())),
+        ConstLit::StringList(items) => Ok(Val::List(
+            items.iter().map(|i| Val::Str(i.value.clone())).collect(),
+        )),
+        ConstLit::List(items) => items
+            .iter()
+            .map(|i| const_val(&i.value))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Val::List),
+        ConstLit::Map(entries) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in entries {
+                out.insert(to_key(const_val(&k.value)?)?, const_val(&v.value)?);
+            }
+            Ok(Val::Map(out))
+        }
     }
 }
 

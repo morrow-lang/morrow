@@ -540,6 +540,18 @@ fn record_field_types(
     }
 }
 
+/// A legal tree can exceed the conversion limit. Preserve the exact trap of
+/// previously accepted acyclic images, and only inspect the graph on failure.
+#[cold]
+pub(crate) fn value_depth_trap(program: &Program) -> TrapKind {
+    let graph = morrow_core::TypeGraph::analyze_table(&program.types);
+    if (0..graph.len()).any(|i| graph.is_cyclic_index(i)) {
+        TrapKind::CallDepthExceeded
+    } else {
+        TrapKind::BadBytecode
+    }
+}
+
 /// Accumulates the logical bytes of an export tree while checking that the resulting
 /// `1 + work_fuel(total)` charge is still affordable, so exponential sharing cannot force
 /// unbounded native work before fuel is charged.
@@ -588,7 +600,7 @@ fn measure_rec(
     depth: u32,
 ) -> Result<bool, TrapKind> {
     if depth > MAX_TYPE_DEPTH {
-        return Err(TrapKind::BadBytecode);
+        return Err(value_depth_trap(program));
     }
     let next = depth.saturating_add(1);
     let heap = m.heap;
@@ -723,7 +735,7 @@ fn export_rec(
     depth: u32,
 ) -> Result<HostValue, TrapKind> {
     if depth > MAX_TYPE_DEPTH {
-        return Err(TrapKind::BadBytecode);
+        return Err(value_depth_trap(program));
     }
     let next = depth.saturating_add(1);
     match (expected, val) {

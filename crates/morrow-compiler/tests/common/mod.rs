@@ -606,6 +606,15 @@ pub fn const_lit_expr(lit: ConstLit) -> Expr {
                 })
                 .collect(),
         ),
+        ConstLit::List(items) => {
+            ExprKind::List(items.into_iter().map(|i| const_lit_expr(i.value)).collect())
+        }
+        ConstLit::Map(entries) => ExprKind::Map(
+            entries
+                .into_iter()
+                .map(|(k, v)| (const_lit_expr(k.value), const_lit_expr(v.value)))
+                .collect(),
+        ),
     };
     Expr { kind, span: sp() }
 }

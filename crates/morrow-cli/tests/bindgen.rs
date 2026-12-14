@@ -2114,3 +2114,32 @@ fn bindgen_contract_includes_expect_capability_ceilings() {
         "expected capability violation for `lookup`: {errs:#?}"
     );
 }
+
+#[test]
+fn recursive_list_layout_compiles_and_inline_cycles_get_guidance() {
+    let dir = scratch("recursive");
+    let source = dir.join("tree.mr");
+    let bindings = dir.join("tree.rs");
+    let interface = format!("tree={}", path(&source));
+    fs::write(&source, "pub record Section { name: String, children: List<Section> }\npub extern fn show(s: Section)\n").unwrap();
+    bindgen(&["--interface", &interface], &bindings);
+    compile(&rustc(), &bindings, "lib", &dir.join("tree.rlib"), &[]);
+    fs::write(
+        &source,
+        "pub record Node { next: Option<Node> }\npub extern fn show(n: Node)\n",
+    )
+    .unwrap();
+    for lang in ["rust", "zig", "swift"] {
+        let output = morrow(&["bindgen", "--lang", lang, "--interface", &interface]);
+        assert!(!output.status.success());
+        assert!(
+            text(&output.stderr).contains("recursive inline storage"),
+            "{}",
+            text(&output.stderr)
+        );
+    }
+    assert_exit(
+        &morrow(&["bindgen", "--lang", "contract", "--interface", &interface]),
+        0,
+    );
+}

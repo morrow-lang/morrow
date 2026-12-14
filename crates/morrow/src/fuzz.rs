@@ -45,8 +45,7 @@ pub const DEFAULT_SHRINK_LIMIT: u64 = 200;
 const MAX_DRAWS: usize = 1 << 16;
 /// Total collection elements (list items, map entries, string characters) per case.
 const ELEMENT_BUDGET: u32 = 2048;
-/// Safety net against malformed type tables; real types nest far less deeply.
-const MAX_GEN_DEPTH: u32 = 128;
+const MAX_GEN_DEPTH: u32 = morrow_core::limits::MAX_TYPE_DEPTH;
 /// Candidate runs allowed per accepted shrink step.
 const ATTEMPTS_PER_STEP: u64 = 32;
 
@@ -374,17 +373,120 @@ fn variant(type_name: &str, name: &str, fields: Vec<HostValue>) -> HostValue {
     }
 }
 
+/// Minimum height of a finite value. A collection can be empty, and an
+/// option can be None. Only explicit type syntax recurses on the native stack.
+fn height(ty: &TypeRef, heights: &[u32]) -> u32 {
+    match ty {
+        TypeRef::Result(ok, err) => height(ok, heights)
+            .min(height(err, heights))
+            .saturating_add(1),
+        TypeRef::Record(id) | TypeRef::Enum(id) => {
+            id.0.checked_sub(morrow_core::USER_TYPE_START)
+                .and_then(|i| heights.get(usize::from(i)))
+                .copied()
+                .unwrap_or(u32::MAX)
+        }
+        _ => 0,
+    }
+}
+
+fn payload_height<'a>(fields: impl Iterator<Item = &'a TypeRef>, heights: &[u32]) -> u32 {
+    fields
+        .map(|t| height(t, heights).saturating_add(1))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Stop expanding recursive choices while there is still room for a base case.
+/// A bounded fixed point also handles mutually recursive enums.
+fn tree_heights(types: &TypeTable) -> Vec<u32> {
+    if types.defs().is_empty() {
+        return Vec::new();
+    }
+    let graph = morrow_core::TypeGraph::analyze_table(types);
+    if !(0..graph.len()).any(|i| graph.is_cyclic_index(i)) {
+        return Vec::new();
+    }
+    let mut heights = vec![u32::MAX; graph.len()];
+    for _ in 0..=MAX_GEN_DEPTH {
+        let mut changed = false;
+        for (i, def) in types.defs().iter().enumerate() {
+            let h = match def {
+                TypeDef::Record { fields, .. } => {
+                    payload_height(fields.iter().map(|f| &f.ty), &heights)
+                }
+                TypeDef::Enum { variants, .. } => variants
+                    .iter()
+                    .map(|v| payload_height(v.payload.iter(), &heights))
+                    .min()
+                    .unwrap_or(u32::MAX),
+            };
+            if let Some(slot) = heights.get_mut(i)
+                && h < *slot
+            {
+                *slot = h;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    heights
+}
+
 struct Generator<'a, 't> {
     types: &'a TypeTable,
     draws: Draws<'t>,
+    heights: Vec<u32>,
+    remaining: usize,
 }
 
 impl Generator<'_, '_> {
+    fn variant_index(
+        &mut self,
+        variants: &[morrow_core::VariantDef],
+        depth: u32,
+        short: bool,
+    ) -> Option<usize> {
+        let recursive = !self.heights.is_empty();
+        // Draw `0` selects the simplest variant: fewest payloads, then declaration
+        // order.
+        let mut order: Vec<usize> = (0..variants.len()).collect();
+        order.sort_by_key(|&idx| variants.get(idx).map_or(0, |v| v.payload.len()));
+        if recursive {
+            order.retain(|&i| {
+                variants.get(i).is_some_and(|v| {
+                    v.payload
+                        .iter()
+                        .all(|t| height(t, &self.heights) < MAX_GEN_DEPTH.saturating_sub(depth))
+                })
+            });
+            order.sort_by_key(|&i| {
+                variants
+                    .get(i)
+                    .map(|v| payload_height(v.payload.iter(), &self.heights))
+            });
+        }
+        let chosen = if short {
+            *order.first()?
+        } else {
+            pick(&order, &mut self.draws, *order.first()?)
+        };
+        Some(chosen)
+    }
+
     fn value(&mut self, ty: &TypeRef, depth: u32) -> Option<HostValue> {
         if depth > MAX_GEN_DEPTH {
             return None;
         }
+        self.remaining = self.remaining.checked_sub(1)?;
         let next = depth.saturating_add(1);
+        let recursive = !self.heights.is_empty();
+        let short = recursive && (depth >= 6 || self.remaining < 1024);
+        let fits = |t: &TypeRef| {
+            !recursive || height(t, &self.heights) <= MAX_GEN_DEPTH.saturating_sub(next)
+        };
         Some(match ty {
             TypeRef::Unit => HostValue::Unit,
             TypeRef::Bool => HostValue::Bool(self.draws.below(2) == 1),
@@ -393,7 +495,8 @@ impl Generator<'_, '_> {
             TypeRef::String => HostValue::String(gen_string(&mut self.draws, depth)),
             TypeRef::List(inner) => {
                 let mut items = Vec::new();
-                while self.draws.more(items.len(), depth) {
+                let grow = !short && fits(inner);
+                while grow && self.draws.more(items.len(), depth) {
                     items.push(self.value(inner, next)?);
                 }
                 HostValue::List(items)
@@ -401,7 +504,8 @@ impl Generator<'_, '_> {
             TypeRef::Map(key_ty, val_ty) => {
                 let mut entries: BTreeMap<MapKey, HostValue> = BTreeMap::new();
                 let mut len = 0_usize;
-                while self.draws.more(len, depth) {
+                let grow = !short && fits(val_ty);
+                while grow && self.draws.more(len, depth) {
                     len = len.saturating_add(1);
                     let key = match key_ty {
                         MapKeyType::Int => MapKey::Int(gen_int(&mut self.draws)),
@@ -415,7 +519,7 @@ impl Generator<'_, '_> {
                 HostValue::Map(entries.into_iter().collect())
             }
             TypeRef::Option(inner) => {
-                if self.draws.below(4) == 0 {
+                if short || !fits(inner) || self.draws.below(4) == 0 {
                     variant("Option", "None", Vec::new())
                 } else {
                     let value = self.value(inner, next)?;
@@ -423,7 +527,12 @@ impl Generator<'_, '_> {
                 }
             }
             TypeRef::Result(ok, err) => {
-                if self.draws.below(2) == 0 {
+                let choose_ok = if short {
+                    height(ok, &self.heights) <= height(err, &self.heights)
+                } else {
+                    fits(ok) && (!fits(err) || self.draws.below(2) == 0)
+                };
+                if choose_ok {
                     let value = self.value(ok, next)?;
                     variant("Result", "Ok", vec![value])
                 } else {
@@ -448,11 +557,7 @@ impl Generator<'_, '_> {
                 let Some(TypeDef::Enum { name, variants }) = self.types.get(*id) else {
                     return None;
                 };
-                // Draw `0` selects the simplest variant: fewest payloads, then declaration
-                // order.
-                let mut order: Vec<usize> = (0..variants.len()).collect();
-                order.sort_by_key(|&idx| variants.get(idx).map_or(0, |v| v.payload.len()));
-                let chosen = pick(&order, &mut self.draws, 0);
+                let chosen = self.variant_index(variants, depth, short)?;
                 let def = variants.get(chosen)?;
                 let mut values = Vec::with_capacity(def.payload.len());
                 for payload in &def.payload {
@@ -480,6 +585,8 @@ pub(crate) fn generate_from_seed(
 ) -> Option<(Vec<HostValue>, Vec<u64>)> {
     Generator {
         types,
+        heights: tree_heights(types),
+        remaining: MAX_DRAWS,
         draws: Draws::stream(stream_seed),
     }
     .args(params)
@@ -493,6 +600,8 @@ pub fn generate_from_tape(
 ) -> Option<(Vec<HostValue>, Vec<u64>)> {
     Generator {
         types,
+        heights: tree_heights(types),
+        remaining: MAX_DRAWS,
         draws: Draws::tape(tape),
     }
     .args(params)

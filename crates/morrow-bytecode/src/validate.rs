@@ -11,8 +11,8 @@ use core::fmt::Display;
 
 use morrow_core::limits::{MAX_FRAME_SLOTS, MAX_TYPE_DEPTH};
 use morrow_core::{
-    FnSig, OPTION_TYPE_ID, RESULT_TYPE_ID, TrapKind, TypeDef, TypeId, TypeRef, TypeTable,
-    USER_TYPE_START, canonicalize_float,
+    FnSig, OPTION_TYPE_ID, RESULT_TYPE_ID, TrapKind, TypeDef, TypeGraph, TypeId, TypeRef,
+    TypeTable, USER_TYPE_START, canonicalize_float,
 };
 
 use crate::opcode::{BuiltinId, Op, decode_inst, unpack_variant};
@@ -85,7 +85,7 @@ fn validate_pub_consts(program: &Program) -> Result<(), DecodeError> {
 
 fn validate_type_refs(program: &Program) -> Result<(), DecodeError> {
     for (i, ty) in program.type_refs.iter().enumerate() {
-        check_type_ref(&program.types, ty, None, &alloc::format!("type_ref #{i}"))?;
+        check_type_ref(&program.types, ty, &alloc::format!("type_ref #{i}"))?;
     }
     Ok(())
 }
@@ -171,12 +171,10 @@ fn user_index(table: &TypeTable, id: TypeId) -> Option<usize> {
 }
 
 /// Check that `ty` is well-formed: nominal references resolve to the right kind
-/// of definition and nesting stays within `MAX_TYPE_DEPTH`. Nominal user types
-/// referenced from `ty` are appended to `refs` (if given).
+/// of definition and nesting stays within `MAX_TYPE_DEPTH`.
 fn check_type_ref(
     table: &TypeTable,
     ty: &TypeRef,
-    mut refs: Option<&mut Vec<usize>>,
     context: &dyn Display,
 ) -> Result<(), DecodeError> {
     // Iterative walk with explicit depth so deep in-memory types cannot overflow
@@ -199,29 +197,23 @@ fn check_type_ref(
                 pending.push((e, next));
             }
             TypeRef::Record(id) => {
-                let idx = user_index(table, *id)
-                    .filter(|&i| matches!(table.defs().get(i), Some(TypeDef::Record { .. })));
-                let Some(idx) = idx else {
+                let is_record = user_index(table, *id)
+                    .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Record { .. })));
+                if !is_record {
                     return Err(err(alloc::format!(
                         "{context}: type #{} is not a record",
                         id.0
                     )));
-                };
-                if let Some(refs) = refs.as_deref_mut() {
-                    refs.push(idx);
                 }
             }
             TypeRef::Enum(id) => {
-                let idx = user_index(table, *id)
-                    .filter(|&i| matches!(table.defs().get(i), Some(TypeDef::Enum { .. })));
-                let Some(idx) = idx else {
+                let is_enum = user_index(table, *id)
+                    .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Enum { .. })));
+                if !is_enum {
                     return Err(err(alloc::format!(
                         "{context}: type #{} is not an enum",
                         id.0
                     )));
-                };
-                if let Some(refs) = refs.as_deref_mut() {
-                    refs.push(idx);
                 }
             }
         }
@@ -231,18 +223,16 @@ fn check_type_ref(
 
 fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
     let defs = table.defs();
-    let mut edges: Vec<Vec<usize>> = Vec::with_capacity(defs.len());
     for def in defs {
         let name = def.name();
         if name.is_empty() {
             return Err(err("type definition has an empty name"));
         }
-        let mut refs = Vec::new();
         match def {
             TypeDef::Record { fields, .. } => {
                 for field in fields {
                     let ctx = alloc::format!("field `{name}.{}`", field.name);
-                    check_type_ref(table, &field.ty, Some(&mut refs), &ctx)?;
+                    check_type_ref(table, &field.ty, &ctx)?;
                 }
             }
             TypeDef::Enum { variants, .. } => {
@@ -255,62 +245,18 @@ fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
                 for variant in variants {
                     let ctx = alloc::format!("variant `{name}::{}`", variant.name);
                     for ty in &variant.payload {
-                        check_type_ref(table, ty, Some(&mut refs), &ctx)?;
+                        check_type_ref(table, ty, &ctx)?;
                     }
                 }
             }
         }
-        edges.push(refs);
     }
-    check_acyclic(defs, &edges)
-}
-
-/// Three-color iterative DFS over the nominal type graph.
-fn check_acyclic(defs: &[TypeDef], edges: &[Vec<usize>]) -> Result<(), DecodeError> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Color {
-        White,
-        Gray,
-        Black,
-    }
-
-    let mut color = vec![Color::White; defs.len()];
-    for root in 0..defs.len() {
-        if color.get(root) != Some(&Color::White) {
-            continue;
-        }
-        // Stack of (node, index of next outgoing edge to explore).
-        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
-        if let Some(c) = color.get_mut(root) {
-            *c = Color::Gray;
-        }
-        while let Some(top) = stack.last_mut() {
-            let (node, next_edge) = *top;
-            let target = edges.get(node).and_then(|e| e.get(next_edge)).copied();
-            let Some(target) = target else {
-                if let Some(c) = color.get_mut(node) {
-                    *c = Color::Black;
-                }
-                stack.pop();
-                continue;
-            };
-            top.1 = next_edge.saturating_add(1);
-            match color.get(target) {
-                Some(Color::White) => {
-                    if let Some(c) = color.get_mut(target) {
-                        *c = Color::Gray;
-                    }
-                    stack.push((target, 0));
-                }
-                Some(Color::Gray) => {
-                    let name = defs.get(target).map_or("?", TypeDef::name);
-                    return Err(err(alloc::format!(
-                        "recursive type: `{name}` contains itself"
-                    )));
-                }
-                Some(Color::Black) | None => {}
-            }
-        }
+    let graph = TypeGraph::analyze(defs);
+    if let Some(idx) = graph.unproductive_indices().next() {
+        let name = defs.get(idx).map_or("?", TypeDef::name);
+        return Err(err(alloc::format!(
+            "recursive type: `{name}` has no finite value"
+        )));
     }
     Ok(())
 }
@@ -318,10 +264,10 @@ fn check_acyclic(defs: &[TypeDef], edges: &[Vec<usize>]) -> Result<(), DecodeErr
 fn validate_sig(table: &TypeTable, sig: &FnSig, owner: &dyn Display) -> Result<(), DecodeError> {
     for (i, p) in sig.params.iter().enumerate() {
         let ctx = alloc::format!("{owner} parameter {i}");
-        check_type_ref(table, p, None, &ctx)?;
+        check_type_ref(table, p, &ctx)?;
     }
     let ctx = alloc::format!("{owner} return type");
-    check_type_ref(table, &sig.ret, None, &ctx)
+    check_type_ref(table, &sig.ret, &ctx)
 }
 
 // ---------------------------------------------------------------------------

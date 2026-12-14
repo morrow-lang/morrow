@@ -1,0 +1,9 @@
+//! call: main()
+//! expect: value ["zeile-dark", "zeile-light", "tokyo-night", "night_only"]
+const FAVORITES = ["zeile-dark", "zeile-light", "tokyo-night"]
+const MORE = ["none": [], "extra": ["night_only"]]
+
+pub fn main() -> List<String> {
+    let additions = [[], MORE["extra"]]
+    FAVORITES.concat(additions[1])
+}

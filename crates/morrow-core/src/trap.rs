@@ -106,7 +106,7 @@ impl TrapKind {
                 "script exceeded its logical memory cap; shrink intermediate lists/strings or raise Limits.memory_bytes"
             }
             Self::CallDepthExceeded => {
-                "call stack exceeded Limits.call_depth; check for unbounded recursion"
+                "check Limits.call_depth and keep exported or JSON values within 32 levels of nesting"
             }
             Self::IntegerOverflow => {
                 "checked 64-bit integer arithmetic overflowed; use `std.math.checked_add`/`checked_sub`/`checked_mul` for fallible math"

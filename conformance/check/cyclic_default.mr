@@ -1,0 +1,4 @@
+//! expect: diagnostics E0110
+record Node { children: List<Node> = [Node()] }
+
+pub fn main() {}

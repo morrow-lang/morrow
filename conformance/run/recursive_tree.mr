@@ -1,0 +1,15 @@
+//! call: main()
+//! expect: value true
+pub record Section {
+    name: String,
+    children: List<Section> = [],
+}
+
+pub fn main() -> Bool {
+    let child = Section(name: "Files")
+    let root = Section(name: "Start", children: [child])
+    let copy: Result<Section, String> = root.to_json().parse_json()
+    let mut changed = root
+    changed.children.push(root)
+    copy == Ok(root) && root.children.len() == 1 && changed.children[1] == root
+}

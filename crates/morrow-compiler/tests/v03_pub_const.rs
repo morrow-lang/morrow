@@ -150,11 +150,14 @@ pub fn main() -> String {
 }
 
 #[test]
-fn list_constants_need_a_list_of_string_annotation() {
-    assert_eq!(
-        error_codes(&[("main", "const A = [\"x\"]\npub fn main() -> Int { 1 }")]),
-        ["E0034"]
-    );
+fn list_constants_infer_their_type_from_a_nonempty_literal() {
+    // Morrow 1.3: a nonempty list of plain strings is a `List<String>` without annotation.
+    let program = compile(&[(
+        "main",
+        "pub const A = [\"x\", \"y\"]\npub fn main() -> Int { A.len() }",
+    )]);
+    assert_eq!(program.pub_const_strings("A"), Some(vec!["x", "y"]));
+    assert_eq!(run(&program, "main", vec![]), Ok(V::Int(2)));
     assert_eq!(
         error_codes(&[(
             "main",
@@ -162,12 +165,63 @@ fn list_constants_need_a_list_of_string_annotation() {
         )]),
         ["E0200"]
     );
+    // An empty list still needs a type, reported once.
+    assert_eq!(
+        error_codes(&[("main", "const A = []\npub fn main() -> Int { 1 }")]),
+        ["E0201"]
+    );
     // A type alias that resolves to `List<String>` is fine.
     let program = compile(&[(
         "main",
         "type Names = List<String>\npub const A: Names = [\"x\"]\npub fn main() -> Int { A.len() }",
     )]);
     assert_eq!(program.pub_const_strings("A"), Some(vec!["x"]));
+}
+
+#[test]
+fn collection_constants_infer_nested_lists_and_maps() {
+    let src = r#"
+const WIDTHS = [10, 20, -3]
+const RATIOS = [[], [1.5, 2.0]]
+const ICONS = ["rs": "rust", "go": "gopher"]
+const GROUPS = [2: [["b"]], 1: []]
+const EMPTY: Map<String, List<Int>> = [:]
+
+pub fn main() -> String {
+    let mut w = WIDTHS
+    w.push(1)
+    let total = w.len() + WIDTHS.len()
+    let rs = ICONS["rs"]
+    f"{total}:{RATIOS[1][0]}:{rs}:{GROUPS[2][0][0]}:{GROUPS[1].len()}:{EMPTY.len()}"
+}
+"#;
+    let program = compile(&[("main", src)]);
+    assert_eq!(
+        run(&program, "main", vec![]),
+        Ok(V::Str("7:1.5:rust:b:0:0".into()))
+    );
+}
+
+#[test]
+fn collection_constants_report_one_precise_error() {
+    let codes =
+        |src: &str| error_codes(&[("main", &format!("{src}\npub fn main() -> Int {{ 1 }}"))]);
+    assert_eq!(codes("const A = [1, 2.5]"), ["E0200"]);
+    assert_eq!(codes("const A = [[], []]"), ["E0201"]);
+    assert_eq!(codes("const A = [:]"), ["E0201"]);
+    assert_eq!(codes("const A = [1.5: 2]"), ["E0205"]);
+    assert_eq!(codes("const A = [1, \"a\": 2]"), ["E0034"]);
+    assert_eq!(
+        codes("const A: Map<String, Int> = [\"a\": \"b\"]"),
+        ["E0200"]
+    );
+    // Root metadata stores only scalars and `List<String>`.
+    assert_eq!(codes("pub const A = [1, 2]"), ["E0034"]);
+    // A non-root `pub const` collection is fine.
+    let lib = "pub const SIZES = [1, 2]";
+    let main = "import lib\npub fn main() -> Int { lib.SIZES.len() }";
+    let program = compile(&[("main", main), ("lib", lib)]);
+    assert_eq!(run(&program, "main", vec![]), Ok(V::Int(2)));
 }
 
 const STD_REGEX: &str = "\

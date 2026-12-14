@@ -83,7 +83,7 @@ Compilation has no access to the filesystem, network, clock, or environment. Mod
 
 **Mitigations:** `decode` (`crates/morrow-bytecode/src/codec.rs`) and `validate` (`crates/morrow-bytecode/src/validate.rs`) run before any image becomes a `Program`. They check:
 
-- magic, exact versions, `total_len` equal to the input length, 4 MiB image cap, 4,096 locals plus stack slots per frame, type depth at most 32, at most 256 enum variants, and an acyclic type graph;
+- magic, exact versions, `total_len` equal to the input length, 4 MiB image cap, 4,096 locals plus stack slots per frame, type depth at most 32, at most 256 enum variants, and a finite base case for every cyclic type;
 - valid UTF-8 in every string, finite and normalized float constants, and every table index;
 - every jump target inside its function, every function ending in `Ret` or `Trap`, builtin table compatibility, and a consistent abstract stack height at every instruction and join (no underflow, never above `max_stack`).
 

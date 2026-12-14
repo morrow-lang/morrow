@@ -139,12 +139,9 @@ fn duplicate_and_reserved_definitions_are_e0104() {
 // ----- type graph ----------------------------------------------------------------------------
 
 #[test]
-fn recursive_types_are_e0110() {
-    expect_main_error(
+fn productive_recursive_types_are_accepted() {
+    for items in [
         vec![record(false, "Node", vec![("next", t_opt(ty("Node")))])],
-        "E0110",
-    );
-    expect_main_error(
         vec![
             enum_(
                 false,
@@ -153,14 +150,52 @@ fn recursive_types_are_e0110() {
             ),
             record(false, "Wrap", vec![("tree", ty("Tree"))]),
         ],
-        "E0110",
-    );
-    expect_main_error(
         vec![record(
             false,
             "M",
             vec![("m", t_map(ty("String"), ty("M")))],
         )],
+        vec![record(
+            false,
+            "R",
+            vec![("r", t_res(ty("R"), ty("String")))],
+        )],
+    ] {
+        let (hir, diags) = check_mods(&[("main", module(items))], "main");
+        assert!(hir.is_some(), "{diags:#?}");
+    }
+}
+
+#[test]
+fn unproductive_recursive_types_are_e0110() {
+    expect_main_error(
+        vec![record(false, "Loop", vec![("next", ty("Loop"))])],
+        "E0110",
+    );
+    expect_main_error(
+        vec![
+            record(false, "A", vec![("b", ty("B"))]),
+            record(false, "B", vec![("a", ty("A"))]),
+        ],
+        "E0110",
+    );
+    expect_main_error(
+        vec![enum_(false, "Inf", vec![("Next", vec![ty("Inf")])])],
+        "E0110",
+    );
+    expect_main_error(
+        vec![record(false, "R", vec![("r", t_res(ty("R"), ty("R")))])],
+        "E0110",
+    );
+    expect_main_error(
+        vec![
+            enum_(false, "Never", vec![]),
+            enum_(
+                false,
+                "Dead",
+                vec![("Loop", vec![ty("Dead")]), ("Stop", vec![ty("Never")])],
+            ),
+        ],
         "E0110",
     );
 }

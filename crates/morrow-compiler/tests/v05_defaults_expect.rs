@@ -331,14 +331,26 @@ pub fn main() {}
 
 #[test]
 fn recursive_records_with_defaults_do_not_loop() {
-    let main = r"
+    // Productive recursive types whose defaults themselves form a cycle are rejected with E0110.
+    let cyclic_default = r"
 record A { b: Option<B> = Some(B()) }
 record B { a: A = A() }
 pub fn main() {}
 ";
-    let found = codes(&[("main", main)]);
+    let found = codes(&[("main", cyclic_default)]);
     assert!(found.iter().all(|c| c == "E0110"), "{found:?}");
     assert_ne!(found.len(), 0);
+
+    // Productive recursive records with finite defaults compile cleanly.
+    let finite_default = r"
+record Node {
+    value: Int = 0,
+    next: Option<Node> = None,
+    children: List<Node> = [],
+}
+pub fn main() {}
+";
+    let _ = compile(&[("main", finite_default)]);
 }
 
 #[test]

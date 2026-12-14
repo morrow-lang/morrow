@@ -224,14 +224,14 @@ fn exported_alias_is_usable_across_modules() {
 
 #[test]
 fn cyclic_type_alias_is_reported() {
-    let diag = error(
-        &[(
-            "main",
-            "type A = B\ntype B = A\n\npub fn main() -> Int {\n    1\n}\n",
-        )],
-        "E0110",
-    );
-    assert!(diag.message.contains("expands to itself"), "{diag:#?}");
+    for src in [
+        "type A = B\ntype B = A\n\npub fn main() -> Int {\n    1\n}\n",
+        "type A = Option<A>\n\npub fn main() -> Int {\n    1\n}\n",
+        "type A = List<A>\n\npub fn main() -> Int {\n    1\n}\n",
+    ] {
+        let diag = error(&[("main", src)], "E0110");
+        assert!(diag.message.contains("expands to itself"), "{diag:#?}");
+    }
 }
 
 // ----- while let -----------------------------------------------------------------------------

@@ -27,10 +27,11 @@ use core::fmt::Write as _;
 use morrow_core::{CompileLimits, Diagnostic, Severity, SourceId, Span};
 
 use crate::ast::{
-    AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstLit, ContractClause, ContractMessage,
-    EnumDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FnDecl, Ident, ImplDecl, ImplMethod,
-    Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind, RecordDecl,
-    RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind, UnaryOp,
+    AssignOp, BinOp, Block, CapSpec, ConstDecl, ConstItem, ConstLit, ContractClause,
+    ContractMessage, EnumDecl, ExpectFnDecl, Expr, ExprKind, ExternFnDecl, FnDecl, Ident, ImplDecl,
+    ImplMethod, Item, LValue, LValueStep, MockDecl, Module, Param, Pattern, PatternKind,
+    RecordDecl, RecordUpdateExpr, Stmt, StmtKind, StringPart, TestDecl, TypeExpr, TypeExprKind,
+    UnaryOp,
 };
 use crate::lexer::{lex, shebang_line};
 use crate::parser::parse;
@@ -906,8 +907,106 @@ impl Formatter<'_> {
             );
             return;
         }
+        if let ConstLit::List(items) = &d.value {
+            let multi = self.region_is_multiline(d.span.start, d.span.end);
+            self.delimited(
+                ListLayout {
+                    open: "[",
+                    close: "]",
+                    multi,
+                    end: d.span.end,
+                    indent: 0,
+                },
+                items,
+                |item| item.span,
+                |f, item, _| {
+                    let text = f.const_item_text(item);
+                    f.push(&text);
+                },
+            );
+            return;
+        }
+        if let ConstLit::Map(entries) = &d.value
+            && !entries.is_empty()
+        {
+            let multi = self.region_is_multiline(d.span.start, d.span.end);
+            self.delimited(
+                ListLayout {
+                    open: "[",
+                    close: "]",
+                    multi,
+                    end: d.span.end,
+                    indent: 0,
+                },
+                entries,
+                |(k, v)| k.span.merge(v.span),
+                |f, (k, v), _| {
+                    let text = format!("{}: {}", f.const_item_text(k), f.const_item_text(v));
+                    f.push(&text);
+                },
+            );
+            return;
+        }
         let text = self.const_lit_text(&d.value, d.span);
         self.push(&text);
+    }
+
+    /// Single-line spelling of one element, key, or value of a constant collection.
+    fn const_item_text(&self, item: &ConstItem) -> String {
+        match &item.value {
+            ConstLit::String(s) => self.string_text(item.span, s),
+            ConstLit::Int(v) => {
+                let sign = if *v < 0 { "-" } else { "" };
+                let digits = self.src(item.span.start, item.span.end).trim();
+                let digits = digits.strip_prefix('-').unwrap_or(digits).trim_start();
+                let span = Span::new(
+                    item.span.source,
+                    item.span
+                        .end
+                        .saturating_sub(u32::try_from(digits.len()).unwrap_or(0)),
+                    item.span.end,
+                );
+                let body = self.number_text(span, || v.unsigned_abs().to_string());
+                format!("{sign}{body}")
+            }
+            ConstLit::Float(v) => {
+                let sign = if v.is_sign_negative() { "-" } else { "" };
+                let digits = self.src(item.span.start, item.span.end).trim();
+                let digits = digits.strip_prefix('-').unwrap_or(digits).trim_start();
+                let span = Span::new(
+                    item.span.source,
+                    item.span
+                        .end
+                        .saturating_sub(u32::try_from(digits.len()).unwrap_or(0)),
+                    item.span.end,
+                );
+                let body = self.number_text(span, || format!("{:?}", v.abs()));
+                format!("{sign}{body}")
+            }
+            ConstLit::Unit => "()".to_string(),
+            ConstLit::Bool(b) => b.to_string(),
+            ConstLit::StringList(items) => {
+                let parts: Vec<String> = items
+                    .iter()
+                    .map(|i| self.string_text(i.span, &i.value))
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            }
+            ConstLit::List(items) => {
+                let parts: Vec<String> = items.iter().map(|i| self.const_item_text(i)).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            ConstLit::Map(entries) if entries.is_empty() => "[:]".to_string(),
+            ConstLit::Map(entries) => {
+                let parts: Vec<String> = entries
+                    .iter()
+                    .map(|(k, v)| {
+                        format!("{}: {}", self.const_item_text(k), self.const_item_text(v))
+                    })
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            }
+        }
     }
 
     /// Spelling of a constant literal that is the last literal inside `decl`.
@@ -923,6 +1022,8 @@ impl Formatter<'_> {
                     .collect();
                 format!("[{}]", parts.join(", "))
             }
+            // Non-empty collections are laid out by `const_decl`; only `[:]` reaches here.
+            ConstLit::List(_) | ConstLit::Map(_) => "[:]".to_string(),
             ConstLit::Int(v) => {
                 let sign = if *v < 0 { "-" } else { "" };
                 let body = self.const_number(decl, || v.unsigned_abs().to_string());

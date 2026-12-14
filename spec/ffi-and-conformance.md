@@ -1,4 +1,4 @@
-# Morrow v1.2 Host API, C99 ABI & Conformance
+# Morrow v1.3 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
@@ -19,6 +19,10 @@ The Rust facade exposes a compile-once, link-once, run-many lifecycle:
    - `let out = instance.call(&mut vm, &mut state, "complete", &args, limits)?;`
    - Returns `Outcome { value: HostValue, stats: RunStats }` on success. A failed call returns `CallError::Trap(Trap)` or `CallError::ExportNotFound(String)`.
    - `IntoValue` and `FromValue` traits provide ergonomic conversion for Rust primitives, `String`, `Vec<T>`, `Option<T>`, `Result<T, E>`, and `BTreeMap<K, V>`.
+
+### Repeated Rust host calls
+
+`Session::new(program)` binds one immutable program to a reusable VM and execution plan. The host supplies limits and a `Host` implementation for each run. Use `call` for synchronous execution or `invoke` for exclusive stepped execution. Choose `TranscriptCapture::Never` (default), `OnFailure` or `Always` before starting. Resume with a fuel slice and supply deferred replies with `provide`. Completed transcripts own their data. Cancelling or dropping an unfinished invocation discards it. A new run starts with fresh metering, values and host-call state. Hosts own their permission checks and external state. Recheck both on every call. See the [example](../crates/morrow/examples/session.rs).
 
 ## 2. C99 ABI (`c/include/morrow.h`)
 
@@ -90,11 +94,12 @@ Layout:
 
 ### Corpus coverage
 
-The corpus contains 52 `check/`, 81 `run/`, 13 `limits/` and 13 `host/` cases. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
+The corpus contains 54 `check/`, 83 `run/`, 13 `limits/` and 13 `host/` cases. The Rust runner rejects a corpus with fewer cases in any directory, so fixtures cannot disappear silently. `conformance/README.md` maps every language feature to its cases.
 
 | Area | Cases |
 | --- | --- |
 | Unicode case conversion, ASCII compatibility and method diagnostics | `run/unicode_case.mr`, `check/unicode_case.mr` |
+| Recursive records and inferred collections | `run/recursive_tree.mr`, `run/collection_inference.mr`, `check/recursive_record.mr`, `check/cyclic_default.mr`, `check/ambiguous_const.mr` |
 | Refined types, `Type.of` (`Some` and `None`), refined fields and defaults | `run/refined_types.mr`, `run/refined_export_param_trap.mr` |
 | `requires` / `ensures` on tail values, `return`, and `?` | `run/contracts_requires_ensures.mr`, `run/contract_requires_trap.mr`, `run/contract_ensures_tail_trap.mr`, `run/contract_ensures_return_trap.mr`, `run/contract_ensures_try_trap.mr` |
 | Contracts on `impl` methods | `run/contracts_impl_methods.mr`, `run/contract_impl_method_trap.mr` |

@@ -387,3 +387,22 @@ test("diffs static capabilities and verifies plugins against a canonical contrac
     program.dispose();
   }
 });
+
+test("recursive records preserve nested children through WASM", async () => {
+  const program = runtime.compile({ main: `
+    pub record Section { name: String, children: List<Section> = [] }
+    const NAMES = ["Files", "Help"]
+    pub fn add(s: Section) -> Section {
+        Section(..s, children: s.children.concat([Section(name: NAMES[1])]))
+    }
+  ` });
+  try {
+    const leaf = Morrow.record("Section", ["Files", []]);
+    const input = Morrow.record("Section", ["Start", [leaf]]);
+    const help = Morrow.record("Section", ["Help", []]);
+    assert.deepEqual((await program.call("add", [input])).value,
+      Morrow.record("Section", ["Start", [leaf, help]]));
+  } finally {
+    program.dispose();
+  }
+});

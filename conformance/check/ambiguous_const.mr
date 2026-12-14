@@ -1,0 +1,4 @@
+//! expect: diagnostics E0201
+const GROUPS = [[], []]
+
+pub fn main() {}

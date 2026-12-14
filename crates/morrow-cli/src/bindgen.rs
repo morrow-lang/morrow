@@ -40,6 +40,7 @@ const SYNTHETIC_ROOT: &str = "morrow_bindgen_root";
 
 pub fn bindgen(args: &BindgenArgs) -> Result<(), Failure> {
     let model = build_model(args)?;
+    check_layout(&model, args.lang)?;
     let text = render(&model, args);
     if let Some(path) = &args.check {
         return check_output(path, &text);
@@ -47,6 +48,60 @@ pub fn bindgen(args: &BindgenArgs) -> Result<(), Failure> {
     args.out
         .as_ref()
         .map_or_else(|| report::stdout(&text), |path| write_output(path, &text))
+}
+
+/// Value types must have a finite native layout. Follow only inline edges:
+/// Vec, slices, arrays and dictionaries already provide indirection.
+fn check_layout(model: &Model, lang: BindgenLang) -> Result<(), Failure> {
+    if !matches!(
+        lang,
+        BindgenLang::Rust | BindgenLang::Go | BindgenLang::Swift | BindgenLang::Zig
+    ) {
+        return Ok(());
+    }
+    let mut edges = BTreeMap::new();
+    for nominal in &model.types {
+        let mut stack: Vec<&Ty> = match &nominal.shape {
+            Shape::Record(fields) => fields.iter().map(|f| &f.ty).collect(),
+            Shape::Enum(variants) => variants.iter().flat_map(|v| &v.payload).collect(),
+        };
+        let mut inline = Vec::new();
+        while let Some(ty) = stack.pop() {
+            match ty {
+                Ty::Named(name) => inline.push(name.as_str()),
+                Ty::Option(t) if lang != BindgenLang::Go => stack.push(t),
+                Ty::Result(ok, err) => {
+                    stack.push(ok);
+                    stack.push(err);
+                }
+                _ => {}
+            }
+        }
+        edges.insert(nominal.name.as_str(), inline);
+    }
+    let mut done = BTreeSet::new();
+    let mut active = BTreeSet::new();
+    for root in edges.keys() {
+        let mut work = vec![(*root, false)];
+        while let Some((name, leaving)) = work.pop() {
+            if leaving {
+                active.remove(name);
+                done.insert(name);
+            } else if !done.contains(name) {
+                if !active.insert(name) {
+                    return Err(Failure::Error(format!(
+                        "`{name}` needs recursive inline storage in {} bindings. Break the cycle with a List or Map, or use --lang contract with hand-written conversions.",
+                        lang.name()
+                    )));
+                }
+                work.push((name, true));
+                if let Some(children) = edges.get(name) {
+                    work.extend(children.iter().map(|&child| (child, false)));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Render `model` in the language and with the options `args` selects.
@@ -77,6 +132,7 @@ pub fn render_source(args: &BindgenArgs, source: &str) -> Result<String, Failure
         origin: args.interface.path.display().to_string(),
     };
     let model = model_from(&args.interface, &[module], None)?;
+    check_layout(&model, args.lang)?;
     Ok(render(&model, args))
 }
 

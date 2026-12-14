@@ -1,4 +1,10 @@
-# Morrow v1.2 VM Semantics, Determinism & Resource Limits
+# Morrow v1.3 VM Semantics, Determinism & Resource Limits
+
+## Recursive values
+
+A recursive type can describe finite trees of different heights. The VM charges ordinary heap, fuel and call frames. Internal construction does not consume a call frame per node. Equality, debug output and release walk values without recursive native calls. Sharing a subtree cannot create a reference to an ancestor.
+
+Host conversion and typed JSON count the root as depth zero and each nested value as one more level, including containers. The limit is 32. Excessive input yields `HostTypeMismatch` on import or an error result from typed JSON parsing. Excessive output from a recursive program traps with `CallDepthExceeded` on export, digest or JSON encoding. Raising the function call depth cannot increase the conversion limit. Checkpoint restore still limits heap nesting to 64 and pending host values to 32. Bound external data before constructing native host values.
 
 ## 1. Deterministic Value Semantics
 

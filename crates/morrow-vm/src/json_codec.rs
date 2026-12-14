@@ -1049,7 +1049,7 @@ impl Encoder<'_> {
     #[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
     fn value(&mut self, val: Value, ty: &TypeRef, depth: u32) -> Result<(), EErr> {
         if depth > MAX_TYPE_DEPTH {
-            return Err(TrapKind::BadBytecode.into());
+            return Err(crate::host::value_depth_trap(self.program).into());
         }
         let next = depth.saturating_add(1);
         let program = self.program;

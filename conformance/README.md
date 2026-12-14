@@ -53,14 +53,14 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 ## Layout
 
-The 159 cases include 52 in `check/`, 81 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
+The 163 cases include 54 in `check/`, 83 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
 runner fails if any directory has fewer cases than that.
 
 - `check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, byte-literal, refinement, host policy, and function contract diagnostics.
 - `run/`: arithmetic, floats, strings, Unicode casing, lists, maps, records, enums, `match`, loops, `?`,
   `while let`, type aliases, dotted and selective imports, lazy combinators, named combinator refs,
   `impl` methods, field puns, irrefutable `let` destructuring, ASCII byte literals, format specs and `{:?}`,
-  generic functions, `List<String>` constants, rich record field defaults, refined types with `Type.of`,
+  generic functions, recursive trees, inferred collection constants, rich record field defaults, refined types with `Type.of`,
   and `requires` / `ensures` contracts.
 - `limits/`: exact fuel and peak-memory goldens and their one-short boundaries.
 - `host/`: host callbacks, host fuel charging, host errors, host type mismatches, capability contracts (`pure`/`uses`),

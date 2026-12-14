@@ -11,7 +11,7 @@
 //! | `E0103` | Unresolved name, type, module, or variant. |
 //! | `E0104` | Duplicate or reserved definition (including a duplicate `mock`). |
 //! | `E0105` | Duplicate or empty `test` name. |
-//! | `E0110` | Recursive record or enum. |
+//! | `E0110` | Unproductive type or cyclic field default. |
 //! | `E0111` | Type nests deeper than `CompileLimits::max_type_depth`. |
 //! | `E0200` | Type mismatch. |
 //! | `E0201` | Type cannot be inferred; annotation required. |
@@ -337,6 +337,7 @@ fn check_sources_impl(
         root_module,
         options,
         &candidates,
+        Some(sources),
         collect_locals,
         diags,
     )
@@ -385,7 +386,15 @@ pub fn check_parsed_modules_with_options(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let candidates: Vec<&str> = modules.iter().map(|(_, name, _)| *name).collect();
-    check_modules(modules, root_module, options, &candidates, false, diags)
+    check_modules(
+        modules,
+        root_module,
+        options,
+        &candidates,
+        None,
+        false,
+        diags,
+    )
 }
 
 fn check_modules(
@@ -393,11 +402,13 @@ fn check_modules(
     root_module: &str,
     options: &CompileOptions,
     candidates: &[&str],
+    sources: Option<&SourceSet>,
     collect_locals: bool,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let limits = &options.limits;
     let mut d = Diags::new(diags, limits.max_diagnostics);
+    d.sources = sources;
     let graph = build_module_graph_with(modules, root_module, candidates, false, &mut d)?;
     let globals = collect_globals(graph, limits, &mut d);
     let _ = lower_field_defaults(&globals, &mut d, false);
@@ -1301,6 +1312,7 @@ struct Fcx<'g, 'a, 'x, 'd> {
     rec: Option<Recorder>,
     /// Checking a pure record field default: no locals exist and nothing is hoisted.
     in_default: bool,
+    default_depth: u32,
     /// Named locals and their scopes, collected only for debug sidecars.
     locals: Option<LocalTracker>,
     /// Furthest source byte checked so far: closes the scopes of collected locals.
@@ -1347,6 +1359,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             ret_span: None,
             rec: None,
             in_default: false,
+            default_depth: 0,
             locals: None,
             high_water: 0,
             mono: None,
@@ -1416,11 +1429,28 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let ty = type_index(id)?;
         match self.g.field_defaults.state(ty, field)? {
             DefaultState::Done(hir) => hir,
-            // Only reachable through a recursive record, which `E0110` already rejected.
-            DefaultState::Lowering => None,
+            DefaultState::Lowering => {
+                let (_, expr) = self.g.field_defaults.decl(ty, field)?;
+                self.d.error_hint(
+                    "E0110",
+                    expr.span,
+                    "record field default depends on itself",
+                    "end the default with an explicit finite value such as `[]` or `None`",
+                );
+                None
+            }
             DefaultState::Unresolved => {
-                let (module, _) = self.g.field_defaults.decl(ty, field)?;
+                let (module, expr) = self.g.field_defaults.decl(ty, field)?;
+                if self.default_depth >= morrow_core::limits::MAX_TYPE_DEPTH {
+                    self.d.error(
+                        "E0111",
+                        expr.span,
+                        "record field default chain exceeds the type depth limit",
+                    );
+                    return None;
+                }
                 let mut fcx = Fcx::new(self.g, self.d, module, TypeRef::Unit);
+                fcx.default_depth = self.default_depth.saturating_add(1);
                 let _ = fcx.lower_default(id, field, false);
                 match self.g.field_defaults.state(ty, field)? {
                     DefaultState::Done(hir) => hir,
@@ -2004,7 +2034,16 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                             "compound assignment is not defined for `{}`",
                             self.display(&place.ty)
                         );
-                        self.d.error("E0204", target.span, msg);
+                        if *op == AssignOp::AddAssign && matches!(place.ty, TypeRef::List(_)) {
+                            let name = &target.root;
+                            self.d.report(
+                                Diagnostic::error("E0204", target.span, msg).with_hint(format!(
+                                    "append with `{name} = {name}.concat(more)`, or add one item with `{name}.push(item)`"
+                                )),
+                            );
+                        } else {
+                            self.d.error("E0204", target.span, msg);
+                        }
                         return None;
                     }
                 }
@@ -2998,7 +3037,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             Some(TypeRef::List(elem)) => Some((**elem).clone()),
             _ => None,
         };
-        let Some((first, rest)) = items.split_first() else {
+        if items.is_empty() {
             return match (hint, exp) {
                 (Some(elem), _) => Some(Ck::new(
                     HirExprKind::List(Vec::new()),
@@ -3021,22 +3060,32 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     None
                 }
             };
+        }
+        // Without an expected type, the first element whose type does not depend on context
+        // fixes the element type, so `[[], [1]]` and `[None, Some(1)]` need no annotation.
+        let (elem_ty, mut seed) = if let Some(elem) = hint {
+            (elem, None)
+        } else {
+            let idx = items
+                .iter()
+                .position(|e| !needs_type_hint_deep(e))
+                .unwrap_or(0);
+            let item = items.get(idx)?;
+            let checked = self.expr(item, None)?;
+            (checked.e.ty.clone(), Some((idx, checked)))
         };
-        let first = match &hint {
-            Some(elem) => self.expr_against(first, elem),
-            None => self.expr(first, None),
-        };
-        let elem_ty = hint.or_else(|| first.as_ref().map(|c| c.e.ty.clone()));
-        let mut ok = first.is_some();
+        let mut ok = true;
         let mut div = false;
         let mut out = Vec::with_capacity(items.len());
-        if let Some(first) = first {
-            div |= first.div;
-            out.push(first.e);
-        }
-        let elem_ty = elem_ty?;
-        for item in rest {
-            match self.expr_against(item, &elem_ty) {
+        for (i, item) in items.iter().enumerate() {
+            let checked = match seed.take() {
+                Some((idx, ck)) if idx == i => Some(ck),
+                other => {
+                    seed = other;
+                    self.expr_against(item, &elem_ty)
+                }
+            };
+            match checked {
                 Some(checked) => {
                     div |= checked.div;
                     out.push(checked.e);
@@ -3065,7 +3114,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             Some(TypeRef::Map(k, v)) => Some((*k, (**v).clone())),
             _ => None,
         };
-        let Some(((first_k, first_v), rest)) = entries.split_first() else {
+        if entries.is_empty() {
             return match (hint, exp) {
                 (Some((k, v)), _) => Some(Ck::new(
                     HirExprKind::Map(Vec::new()),
@@ -3088,13 +3137,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     None
                 }
             };
-        };
-        let (key_kind, val_ty, first) = if let Some((k, v)) = hint {
-            let key = self.expr_against(first_k, &key_type(k));
-            let val = self.expr_against(first_v, &v);
-            (k, v, key.zip(val))
+        }
+        // Without an expected type, the first entry whose value type does not depend on
+        // context fixes the key and value types (`["a": [], "b": [1]]`).
+        let (key_kind, val_ty, mut seed) = if let Some((k, v)) = hint {
+            (k, v, None)
         } else {
-            let key = self.expr(first_k, None)?;
+            let idx = entries
+                .iter()
+                .position(|(_, v)| !needs_type_hint_deep(v))
+                .unwrap_or(0);
+            let (seed_k, seed_v) = entries.get(idx)?;
+            let key = self.expr(seed_k, None)?;
             let key_kind = match key.e.ty {
                 TypeRef::Int => MapKeyType::Int,
                 TypeRef::String => MapKeyType::String,
@@ -3103,26 +3157,29 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         "map keys must be `Int` or `String`, found `{}`",
                         self.display(&key.e.ty)
                     );
-                    self.d.error("E0205", first_k.span, msg);
+                    self.d.error("E0205", seed_k.span, msg);
                     return None;
                 }
             };
-            let val = self.expr(first_v, None)?;
+            let val = self.expr(seed_v, None)?;
             let val_ty = val.e.ty.clone();
-            (key_kind, val_ty, Some((key, val)))
+            (key_kind, val_ty, Some((idx, key, val)))
         };
-        let mut ok = first.is_some();
+        let mut ok = true;
         let mut div = false;
         let mut out = Vec::with_capacity(entries.len());
-        if let Some((k, v)) = first {
-            div |= k.div || v.div;
-            out.push((k.e, v.e));
-        }
         let key_ty = key_type(key_kind);
-        for (k, v) in rest {
-            let key = self.expr_against(k, &key_ty);
-            let val = self.expr_against(v, &val_ty);
-            match key.zip(val) {
+        for (i, (k, v)) in entries.iter().enumerate() {
+            let pair = match seed.take() {
+                Some((idx, key, val)) if idx == i => Some((key, val)),
+                other => {
+                    seed = other;
+                    let key = self.expr_against(k, &key_ty);
+                    let val = self.expr_against(v, &val_ty);
+                    key.zip(val)
+                }
+            };
+            match pair {
                 Some((key, val)) => {
                     div |= key.div || val.div;
                     out.push((key.e, val.e));
@@ -3148,7 +3205,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             .get(usize::try_from(idx).ok()?)
             .and_then(Option::as_ref)?;
         Some(Ck::new(
-            lit_kind(entry.value, span),
+            lit_kind(entry.value, &entry.ty, span),
             entry.ty.clone(),
             span,
             false,
@@ -5612,13 +5669,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
 
     /// Why `ty` cannot round-trip through canonical JSON, if it cannot.
     fn json_problem(&self, ty: &TypeRef) -> Option<String> {
-        match ty {
-            TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => None,
-            TypeRef::List(inner) => self.json_problem(inner),
+        find_in_type(self.g, ty, |node| match node {
             TypeRef::Map(MapKeyType::Int, _) => Some(String::from(
                 "maps with `Int` keys have no JSON object form",
             )),
-            TypeRef::Map(MapKeyType::String, value) => self.json_problem(value),
             TypeRef::Option(inner) => match &**inner {
                 TypeRef::Unit => Some(String::from(
                     "`Option<Unit>` is ambiguous in JSON (`None` and `Some(())` are both `null`)",
@@ -5626,20 +5680,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 TypeRef::Option(_) => Some(String::from(
                     "nested `Option<Option<_>>` is ambiguous in JSON",
                 )),
-                other => self.json_problem(other),
+                _ => None,
             },
-            TypeRef::Result(ok, err) => self.json_problem(ok).or_else(|| self.json_problem(err)),
-            TypeRef::Record(id) | TypeRef::Enum(id) => match self.g.table.get(*id) {
-                Some(TypeDef::Record { fields, .. }) => {
-                    fields.iter().find_map(|f| self.json_problem(&f.ty))
-                }
-                Some(TypeDef::Enum { variants, .. }) => variants
-                    .iter()
-                    .flat_map(|v| v.payload.iter())
-                    .find_map(|t| self.json_problem(t)),
-                None => None,
-            },
-        }
+            _ => None,
+        })
     }
 
     /// Report `E0320` unless `ty` is JSON-encodable.
@@ -5906,7 +5950,17 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         binop_str(op),
                         self.display(&operand_ty)
                     );
-                    self.d.error("E0204", span, msg);
+                    if op == BinOp::Add && matches!(operand_ty, TypeRef::List(_)) {
+                        self.d.report(list_concat_diag(
+                            self.d.sources,
+                            msg,
+                            span,
+                            left.span,
+                            right.span,
+                        ));
+                    } else {
+                        self.d.error("E0204", span, msg);
+                    }
                     return None;
                 }
                 let ty = match op {
@@ -6423,6 +6477,14 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             let then = self.block_against(then_block, want);
             let els = self.expr_against(else_expr, want);
             (then, els, want.clone())
+        } else if then_block.tail.as_deref().is_some_and(needs_type_hint_deep)
+            && !needs_type_hint_deep(else_expr)
+        {
+            // `if c { [] } else { xs }`: the else branch fixes the type.
+            let els = self.expr(else_expr, None);
+            let ty = els.as_ref().map_or(TypeRef::Unit, |e| e.e.ty.clone());
+            let then = self.block_against(then_block, &ty);
+            (then, els, ty)
         } else {
             let then = self.block(then_block, None);
             if let Some((then_hir, false)) = &then {
@@ -6470,7 +6532,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut ok = true;
         let mut all_div = true;
         let mut hir_arms = Vec::with_capacity(arms.len());
-        for arm in arms {
+        // A later arm can supply the type of an earlier empty literal.
+        let seed = result_ty
+            .is_none()
+            .then(|| arms.iter().position(|arm| !needs_type_hint_deep(&arm.body)))
+            .flatten()
+            .unwrap_or(0);
+        let first = arms.get(seed);
+        for arm in first.into_iter().chain(
+            arms.iter()
+                .enumerate()
+                .filter_map(|(i, arm)| (i != seed).then_some(arm)),
+        ) {
             self.scopes.push(BTreeMap::new());
             let mut names = BTreeSet::new();
             let pattern = self.pattern(&arm.pattern, &scrut_ty, &mut names);
@@ -6514,6 +6587,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         }
         if !ok {
             return None;
+        }
+        // Match priority and runtime evaluation follow source order.
+        if let Some(prefix) = hir_arms.get_mut(..=seed) {
+            prefix.rotate_left(1);
         }
         let ty = result_ty.unwrap_or(TypeRef::Unit);
         for arm in &mut hir_arms {
@@ -7083,9 +7160,18 @@ fn fail(message: HirExpr, ty: TypeRef, span: Span) -> HirExpr {
     }
 }
 
-/// HIR literal for a checked constant; a `List<String>` constant becomes a fresh list
-/// literal at every use, so each reference gets its own list.
-fn lit_kind(lit: &ConstLit, span: Span) -> HirExprKind {
+/// HIR literal for a checked constant of type `ty`; a collection constant becomes a fresh
+/// literal at every use, so each reference gets its own list or map.
+fn lit_kind(lit: &ConstLit, ty: &TypeRef, span: Span) -> HirExprKind {
+    let elem_ty = match ty {
+        TypeRef::List(elem) => (**elem).clone(),
+        _ => TypeRef::String,
+    };
+    let item = |value: &ConstLit, ty: &TypeRef| HirExpr {
+        kind: lit_kind(value, ty, span),
+        ty: ty.clone(),
+        span,
+    };
     match lit {
         ConstLit::Unit => HirExprKind::Unit,
         ConstLit::Bool(b) => HirExprKind::Bool(*b),
@@ -7095,19 +7181,35 @@ fn lit_kind(lit: &ConstLit, span: Span) -> HirExprKind {
         ConstLit::StringList(items) => HirExprKind::List(
             items
                 .iter()
-                .map(|item| HirExpr {
-                    kind: HirExprKind::String(item.value.clone()),
+                .map(|i| HirExpr {
+                    kind: HirExprKind::String(i.value.clone()),
                     ty: TypeRef::String,
                     span,
                 })
                 .collect(),
         ),
+        ConstLit::List(items) => {
+            HirExprKind::List(items.iter().map(|i| item(&i.value, &elem_ty)).collect())
+        }
+        ConstLit::Map(entries) => {
+            let (key_ty, value_ty) = match ty {
+                TypeRef::Map(MapKeyType::Int, v) => (TypeRef::Int, (**v).clone()),
+                TypeRef::Map(MapKeyType::String, v) => (TypeRef::String, (**v).clone()),
+                _ => (TypeRef::String, TypeRef::Unit),
+            };
+            HirExprKind::Map(
+                entries
+                    .iter()
+                    .map(|(k, v)| (item(&k.value, &key_ty), item(&v.value, &value_ty)))
+                    .collect(),
+            )
+        }
     }
 }
 
 /// Static metadata for a checked constant.
-fn const_value(lit: &ConstLit) -> HirConstValue {
-    match lit {
+fn const_value(lit: &ConstLit) -> Option<HirConstValue> {
+    Some(match lit {
         ConstLit::Unit => HirConstValue::Unit,
         ConstLit::Bool(b) => HirConstValue::Bool(*b),
         ConstLit::Int(n) => HirConstValue::Int(*n),
@@ -7116,7 +7218,9 @@ fn const_value(lit: &ConstLit) -> HirConstValue {
         ConstLit::StringList(items) => {
             HirConstValue::StringList(items.iter().map(|item| item.value.clone()).collect())
         }
-    }
+        // `resolve_const` rejects every other root `pub const` collection (`E0034`).
+        ConstLit::List(_) | ConstLit::Map(_) => return None,
+    })
 }
 
 /// Every successfully checked `pub const` of the root module, sorted by name.
@@ -7141,7 +7245,7 @@ fn root_pub_consts(globals: &Globals<'_>) -> Vec<HirPubConst> {
             let entry = globals.consts.get(usize::try_from(idx).ok()?)?.as_ref()?;
             Some(HirPubConst {
                 name: decl.name.clone(),
-                value: const_value(entry.value),
+                value: const_value(entry.value)?,
             })
         })
         .collect();
@@ -7610,6 +7714,52 @@ fn specialize(rows: &[Vec<Pat>], ctor: u16, arity: usize) -> Vec<Vec<Pat>> {
         .collect()
 }
 
+/// `E0204` for `a + b` on lists, with a fix rewriting it to `a.concat(b)`.
+fn list_concat_diag(
+    sources: Option<&SourceSet>,
+    msg: String,
+    span: Span,
+    left: Span,
+    right: Span,
+) -> Diagnostic {
+    let op = Span::new(span.source, left.end, right.start);
+    let close = Span::new(span.source, right.end, right.end);
+    let diag = Diagnostic::error("E0204", span, msg)
+        .with_label("lists do not support `+`")
+        .with_hint(
+            "join lists with `a.concat(b)` to return a new list without changing either input",
+        );
+    // Parentheses are absent from expression spans. Never delete them or comments.
+    let gap = sources
+        .and_then(|set| set.get_by_id(op.source))
+        .and_then(|file| {
+            file.text
+                .get(usize::try_from(op.start).ok()?..usize::try_from(op.end).ok()?)
+        });
+    if gap.map(str::trim) != Some("+") {
+        return diag;
+    }
+    diag.with_fix(Fix::new(
+        "use `.concat(...)`",
+        Applicability::MachineApplicable,
+        alloc::vec![TextEdit::new(op, ".concat("), TextEdit::new(close, ")"),],
+    ))
+}
+
+/// Whether `expr`'s type depends on context: `[]`, `[:]`, `None`, `Ok(..)`, `Err(..)`, and
+/// `Some`, list, and map literals built only from such expressions.
+fn needs_type_hint_deep(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block(b) => b.tail.as_deref().is_some_and(needs_type_hint_deep),
+        ExprKind::List(items) => items.iter().all(needs_type_hint_deep),
+        ExprKind::Map(entries) => entries.iter().all(|(_, v)| needs_type_hint_deep(v)),
+        ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Ident(name) if name == "Some") => {
+            args.iter().all(needs_type_hint_deep)
+        }
+        _ => expr_needs_type_hint(expr),
+    }
+}
+
 /// Whether `expr` needs an expected type hint to avoid `E0201` (`[]`, `[:]`, `None`, `Ok`, `Err`).
 fn expr_needs_type_hint(expr: &Expr) -> bool {
     match &expr.kind {
@@ -7890,46 +8040,48 @@ fn assume_test_body(mut body: HirBlock) -> HirBlock {
     body
 }
 
-/// Maximum type nesting followed by [`carries_refined_fields`] (types are never recursive,
-/// `E0110`, and their depth is limited, `E0111`; this only bounds the walk).
-const MAX_REFINED_WALK: u32 = 256;
-
-/// Whether a value of `ty` contains, at any depth, a record field whose type is refined.
-///
-/// Values built in Morrow satisfy every field refinement (constructions, updates, and field
-/// assignments are proven), so only values that enter from outside need a runtime check:
-/// export parameters, `extern fn` results (and, defensively, arguments), and `parse_json`.
-pub(crate) fn carries_refined_fields(g: &Globals<'_>, ty: &TypeRef) -> bool {
-    carries_refined_at(g, ty, 0)
+/// Visit a nominal definition once, even in a diamond or a recursive graph.
+/// Push in reverse order to keep diagnostics in declaration order.
+fn find_in_type<'a, T>(
+    g: &'a Globals<'_>,
+    ty: &'a TypeRef,
+    visit: impl Fn(&TypeRef) -> Option<T>,
+) -> Option<T> {
+    let mut seen = BTreeSet::new();
+    let mut work = alloc::vec![ty];
+    while let Some(node) = work.pop() {
+        if let Some(hit) = visit(node) {
+            return Some(hit);
+        }
+        match node {
+            TypeRef::List(t) | TypeRef::Option(t) | TypeRef::Map(_, t) => work.push(t),
+            TypeRef::Result(a, b) => {
+                work.push(b);
+                work.push(a);
+            }
+            TypeRef::Record(id) | TypeRef::Enum(id) if seen.insert(*id) => match g.table.get(*id) {
+                Some(TypeDef::Record { fields, .. }) => {
+                    work.extend(fields.iter().rev().map(|f| &f.ty));
+                }
+                Some(TypeDef::Enum { variants, .. }) => {
+                    work.extend(variants.iter().flat_map(|v| &v.payload).rev());
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    None
 }
 
-fn carries_refined_at(g: &Globals<'_>, ty: &TypeRef, depth: u32) -> bool {
-    if depth > MAX_REFINED_WALK {
-        return false;
-    }
-    let next = depth.saturating_add(1);
-    match ty {
-        TypeRef::Record(id) => {
-            g.field_refines.contains_key(id)
-                || matches!(
-                    g.table.get(*id),
-                    Some(TypeDef::Record { fields, .. })
-                        if fields.iter().any(|f| carries_refined_at(g, &f.ty, next))
-                )
-        }
-        TypeRef::Enum(id) => matches!(
-            g.table.get(*id),
-            Some(TypeDef::Enum { variants, .. })
-                if variants
-                    .iter()
-                    .any(|v| v.payload.iter().any(|t| carries_refined_at(g, t, next)))
-        ),
-        TypeRef::List(t) | TypeRef::Option(t) | TypeRef::Map(_, t) => {
-            carries_refined_at(g, t, next)
-        }
-        TypeRef::Result(a, b) => carries_refined_at(g, a, next) || carries_refined_at(g, b, next),
-        _ => false,
-    }
+/// External values containing a refined field require a generated runtime check.
+pub(crate) fn carries_refined_fields(g: &Globals<'_>, ty: &TypeRef) -> bool {
+    !g.field_refines.is_empty()
+        && find_in_type(g, ty, |node| match node {
+            TypeRef::Record(id) if g.field_refines.contains_key(id) => Some(()),
+            _ => None,
+        })
+        .is_some()
 }
 
 /// `left && right`.
@@ -7995,12 +8147,27 @@ impl Fcx<'_, '_, '_, '_> {
     /// `List` elements, and `Map` values. `None` when the type holds no refined field.
     fn refined_fields_check(&mut self, value: HirExpr, depth: u32) -> Option<HirExpr> {
         let g = self.g;
-        if depth > MAX_REFINED_WALK || !carries_refined_fields(g, &value.ty) {
+        if !carries_refined_fields(g, &value.ty) {
             return None;
         }
         let span = value.span;
         let ty = value.ty.clone();
         let next = depth.saturating_add(1);
+        let nominal = match &ty {
+            TypeRef::Record(id) | TypeRef::Enum(id) => Some(*id),
+            _ => None,
+        };
+        if depth > morrow_core::limits::MAX_TYPE_DEPTH
+            || nominal.is_some_and(|id| g.type_graph.is_cyclic(id))
+        {
+            self.d.error_hint(
+                "E0413",
+                span,
+                "cannot check refined fields through a recursive type at this boundary",
+                "use the base field type and validate the tree explicitly",
+            );
+            return None;
+        }
         match &ty {
             TypeRef::Record(id) => self.record_fields_check(value, *id, next),
             TypeRef::Enum(id) => {

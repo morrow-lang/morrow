@@ -1,4 +1,4 @@
-# Morrow v1.2 Type System
+# Morrow v1.3 Type System
 
 ## 1. Built-In & Nominal Types
 
@@ -21,15 +21,20 @@
 ### Type Graph Constraints
 
 - Nominal types have declaration identity (`(module, name)`).
-- **No recursive types:** A record, enum, or type alias must not reference itself directly or indirectly (including through `List`, `Map`, `Option`, or `Result`; rejected with `E0110`).
-- **Max type nesting depth:** 32 levels (`E0111`).
+- Recursive records and enums must admit a finite value. Start with scalars, empty lists and maps, and `None`. A record or variant becomes possible when all its fields are possible. An enum needs one possible variant and a `Result` needs either branch. Repeat until no type changes. This test considers shapes after erasing refinements. Reject each cyclic declaration still missing a finite value (`E0110`). An empty enum supplies no base case. Acyclic empty enums remain legal.
+- For example, `record Section { children: List<Section> }` can end in `[]`. Mutual recursion through `Option` can end in `None`. Both `record Loop { next: Loop }` and `enum Loop { More(Loop) }` would require infinitely many values. Alias expansion cycles and cycles in omitted field defaults also fail with `E0110`. Values are immutable snapshots with no back edges.
+- **Max type nesting depth:** 32 levels (`E0111`). Count a reference to a cyclic nominal type as one level and check each declaration separately. Expand acyclic dependencies as before.
 - No implicit numeric conversions (`1 + 2.0` is a type error; use `.to_float()` / `.to_int()`).
+
+### Collection inference
+
+A declared or expected collection type supplies the element, key and value types. Otherwise use a sibling that determines the missing type. For example, `[[], [1]]` is a `List<List<Int>>`, `["x": [], "y": [1]]` is a `Map<String, List<Int>>` and `[None, Some(1)]` is a `List<Option<Int>>`. A branch of an `if` or `match` can supply the same context. Evaluate expressions in source order. All elements must agree. Give an explicit type when no sibling determines the whole type, as in `[[], []]` or `[Ok(1), Err("e")]` (`E0201`).
 
 ## 2. Operators, Built-In Methods & Static `impl` Methods
 
 - `==`, `!=`: defined structurally on any two values of the same type `T` (including records, enums, lists, maps).
 - `<`, `<=`, `>`, `>=`: defined on `Int`, `Float`, and `String`.
-- `+`: `Int + Int -> Int`, `Float + Float -> Float`, `String + String -> String`.
+- `+`: `Int + Int -> Int`, `Float + Float -> Float`, `String + String -> String`. To join lists, use `a.concat(b)`. List addition and `+=` report `E0204`.
 - `-`, `*`, `/`: `Int` or `Float` (matching operands).
 - `%`: `Int` only.
 - Unary `-`: `Int` or `Float`. Unary `!`: `Bool`.
@@ -186,7 +191,7 @@ The compiler enforces the predicate in each of these places, statically or at ru
 - a lambda or `mock` parameter annotation;
 - a property test parameter (take the base type and discard inputs with `assume(...)`).
 
-A record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
+A boundary that would need recursive validation of refined fields is rejected with `E0413`. Otherwise a record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
 
 ### Where the compiler proves refinements
 
@@ -253,7 +258,7 @@ To keep the specification compact and portable across Rust, C, C++, Zig, Go, Pyt
 - User-defined generic nominal types (`record Box<T>`) and traits/typeclasses.
 - Tuples and a dedicated public `Bytes` host type (ASCII byte literals evaluate to `Int` and byte buffers use `List<Int>`).
 - Escaping closures and first-class function values (inline lambdas and named function references work in combinators; inline lambdas work in `mock`).
-- Recursive data types (trees, graphs, and recursive enums).
+- Cyclic values with back references.
 - Labeled loops, macros, `comptime`, and arbitrary computed constants.
 - Multi-threaded shared-memory concurrency inside scripts (resumable stepped execution and portable checkpoints are supported).
 - Locale-specific casing, dictionary word segmentation and transcendental `libm` float functions.

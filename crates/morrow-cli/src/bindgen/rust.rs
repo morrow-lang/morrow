@@ -645,35 +645,40 @@ impl Gen<'_> {
         }
     }
 
-    /// Whether `ty` contains a `Float` anywhere (then `Eq` cannot be derived).
-    fn has_float(&self, ty: &Ty, seen: &mut BTreeSet<String>) -> bool {
-        match ty {
-            Ty::Unit | Ty::Bool | Ty::Int | Ty::String => false,
-            Ty::Float => true,
-            Ty::List(inner) | Ty::Map(_, inner) | Ty::Option(inner) => self.has_float(inner, seen),
-            Ty::Result(ok, err) => self.has_float(ok, seen) || self.has_float(err, seen),
-            Ty::Named(name) => {
-                if !seen.insert(name.clone()) {
-                    return false;
+    /// Look through named fields once, even in a recursive component.
+    fn has_float(&self, tys: &[&Ty]) -> bool {
+        let mut pending = tys.to_vec();
+        let mut seen = BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Ty::Unit | Ty::Bool | Ty::Int | Ty::String => (),
+                Ty::Float => return true,
+                Ty::List(inner) | Ty::Map(_, inner) | Ty::Option(inner) => pending.push(inner),
+                Ty::Result(ok, err) => {
+                    pending.push(ok);
+                    pending.push(err);
                 }
-                let Some(nominal) = self.model.types.iter().find(|t| &t.name == name) else {
-                    return false;
-                };
-                match &nominal.shape {
-                    Shape::Record(fields) => fields.iter().any(|f| self.has_float(&f.ty, seen)),
-                    Shape::Enum(variants) => variants
-                        .iter()
-                        .flat_map(|v| &v.payload)
-                        .any(|ty| self.has_float(ty, seen)),
+                Ty::Named(name) => {
+                    if !seen.insert(name) {
+                        continue;
+                    }
+                    let Some(nominal) = self.model.types.iter().find(|t| &t.name == name) else {
+                        continue;
+                    };
+                    match &nominal.shape {
+                        Shape::Record(fields) => pending.extend(fields.iter().map(|f| &f.ty)),
+                        Shape::Enum(variants) => {
+                            pending.extend(variants.iter().flat_map(|v| &v.payload));
+                        }
+                    }
                 }
             }
         }
+        false
     }
 
     fn derives(&self, tys: &[&Ty], copy: bool) -> String {
-        let float = tys
-            .iter()
-            .any(|ty| self.has_float(ty, &mut BTreeSet::new()));
+        let float = self.has_float(tys);
         let base = match (float, copy) {
             (true, _) => "Debug, Clone, PartialEq",
             (false, true) => "Debug, Clone, Copy, PartialEq, Eq",

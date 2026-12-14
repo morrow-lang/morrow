@@ -803,13 +803,10 @@ fn const_string_lists() {
 }
 
 #[test]
-fn const_string_lists_need_annotation_and_string_elements() {
-    let diags = parse_errs("const A = [\"x\"]");
-    assert_eq!(codes(&diags), vec!["E0034"]);
-    assert!(diags[0].message.contains("List<String>"), "{diags:?}");
-    let diags = parse_errs("const B: List<String> = [\"x\", 1]");
-    assert_eq!(codes(&diags), vec!["E0034"]);
-    assert!(diags[0].message.contains("plain String"), "{diags:?}");
+fn constant_collections_parse_before_type_checking() {
+    parse_ok(r#"const A = ["x"]"#);
+    parse_ok(r#"const B: List<String> = ["x", 1]"#);
+    parse_ok(r#"const M = ["a": [], "b": [1]]"#);
     let diags = parse_errs("const C: List<String> = [f\"{x}\"]");
     assert_eq!(codes(&diags), vec!["E0034"]);
     // Record field defaults are expressions; the compiler restricts their forms.

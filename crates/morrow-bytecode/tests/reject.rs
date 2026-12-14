@@ -220,17 +220,50 @@ fn with_types(defs: Vec<TypeDef>) -> Program {
 }
 
 #[test]
-fn rejects_directly_recursive_type() {
-    let program = with_types(vec![record(
-        "Node",
-        vec![TypeRef::Option(Box::new(TypeRef::Record(TypeId(2))))],
-    )]);
-    assert_invalid(&program, "recursive type");
-}
-
-#[test]
-fn rejects_indirect_type_cycle() {
+fn accepts_productive_recursive_types_and_empty_enums() {
+    // Direct recursion guarded by Option, List, Map, Result, or enum base variant.
     let program = with_types(vec![
+        record(
+            "Node",
+            vec![TypeRef::Option(Box::new(TypeRef::Record(TypeId(2))))],
+        ),
+        record(
+            "Tree",
+            vec![TypeRef::List(Box::new(TypeRef::Record(TypeId(3))))],
+        ),
+        record(
+            "Dict",
+            vec![TypeRef::Map(
+                morrow_core::MapKeyType::String,
+                Box::new(TypeRef::Record(TypeId(4))),
+            )],
+        ),
+        TypeDef::Enum {
+            name: "Expr".into(),
+            variants: vec![
+                VariantDef {
+                    name: "Lit".into(),
+                    payload: vec![TypeRef::Int],
+                },
+                VariantDef {
+                    name: "Add".into(),
+                    payload: vec![TypeRef::Enum(TypeId(5)), TypeRef::Enum(TypeId(5))],
+                },
+            ],
+        },
+        record(
+            "TryRec",
+            vec![TypeRef::Result(
+                Box::new(TypeRef::Record(TypeId(6))),
+                Box::new(TypeRef::String),
+            )],
+        ),
+    ]);
+    validate(&program).unwrap();
+    decode(&encode(&program)).unwrap();
+
+    // Mutual/indirect productive cycle through List/Map.
+    let mutual = with_types(vec![
         record("A", vec![TypeRef::Int, TypeRef::Enum(TypeId(3))]),
         TypeDef::Enum {
             name: "B".into(),
@@ -247,7 +280,113 @@ fn rejects_indirect_type_cycle() {
             )],
         ),
     ]);
-    assert_invalid(&program, "recursive type");
+    validate(&mutual).unwrap();
+    decode(&encode(&mutual)).unwrap();
+
+    // Legacy v1.x compatibility: acyclic empty enum and record referencing it still decode.
+    let empty_enum = with_types(vec![
+        TypeDef::Enum {
+            name: "Empty".into(),
+            variants: vec![],
+        },
+        record("Wrap", vec![TypeRef::Enum(TypeId(2))]),
+    ]);
+    validate(&empty_enum).unwrap();
+    decode(&encode(&empty_enum)).unwrap();
+}
+
+#[test]
+fn rejects_unproductive_recursive_types() {
+    // Direct record self-cycle.
+    let direct = with_types(vec![record("Loop", vec![TypeRef::Record(TypeId(2))])]);
+    assert_invalid(&direct, "recursive type");
+
+    // Mutual unguarded record cycle.
+    let mutual = with_types(vec![
+        record("A", vec![TypeRef::Record(TypeId(3))]),
+        record("B", vec![TypeRef::Record(TypeId(2))]),
+    ]);
+    assert_invalid(&mutual, "recursive type");
+
+    // Enum with only recursive variant.
+    let enum_loop = with_types(vec![TypeDef::Enum {
+        name: "Inf".into(),
+        variants: vec![VariantDef {
+            name: "Next".into(),
+            payload: vec![TypeRef::Enum(TypeId(2))],
+        }],
+    }]);
+    assert_invalid(&enum_loop, "recursive type");
+
+    // Enum whose only non-recursive variant references an empty enum.
+    let empty_escape = with_types(vec![
+        TypeDef::Enum {
+            name: "Never".into(),
+            variants: vec![],
+        },
+        TypeDef::Enum {
+            name: "Dead".into(),
+            variants: vec![
+                VariantDef {
+                    name: "Loop".into(),
+                    payload: vec![TypeRef::Enum(TypeId(3))],
+                },
+                VariantDef {
+                    name: "Stop".into(),
+                    payload: vec![TypeRef::Enum(TypeId(2))],
+                },
+            ],
+        },
+    ]);
+    assert_invalid(&empty_escape, "recursive type");
+
+    // Result with cycles on both sides.
+    let both_sides = with_types(vec![record(
+        "ResLoop",
+        vec![TypeRef::Result(
+            Box::new(TypeRef::Record(TypeId(2))),
+            Box::new(TypeRef::Record(TypeId(2))),
+        )],
+    )]);
+    assert_invalid(&both_sides, "recursive type");
+
+    // Result whose non-recursive side is an empty enum.
+    let res_empty = with_types(vec![
+        TypeDef::Enum {
+            name: "Never".into(),
+            variants: vec![],
+        },
+        record(
+            "ResNever",
+            vec![TypeRef::Result(
+                Box::new(TypeRef::Record(TypeId(3))),
+                Box::new(TypeRef::Enum(TypeId(2))),
+            )],
+        ),
+    ]);
+    assert_invalid(&res_empty, "recursive type");
+
+    // Partial SCC: finite enum referencing an impossible self-recursive record.
+    let partial_scc = with_types(vec![
+        TypeDef::Enum {
+            name: "A".into(),
+            variants: vec![
+                VariantDef {
+                    name: "Leaf".into(),
+                    payload: vec![],
+                },
+                VariantDef {
+                    name: "Node".into(),
+                    payload: vec![TypeRef::Record(TypeId(3))],
+                },
+            ],
+        },
+        record(
+            "B",
+            vec![TypeRef::Enum(TypeId(2)), TypeRef::Record(TypeId(3))],
+        ),
+    ]);
+    assert_invalid(&partial_scc, "recursive type");
 }
 
 #[test]

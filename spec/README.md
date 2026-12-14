@@ -1,8 +1,8 @@
-# Morrow v1.2 Specification
+# Morrow v1.3 Specification
 
 Morrow is a tiny, statically typed, deterministic, sandboxed embeddable language designed for Rust, C, C++, Zig, Go, Python, Swift, C#, Java, TypeScript/WASM, and 7 additional native host ecosystems.
 
-This directory is the single source of truth shared by the Rust reference implementation, the C99 ABI (`c/include/morrow.h`), all 17 host ecosystems, and future native VM ports verified against `conformance/`. It describes Morrow v1.2. [compatibility.md](compatibility.md) states which parts stay stable across v1.x.
+This directory is the single source of truth shared by the Rust reference implementation, the C99 ABI (`c/include/morrow.h`), all 17 host ecosystems, and future native VM ports verified against `conformance/`. It describes Morrow v1.3. [compatibility.md](compatibility.md) states which parts stay stable across v1.x.
 
 ## Specification Documents
 

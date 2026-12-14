@@ -47,8 +47,8 @@ use crate::typed::{FromValue, ValueConversionError};
 #[cfg(feature = "compiler")]
 use crate::{CompileError, CompileOptions, compile_with_sources};
 
-/// Deepest value nesting rendered, parsed, or diffed.
-const MAX_DEPTH: u32 = 512;
+/// Keep typed conversion within the same depth budget as VM host values.
+const MAX_DEPTH: u32 = morrow_core::limits::MAX_TYPE_DEPTH;
 
 /// `$schema` of every document produced by [`json_schema_for_type`].
 pub const JSON_SCHEMA_DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -1575,7 +1575,7 @@ fn def_ref(name: &str) -> Json {
     obj(vec![("$ref", Json::String(pointer))])
 }
 
-fn schema_node(program: &Program, ty: &TypeRef, defs: &mut BTreeMap<String, Json>) -> Json {
+fn schema_node(program: &Program, ty: &TypeRef) -> Json {
     match ty {
         TypeRef::Unit => type_schema("null"),
         TypeRef::Bool => type_schema("boolean"),
@@ -1584,11 +1584,11 @@ fn schema_node(program: &Program, ty: &TypeRef, defs: &mut BTreeMap<String, Json
         TypeRef::String => type_schema("string"),
         TypeRef::List(inner) => obj(vec![
             ("type", s("array")),
-            ("items", schema_node(program, inner, defs)),
+            ("items", schema_node(program, inner)),
         ]),
         TypeRef::Map(MapKeyType::String, value) => obj(vec![
             ("type", s("object")),
-            ("additionalProperties", schema_node(program, value, defs)),
+            ("additionalProperties", schema_node(program, value)),
         ]),
         TypeRef::Map(MapKeyType::Int, value) => obj(vec![
             ("type", s("object")),
@@ -1596,39 +1596,32 @@ fn schema_node(program: &Program, ty: &TypeRef, defs: &mut BTreeMap<String, Json
                 "propertyNames",
                 obj(vec![("pattern", s("^(0|-?[1-9][0-9]*)$"))]),
             ),
-            ("additionalProperties", schema_node(program, value, defs)),
+            ("additionalProperties", schema_node(program, value)),
         ]),
-        TypeRef::Option(inner) => nullable(schema_node(program, inner, defs)),
+        TypeRef::Option(inner) => nullable(schema_node(program, inner)),
         TypeRef::Result(ok, err) => obj(vec![(
             "oneOf",
             Json::Array(vec![
-                tagged_schema("Ok", schema_node(program, ok, defs)),
-                tagged_schema("Err", schema_node(program, err, defs)),
+                tagged_schema("Ok", schema_node(program, ok)),
+                tagged_schema("Err", schema_node(program, err)),
             ]),
         )]),
         TypeRef::Record(id) | TypeRef::Enum(id) => {
             let Some(def) = program.types.get(*id) else {
                 return obj(Vec::new());
             };
-            let name = def.name().to_owned();
-            if !defs.contains_key(&name) {
-                // Placeholder first, so recursive types terminate.
-                defs.insert(name.clone(), Json::Null);
-                let schema = def_schema(program, def, defs);
-                defs.insert(name.clone(), schema);
-            }
-            def_ref(&name)
+            def_ref(def.name())
         }
     }
 }
 
-fn def_schema(program: &Program, def: &TypeDef, defs: &mut BTreeMap<String, Json>) -> Json {
+fn def_schema(program: &Program, def: &TypeDef) -> Json {
     match def {
         TypeDef::Record { fields, .. } => {
             let mut properties = Vec::new();
             let mut required = Vec::new();
             for field in fields {
-                properties.push((field.name.clone(), schema_node(program, &field.ty, defs)));
+                properties.push((field.name.clone(), schema_node(program, &field.ty)));
                 if !matches!(field.ty, TypeRef::Option(_)) {
                     required.push(Json::String(field.name.clone()));
                 }
@@ -1650,12 +1643,12 @@ fn def_schema(program: &Program, def: &TypeDef, defs: &mut BTreeMap<String, Json
             }
             for variant in variants.iter().filter(|v| !v.payload.is_empty()) {
                 let payload = if let [single] = variant.payload.as_slice() {
-                    schema_node(program, single, defs)
+                    schema_node(program, single)
                 } else {
                     let items: Vec<Json> = variant
                         .payload
                         .iter()
-                        .map(|ty| schema_node(program, ty, defs))
+                        .map(|ty| schema_node(program, ty))
                         .collect();
                     let n = items.len();
                     obj(vec![
@@ -1677,7 +1670,15 @@ fn def_schema(program: &Program, def: &TypeDef, defs: &mut BTreeMap<String, Json
     }
 }
 
-fn schema_document(title: Option<&str>, body: Json, defs: BTreeMap<String, Json>) -> String {
+fn schema_document<'a>(
+    program: &'a Program,
+    roots: impl IntoIterator<Item = &'a TypeRef>,
+    title: Option<&str>,
+    body: Json,
+) -> String {
+    let defs: BTreeMap<_, _> = crate::schema::reachable_defs(&program.types, roots)
+        .map(|def| (def.name().to_owned(), def_schema(program, def)))
+        .collect();
     let mut entries = vec![(String::from("$schema"), s(JSON_SCHEMA_DRAFT))];
     if let Some(title) = title {
         entries.push((String::from("title"), s(title)));
@@ -1702,9 +1703,7 @@ fn schema_document(title: Option<&str>, body: Json, defs: BTreeMap<String, Json>
 /// are `required`; enums become `oneOf` unit-name strings and single-key tagged objects;
 /// `Option<T>` admits `null`. Every record and enum is defined once under `$defs`.
 pub fn json_schema_for_type(program: &Program, ty: &TypeRef, title: Option<&str>) -> String {
-    let mut defs = BTreeMap::new();
-    let body = schema_node(program, ty, &mut defs);
-    schema_document(title, body, defs)
+    schema_document(program, [ty], title, schema_node(program, ty))
 }
 
 /// JSON Schema (Draft 2020-12) for an object holding one named argument per parameter, as
@@ -1714,16 +1713,20 @@ pub fn json_schema_for_params(
     params: &[(String, TypeRef)],
     title: Option<&str>,
 ) -> String {
-    let mut defs = BTreeMap::new();
     let mut properties = Vec::new();
     let mut required = Vec::new();
     for (name, ty) in params {
-        properties.push((name.clone(), schema_node(program, ty, &mut defs)));
+        properties.push((name.clone(), schema_node(program, ty)));
         if !matches!(ty, TypeRef::Option(_)) {
             required.push(Json::String(name.clone()));
         }
     }
-    schema_document(title, object_schema(properties, required), defs)
+    schema_document(
+        program,
+        params.iter().map(|(_, ty)| ty),
+        title,
+        object_schema(properties, required),
+    )
 }
 
 #[cfg(test)]
