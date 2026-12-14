@@ -1,11 +1,12 @@
-# Trace configuration inputs and layer effects
+# Trace configuration inputs, layer effects, and derived outputs
 
-Strict composition can answer two questions about a layered configuration:
+Use these commands to trace a layered configuration.
 
-- **Where did this input come from?** `morrow config explain <file.mr> <path>` lists every write to one input. The path can now point inside a list, map, option or enum, such as `opts.hosts[1].port` or `opts.env.HOME`.
+- **Where did this input come from?** `morrow config explain <file.mr> <path>` lists every write to one input. The path can point inside a list, map, option or enum, such as `opts.hosts[1].port` or `opts.env.HOME`.
 - **What does this layer change?** `morrow config explain --without-layer <layer> <file.mr>` runs the export twice, with every layer and without the named one. It prints what differs in the composed inputs and in the result.
+- **Which edits affect a result?** `morrow config explain <file.mr> --output-path /firewall/1` tests individual edits and layer removals. Rust hosts can call `ConfigProgram::explain_output`.
 
-Neither report guesses why an output has its value. The first reports observed input writes. The second compares two complete, validated results.
+Each report separates observed facts from counterfactual measurements. Input histories report observed writes. Layer effects compare two complete, validated plans. Output explanations pair observed input origins and optional source spans with measured counterfactual runs, without claiming universal causation.
 
 ## Follow an entry inside a list or map
 
@@ -167,13 +168,48 @@ comparison unavailable: both plans must validate under the same limits
 
 This also happens when the run without the layer traps, runs out of fuel, or breaks a contract. The command still exits with status 0, because the configuration itself is valid. When the plan with every layer fails, the configuration itself is invalid, and the command fails exactly like `morrow config eval`.
 
-The diff reports values, not reasons. If a layer changes both `replicas` and `web.port`, and the output `url` changes, the report does not claim which input moved the URL. Remove a different layer, or compare two runs with `morrow config diff`, to narrow it down.
+The diff reports values, not reasons. If a layer changes both `replicas` and `web.port`, and the output `url` changes, the layer effect report does not claim which input moved the URL. Use `explain_output` on `/url` (described below), remove a different layer, or compare two runs with `morrow config diff` to narrow it down.
 
 Lists are compared by index. Inserting one element at the front shows every later index as changed.
 
 ### JSON report
 
 `--json` prints format `morrow-config-layer-effect`, version 1. It names the export, the layer and the shared limits. Each plan has a status. A `validated` plan carries its result digest, fuel and peak memory. An `unavailable` plan carries the failing stage, kind and message. Then come `available` and the `inputs` and `outputs` diffs. Each diff uses the operations of `morrow config diff --json`. When the changed values exceed 1 MiB, later changes are counted in `omitted` instead of listed.
+
+## Explain a derived output
+
+Select one result with a JSON Pointer. The following command uses the same `app.mr` and layers as the first example.
+
+```sh
+morrow config explain app.mr --output-path /firewall/1 --layer base.json --layer prod.json
+```
+
+The rule at index 1 is 443. Restoring the previous port of the first host changes the rule to 80. Removing the production layer restores both hosts. Both changes affect the selected rule. Try `/firewall/2` to see an entry that only exists when the production layer is absent. An empty pointer selects the whole result. Escape a slash in a key as `~1` and a tilde as `~0`.
+
+### Reading the evidence
+
+- The baseline runs the export on all the layers. Each input has an origin such as a layer, a field default or an implicit `None`. A default inside a list entry can also name the layer that supplied the entry.
+- Each trial changes one input and runs the same pure export under the same limits. The tool prefers a previous distinct value, then a declared default. Otherwise it can test a synthetic value. For example, it can increase an integer by one within its range and try decreasing it if the first trial fails validation.
+- A layer trial removes the entire layer. This can reveal an interaction that independent edits miss. Two percentages may have to add up to 100. A change to either alone can fail while changing both succeeds.
+- With the Rust `debug` feature, the tool can trace a matching record construction and differences in branch counts. Two expressions can build equal values. A matching construction is a candidate source. When multiple sites match or a record update produces the same value, the report marks the match ambiguous and omits the constructor and default locations. An incomplete trace cannot establish a branch difference.
+
+A changed result tells you what happened in that trial. An unchanged result can hide a threshold, a short circuit or an interaction between inputs. A failed trial is inconclusive. The command fails if the baseline itself fails validation. The Rust API also exposes the baseline error.
+
+### Work and storage limits
+
+A pointer can contain up to 4,096 bytes and 64 segments. By default the tool runs up to 64 trials after the baseline. It considers up to 32 entries per collection and 1,024 candidates in total. Candidate values and synthesized inputs each have a separate 16 MiB weight budget. Traces stop after 200,000 steps per run, 256 relevant construction inspections or eight additional branch traces. The report retains at most 1 MiB of compact values, input paths, layer labels and trial error messages by default. The budget counts retained bytes before JSON escaping. Source spans, baseline diagnostics and report formatting require additional space. The report sets `complete` to false if it drops trials, values or changed pointers, or if it truncates a trace. Check the budget and omission flags before interpreting an incomplete explanation.
+
+Treat reports like the configuration itself. They can contain sensitive data, including earlier values.
+
+### Derived output JSON report
+
+`OutputExplanation::to_json` emits format `morrow-config-output-explanation`, version `1`. Existing report formats (`morrow-config-explanation` v1/v2 and `morrow-config-layer-effect` v1) are unchanged. The JSON object holds:
+
+- `export`, `pointer`, `limits`, and `baseline` (same status, digest, metering, or failure fields as `morrow-config-layer-effect`)
+- `target` (`present`, `value`, `omitted`) and `output_construction` (or `null`)
+- `input_effects` (`path`, `pointer`, `origin`, `observed_input`, `intervention`, `counterfactual_input`, `counterfactual_source`, `counterfactual_site`, `outcome`, `changed_branches`)
+- `layer_effects` (`layer`, `changed_inputs`, `omitted_inputs`, `outcome`, `changed_branches`)
+- `budget` (`complete`, limits, counts used and omitted, `total_counterfactual_fuel`, `source_trace`) and `scope`
 
 ## Rust API
 
@@ -187,6 +223,25 @@ let effect = program.explain_layer("main", &layers, "prod.json", ComposeOptions:
 if let Some(outputs) = effect.output_diff() {
     for change in &outputs.entries { /* DiffEntry by JSON Pointer */ }
 }
+
+let output = program.explain_output("main", &layers, "/url", ComposeOptions::default(), limits)?;
+for input in output.sensitive_inputs() {
+    println!("{} ({}) -> {:?}", input.path, input.origin.source, input.outcome);
+}
+
+let bounded = program.explain_output_with(
+    "main",
+    &layers,
+    "/url",
+    ComposeOptions::default(),
+    OutputExplainOptions::default()
+        .max_evaluations(16)
+        .include_probes(false),
+    limits,
+)?;
+let report_json = bounded.to_json();
 ```
 
 `explain_layer` returns an error only when the request cannot be compared at all. That covers an unknown or repeated layer name, a missing export, an export that can reach a host function, and oversized input. A plan that does not compose or validate becomes part of the report. `with_layer_compose_error` and `with_layer_error` expose a failure of the complete plan, including a trap for rendering.
+
+`explain_output` and `explain_output_with` follow the same rule. Invalid pointers, missing or impure exports, and oversized inputs return `Err(ComposeError)`. A failing baseline configuration is returned inside `OutputExplanation` through `baseline_compose_error` and `baseline_error`.

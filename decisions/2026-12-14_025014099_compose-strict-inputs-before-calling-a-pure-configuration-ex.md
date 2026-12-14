@@ -3,7 +3,7 @@ schema_version = 1
 id = "01M9S7ADPKRP68MGFEDZN4ET5D"
 title = "Compose strict inputs before calling a pure configuration export"
 date = "2026-12-14"
-status = "proposed"
+status = "accepted"
 tags = ["config", "embedding", "compatibility"]
 +++
 
@@ -13,7 +13,7 @@ Keep programmable profiles as typed record updates. For data files, opt into a R
 
 ## Why
 
-Updating a finished service can leave its firewall rule stale. Generated patch records need a wrapper for every refined scalar and allocate fields even for omitted values. The host can combine sparse data before crossing the VM boundary.
+Updating a finished service can leave its firewall rule stale. At the time of this proposal, patches needed a wrapper for every refined scalar. Named patches can now hold refined elements, but still allocate slots for omitted fields. The host can combine sparse data before crossing the VM boundary.
 
 ## Consequences
 

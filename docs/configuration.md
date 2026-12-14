@@ -32,10 +32,18 @@ morrow config explain machine.mr --layer shared.json --layer production.json --l
 
 The comparison shows one input change, `/machine/web/port`, and two output changes, `/web/port` and `/firewall/1`. All three move from 8000 to 443 when Atlas is present. See [entry histories and layer effects](configuration-provenance.md) for missing entries, validation failures and the JSON reports.
 
+To test one output, run the following command.
+
+```sh
+morrow config explain machine.mr --layer shared.json --layer production.json --layer atlas.json --output-path /firewall/1
+```
+
+The report shows that restoring port 8000 changes the second rule. Setting `web.public` back to false removes it. Disabling the service while it is public fails validation, so that trial gives no answer.
+
 ## Choose a way to contribute
 
 - **Code** can use a pure function from `Machine` to `Machine`. The `secure` function builds two [named patches](patches.md) and applies them in order. Write `patch WebPatch for Web` once, then use `WebPatch(port: Some(443)).apply(base)`. A single local edit can use `Web(..base, port: 443)`. Record updates keep the usual static checks, value semantics, formatter and editor support.
-- **In-memory edits** can also use an ordinary [patch record](../conformance/run/typed_patch.mr). In source, `None` keeps a field and `Some(None)` clears an option. Typed JSON represents both by `null`. The editor uses `FontEdit` with `Keep`, `Clear` and `Set` for edits that cross the wire. Apply independent changes with `base.apply(project).apply(local)`.
+- **In-memory edits** can also use an ordinary [patch record](../conformance/run/typed_patch.mr). In source, `None` keeps a field and `Some(None)` clears an option. Legacy typed JSON represents both by `null`. In strict JSON a declared patch omits unchanged fields and uses `null` for a clear. The editor uses `FontEdit` with `Keep`, `Clear` and `Set` for edits that cross the wire. Apply independent changes with `base.apply(project).apply(local)`.
 - **Data files** can use sparse records. An omitted field keeps its earlier value. A present option with `null` clears it. Lists and maps replace entirely. To append, prepend, remove or merge, send explicit operations like the [editor](../examples/config/editor.mr).
 
 ```sh
@@ -52,6 +60,7 @@ The editor applies edits in list order. `Before` and `After` preserve duplicates
 
 ```sh
 morrow config schema machine.mr --of input --strict
+morrow config schema machine.mr --of output --strict
 morrow config eval machine.mr --strict --arg 'machine={}'
 # Each command below demonstrates a failure.
 morrow config eval machine.mr --strict --arg 'machine={"web":{"prot":80}}'
@@ -71,7 +80,7 @@ The schema describes a complete document. A sparse profile can omit required key
 
 JSON is the SDK input. The CLI converts `.toml`, `.yaml`, `.yml` and `.kdl` files through the bundled `std.toml`, `std.yaml` and `std.kdl` `to_json` functions. Their supported subsets and errors apply. Each conversion gets its own VM budget. TOML has no null. Use a final JSON layer, a named edit like `FontEdit::Clear`, or a final `--arg` to clear an option.
 
-For C, Python, Go and Zig, see [strict configuration bindings](configuration-bindings.md).
+See [C, Python, Go and Zig](configuration-bindings.md) or [JavaScript and TypeScript](../js/README.md#configuration-layers) for examples in other languages.
 
 ## Embed the same workflow in Rust
 

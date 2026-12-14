@@ -12,6 +12,13 @@ use super::{
     none_value, obj, s,
 };
 
+mod derived;
+pub use derived::{
+    BranchEvidence, CounterfactualOutcome, ExplainBudget, InputEffect, InputOrigin,
+    InputOriginKind, InterventionKind, LayerOutputEffect, OUTPUT_EXPLANATION_FORMAT,
+    OUTPUT_EXPLANATION_VERSION, OutputConstruction, OutputExplainOptions, OutputExplanation,
+    SourceTraceStatus,
+};
 mod intervene;
 pub use intervene::LayerEffect;
 mod provenance;
@@ -312,6 +319,8 @@ impl fmt::Display for ConfigExplanation {
 /// A verified immutable image and the source facts needed for strict configuration.
 #[derive(Debug)]
 pub struct ConfigProgram {
+    #[cfg(feature = "debug")]
+    compile_options: CompileOptions,
     program: Arc<Program>,
     sources: SourceSet,
     meta: Metadata,
@@ -384,6 +393,8 @@ impl ConfigProgram {
             }
         }
         Ok(Self {
+            #[cfg(feature = "debug")]
+            compile_options: *options,
             program: Arc::new(program),
             sources,
             meta,

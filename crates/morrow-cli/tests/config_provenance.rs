@@ -308,3 +308,45 @@ fn without_layer_reports_unavailable_plans_and_rejects_bad_requests() {
     );
     assert_exit(&out, 2);
 }
+
+#[test]
+fn explain_output_tests_one_pointer_and_requires_a_valid_baseline() {
+    let dir = project("output");
+    let args = [
+        "explain",
+        "app.mr",
+        "--layer",
+        "base.json",
+        "--layer",
+        "prod.json",
+        "--output-path",
+        "/firewall/1",
+    ];
+    let result = config(&dir, &[&args[..], &["--json"]].concat());
+    assert_exit(&result, 0);
+    let json = stdout(&result);
+    for expected in [
+        "morrow-config-output-explanation",
+        "/firewall/1",
+        "443",
+        "prod.json",
+    ] {
+        assert!(json.contains(expected), "{json}");
+    }
+    let text = config(&dir, &args);
+    assert_exit(&text, 0);
+    assert!(stdout(&text).contains("/firewall/1"));
+    let invalid = config(
+        &dir,
+        &[&args[..], &["--arg", r#"opts={"replicas":20}"#]].concat(),
+    );
+    assert_exit(&invalid, 1);
+    assert!(stderr(&invalid).contains("at most 10 replicas"));
+    assert_exit(
+        &config(
+            &dir,
+            &[&args[..], &["--without-layer", "prod.json"]].concat(),
+        ),
+        2,
+    );
+}

@@ -507,25 +507,41 @@ fn arg_layer(args: &[ConfigArg], budget: usize) -> Result<String, Failure> {
 }
 
 /// Evaluate `export` of `input` with legacy `--arg` decoding, or composed strictly.
-fn evaluate_input(
-    input: &Path,
-    libs: &[Lib],
-    export: &str,
-    args: &[ConfigArg],
-    compose: &ConfigCompose,
-    limits: LimitArgs,
-    json: bool,
-) -> Result<(Arc<Program>, HostValue, TypeRef), Failure> {
-    if !compose.strict {
-        let compiled = compile(input, libs, json)?;
-        let (value, ty) = compiled.evaluate(export, args, limits, json)?;
-        return Ok((compiled.program, value, ty));
+// Keep the source metadata alive until the value has been rendered. A patch
+// omits unchanged fields and needs the compiler's declaration information.
+fn render_eval(a: &ConfigEvalArgs) -> Result<(String, String), Failure> {
+    let want_digest = a.stamp || a.check.is_some();
+    if a.compose.strict {
+        let strict = compile_strict(&a.input, &a.libs, false)?;
+        let layers = Layers::load(&a.compose, &a.args, a.limits.resolve(strict.limits))?;
+        let composed = strict.compose(&a.export, &layers, &a.compose, None)?;
+        let (value, ty) = strict.evaluate(&a.export, &composed.args, a.limits, false)?;
+        let text = strict
+            .config
+            .format_value(&ty, &value, a.format)
+            .map_err(|e| config_failure(&e))?;
+        let canonical = if want_digest {
+            strict
+                .config
+                .value_json(&ty, &value)
+                .map_err(|e| config_failure(&e))?
+        } else {
+            String::new()
+        };
+        Ok((text, canonical))
+    } else {
+        let compiled = compile(&a.input, &a.libs, false)?;
+        let (value, ty) = compiled.evaluate(&a.export, &a.args, a.limits, false)?;
+        let program = &compiled.program;
+        let text =
+            morrow::format_value(program, &ty, &value, a.format).map_err(|e| config_failure(&e))?;
+        let canonical = if want_digest {
+            morrow::value_to_typed_json(program, &ty, &value).map_err(|e| config_failure(&e))?
+        } else {
+            String::new()
+        };
+        Ok((text, canonical))
     }
-    let strict = compile_strict(input, libs, json)?;
-    let layers = Layers::load(compose, args, limits.resolve(strict.limits))?;
-    let composed = strict.compose(export, &layers, compose, None)?;
-    let (value, ty) = strict.evaluate(export, &composed.args, limits, json)?;
-    Ok((Arc::clone(strict.config.program()), value, ty))
 }
 
 fn config_failure(err: &ConfigError) -> Failure {
@@ -542,15 +558,12 @@ fn file_name(path: &Path) -> String {
 // ----- eval -------------------------------------------------------------------------------
 
 fn eval(a: &ConfigEvalArgs) -> Result<(), Failure> {
-    let (program, value, ty) = evaluate_input(
-        &a.input, &a.libs, &a.export, &a.args, &a.compose, a.limits, false,
-    )?;
-    let program = &program;
-    let mut text =
-        morrow::format_value(program, &ty, &value, a.format).map_err(|e| config_failure(&e))?;
-    let canonical =
-        morrow::value_to_typed_json(program, &ty, &value).map_err(|e| config_failure(&e))?;
-    let sha = morrow_core::sha256::sha256_hex(canonical.as_bytes());
+    let (mut text, canonical) = render_eval(a)?;
+    let sha = if canonical.is_empty() {
+        String::new()
+    } else {
+        morrow_core::sha256::sha256_hex(canonical.as_bytes())
+    };
     if a.stamp
         && let Some(prefix) = a.format.comment_prefix()
     {
@@ -659,10 +672,9 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), Failure> {
 // ----- diff -------------------------------------------------------------------------------
 
 fn canonical_json(input: &Path, a: &ConfigDiffArgs) -> Result<String, Failure> {
-    let (program, value, ty) = evaluate_input(
-        input, &a.libs, &a.export, &a.args, &a.compose, a.limits, a.json,
-    )?;
-    morrow::value_to_typed_json(&program, &ty, &value).map_err(|e| config_failure(&e))
+    let compiled = compile(input, &a.libs, a.json)?;
+    let (value, ty) = compiled.evaluate(&a.export, &a.args, a.limits, a.json)?;
+    morrow::value_to_typed_json(&compiled.program, &ty, &value).map_err(|e| config_failure(&e))
 }
 
 fn diff(a: &ConfigDiffArgs) -> Result<(), Failure> {
@@ -681,7 +693,9 @@ fn diff(a: &ConfigDiffArgs) -> Result<(), Failure> {
         let render = |strict: &Strict| {
             let input = strict.compose(&a.export, &layers, &a.compose, None)?;
             let (value, ty) = strict.evaluate(&a.export, &input.args, a.limits, a.json)?;
-            morrow::value_to_typed_json(strict.config.program(), &ty, &value)
+            strict
+                .config
+                .value_json(&ty, &value)
                 .map_err(|e| config_failure(&e))
         };
         (render(&before)?, render(&after)?)
@@ -709,10 +723,11 @@ fn schema(a: &ConfigSchemaArgs) -> Result<(), Failure> {
     if a.strict {
         let strict = compile_strict(&a.input, &a.libs, false)?;
         export_signature(strict.config.program(), &a.export)?;
-        let mut text = strict
-            .config
-            .input_schema(&a.export)
-            .map_err(|e| config_failure(&e))?;
+        let mut text = match a.of {
+            SchemaOf::Input => strict.config.input_schema(&a.export),
+            SchemaOf::Output => strict.config.output_schema(&a.export),
+        }
+        .map_err(|e| config_failure(&e))?;
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -742,8 +757,37 @@ fn schema(a: &ConfigSchemaArgs) -> Result<(), Failure> {
 fn explain(a: &ConfigExplainArgs) -> Result<(), Failure> {
     let strict = compile_strict(&a.input, &a.libs, a.json)?;
     let layers = Layers::load(&a.compose, &a.args, a.limits.resolve(strict.limits))?;
-    if let Some(layer) = &a.without_layer {
-        return explain_layer(a, &strict, &layers, layer);
+    if a.without_layer.is_some() || a.output_path.is_some() {
+        export_signature(strict.config.program(), &a.export)?;
+        let options = ComposeOptions::default().deny_conflicts(a.compose.deny_conflicts);
+        let limits = a.limits.resolve(strict.limits);
+        let layers = layers.as_layers();
+        if let Some(pointer) = &a.output_path {
+            let effect = strict
+                .config
+                .explain_output(&a.export, &layers, pointer, options, limits)
+                .map_err(|err| Failure::Error(err.to_string()))?;
+            check_baseline(
+                a,
+                &strict,
+                effect.baseline_compose_error(),
+                effect.baseline_error(),
+            )?;
+            return print_explanation(a.json, &effect, || effect.to_json());
+        }
+        if let Some(layer) = &a.without_layer {
+            let effect = strict
+                .config
+                .explain_layer(&a.export, &layers, layer, options, limits)
+                .map_err(|err| Failure::Error(err.to_string()))?;
+            check_baseline(
+                a,
+                &strict,
+                effect.with_layer_compose_error(),
+                effect.with_layer_error(),
+            )?;
+            return print_explanation(a.json, &effect, || effect.to_json());
+        }
     }
     let composed = strict.compose(&a.export, &layers, &a.compose, Some(&a.path))?;
     // Run the export first: a value that breaks a contract is an error, not an answer.
@@ -754,38 +798,21 @@ fn explain(a: &ConfigExplainArgs) -> Result<(), Failure> {
             a.path
         )));
     };
-    let mut text = if a.json {
-        explanation.to_json()
-    } else {
-        explanation.to_string()
-    };
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    report::stdout(&text)
+    print_explanation(a.json, &explanation, || explanation.to_json())
 }
 
-/// `--without-layer`: compare the validated plans with and without one layer. Both plans
-/// read the layers loaded once above and run under the same limits.
-fn explain_layer(
+fn check_baseline(
     a: &ConfigExplainArgs,
     strict: &Strict,
-    layers: &Layers,
-    layer: &str,
+    compose: Option<&morrow::config::ComposeError>,
+    evaluation: Option<&ConfigError>,
 ) -> Result<(), Failure> {
-    export_signature(strict.config.program(), &a.export)?;
-    let options = ComposeOptions::default().deny_conflicts(a.compose.deny_conflicts);
-    let limits = a.limits.resolve(strict.limits);
-    let effect = strict
-        .config
-        .explain_layer(&a.export, &layers.as_layers(), layer, options, limits)
-        .map_err(|err| Failure::Error(err.to_string()))?;
     // The plan with every layer is the configuration itself: report its failure as an
     // error, as `eval` would.
-    if let Some(err) = effect.with_layer_compose_error() {
+    if let Some(err) = compose {
         return Err(Failure::Error(err.to_string()));
     }
-    if let Some(err) = effect.with_layer_error() {
+    if let Some(err) = evaluation {
         if let ConfigError::Trap(trap) = err {
             if a.json {
                 report::stdout(&report::trap_json(trap))?;
@@ -797,11 +824,15 @@ fn explain_layer(
         }
         return Err(config_failure(err));
     }
-    let mut text = if a.json {
-        effect.to_json()
-    } else {
-        effect.to_string()
-    };
+    Ok(())
+}
+
+fn print_explanation(
+    json: bool,
+    display: &impl std::fmt::Display,
+    encode: impl FnOnce() -> String,
+) -> Result<(), Failure> {
+    let mut text = if json { encode() } else { display.to_string() };
     if !text.ends_with('\n') {
         text.push('\n');
     }

@@ -458,13 +458,13 @@ fn input_size_and_layer_count_are_bounded() {
     );
     assert_error(&out, "4 MiB");
 
-    // `--arg` values count too (one argument stays under the OS limit of 128 KiB).
+    // `--arg` values count too (keep the command line short enough for Windows).
     let near = format!(
         r#"{{"opts": {{"name": "{}"}}}}"#,
-        "z".repeat(4 * 1024 * 1024 - 50_000)
+        "z".repeat(4 * 1024 * 1024 - 4096)
     );
     fs::write(dir.join("near.json"), near).unwrap();
-    let arg = format!(r#"opts={{"name": "{}"}}"#, "w".repeat(100_000));
+    let arg = format!(r#"opts={{"name": "{}"}}"#, "w".repeat(8192));
     let out = config(&dir, &["eval", "--layer", "@near.json", "@app.mr"]);
     assert_exit(&out, 1);
     assert!(!stderr(&out).contains("4 MiB"), "{}", stderr(&out));
@@ -500,7 +500,8 @@ fn schema_strict_describes_inputs() {
     }
 
     let out = config(&dir, &["schema", "--strict", "@app.mr"]);
-    assert_exit(&out, 2);
+    assert_exit(&out, 0);
+    assert!(stdout(&out).contains("\"url\""));
     let out = config(
         &dir,
         &[
@@ -680,4 +681,48 @@ fn shipped_examples_keep_derived_values_and_history_in_sync() {
         stdout(&editor).trim(),
         r#"{"wrap":false,"ruler":80,"font":null,"plugins":["git","files","lint"],"keys":{"F1":"docs","F2":"rename"}}"#
     );
+}
+
+#[test]
+fn strict_output_round_trips_nested_options_and_sparse_edits() {
+    let dir = project(
+        "lossless",
+        &[(
+            "edits.mr",
+            r"
+record Web { banner: Option<String>, enabled: Bool, flag: Unit }
+patch Edit for Web
+record Input { edits: List<Edit>, choices: List<Option<Option<Int>>>, flags: List<Option<Unit>> }
+pub pure fn main(x: Input) -> Input { x }
+",
+        )],
+    );
+    let value = r#"{"edits":[{},{"banner":null,"enabled":false,"flag":null},{"banner":"hello"}],"choices":[null,{"Some":null},{"Some":0}],"flags":[null,{"Some":null}]}"#;
+    let out = config(
+        &dir,
+        &[
+            "eval",
+            "--strict",
+            "@edits.mr",
+            "--arg",
+            &format!("x={value}"),
+        ],
+    );
+    assert_exit(&out, 0);
+    assert_eq!(stdout(&out).trim(), value);
+    let schema = config(&dir, &["schema", "--of", "output", "--strict", "@edits.mr"]);
+    assert_exit(&schema, 0);
+    assert!(stdout(&schema).contains("\"Some\""));
+    let bad = config(
+        &dir,
+        &[
+            "eval",
+            "--strict",
+            "@edits.mr",
+            "--arg",
+            &format!("x={}", value.replace(r#"{"Some":0}"#, "0")),
+        ],
+    );
+    assert_exit(&bad, 1);
+    assert!(stderr(&bad).contains("x.choices[2]"), "{}", stderr(&bad));
 }

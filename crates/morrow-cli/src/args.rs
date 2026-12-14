@@ -892,6 +892,7 @@ Usage:
   morrow config schema [options] <file.mr>
   morrow config explain [options] <file.mr> <param.path>
   morrow config explain [options] --without-layer <layer> <file.mr>
+  morrow config explain [options] --output-path <pointer> <file.mr>
 
 Common options:
   --fn <export>         Exported function to evaluate (default: main)
@@ -921,8 +922,8 @@ diff options:
 schema options:
   --of output|input     Describe the export's value (default; an outer
                         `Result<T, String>` describes T) or its parameters object
-  --strict              With `--of input`: the strict input schema, as checked
-                        by strict composition
+  --strict              Describe the strict input or output representation,
+                        including nested options and sparse patch fields
 
 Strict input options (eval, diff, explain):
   --strict              Check sparse layers, apply declared defaults, then run
@@ -952,6 +953,11 @@ explain options:
                         layer). Both read the same layer files
                         and run under the same limits. Prints the input and
                         output changes, or why a plan could not be validated
+  --output-path <pointer>
+                        Test how a selected output changes when one input changes.
+                        Use a JSON Pointer such as /firewall/1. Each probe runs
+                        independently with the same limits. Unchanged probes do
+                        not establish independence.
   --json                Print the explanation as JSON
   explain always composes strictly and evaluates the export first, so a value
   that breaks a contract is reported instead of explained.
@@ -1765,7 +1771,7 @@ pub struct ConfigSchemaArgs {
     pub input: PathBuf,
     pub export: String,
     pub of: SchemaOf,
-    /// `--strict`: the strict input schema (only with `--of input`).
+    /// Use the source-aware strict wire representation.
     pub strict: bool,
 }
 
@@ -1775,11 +1781,12 @@ pub struct ConfigExplainArgs {
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     /// The input value to explain, starting with the parameter name (`opts.web.port`).
-    /// Empty with `--without-layer`.
+    /// Empty when explaining a layer or output.
     pub path: String,
     /// `--without-layer <label>`: compare the validated plans with and without this
     /// layer instead of explaining one input path.
     pub without_layer: Option<String>,
+    pub output_path: Option<String>,
     pub export: String,
     pub args: Vec<ConfigArg>,
     pub compose: ConfigCompose,
@@ -2913,6 +2920,7 @@ struct ConfigFlags {
     layers: Vec<PathBuf>,
     deny_conflicts: bool,
     without_layer: Option<String>,
+    output_path: Option<String>,
     /// Flags given, for rejecting the ones the chosen command does not take.
     seen: Vec<String>,
     positionals: Vec<String>,
@@ -2974,6 +2982,7 @@ fn parse_config_flags(t: &mut Tokens) -> Result<Option<ConfigFlags>, UsageError>
                 .push(parse_config_arg(t.sub, &t.value(&name, inline)?)?),
             "--check" => flags.check = Some(PathBuf::from(t.value(&name, inline)?)),
             "--layer" => flags.layers.push(PathBuf::from(t.value(&name, inline)?)),
+            "--output-path" => flags.output_path = Some(t.value(&name, inline)?),
             "--without-layer" => flags.without_layer = Some(t.value(&name, inline)?),
             "-o" | "--output" => flags.output = Some(PathBuf::from(t.value(&name, inline)?)),
             "--fuel" | "--memory" | "--depth" => {
@@ -3142,12 +3151,6 @@ fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
             let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
             let input = paths.next().unwrap_or_default();
             let of = flags.of.unwrap_or(SchemaOf::Output);
-            if flags.strict && of != SchemaOf::Input {
-                return Err(UsageError::new(
-                    sub,
-                    "`--strict` describes inputs only; pass `--of input` with it",
-                ));
-            }
             Ok(Command::Config(ConfigArgs::Schema(ConfigSchemaArgs {
                 export: flags.export(),
                 libs: flags.libs,
@@ -3179,13 +3182,20 @@ fn parse_config_explain(
             "--layer",
             "--deny-conflicts",
             "--without-layer",
+            "--output-path",
         ],
     )?;
     let compose = flags.compose(sub, true)?;
-    if let Some(layer) = flags.without_layer.take() {
+    if flags.without_layer.is_some() || flags.output_path.is_some() {
+        if flags.output_path.is_some() && flags.without_layer.is_some() {
+            return Err(UsageError::new(
+                sub,
+                "choose either `--output-path` or `--without-layer`",
+            ));
+        }
         let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
         let input = paths.next().unwrap_or_default();
-        if compose.layers.is_empty() && flags.args.is_empty() {
+        if flags.without_layer.is_some() && compose.layers.is_empty() && flags.args.is_empty() {
             return Err(UsageError::new(
                 sub,
                 "`--without-layer` needs the layers to compare: pass `--layer` or `--arg`",
@@ -3196,7 +3206,8 @@ fn parse_config_explain(
             libs: flags.libs,
             input,
             path: String::new(),
-            without_layer: Some(layer),
+            without_layer: flags.without_layer,
+            output_path: flags.output_path,
             args: flags.args,
             compose,
             json: flags.json,
@@ -3225,6 +3236,7 @@ fn parse_config_explain(
         input,
         path,
         without_layer: None,
+        output_path: None,
         args: flags.args,
         compose,
         json: flags.json,
@@ -5322,8 +5334,6 @@ mod tests {
             &["config", "diff", "a.mr"],
             &["config", "diff", "--format", "yaml", "a.mr", "b.mr"],
             &["config", "schema", "--of", "both", "a.mr"],
-            &["config", "schema", "--strict", "a.mr"],
-            &["config", "schema", "--strict", "--of", "output", "a.mr"],
             &[
                 "config", "schema", "--layer", "l.json", "--of", "input", "a.mr",
             ],

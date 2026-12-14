@@ -85,8 +85,11 @@ pub use session::{CacheStats, ConfigSession, Lookup};
 mod strict;
 #[cfg(feature = "strict-config")]
 pub use strict::{
-    ComposeError, ComposeErrorKind, ComposeOptions, ConfigExplanation, ConfigInput, ConfigLayer,
-    ConfigProgram, LayerEffect, validate_config_json,
+    BranchEvidence, ComposeError, ComposeErrorKind, ComposeOptions, ConfigExplanation, ConfigInput,
+    ConfigLayer, ConfigProgram, CounterfactualOutcome, ExplainBudget, InputEffect, InputOrigin,
+    InputOriginKind, InterventionKind, LayerEffect, LayerOutputEffect, OUTPUT_EXPLANATION_FORMAT,
+    OUTPUT_EXPLANATION_VERSION, OutputConstruction, OutputExplainOptions, OutputExplanation,
+    SourceTraceStatus, validate_config_json,
 };
 
 // ----- formats ----------------------------------------------------------------------------
