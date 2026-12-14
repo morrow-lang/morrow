@@ -128,6 +128,50 @@ fn validators_obey_fuel_replay_and_original_image_bytes() {
     assert_eq!(err.kind, TrapKind::OutOfFuel);
 }
 
+#[cfg(feature = "strict-config")]
+#[test]
+fn schema_and_paths_cover_nested_ranges_even_when_overridden() {
+    use morrow::{
+        SourceSet,
+        config::{ComposeErrorKind, ComposeOptions, ConfigLayer, ConfigProgram},
+    };
+    let mut sources = SourceSet::new();
+    sources.add("web", WEB).unwrap();
+    let p = ConfigProgram::compile(&sources, "web", &morrow::CompileOptions::default()).unwrap();
+    let schema = p.input_schema("main").unwrap();
+    assert_eq!(schema.matches("\"maximum\": 65535").count(), 5, "{schema}");
+    assert!(p.input_schema("size").unwrap().contains("\"minimum\": 1"));
+    for (json, path) in [
+        (
+            r#"{"cfg":{"endpoints":{"x.y":[80,0]}}}"#,
+            r#"cfg.endpoints["x.y"][1]"#,
+        ),
+        (
+            r#"{"cfg":{"mode":{"Range":["bad",[1,65536]]}}}"#,
+            "cfg.mode.Range[1][1]",
+        ),
+        (r#"{"cfg":{"reply":{"Err":0}}}"#, "cfg.reply.Err"),
+        (r#"{"cfg":{"mode":{"Tcp":-1}}}"#, "cfg.mode.Tcp"),
+    ] {
+        let error = p
+            .compose(
+                "main",
+                &[
+                    ConfigLayer { name: "bad", json },
+                    ConfigLayer {
+                        name: "later",
+                        json: r#"{"cfg":{"endpoints":{},"mode":"Off","reply":{"Ok":22}}}"#,
+                    },
+                ],
+                ComposeOptions::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ComposeErrorKind::OutOfRange);
+        assert_eq!(error.layer.as_deref(), Some("bad"));
+        assert_eq!(error.path.as_deref(), Some(path));
+    }
+}
+
 #[test]
 fn typed_json_checks_nominal_fields_and_element_predicates_together() {
     let program = compile_single(

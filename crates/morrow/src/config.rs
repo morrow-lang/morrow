@@ -86,7 +86,7 @@ mod strict;
 #[cfg(feature = "strict-config")]
 pub use strict::{
     ComposeError, ComposeErrorKind, ComposeOptions, ConfigExplanation, ConfigInput, ConfigLayer,
-    ConfigProgram, validate_config_json,
+    ConfigProgram, LayerEffect, validate_config_json,
 };
 
 // ----- formats ----------------------------------------------------------------------------
@@ -397,12 +397,22 @@ fn depth_error() -> ConfigError {
     ConfigError::Format(format!("value nests deeper than {MAX_DEPTH} levels"))
 }
 
-#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
 fn to_node(
     program: &Program,
     ty: &TypeRef,
     value: &HostValue,
     depth: u32,
+) -> Result<Json, ConfigError> {
+    project_node(program, ty, value, depth, None)
+}
+
+#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
+fn project_node(
+    program: &Program,
+    ty: &TypeRef,
+    value: &HostValue,
+    depth: u32,
+    patches: Option<&std::collections::BTreeSet<morrow_core::TypeId>>,
 ) -> Result<Json, ConfigError> {
     if depth > MAX_DEPTH {
         return Err(depth_error());
@@ -421,7 +431,7 @@ fn to_node(
         (TypeRef::String, HostValue::String(s)) => Ok(Json::String(s.clone())),
         (TypeRef::List(inner), HostValue::List(items)) => items
             .iter()
-            .map(|item| to_node(program, inner, item, next))
+            .map(|item| project_node(program, inner, item, next, patches))
             .collect::<Result<Vec<_>, _>>()
             .map(Json::Array),
         (TypeRef::Map(key_ty, val_ty), HostValue::Map(entries)) => {
@@ -434,7 +444,7 @@ fn to_node(
                     (MapKeyType::String, MapKey::String(s)) => s.clone(),
                     _ => return Err(mismatch()),
                 };
-                out.push((key, to_node(program, val_ty, val, next)?));
+                out.push((key, project_node(program, val_ty, val, next, patches)?));
             }
             Ok(Json::Object(out))
         }
@@ -447,7 +457,7 @@ fn to_node(
             },
         ) if type_name == "Option" => match (variant_name.as_str(), fields.as_slice()) {
             ("None", []) => Ok(Json::Null),
-            ("Some", [payload]) => to_node(program, inner, payload, next),
+            ("Some", [payload]) => project_node(program, inner, payload, next, patches),
             _ => Err(mismatch()),
         },
         (
@@ -460,11 +470,11 @@ fn to_node(
         ) if type_name == "Result" => match (variant_name.as_str(), fields.as_slice()) {
             ("Ok", [payload]) => Ok(Json::Object(vec![(
                 String::from("Ok"),
-                to_node(program, ok, payload, next)?,
+                project_node(program, ok, payload, next, patches)?,
             )])),
             ("Err", [payload]) => Ok(Json::Object(vec![(
                 String::from("Err"),
-                to_node(program, err, payload, next)?,
+                project_node(program, err, payload, next, patches)?,
             )])),
             _ => Err(mismatch()),
         },
@@ -476,8 +486,17 @@ fn to_node(
                 return Err(mismatch());
             }
             let mut out = Vec::with_capacity(defs.len());
+            let sparse = patches.is_some_and(|ids| ids.contains(id));
             for (def, field) in defs.iter().zip(fields) {
-                out.push((def.name.clone(), to_node(program, &def.ty, field, next)?));
+                if sparse
+                    && matches!(field,HostValue::Variant {variant_name, fields, ..} if variant_name=="None" && fields.is_empty())
+                {
+                    continue;
+                }
+                out.push((
+                    def.name.clone(),
+                    project_node(program, &def.ty, field, next, patches)?,
+                ));
             }
             Ok(Json::Object(out))
         }
@@ -505,13 +524,15 @@ fn to_node(
                 ([], _) => Ok(Json::String(def.name.clone())),
                 ([field], [field_ty]) => Ok(Json::Object(vec![(
                     def.name.clone(),
-                    to_node(program, field_ty, field, next)?,
+                    project_node(program, field_ty, field, next, patches)?,
                 )])),
                 _ => {
                     let items = fields
                         .iter()
                         .zip(&def.payload)
-                        .map(|(field, field_ty)| to_node(program, field_ty, field, next))
+                        .map(|(field, field_ty)| {
+                            project_node(program, field_ty, field, next, patches)
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(Json::Object(vec![(def.name.clone(), Json::Array(items))]))
                 }
@@ -1459,9 +1480,13 @@ impl ConfigDiff {
 
     /// Canonical JSON report with RFC 6902-style `add`, `remove`, and `replace` operations.
     pub fn to_json(&self) -> String {
+        self.report_json(0)
+    }
+
+    fn report_json(&self, omitted: usize) -> String {
         let mut w = JsonWriter::new();
         w.push_raw("{\"identical\":");
-        w.push_bool(self.is_empty());
+        w.push_bool(self.is_empty() && omitted == 0);
         w.push_raw(",\"old_sha256\":");
         w.push_str(&self.old_sha256);
         w.push_raw(",\"new_sha256\":");
@@ -1516,7 +1541,12 @@ fn push_pointer(pointer: &mut String, segment: &str) {
     }
 }
 
-fn diff_nodes(pointer: &mut String, old: &Json, new: &Json, out: &mut Vec<DiffEntry>) {
+fn diff_nodes(
+    pointer: &mut String,
+    old: &Json,
+    new: &Json,
+    out: &mut impl FnMut(&str, &dyn Fn() -> DiffKind),
+) {
     let len = pointer.len();
     match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
@@ -1539,20 +1569,14 @@ fn diff_nodes(pointer: &mut String, old: &Json, new: &Json, out: &mut Vec<DiffEn
                     }
                     (Some((name, x)), None) => {
                         push_pointer(pointer, name);
-                        out.push(DiffEntry {
-                            pointer: pointer.clone(),
-                            kind: DiffKind::Removed {
-                                old_json: compact(x),
-                            },
+                        out(pointer, &|| DiffKind::Removed {
+                            old_json: compact(x),
                         });
                     }
                     (None, Some((name, y))) => {
                         push_pointer(pointer, name);
-                        out.push(DiffEntry {
-                            pointer: pointer.clone(),
-                            kind: DiffKind::Added {
-                                new_json: compact(y),
-                            },
+                        out(pointer, &|| DiffKind::Added {
+                            new_json: compact(y),
                         });
                     }
                     (None, None) => {}
@@ -1565,29 +1589,20 @@ fn diff_nodes(pointer: &mut String, old: &Json, new: &Json, out: &mut Vec<DiffEn
                 let _ = write!(pointer, "/{i}");
                 match (a.get(i), b.get(i)) {
                     (Some(x), Some(y)) => diff_nodes(pointer, x, y, out),
-                    (Some(x), None) => out.push(DiffEntry {
-                        pointer: pointer.clone(),
-                        kind: DiffKind::Removed {
-                            old_json: compact(x),
-                        },
+                    (Some(x), None) => out(pointer, &|| DiffKind::Removed {
+                        old_json: compact(x),
                     }),
-                    (None, Some(y)) => out.push(DiffEntry {
-                        pointer: pointer.clone(),
-                        kind: DiffKind::Added {
-                            new_json: compact(y),
-                        },
+                    (None, Some(y)) => out(pointer, &|| DiffKind::Added {
+                        new_json: compact(y),
                     }),
                     (None, None) => {}
                 }
                 pointer.truncate(len);
             }
         }
-        _ if old != new => out.push(DiffEntry {
-            pointer: pointer.clone(),
-            kind: DiffKind::Changed {
-                old_json: compact(old),
-                new_json: compact(new),
-            },
+        _ if old != new => out(pointer, &|| DiffKind::Changed {
+            old_json: compact(old),
+            new_json: compact(new),
         }),
         _ => {}
     }
@@ -1600,7 +1615,12 @@ pub fn diff_json(old_json: &str, new_json: &str) -> Result<ConfigDiff, ConfigErr
     let new = json_read::parse(new_json)
         .map_err(|err| ConfigError::Format(format!("new config is not valid JSON: {err}")))?;
     let mut entries = Vec::new();
-    diff_nodes(&mut String::new(), &old, &new, &mut entries);
+    diff_nodes(&mut String::new(), &old, &new, &mut |pointer, kind| {
+        entries.push(DiffEntry {
+            pointer: pointer.to_owned(),
+            kind: kind(),
+        });
+    });
     Ok(ConfigDiff {
         old_sha256: sha256_hex(compact(&old).as_bytes()),
         new_sha256: sha256_hex(compact(&new).as_bytes()),
@@ -1734,6 +1754,14 @@ fn schema_node<const STRICT: bool>(program: &Program, ty: &TypeRef) -> Json {
 }
 
 fn def_schema<const STRICT: bool>(program: &Program, def: &TypeDef) -> Json {
+    def_schema_with::<STRICT>(program, def, |_, _, ty| schema_node::<STRICT>(program, ty))
+}
+
+fn def_schema_with<const STRICT: bool>(
+    program: &Program,
+    def: &TypeDef,
+    mut payload_node: impl FnMut(usize, usize, &TypeRef) -> Json,
+) -> Json {
     match def {
         TypeDef::Record { fields, .. } => {
             let mut properties = Vec::new();
@@ -1762,14 +1790,19 @@ fn def_schema<const STRICT: bool>(program: &Program, def: &TypeDef) -> Json {
                     ("enum", Json::Array(units)),
                 ]));
             }
-            for variant in variants.iter().filter(|v| !v.payload.is_empty()) {
+            for (i, variant) in variants
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| !v.payload.is_empty())
+            {
                 let payload = if let [single] = variant.payload.as_slice() {
-                    schema_node::<STRICT>(program, single)
+                    payload_node(i, 0, single)
                 } else {
                     let items: Vec<Json> = variant
                         .payload
                         .iter()
-                        .map(|ty| schema_node::<STRICT>(program, ty))
+                        .enumerate()
+                        .map(|(n, ty)| payload_node(i, n, ty))
                         .collect();
                     let n = items.len();
                     obj(vec![

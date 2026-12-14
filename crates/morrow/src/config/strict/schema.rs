@@ -1,9 +1,11 @@
 //! Draft 2020-12 schema for one complete input document.
 use super::{
-    Bounds, ConfigError, ConfigProgram, DefaultValue, Json, TypeDef, TypeId, TypeRef, decode_err,
-    s, to_node,
+    ConfigError, ConfigProgram, DefaultValue, Json, Ranges, TypeDef, TypeId, TypeRef, decode_err, s,
 };
-use crate::config::{JSON_SCHEMA_DRAFT, def_schema, object_schema, pretty, schema_node};
+use crate::config::{
+    JSON_SCHEMA_DRAFT, def_schema_with, nullable, obj, object_schema, pretty, schema_node,
+    tagged_schema,
+};
 
 impl ConfigProgram {
     /// Describe the complete input, including defaults and representable integer bounds.
@@ -13,10 +15,7 @@ impl ConfigProgram {
         let mut properties = Vec::new();
         let mut required = Vec::new();
         for &(name, ty, bounds) in &params {
-            properties.push((
-                name.to_owned(),
-                bounded(schema_node::<true>(&self.program, ty), bounds),
-            ));
+            properties.push((name.to_owned(), self.range_schema(ty, bounds)));
             if !matches!(ty, TypeRef::Option(_)) {
                 required.push(s(name));
             }
@@ -32,7 +31,17 @@ impl ConfigProgram {
                     .ok_or_else(|| decode_err("unknown record"))?;
                 self.record_schema(id, None, 0, &mut budget)?
             } else {
-                def_schema::<true>(&self.program, def)
+                let checks = self
+                    .program
+                    .types
+                    .find_by_name(def.name())
+                    .and_then(|(id, _)| self.meta.payloads.get(&id));
+                def_schema_with::<true>(&self.program, def, |i, n, ty| {
+                    let rule = checks
+                        .and_then(|m| m.get(&(u8::try_from(i).ok()?, n)))
+                        .unwrap_or(&Ranges::Empty);
+                    self.range_schema(ty, rule)
+                })
             };
             defs.push((def.name().to_owned(), schema));
         }
@@ -78,19 +87,18 @@ impl ConfigProgram {
                 {
                     self.record_schema(*child, Some(d), depth.saturating_add(1), budget)?
                 }
-                _ => bounded(
-                    schema_node::<true>(&self.program, &field.ty),
-                    self.meta.fields.get(&(id, i)).copied(),
+                _ => self.range_schema(
+                    &field.ty,
+                    self.meta.fields.get(&(id, i)).unwrap_or(&Ranges::Empty),
                 ),
             };
             if let Some(d) = default {
                 super::super::session::charge(d.value, depth, budget)
                     .ok_or_else(|| decode_err("strict schema exceeds default expansion budget"))?;
-                if let Json::Object(entries) = &mut property {
-                    entries.push((
-                        "default".into(),
-                        to_node(&self.program, &field.ty, d.value, 0)?,
-                    ));
+                if !self.clearable(id, &field.ty)
+                    && let Json::Object(entries) = &mut property
+                {
+                    entries.push(("default".into(), self.input_node(&field.ty, d.value)?));
                 }
             } else if !matches!(field.ty, TypeRef::Option(_)) {
                 required.push(s(&field.name));
@@ -99,15 +107,37 @@ impl ConfigProgram {
         }
         Ok(object_schema(properties, required))
     }
-}
-
-fn bounded(mut node: Json, bounds: Option<Bounds>) -> Json {
-    if let Some(b) = bounds
-        && let Json::Object(entries) = &mut node
-    {
-        entries.retain(|(key, _)| !matches!(key.as_str(), "minimum" | "maximum"));
-        entries.push(("minimum".into(), Json::Number(b.min.to_string())));
-        entries.push(("maximum".into(), Json::Number(b.max.to_string())));
+    fn range_schema(&self, ty: &TypeRef, checks: &Ranges) -> Json {
+        match (ty, checks) {
+            (TypeRef::Int, Ranges::Alias(b)) => obj(vec![
+                ("type", s("integer")),
+                ("minimum", Json::Number(b.min.to_string())),
+                ("maximum", Json::Number(b.max.to_string())),
+            ]),
+            (TypeRef::Option(t), Ranges::Some(c)) => nullable(self.range_schema(t, c)),
+            (TypeRef::Result(ok, err), Ranges::Result(pair)) => obj(vec![(
+                "oneOf",
+                Json::Array(vec![
+                    tagged_schema("Ok", self.range_schema(ok, &pair.0)),
+                    tagged_schema("Err", self.range_schema(err, &pair.1)),
+                ]),
+            )]),
+            (TypeRef::List(t), Ranges::Item(c)) => obj(vec![
+                ("type", s("array")),
+                ("items", self.range_schema(t, c)),
+            ]),
+            (TypeRef::Map(_, t), Ranges::Item(c)) => {
+                let mut node = schema_node::<true>(&self.program, ty);
+                if let Json::Object(entries) = &mut node
+                    && let Some((_, child)) = entries
+                        .iter_mut()
+                        .find(|(k, _)| k == "additionalProperties")
+                {
+                    *child = self.range_schema(t, c);
+                }
+                node
+            }
+            _ => schema_node::<true>(&self.program, ty),
+        }
     }
-    node
 }

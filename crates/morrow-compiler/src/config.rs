@@ -8,7 +8,7 @@ use crate::{
     CompileOptions,
     check::{ContractTable, MetadataMode, check_sources_impl},
     hir::{HirExpr, HirExprKind, HirFieldDefault, const_host_value},
-    resolve::{FnSource, Globals},
+    resolve::{Checks, FnSource, Globals, Nested},
 };
 
 /// Inclusive bounds recognized from a conjunction of integer comparisons.
@@ -56,10 +56,40 @@ impl Bounds {
     }
 }
 
+/// Only completely translated predicates become host-side interval checks.
+pub type Ranges = Checks<Bounds>;
+
+fn translate(shape: &Nested, bounds: &impl Fn(Option<u32>) -> Option<Bounds>) -> Ranges {
+    match shape {
+        Nested::Empty => Ranges::Empty,
+        Nested::Alias(alias) => bounds(Some(*alias)).map_or(Ranges::Empty, Ranges::Alias),
+        Nested::Item(child) | Nested::Some(child) => {
+            let rule = translate(child, bounds);
+            if rule.empty() {
+                Ranges::Empty
+            } else if matches!(shape, Nested::Item(_)) {
+                Ranges::Item(alloc::boxed::Box::new(rule))
+            } else {
+                Ranges::Some(alloc::boxed::Box::new(rule))
+            }
+        }
+        Nested::Result(pair) => {
+            let arms = (translate(&pair.0, bounds), translate(&pair.1, bounds));
+            if arms.0.empty() && arms.1.empty() {
+                Ranges::Empty
+            } else {
+                Ranges::Result(alloc::boxed::Box::new(arms))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
-    pub params: BTreeMap<String, Vec<(String, Option<Bounds>)>>,
-    pub fields: BTreeMap<(TypeId, usize), Bounds>,
+    pub patches: alloc::collections::BTreeSet<TypeId>,
+    pub params: BTreeMap<String, Vec<(String, Ranges)>>,
+    pub fields: BTreeMap<(TypeId, usize), Ranges>,
+    pub payloads: BTreeMap<TypeId, BTreeMap<(u8, usize), Ranges>>,
     pub defaults: Vec<HirFieldDefault>,
     pub origins: BTreeMap<(TypeId, usize), Origin>,
 }
@@ -113,6 +143,9 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
         }
     };
     for entry in &g.fns {
+        if let Some(id) = entry.source.patch_id() {
+            out.patches.insert(id);
+        }
         if entry.is_export
             && let FnSource::Fn(decl) = entry.source
         {
@@ -123,7 +156,13 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
                 .map(|(i, p)| {
                     (
                         p.name.clone(),
-                        bounds(entry.refine.params.get(i).copied().flatten()),
+                        entry.refine.nested.get(&i).map_or_else(
+                            || {
+                                bounds(entry.refine.params.get(i).copied().flatten())
+                                    .map_or(Ranges::Empty, Ranges::Alias)
+                            },
+                            |shape| translate(shape, &bounds),
+                        ),
                     )
                 })
                 .collect();
@@ -133,7 +172,23 @@ pub(crate) fn collect(g: &Globals<'_>, table: &ContractTable, out: &mut Metadata
     for (id, fields) in &g.field_refines {
         for (i, alias) in fields.iter().enumerate() {
             if let Some(range) = bounds(*alias) {
-                out.fields.insert((*id, i), range);
+                out.fields.insert((*id, i), Ranges::Alias(range));
+            }
+        }
+    }
+    for (id, fields) in &g.field_checks {
+        for (&i, shape) in fields {
+            let rule = translate(shape, &bounds);
+            if !rule.empty() {
+                out.fields.insert((*id, i), rule);
+            }
+        }
+    }
+    for (id, payloads) in &g.payload_checks {
+        for (&key, shape) in payloads {
+            let rule = translate(shape, &bounds);
+            if !rule.empty() {
+                out.payloads.entry(*id).or_default().insert(key, rule);
             }
         }
     }

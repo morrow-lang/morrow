@@ -46,6 +46,8 @@ use morrow_syntax::{
 use crate::hir::HirExpr;
 
 mod nested;
+#[cfg(feature = "config")]
+pub(crate) use nested::Checks;
 pub(crate) use nested::Nested;
 use nested::obligations;
 

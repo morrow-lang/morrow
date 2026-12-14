@@ -891,6 +891,7 @@ Usage:
   morrow config diff [options] <old.mr> <new.mr>
   morrow config schema [options] <file.mr>
   morrow config explain [options] <file.mr> <param.path>
+  morrow config explain [options] --without-layer <layer> <file.mr>
 
 Common options:
   --fn <export>         Exported function to evaluate (default: main)
@@ -940,6 +941,17 @@ Strict input options (eval, diff, explain):
 explain options:
   <param.path>          The input value to explain, starting with the parameter
                         name, such as `opts.web.port`
+                        A path may enter lists, maps, options and variants, such
+                        as `opts.hosts[0].port`, `opts.env.HOME`, or
+                        `opts.env[\"a.b\"]`, to list every write of the enclosing
+                        value, including ones that remove or clear the entry
+  --without-layer <layer>
+                        Instead of one input, compare two complete plans: every
+                        layer, and every layer except <layer> (as given to
+                        `--layer`, or `--without-layer=--arg` for the `--arg`
+                        layer). Both read the same layer files
+                        and run under the same limits. Prints the input and
+                        output changes, or why a plan could not be validated
   --json                Print the explanation as JSON
   explain always composes strictly and evaluates the export first, so a value
   that breaks a contract is reported instead of explained.
@@ -1763,7 +1775,11 @@ pub struct ConfigExplainArgs {
     pub libs: Vec<Lib>,
     pub input: PathBuf,
     /// The input value to explain, starting with the parameter name (`opts.web.port`).
+    /// Empty with `--without-layer`.
     pub path: String,
+    /// `--without-layer <label>`: compare the validated plans with and without this
+    /// layer instead of explaining one input path.
+    pub without_layer: Option<String>,
     pub export: String,
     pub args: Vec<ConfigArg>,
     pub compose: ConfigCompose,
@@ -2896,6 +2912,7 @@ struct ConfigFlags {
     strict: bool,
     layers: Vec<PathBuf>,
     deny_conflicts: bool,
+    without_layer: Option<String>,
     /// Flags given, for rejecting the ones the chosen command does not take.
     seen: Vec<String>,
     positionals: Vec<String>,
@@ -2957,6 +2974,7 @@ fn parse_config_flags(t: &mut Tokens) -> Result<Option<ConfigFlags>, UsageError>
                 .push(parse_config_arg(t.sub, &t.value(&name, inline)?)?),
             "--check" => flags.check = Some(PathBuf::from(t.value(&name, inline)?)),
             "--layer" => flags.layers.push(PathBuf::from(t.value(&name, inline)?)),
+            "--without-layer" => flags.without_layer = Some(t.value(&name, inline)?),
             "-o" | "--output" => flags.output = Some(PathBuf::from(t.value(&name, inline)?)),
             "--fuel" | "--memory" | "--depth" => {
                 let value = t.value(&name, inline)?;
@@ -3160,9 +3178,31 @@ fn parse_config_explain(
             "--strict",
             "--layer",
             "--deny-conflicts",
+            "--without-layer",
         ],
     )?;
     let compose = flags.compose(sub, true)?;
+    if let Some(layer) = flags.without_layer.take() {
+        let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
+        let input = paths.next().unwrap_or_default();
+        if compose.layers.is_empty() && flags.args.is_empty() {
+            return Err(UsageError::new(
+                sub,
+                "`--without-layer` needs the layers to compare: pass `--layer` or `--arg`",
+            ));
+        }
+        return Ok(Command::Config(ConfigArgs::Explain(ConfigExplainArgs {
+            export: flags.export(),
+            libs: flags.libs,
+            input,
+            path: String::new(),
+            without_layer: Some(layer),
+            args: flags.args,
+            compose,
+            json: flags.json,
+            limits: flags.limits,
+        })));
+    }
     let mut paths =
         config_positionals(sub, positionals, &["input file", "input path to explain"])?.into_iter();
     let input = paths.next().unwrap_or_default();
@@ -3184,6 +3224,7 @@ fn parse_config_explain(
         libs: flags.libs,
         input,
         path,
+        without_layer: None,
         args: flags.args,
         compose,
         json: flags.json,
@@ -5365,7 +5406,7 @@ mod tests {
         assert!(args.compose.strict);
         assert_eq!(args.path, "opts.web.port");
         assert_eq!(args.export, "main");
-
+        assert_eq!(args.without_layer, None);
         let mut many: Vec<String> = ["config", "eval"].map(String::from).to_vec();
         for i in 0..MAX_CONFIG_LAYERS {
             many.push(format!("--layer=l{i}.json"));
@@ -5374,5 +5415,48 @@ mod tests {
         assert!(parse(many.clone()).is_ok());
         many.insert(2, String::from("--arg=x=1"));
         assert!(parse(many).is_err());
+    }
+
+    #[test]
+    fn parses_config_explain_without_layer() {
+        let cmd = parse(argv(&[
+            "config",
+            "explain",
+            "--layer",
+            "base.json",
+            "--without-layer",
+            "base.json",
+            "a.mr",
+        ]))
+        .unwrap();
+        let Command::Config(ConfigArgs::Explain(args)) = cmd else {
+            panic!("expected config explain, got {cmd:?}");
+        };
+        assert_eq!(args.without_layer.as_deref(), Some("base.json"));
+        assert_eq!(args.path, "");
+        for bad in [
+            &["config", "explain", "--without-layer", "x", "a.mr"][..],
+            &[
+                "config",
+                "explain",
+                "--layer",
+                "b.json",
+                "--without-layer",
+                "b.json",
+                "a.mr",
+                "p.q",
+            ],
+            &[
+                "config",
+                "eval",
+                "--layer",
+                "b.json",
+                "--without-layer",
+                "b.json",
+                "a.mr",
+            ],
+        ] {
+            assert!(parse(argv(bad)).is_err(), "{bad:?}");
+        }
     }
 }

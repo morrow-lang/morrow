@@ -322,7 +322,8 @@ fn history_distinguishes_declared_and_supplied_nested_defaults() {
     assert!(text("g.primary.port").contains("project/app.mr:14:"));
     assert!(text("g.primary.on").contains("project/app.mr:8:"));
     assert!(text("g.workers").contains("set  profile"));
-    assert!(observe("g.workers[0].port").is_err());
+    assert!(text("g.workers[0].port").contains("project/app.mr:7:"));
+    assert!(text("g.workers[0].port").contains("via profile"));
     let json = layer(r#"{"g":{"names":{"a.b":{"port":0}}}}"#);
     let err = p
         .compose("main", &[json], ComposeOptions::default())
@@ -543,4 +544,41 @@ fn nested_record_default_reuses_the_definition_and_a_typo_suggests_a_leaf() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("app.web.port"));
+}
+
+#[test]
+fn patch_input_distinguishes_omission_clear_and_set() {
+    let p = compile(
+        r#"
+record Web { banner: Option<String> = Some("base") }
+type Site = Web
+record Machine { web: Site = Web() }
+patch Edit for Machine { web: WebEdit }
+patch WebEdit for Web
+pub pure fn main(edit: Edit) -> Option<String> { edit.apply(Machine()).web.banner }
+"#,
+    );
+    let base = layer(r#"{"edit":{}}"#);
+    let clear = ConfigLayer {
+        name: "clear",
+        json: r#"{"edit":{"web":{"banner":null}}}"#,
+    };
+    assert_eq!(output(&p, &[base]), r#""base""#);
+    assert_eq!(output(&p, &[base, clear]), "null");
+    assert_eq!(
+        output(&p, &[clear, layer(r#"{"edit":{"web":{"banner":"new"}}}"#)]),
+        r#""new""#
+    );
+    let schema = p.input_schema("main").unwrap();
+    assert!(!schema.contains("\"default\": null"), "{schema}");
+    let report = p
+        .explain_layer(
+            "main",
+            &[base, clear],
+            "clear",
+            ComposeOptions::default(),
+            Limits::default(),
+        )
+        .unwrap();
+    assert!(report.to_json().contains("/edit/web/banner"), "{report}");
 }

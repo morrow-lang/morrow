@@ -742,6 +742,9 @@ fn schema(a: &ConfigSchemaArgs) -> Result<(), Failure> {
 fn explain(a: &ConfigExplainArgs) -> Result<(), Failure> {
     let strict = compile_strict(&a.input, &a.libs, a.json)?;
     let layers = Layers::load(&a.compose, &a.args, a.limits.resolve(strict.limits))?;
+    if let Some(layer) = &a.without_layer {
+        return explain_layer(a, &strict, &layers, layer);
+    }
     let composed = strict.compose(&a.export, &layers, &a.compose, Some(&a.path))?;
     // Run the export first: a value that breaks a contract is an error, not an answer.
     strict.evaluate(&a.export, &composed.args, a.limits, a.json)?;
@@ -755,6 +758,49 @@ fn explain(a: &ConfigExplainArgs) -> Result<(), Failure> {
         explanation.to_json()
     } else {
         explanation.to_string()
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    report::stdout(&text)
+}
+
+/// `--without-layer`: compare the validated plans with and without one layer. Both plans
+/// read the layers loaded once above and run under the same limits.
+fn explain_layer(
+    a: &ConfigExplainArgs,
+    strict: &Strict,
+    layers: &Layers,
+    layer: &str,
+) -> Result<(), Failure> {
+    export_signature(strict.config.program(), &a.export)?;
+    let options = ComposeOptions::default().deny_conflicts(a.compose.deny_conflicts);
+    let limits = a.limits.resolve(strict.limits);
+    let effect = strict
+        .config
+        .explain_layer(&a.export, &layers.as_layers(), layer, options, limits)
+        .map_err(|err| Failure::Error(err.to_string()))?;
+    // The plan with every layer is the configuration itself: report its failure as an
+    // error, as `eval` would.
+    if let Some(err) = effect.with_layer_compose_error() {
+        return Err(Failure::Error(err.to_string()));
+    }
+    if let Some(err) = effect.with_layer_error() {
+        if let ConfigError::Trap(trap) = err {
+            if a.json {
+                report::stdout(&report::trap_json(trap))?;
+            } else {
+                let sources = strict.config.sources();
+                report::stderr(&report::render_trap(trap, Some(sources), Stream::Stderr));
+            }
+            return Err(Failure::Reported);
+        }
+        return Err(config_failure(err));
+    }
+    let mut text = if a.json {
+        effect.to_json()
+    } else {
+        effect.to_string()
     };
     if !text.ends_with('\n') {
         text.push('\n');

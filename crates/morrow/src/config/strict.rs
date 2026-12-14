@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fmt, fmt::Write as _, sync::Arc};
 
-use morrow_compiler::config::{Bounds, Metadata, Origin};
+use morrow_compiler::config::{Metadata, Origin, Ranges};
 use morrow_core::{FieldDef, Span, TypeId, compute_line_col};
 
 use super::{
@@ -12,7 +12,13 @@ use super::{
     to_node,
 };
 
+mod intervene;
+pub use intervene::LayerEffect;
+mod provenance;
+mod ranges;
 mod schema;
+
+use provenance::{Found, Origin as Source, Route};
 
 const MAX_BYTES: usize = 4 << 20;
 // A byte limit alone still permits two million one-digit list items.
@@ -38,6 +44,19 @@ pub fn validate_config_json(text: &str) -> Result<(), ConfigError> {
 pub struct ConfigLayer<'a> {
     pub name: &'a str,
     pub json: &'a str,
+}
+
+fn check_layer_limits(layers: &[ConfigLayer<'_>]) -> Result<(), ComposeError> {
+    if layers.len() > MAX_LAYERS
+        || layers.iter().fold(0usize, |n, l| {
+            n.saturating_add(l.json.len()).saturating_add(l.name.len())
+        }) > MAX_BYTES
+    {
+        return Err(ComposeError::limit(
+            "configuration exceeds 64 layers or 4 MiB",
+        ));
+    }
+    Ok(())
 }
 
 /// By default later writes win and no history is retained.
@@ -145,18 +164,29 @@ pub struct ConfigInput {
 }
 
 /// Observed writes to one input leaf, including equal writes.
+///
+/// A path inside a value that replaces as a unit, such as `app.hosts[1].port` or
+/// `app.env.HOME`, records one event for every write of that enclosing value, including
+/// writes that remove or clear the entry.
 #[derive(Debug)]
 pub struct ConfigExplanation {
     path: String,
     events: Vec<Event>,
     remaining: usize,
+    /// The path enters a list, map, option, or variant: report format version 2.
+    element: bool,
+    /// Whether the entry existed after the latest event.
+    present: bool,
 }
 
 #[derive(Debug)]
 struct Event {
     kind: &'static str,
     source: String,
-    value: Json,
+    /// `None` when the write left no entry at this path.
+    value: Option<Json>,
+    /// The layer whose write a filled default belongs to.
+    layer: Option<String>,
 }
 
 impl ConfigExplanation {
@@ -168,56 +198,112 @@ impl ConfigExplanation {
         kind: &'static str,
         source: String,
     ) -> Result<(), ComposeError> {
+        self.record(program, Some((ty, value)), kind, source, None)
+    }
+
+    fn record(
+        &mut self,
+        program: &Program,
+        entry: Option<(&TypeRef, &HostValue)>,
+        kind: &'static str,
+        source: String,
+        layer: Option<&str>,
+    ) -> Result<(), ComposeError> {
+        let label = source.len().saturating_add(layer.map_or(0, str::len));
         let mut left = MAX_DEFAULT_BYTES;
-        if source.len() > self.remaining || super::session::charge(value, 0, &mut left).is_none() {
+        if label > self.remaining
+            || entry.is_some_and(|(_, v)| super::session::charge(v, 0, &mut left).is_none())
+        {
             return Err(
                 ComposeError::limit("explanation exceeds value or label budget")
                     .at(&self.path, &source),
             );
         }
-        let node = to_node(program, ty, value, 0)?;
-        let bytes = compact(&node).len().saturating_add(source.len());
+        let node = entry
+            .map(|(ty, value)| to_node(program, ty, value, 0))
+            .transpose()?;
+        let bytes = node
+            .as_ref()
+            .map_or(0, |n| compact(n).len())
+            .saturating_add(label);
         self.remaining = self.remaining.checked_sub(bytes).ok_or_else(|| {
             ComposeError::limit("explanation exceeds 64 KiB of values and labels")
                 .at(&self.path, &source)
         })?;
+        self.present = node.is_some();
         self.events.push(Event {
             kind,
             source,
             value: node,
+            layer: layer.map(str::to_owned),
         });
         Ok(())
     }
 
-    /// Versioned JSON. Each value uses Morrow's typed JSON representation.
+    /// The observed input path, as requested.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether the entry exists after the last write. Always true for a record field.
+    pub const fn is_present(&self) -> bool {
+        self.present
+    }
+
+    /// Report format version: 1 for a record field path, 2 for a path inside a list,
+    /// map, option, or variant.
+    pub const fn version(&self) -> usize {
+        if self.element { 2 } else { 1 }
+    }
+
+    /// Versioned JSON. Each value uses Morrow's typed JSON representation. Version 2
+    /// adds `present`, the kinds `absent`, `remove` and `clear`, events without a
+    /// `value` when the entry did not exist, and `layer` on a default filled inside a
+    /// layer's write.
     pub fn to_json(&self) -> String {
         let events = self
             .events
             .iter()
             .map(|e| {
-                obj(vec![
-                    ("kind", s(e.kind)),
-                    ("source", s(&e.source)),
-                    ("value", e.value.clone()),
-                ])
+                let mut entries = vec![("kind", s(e.kind)), ("source", s(&e.source))];
+                if let Some(layer) = &e.layer {
+                    entries.push(("layer", s(layer)));
+                }
+                if let Some(value) = &e.value {
+                    entries.push(("value", value.clone()));
+                } else if !self.element {
+                    entries.push(("value", Json::Null));
+                }
+                obj(entries)
             })
             .collect();
-        compact(&obj(vec![
+        let mut fields = vec![
             ("format", s("morrow-config-explanation")),
-            ("version", super::count(1)),
+            ("version", super::count(self.version())),
             ("path", s(&self.path)),
-            ("events", Json::Array(events)),
-        ]))
+        ];
+        if self.element {
+            fields.push(("present", Json::Bool(self.present)));
+        }
+        fields.push(("events", Json::Array(events)));
+        compact(&obj(fields))
     }
 }
 
 impl fmt::Display for ConfigExplanation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(last) = self.events.last() {
-            writeln!(f, "{} = {}", self.path, compact(&last.value))?;
+        match self.events.last().map(|e| &e.value) {
+            Some(Some(value)) => writeln!(f, "{} = {}", self.path, compact(value))?,
+            Some(None) => writeln!(f, "{} is absent", self.path)?,
+            None => {}
         }
         for e in &self.events {
-            writeln!(f, "  {}  {}  {}", compact(&e.value), e.kind, e.source)?;
+            let value = e.value.as_ref().map_or_else(|| "(absent)".into(), compact);
+            write!(f, "  {value}  {}  {}", e.kind, e.source)?;
+            if let Some(layer) = &e.layer {
+                write!(f, "  via {layer}")?;
+            }
+            writeln!(f)?;
         }
         Ok(())
     }
@@ -235,6 +321,15 @@ pub struct ConfigProgram {
 }
 
 impl ConfigProgram {
+    fn clearable(&self, id: TypeId, ty: &TypeRef) -> bool {
+        matches!(ty, TypeRef::Option(t) if matches!(**t, TypeRef::Option(_)))
+            && self.meta.patches.contains(&id)
+    }
+
+    fn input_node(&self, ty: &TypeRef, value: &HostValue) -> Result<Json, ConfigError> {
+        super::project_node(&self.program, ty, value, 0, Some(&self.meta.patches))
+    }
+
     /// Compile once. The emitted program uses the normal instruction and accounting schedules.
     pub fn compile(
         sources: &SourceSet,
@@ -328,7 +423,7 @@ impl ConfigProgram {
     fn params(
         &self,
         export: &str,
-    ) -> Result<impl Iterator<Item = (&str, &TypeRef, Option<Bounds>)>, ConfigError> {
+    ) -> Result<impl Iterator<Item = (&str, &TypeRef, &Ranges)>, ConfigError> {
         let Some((_, func)) = self.program.find_export(export) else {
             return Err(ConfigError::ExportNotFound(export.to_owned()));
         };
@@ -345,7 +440,7 @@ impl ConfigProgram {
         Ok(params
             .iter()
             .zip(&func.sig.params)
-            .map(|((name, b), ty)| (name.as_str(), ty, *b)))
+            .map(|((name, b), ty)| (name.as_str(), ty, b)))
     }
 
     fn default_at(&self, id: TypeId, i: usize) -> Result<Option<DefaultValue<'_>>, ConfigError> {
@@ -397,15 +492,7 @@ impl ConfigProgram {
         if options.explain.is_some_and(|p| p.len() > 4096) {
             return Err(ComposeError::limit("explanation path exceeds 4096 bytes"));
         }
-        if layers.len() > MAX_LAYERS
-            || layers.iter().fold(0usize, |n, l| {
-                n.saturating_add(l.json.len()).saturating_add(l.name.len())
-            }) > MAX_BYTES
-        {
-            return Err(ComposeError::limit(
-                "configuration exceeds 64 layers or 4 MiB",
-            ));
-        }
+        check_layer_limits(layers)?;
         let params: Vec<_> = self
             .params(export)
             .map_err(|e| ComposeError::new(ComposeErrorKind::Export, e.to_string()))?
@@ -418,6 +505,8 @@ impl ConfigProgram {
                 path: path.to_owned(),
                 events: Vec::new(),
                 remaining: MAX_HISTORY_BYTES,
+                element: false,
+                present: false,
             }),
         };
         let mut remaining = MAX_VALUES;
@@ -460,7 +549,7 @@ impl ConfigProgram {
                 ty,
                 writes.writes(),
                 None,
-                bounds,
+                (bounds, false),
                 &mut name.to_owned(),
                 0,
             )?);
@@ -565,7 +654,7 @@ impl Strict<'_> {
         ty: &TypeRef,
         writes: &[Write<'_>],
         default: Option<DefaultValue<'_>>,
-        bounds: Option<Bounds>,
+        (bounds, clearable): (&Ranges, bool),
         path: &mut String,
         depth: u32,
     ) -> Result<HostValue, ComposeError> {
@@ -592,14 +681,18 @@ impl Strict<'_> {
             });
             return self.record_layers(*id, rows, default, path, depth.saturating_add(1));
         }
-        let program = &self.cfg.program;
+        let cfg = self.cfg;
+        let program = &cfg.program;
         let observing = self.history.as_ref().is_some_and(|h| h.path == *path);
+        let route = self.route(ty, path)?;
         let mut result = None;
-        if writes.is_empty() || observing {
+        if writes.is_empty() || observing || route.is_some() {
             if let Some(d) = default {
                 if observing && let Some(h) = &mut self.history {
-                    h.push(program, ty, d.value, "default", self.cfg.location(d.span))?;
+                    h.push(program, ty, d.value, "default", cfg.location(d.span))?;
                 }
+                let at = Some((d.value, Source::Default(d)));
+                self.entry(route.as_ref(), at, None, || cfg.location(d.span))?;
                 if writes.is_empty() {
                     super::session::charge(d.value, depth, &mut self.remaining).ok_or_else(
                         || {
@@ -616,6 +709,7 @@ impl Strict<'_> {
                 if observing && let Some(h) = &mut self.history {
                     h.push(program, ty, &none, "absent", "implicit None".to_owned())?;
                 }
+                self.entry(route.as_ref(), None, None, || "implicit None".to_owned())?;
                 result = Some(none);
             }
         }
@@ -623,10 +717,15 @@ impl Strict<'_> {
         for w in writes {
             // An atomic replacement has no independently surviving child writes.
             let history = self.history.take();
-            let decoded = from_node(self, program, ty, w.node, path, depth);
+            // The outer option in a generated edit represents field presence.
+            let decoded = if clearable && matches!(w.node, Json::Null) {
+                Ok(super::some_value(none_value()))
+            } else {
+                from_node(self, program, ty, w.node, path, depth)
+            };
             self.history = history;
             let value = decoded.map_err(|e| e.at(path, w.source))?;
-            check_range(bounds, &value, path, w.source)?;
+            cfg.check_ranges(ty, bounds, &value, path, Some(w.source))?;
             if self.deny
                 && let Some(source) = previous
                 && result.as_ref() != Some(&value)
@@ -645,23 +744,84 @@ impl Strict<'_> {
             if observing && let Some(h) = &mut self.history {
                 h.push(program, ty, &value, "set", w.source.to_owned())?;
             }
+            let at = Some((&value, Source::written(w.node)));
+            self.entry(route.as_ref(), at, Some(w.source), || w.source.to_owned())?;
             previous = Some(w.source);
             result = Some(value);
         }
-        let value = result.ok_or_else(|| {
-            let mut message = format!("{path}: missing required value");
-            if matches!(ty, TypeRef::Record(_)) && depth == 0 {
-                let _ = write!(
-                    message,
-                    "; supply `{path}` as {{}} to request field defaults"
-                );
-            }
-            ComposeError::new(ComposeErrorKind::MissingValue, message).at(path, "")
-        })?;
+        let value = result.ok_or_else(|| missing_value(ty, path, depth))?;
         if writes.is_empty() {
-            check_range(bounds, &value, path, "default")?;
+            cfg.check_ranges(ty, bounds, &value, path, None)?;
         }
         Ok(value)
+    }
+
+    /// The route to an observed entry inside the value at `path`, which replaces as a
+    /// unit. `None` when nothing below `path` is observed.
+    fn route(&mut self, ty: &TypeRef, path: &str) -> Result<Option<Route>, ComposeError> {
+        let Some(h) = &mut self.history else {
+            return Ok(None);
+        };
+        let Some(rest) = h
+            .path
+            .strip_prefix(path)
+            .filter(|rest| rest.starts_with(['.', '[']))
+        else {
+            return Ok(None);
+        };
+        let route = provenance::route(self.cfg, ty, rest, &h.path)?;
+        h.element = true;
+        Ok(Some(route))
+    }
+
+    /// Record what one write of an enclosing value did to the entry on `route`: the
+    /// decoded value and its origin, or `None` for an implicit `None`.
+    fn entry<'v>(
+        &mut self,
+        route: Option<&Route>,
+        at: Option<(&'v HostValue, Source<'v>)>,
+        layer: Option<&str>,
+        label: impl FnOnce() -> String,
+    ) -> Result<(), ComposeError> {
+        let Some(r) = route else {
+            return Ok(());
+        };
+        let found = match at {
+            Some((value, origin)) => provenance::find(self.cfg, value, origin, &r.steps)?,
+            None => Found::Missing { empty: true },
+        };
+        self.entry_event(&r.ty, found, layer, label())
+    }
+
+    fn entry_event(
+        &mut self,
+        ty: &TypeRef,
+        found: Found<'_>,
+        layer: Option<&str>,
+        missing_source: String,
+    ) -> Result<(), ComposeError> {
+        let cfg = self.cfg;
+        let Some(h) = &mut self.history else {
+            return Ok(());
+        };
+        match found {
+            Found::Present(value, origin) => {
+                let (kind, source, via) = match (origin, layer) {
+                    (Source::Json { .. }, Some(layer)) => ("set", layer.to_owned(), None),
+                    (Source::Default(d), via) => ("default", cfg.location(d.span), via),
+                    (_, via) => ("default", "implicit None".to_owned(), via),
+                };
+                h.record(&cfg.program, Some((ty, value)), kind, source, via)
+            }
+            Found::Missing { empty } => {
+                let kind = match (h.present, empty) {
+                    (false, _) => "absent",
+                    (true, true) => "clear",
+                    (true, false) => "remove",
+                };
+                h.record(&cfg.program, None, kind, missing_source, None)
+            }
+        }
     }
 
     fn record_layers<'a>(
@@ -705,7 +865,10 @@ impl Strict<'_> {
                 ty,
                 writes.writes(),
                 fallback,
-                cfg.meta.fields.get(&(id, i)).copied(),
+                (
+                    cfg.meta.fields.get(&(id, i)).unwrap_or(&Ranges::Empty),
+                    cfg.clearable(id, ty),
+                ),
                 path,
                 next,
             )?);
@@ -754,20 +917,13 @@ impl ConfigProgram {
     }
 }
 
-fn check_range(
-    bounds: Option<Bounds>,
-    value: &HostValue,
-    path: &str,
-    source: &str,
-) -> Result<(), ComposeError> {
-    if let (Some(b), HostValue::Int(n)) = (bounds, value)
-        && !(b.min..=b.max).contains(n)
-    {
-        return Err(ComposeError::new(
-            ComposeErrorKind::OutOfRange,
-            format!("{path}: expected {}..={}, found {n}", b.min, b.max),
-        )
-        .at(path, source));
+fn missing_value(ty: &TypeRef, path: &str, depth: u32) -> ComposeError {
+    let mut message = format!("{path}: missing required value");
+    if matches!(ty, TypeRef::Record(_)) && depth == 0 {
+        let _ = write!(
+            message,
+            "; supply `{path}` as {{}} to request field defaults"
+        );
     }
-    Ok(())
+    ComposeError::new(ComposeErrorKind::MissingValue, message).at(path, "")
 }
