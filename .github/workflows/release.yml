@@ -167,8 +167,69 @@ jobs:
           path: dist
           pattern: dist-*
           merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+          path: source
+      - uses: actions/download-artifact@v4
+        with:
+          path: source/pylib
+          pattern: pylib-*
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Generate SHA256SUMS
         run: cd dist && sha256sum * > SHA256SUMS
+      # Keep the downloadable bindings available even when registry jobs skip.
+      - name: Build platform wheels
+        working-directory: source
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; fi
+          VER="$(python3 -c 'import tomllib; print(tomllib.load(open("python/pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "${VER}" != "${TAG#v}" ]; then
+            echo "::error::python/pyproject.toml version ${VER} does not match tag ${TAG}."
+            exit 1
+          fi
+          for dir in pylib/*/; do
+            plat="$(basename "${dir}")"
+            for lib in "${dir}"*; do
+              python3 python/scripts/build_wheel.py --lib "${lib}" --plat "${plat}" --out-dir dist-python
+            done
+          done
+          ls -l dist-python
+          count="$(find dist-python -name '*.whl' | wc -l)"
+          if [ "${count}" -ne 5 ]; then
+            echo "::error::Expected 5 wheels, built ${count}."
+            exit 1
+          fi
+      - name: Test the Linux x86_64 wheel without MORROW_LIB
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/wheel-venv"
+          "${RUNNER_TEMP}/wheel-venv/bin/pip" install dist-python/morrow-*-py3-none-manylinux_2_39_x86_64.whl
+          # Run outside the checkout so `import morrow` can only find the installed wheel.
+          cd "${RUNNER_TEMP}"
+          env -u MORROW_LIB "${RUNNER_TEMP}/wheel-venv/bin/python" -m unittest discover \
+            -s "${GITHUB_WORKSPACE}/source/python/tests" -v
+      - name: Pack and test the versioned playground runtime
+        working-directory: source
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          test "$(jq -r .version js/package.json)" = "$version"
+          cp "site/assets/morrow_wasm-$version.wasm" js/morrow.wasm
+          cp LICENSE js/LICENSE
+          env -u MORROW_WASM node --test js/test/smoke.test.mjs
+          (cd js && npm pack --pack-destination ../../dist)
+          mv dist-python/*.whl ../dist/
+          (cd ../dist && sha256sum *.whl *.tgz > BINDINGS-SHA256SUMS)
       - name: Upload to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
