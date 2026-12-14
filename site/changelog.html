@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.2.0 changelog">v1.2.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.3.0 changelog">v1.3.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,6 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
+              <a href="#v1.3.0"><code>v1.3.0</code> Plugin trees and Rust sessions</a>
               <a href="#v1.2.0"><code>v1.2.0</code> Editor navigation</a>
               <a href="#v1.1.0"><code>v1.1.0</code> Unicode case conversion</a>
               <a href="#v1.0.0"><code>v1.0.0</code> Compatibility</a>
@@ -94,12 +95,44 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v1.2.0">
+          <article class="cl-entry is-latest" id="v1.3.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.3.0" target="_blank" rel="noopener">v1.3.0</a>
+                <time datetime="2026-12-14">2026-12-14</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.3.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Return a tree from a plugin</h2>
+              <p class="cl-summary">A section can hold a list of sections. Build a menu with nested groups and return it to the host as typed data.</p>
+              <p class="release-links"><a href="/docs.html#recursive-records">Build a tree →</a> · <a href="/docs.html#rust-session">Reuse a Rust session →</a></p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge language">Language</span>
+                  <ul>
+                    <li>Recursive records and enums need a finite base case. Host conversion and typed JSON allow 32 steps from the root.</li>
+                    <li>Write <code>const THEMES = ["dark", "light"]</code>. Lists and maps can infer missing types from siblings. The compiler suggests <code>.concat()</code> for list addition.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge tooling">Rust hosts</span>
+                  <ul>
+                    <li>Keep a <code>Session</code> per program and worker. Each invocation gets fresh limits and may record only on failure.</li>
+                    <li>Update runtimes before shipping recursive bytecode. Rebuild cached plugins and recheck budgets. Read the <a href="https://github.com/morrow-lang/morrow/blob/v1.3.0/docs/migrating-to-1.3.md">migration guide</a>.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.2.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0" target="_blank" rel="noopener">v1.2.0</a>
                 <time datetime="2026-12-13">2026-12-13</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -753,7 +786,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.2.0 &middot; MIT License</div>
+      <div>Morrow v1.3.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

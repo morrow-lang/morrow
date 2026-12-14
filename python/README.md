@@ -4,10 +4,10 @@ The `morrow` package embeds the Morrow language in Python. It uses only `ctypes`
 
 ## Install
 
-In a virtual environment, let pip select the matching wheel from the [1.2.0 release](https://github.com/morrow-lang/morrow/releases/tag/v1.2.0).
+In a virtual environment, let pip select the matching wheel from the [1.3.0 release](https://github.com/morrow-lang/morrow/releases/tag/v1.3.0).
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.2.0 morrow==1.2.0
+python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.3.0 morrow==1.3.0
 ```
 
 The wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.39 or newer), macOS (Apple silicon and Intel) and Windows (x86-64).

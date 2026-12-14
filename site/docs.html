@@ -6,7 +6,7 @@
   <title>Morrow handbook | Language, libraries and embedding</title>
   <meta name="description" content="Install Morrow, write your first script and embed it in an app. Look up language features, command-line tools, libraries and host APIs.">
   <meta property="og:title" content="Morrow handbook | Language, libraries and embedding">
-  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.2.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.3.0.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -26,7 +26,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.2.0 changelog">v1.2.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.3.0 changelog">v1.3.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -200,7 +200,7 @@
 
     <main id="content" tabindex="-1" class="docs-content">
       <header class="handbook">
-        <span class="kicker">Documentation · v1.2.0</span>
+        <span class="kicker">Documentation · v1.3.0</span>
         <h1>Morrow <em>handbook</em></h1>
         <p>Write a typed script, give it access to your app and test what happens when you change it.</p>
         <a href="/playground.html#tour">Run autocomplete →</a>
@@ -216,7 +216,7 @@
         <h2 id="quickstart">1. Quickstart</h2>
         <p>The <code>morrow</code> command includes the compiler, standard library, formatter, test runner and language server.</p>
         <h3 id="install">Install Morrow</h3>
-        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.2.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
+        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.3.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
         <div class="install-options">
           <details name="platform" open>
             <summary>Homebrew · macOS and Linux</summary>
@@ -242,19 +242,19 @@ curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/
           </details>
           <details name="platform">
             <summary>Linux · x86_64 archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-1.2.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.2.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-1.3.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.3.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>macOS · Apple Silicon archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-1.2.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.2.0-aarch64-apple-darwin/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-1.3.0-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.3.0-aarch64-apple-darwin/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>Build from source</summary>
             <p>Building from source requires Rust 1.97 or newer.</p>
             <pre data-lang="sh">
-git clone --branch v1.2.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v1.3.0 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -274,7 +274,6 @@ $ morrow init --host typescript --template agent --json</pre>
           <li>Existing files are never overwritten without <code>--force</code>. <code>--dry-run</code> prints the plan, and <code>--json</code> prints it for tools.</li>
         </ul>
 
-        <p>If you generated a <a href="#python">Python</a> or <a href="#javascript">TypeScript</a> project with Morrow 1.2.0, use the install command below for your language in place of the one in the generated README. For <a href="#go">Go</a>, set up the C header and static library first.</p>
 
         <h3 id="first-script">First script</h3>
         <p>A Morrow file is a module: a list of imports, constants, types, functions, and tests. Nothing runs when a module loads. The host (or <code>morrow run</code>) calls a <code>pub fn</code> by name.</p>
@@ -309,7 +308,7 @@ test result: ok. 1 passed; 0 failed
         <pre data-lang="toml" data-title="morrow.toml">
 [package]
 name = "zdeck-plugins"
-morrow = "1.2"
+morrow = "1.3"
 
 [modules]
 roots = ["src"]              # every .mr below is a module: src/git/branches.mr is `git.branches`
@@ -618,6 +617,22 @@ fn is_local(e: Endpoint) -&gt; Bool {
 }
 </pre>
         <p>Record patterns name only the fields they test; <code>..</code> skips the rest. Field shorthand (<code>Endpoint(host, ..)</code>) binds a field to a local of the same name. Records cannot contain themselves, directly or through a list, map, or option.</p>
+
+        <h4 id="recursive-records">Return a tree</h4>
+        <p>A section can contain more sections. Give leaves an empty list so construction can stop.</p>
+        <pre data-lang="morrow">
+pub record Section {
+    name: String,
+    children: List&lt;Section&gt; = [],
+}
+
+pub fn menu() -&gt; Section {
+    let files = Section(name: "Files")
+    Section(name: "Start", children: [files])
+}
+</pre>
+        <p>Records and enums can refer to each other. A list or map can be empty, an option can be <code>None</code> and an enum can have a leaf variant. A required <code>next: Section</code> with no way to finish gives <code>E0110</code>. Alias cycles and defaults that expand forever also fail.</p>
+        <p>Host calls and typed JSON allow 32 steps from the root. Both the list and its elements count. Keep larger trees in the VM and return a summary or a page of nodes. Upgrade all readers to 1.3 before distributing a recursive image.</p>
 
         <h3 id="field-puns">Field puns and let destructuring</h3>
         <p>When a local variable has the same name as a record field, write the name once. <code>Point(x, y)</code> means <code>Point(x: x, y: y)</code>. Puns mix with named fields and with <code>..base</code> copies, as in <code>Point(..p, x)</code>.</p>
@@ -949,12 +964,16 @@ fn ratio(a: Int, b: Int) -&gt; Int
         <h3 id="consts">Constants and pub const metadata</h3>
         <p><code>const NAME = literal</code> declares a module constant. The type can be written or inferred. Values must be literals.</p>
         <pre data-lang="morrow">
+const FAVORITES = ["zeile-dark", "zeile-light", "tokyo-night"]
+const GROUPS = ["recent": [], "pinned": ["README"]]
+const EMPTY: List&lt;String&gt; = []
 const MAX_ROWS = 12
 const GREETING: String = "Hello"
 
 pub const PRIORITY: Int = 50
 pub const COMMANDS: List&lt;String&gt; = ["git", "gh"]
 </pre>
+        <p>Lists and maps can nest. In <code>GROUPS</code> the pinned filenames give the empty list its element type. When every list is empty, write the type. Join lists with <code>base.plugins.concat(["night_only"])</code>. Both <code>+</code> and <code>+=</code> on lists report <code>E0204</code>.</p>
         <p>In the root module, <code>pub const</code> declarations are written into the bytecode as metadata. Allowed types are <code>Unit</code>, <code>Bool</code>, <code>Int</code>, <code>Float</code>, <code>String</code>, and <code>List&lt;String&gt;</code>. Hosts read them through <code>Program::pub_consts</code> or <code>morrow schema --json</code> without linking or running the program, which makes them a good fit for plugin routing tables. See <a href="/config.html#routing">the config example</a>.</p>
 
         <h3 id="tests">Tests and mocks</h3>
@@ -1035,7 +1054,7 @@ test "Unicode and ASCII case conversion" {
             <tbody>
               <tr><td><code>1</code></td><td>OutOfFuel</td><td>Script exceeded its instruction budget; reduce loop work or raise <code>Limits.fuel</code>.</td></tr>
               <tr><td><code>2</code></td><td>OutOfMemory</td><td>Script exceeded its logical memory cap; shrink intermediate lists and strings or raise <code>Limits.memory_bytes</code>.</td></tr>
-              <tr><td><code>3</code></td><td>CallDepthExceeded</td><td>Call stack exceeded <code>Limits.call_depth</code>; check for unbounded recursion.</td></tr>
+              <tr><td><code>3</code></td><td>CallDepthExceeded</td><td>Check <code>Limits.call_depth</code> or the 32-level conversion limit for recursive values.</td></tr>
               <tr><td><code>4</code></td><td>IntegerOverflow</td><td>Checked 64-bit arithmetic overflowed; use <code>std.math.checked_add</code>, <code>checked_sub</code>, or <code>checked_mul</code>.</td></tr>
               <tr><td><code>5</code></td><td>DivisionByZero</td><td>Check the divisor before <code>/</code> or <code>%</code>, or use <code>std.math.checked_div</code>.</td></tr>
               <tr><td><code>6</code></td><td>FloatNotFinite</td><td>Morrow rejects NaN and infinity; guard division by <code>0.0</code> and negative <code>sqrt()</code> inputs.</td></tr>
@@ -1083,7 +1102,7 @@ error[E0210]: cannot assign to immutable binding `total`
             <tbody>
               <tr><td><code>E0002</code></td><td>Module set</td><td>Empty, duplicate, or reserved <code>std.*</code> module name.</td></tr>
               <tr><td><code>E001x</code> to <code>E003x</code></td><td>Lexing and parsing</td><td><code>E0012</code> non-finite float, <code>E0016</code> malformed f-string, <code>E0030</code> syntax error, <code>E0034</code> constant is not a literal.</td></tr>
-              <tr><td><code>E010x</code> to <code>E011x</code></td><td>Names and modules</td><td><code>E0100</code> module not found, <code>E0101</code> import cycle, <code>E0103</code> unknown name, <code>E0110</code> recursive type or alias.</td></tr>
+              <tr><td><code>E010x</code> to <code>E011x</code></td><td>Names and modules</td><td><code>E0100</code> module not found, <code>E0101</code> import cycle, <code>E0103</code> unknown name, <code>E0110</code> recursive type without a finite value, cyclic default or alias cycle.</td></tr>
               <tr><td><code>E020x</code> to <code>E024x</code></td><td>Types and patterns</td><td><code>E0200</code> mismatched types, <code>E0201</code> cannot infer type, <code>E0206</code> invalid record construction, <code>E0210</code> immutable mutation, <code>E0220</code> <code>?</code> error type, <code>E0240</code> non-exhaustive match.</td></tr>
               <tr><td><code>E031x</code> to <code>E032x</code></td><td>Lambdas and JSON</td><td><code>E0310</code> lambda outside a combinator, <code>E0312</code> lambda mutates an outer local, <code>E0320</code> type has no JSON form.</td></tr>
               <tr><td><code>W0001</code></td><td>Warnings</td><td>Unreachable match arm.</td></tr>
@@ -2143,13 +2162,13 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
         <pre data-lang="toml" data-title="Cargo.toml">
 [dependencies]
 # Compiler, standard library, formatter, analysis, and regex (imported as `use morrow::...`)
-morrow-lang = "1.2"
+morrow-lang = "1.3"
 
 # Or compile source with only the JSON and shared data modules
-# morrow-lang = { version = "1.2", default-features = false, features = ["std-json"] }
+# morrow-lang = { version = "1.3", default-features = false, features = ["std-json"] }
 
 # Or run precompiled .mrb only
-# morrow-lang = { version = "1.2", default-features = false }
+# morrow-lang = { version = "1.3", default-features = false }
 </pre>
         <h4 id="rust-compile">Compile, call, and render errors</h4>
         <pre data-lang="rust">
@@ -2186,6 +2205,17 @@ match instance.call(&amp;mut vm, &amp;mut (), "complete", &amp;[ctx], Limits::de
 }
 </pre>
         <p>To ship bytecode instead of source, run <code>morrow compile plugin.mr -o plugin.mrb</code> and load it with <code>morrow::load_program(&amp;bytes)</code>, which validates the image before returning it. <code>IntoValue</code> and <code>FromValue</code> convert between Rust types and <code>HostValue</code>.</p>
+
+        <h4 id="rust-session">Run an export on every event</h4>
+        <p>Keep one <code>Session</code> per worker and compiled program. It reuses the VM, decoded instructions and the program hash used in transcripts. Pass fresh limits and the current host permissions to every call.</p>
+        <pre data-lang="rust">
+let mut session = morrow::Session::new(program);
+for args in events {
+    let result = session.call(&amp;mut host, "update", &amp;args, limits)?;
+    render(result.value);
+}
+</pre>
+        <p>For cancellation or deferred calls, use <code>session.invoke("update", &amp;args, limits)?.capture(TranscriptCapture::OnFailure)</code>. Resume in slices and take the transcript before propagating a trap. Dropping the invocation cancels unfinished work. See the <a href="https://github.com/morrow-lang/morrow/blob/v1.3.0/crates/morrow/examples/session.rs">runnable Rust example</a> and <a href="https://github.com/morrow-lang/morrow/blob/v1.3.0/benchmarks/zeile.md">Zeile measurements</a>.</p>
 
         <h4 id="rust-config">Pure config evaluation and output</h4>
         <p>Use <code>morrow::eval_pure&lt;T&gt;</code> with a compiled program and a Rust type that implements <code>FromValue</code>. It rejects reachable host functions, unwraps an outer Morrow <code>Result</code>, and returns <code>ConfigError::Domain</code> for <code>Err</code>. Use <code>morrow::eval_config_source&lt;T&gt;</code> with the <code>compiler</code> feature to compile and evaluate in one call. It also returns the program and the augmented source set.</p>
@@ -2391,7 +2421,7 @@ for {
 
         <h3 id="python">Python</h3>
         <p>In a virtual environment with Python 3.10 or later, install the matching wheel from GitHub Releases. It bundles the native library for Linux, macOS and Windows. Linux wheels require glibc 2.39 or later.</p>
-        <pre data-lang="sh">python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.2.0 morrow==1.2.0</pre>
+        <pre data-lang="sh">python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.3.0 morrow==1.3.0</pre>
         <p>For other platforms, see the <a href="https://github.com/morrow-lang/morrow/blob/main/python/README.md#install">source installation instructions</a>.</p>
         <pre data-lang="python">
 import asyncio, morrow
@@ -2625,8 +2655,8 @@ end Main;
         <p>See <a href="https://github.com/morrow-lang/morrow/tree/main/ada">ada/README.md</a>.</p>
 
         <h3 id="javascript">JavaScript &amp; TypeScript (WASM)</h3>
-        <p>Run this command in your JavaScript or TypeScript project to install Morrow 1.2.0 with its WebAssembly runtime.</p>
-        <pre data-lang="sh">npm install https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-lang-morrow-1.2.0.tgz</pre>
+        <p>Run this command in your JavaScript or TypeScript project to install Morrow 1.3.0 with its WebAssembly runtime.</p>
+        <pre data-lang="sh">npm install https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-lang-morrow-1.3.0.tgz</pre>
         <p><code>js/</code> (<code>@morrow-lang/morrow</code>) is a zero-dependency ES module with strict TypeScript definitions running over Morrow's zero-import WebAssembly binary across Node.js, Bun, Deno, and browsers. 64-bit integers outside JS's safe integer range round-trip as <code>bigint</code>, or pass <code>{ bigInt: true }</code> to receive every <code>Int</code> as <code>bigint</code>.</p>
         <pre data-lang="js">
 import { Morrow } from "@morrow-lang/morrow";
@@ -2656,7 +2686,7 @@ try {
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 added <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
         <p>Versions 0.10.0 through 1.0.0 add <code>impact</code> and <code>generate_test</code> for <a href="#impact">behavioral impact analysis</a>, <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code> for <a href="#morrow-replay">Morrow Replay</a> (with a 32&nbsp;MiB checkpoint budget across open sessions), and <code>compare</code> and <code>explore</code> for <a href="#compare-explore">differential comparison and branch coverage</a> (without the symbolic engine, keeping the browser bundle lean).</p>
-        <p>The browser bundle <code>morrow_wasm-1.2.0.wasm</code> is 2,547,402 bytes, or 780,367 bytes (about 762 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-1.3.0.wasm</code> is 2,588,019 bytes, or 792,079 bytes (about 774 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2687,7 +2717,7 @@ try {
         <h3 id="vscode">VS Code</h3>
         <p>Install <a href="https://marketplace.visualstudio.com/items?itemName=morrow-lang.morrow">Morrow from the VS Code Marketplace</a>.</p>
         <pre data-lang="sh">code --install-extension morrow-lang.morrow</pre>
-        <p>For an offline install, download the <a href="https://github.com/morrow-lang/morrow/releases/download/v1.2.0/morrow-vscode-1.2.0.vsix">1.2.0 extension</a> and run <code>code --install-extension morrow-vscode-1.2.0.vsix</code>. To build from source, run these commands from the repository root.</p>
+        <p>For an offline install, download the <a href="https://github.com/morrow-lang/morrow/releases/download/v1.3.0/morrow-vscode-1.3.0.vsix">1.3.0 extension</a> and run <code>code --install-extension morrow-vscode-1.3.0.vsix</code>. To build from source, run these commands from the repository root.</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2781,7 +2811,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.2.0 &middot; MIT License</div>
+      <div>Morrow v1.3.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

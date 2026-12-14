@@ -11,18 +11,18 @@ dependencies = [
 
 [[package]]
 name = "morrow-bytecode"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-core"
-version = "1.2.0"
+version = "1.3.0"
 
 [[package]]
 name = "morrow-lang"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-vm"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
