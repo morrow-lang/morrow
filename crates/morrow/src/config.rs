@@ -53,6 +53,11 @@ const MAX_DEPTH: u32 = morrow_core::limits::MAX_TYPE_DEPTH;
 /// `$schema` of every document produced by [`json_schema_for_type`].
 pub const JSON_SCHEMA_DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
+#[cfg(feature = "config-cache")]
+mod session;
+#[cfg(feature = "config-cache")]
+pub use session::{CacheStats, ConfigSession, Lookup};
+
 // ----- formats ----------------------------------------------------------------------------
 
 /// Output format of a materialized config value.
