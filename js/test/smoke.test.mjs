@@ -406,3 +406,27 @@ test("recursive records preserve nested children through WASM", async () => {
     program.dispose();
   }
 });
+
+test("strict layers keep sparse edits and report input history", () => {
+  const modules = { main: `
+    type Port = Int where self > 0 && self <= 65535
+    record Web { port: Port = 80, banner: Option<String> = Some("default") }
+    patch Edit for Web
+    pub pure fn main(web: Web) -> Web { web }
+    pub pure fn edit(change: Edit) -> Edit { change }
+  ` };
+  const host = { name: "host", json: '{"web":{"port":443}}' };
+  const layers = [{ name: "base", json: '{"web":{"port":80}}' }, host];
+  const result = runtime.evalConfigLayers(modules, layers, { explain: "web.port" });
+  assert.equal(runtime.evalConfigLayers(modules, layers, { explain: null }).json, result.json);
+  assert.deepEqual(JSON.parse(result.json), { port: 443, banner: "default" });
+  assert.equal(result.input_schema.$defs.Web.properties.port.maximum, 65535);
+  assert.equal(result.explanation.path, "web.port");
+  assert.throws(() => runtime.evalConfigLayers(modules, layers, { denyConflicts: true }), /conflict/);
+  assert.throws(() => runtime.evalConfigLayers(modules, [{ name: "bad", json: '{"web":{"port":0}}' }]), /web.port/);
+  for (const change of [{}, { banner: null }, { banner: "x" }]) {
+    const layer = { name: "profile", json: JSON.stringify({ change }) };
+    const edit = runtime.evalConfigLayers(modules, [layer], { export: "edit" });
+    assert.deepEqual(JSON.parse(edit.json), change);
+  }
+});

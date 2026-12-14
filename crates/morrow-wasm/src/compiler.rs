@@ -46,6 +46,12 @@ impl Sources<'_> {
             .map_err(|err| compile_error(&err))
     }
 
+    pub fn config(&self) -> Result<morrow::config::ConfigProgram, String> {
+        let sources = self.source_set(None).map_err(|message| error(&message))?;
+        morrow::config::ConfigProgram::compile(&sources, self.root, &options(false))
+            .map_err(|err| compile_error(&err))
+    }
+
     /// Compile with a local-name debug sidecar (the program is identical to `compile`).
     pub fn compile_debug(&self) -> Result<(Arc<Program>, SourceSet, DebugSidecar), String> {
         let sources = self.source_set(None).map_err(|message| error(&message))?;

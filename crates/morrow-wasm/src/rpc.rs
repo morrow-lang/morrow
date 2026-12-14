@@ -10,7 +10,7 @@ use morrow::{
     Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
     export_output_type, format_value, inspect_sealed_checkpoint, install_std, json_schema_for_type,
     open_sealed_checkpoint, program_schema_json, replay_transcript, seal_checkpoint,
-    snapshot_sealed, value_sha256, value_to_typed_json,
+    snapshot_sealed, value_to_typed_json,
 };
 use morrow_core::{json::JsonWriter, sha256::sha256_hex};
 
@@ -728,6 +728,50 @@ fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> 
     Ok(response.finish())
 }
 
+fn config_layers(request: &Request<'_>, export: &str, layers: &Json) -> Result<String, String> {
+    use morrow::config::{ComposeOptions, ConfigLayer};
+    if request.0.get("args_json").is_some() || request.0.get("args_tagged").is_some() {
+        return Err("use either layers or positional arguments".into());
+    }
+    let entries = layers.as_array().ok_or("layers must be an array")?;
+    if entries.len() > 64 {
+        return Err("expected at most 64 layers".into());
+    }
+    let mut input = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let layer = Request(entry);
+        input.push(ConfigLayer {
+            name: layer.text("name")?,
+            json: layer.text("json")?,
+        });
+    }
+    let mut options =
+        ComposeOptions::default().deny_conflicts(request.flag("deny_conflicts", false)?);
+    if !matches!(request.0.get("explain"), None | Some(Json::Null)) {
+        options = options.explain(request.text("explain")?);
+    }
+    let cfg = match request.sources()?.config() {
+        Ok(cfg) => cfg,
+        Err(response) => return Ok(response),
+    };
+    let composed = cfg
+        .compose(export, &input, options)
+        .map_err(|err| err.to_string())?;
+    let outcome = match eval_pure_value(cfg.program(), export, &composed.args, request.limits()?) {
+        Ok(outcome) => outcome,
+        Err(err) => return Ok(config_error_response(&err, cfg.sources())),
+    };
+    let mut response = Response::new(true);
+    response.raw(
+        "input_schema",
+        &cfg.input_schema(export).map_err(|err| err.to_string())?,
+    );
+    if let Some(history) = composed.explanation {
+        response.raw("explanation", &history.to_json());
+    }
+    config_result(cfg.program(), export, &outcome, Some(&cfg), response)
+}
+
 fn config_eval(request: &Request<'_>) -> Result<String, String> {
     let export = request
         .0
@@ -735,6 +779,9 @@ fn config_eval(request: &Request<'_>) -> Result<String, String> {
         .and_then(Json::as_str)
         .unwrap_or("main");
     let limits = request.limits()?;
+    if let Some(layers) = request.0.get("layers") {
+        return config_layers(request, export, layers);
+    }
     let (program, sources) = match request.sources()?.compile(false) {
         Ok(compiled) => compiled,
         Err(response) => return Ok(response),
@@ -743,23 +790,44 @@ fn config_eval(request: &Request<'_>) -> Result<String, String> {
         .find_export(export)
         .ok_or_else(|| format!("unknown export `{export}`"))?;
     let args = request.arguments(&function.sig.params, &program.types)?;
-    let out_ty =
-        export_output_type(&program, export).ok_or_else(|| format!("unknown export `{export}`"))?;
     let outcome = match eval_pure_value(&program, export, &args, limits) {
         Ok(outcome) => outcome,
         Err(err) => return Ok(config_error_response(&err, &sources)),
     };
-    let json = value_to_typed_json(&program, &out_ty, &outcome.value).map_err(|e| e.to_string())?;
-    let json_pretty = format_value(&program, &out_ty, &outcome.value, ConfigFormat::JsonPretty)
-        .map_err(|e| e.to_string())?;
-    let yaml = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Yaml)
-        .map_err(|e| e.to_string())?;
-    let toml = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Toml);
-    let kdl = format_value(&program, &out_ty, &outcome.value, ConfigFormat::Kdl);
-    let sha = value_sha256(&program, &out_ty, &outcome.value).map_err(|e| e.to_string())?;
-    let schema = json_schema_for_type(&program, &out_ty, Some(export));
+    config_result(&program, export, &outcome, None, Response::new(true))
+}
 
-    let mut response = Response::new(true);
+fn config_result(
+    program: &Program,
+    export: &str,
+    outcome: &Outcome,
+    cfg: Option<&morrow::config::ConfigProgram>,
+    mut response: Response,
+) -> Result<String, String> {
+    let ty =
+        export_output_type(program, export).ok_or_else(|| format!("unknown export `{export}`"))?;
+    let value = &outcome.value;
+    let render = |format| {
+        cfg.map_or_else(
+            || format_value(program, &ty, value, format),
+            |strict| strict.format_value(&ty, value, format),
+        )
+    };
+    let json = cfg
+        .map_or_else(
+            || value_to_typed_json(program, &ty, value),
+            |strict| strict.value_json(&ty, value),
+        )
+        .map_err(|e| e.to_string())?;
+    let json_pretty = render(ConfigFormat::JsonPretty).map_err(|e| e.to_string())?;
+    let yaml = render(ConfigFormat::Yaml).map_err(|e| e.to_string())?;
+    let toml = render(ConfigFormat::Toml);
+    let kdl = render(ConfigFormat::Kdl);
+    let sha = sha256_hex(json.as_bytes());
+    let schema = match cfg {
+        Some(strict) => strict.output_schema(export).map_err(|e| e.to_string())?,
+        None => json_schema_for_type(program, &ty, Some(export)),
+    };
     response.text("sha256", &sha);
     response.number("fuel_used", outcome.stats.fuel_used);
     response.number("mem_peak", outcome.stats.mem_peak);

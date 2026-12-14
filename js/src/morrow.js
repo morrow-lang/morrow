@@ -111,6 +111,13 @@ export class Morrow {
     return checked(this.#rpc({ op: "config_eval", root, sources: modules, export: name, args_tagged, ...limitFields(limits) }));
   }
 
+  evalConfigLayers(modules, layers, { root = "main", export: name = "main", denyConflicts = false, explain, limits } = {}) {
+    return checked(this.#rpc({
+      op: "config_eval", root, sources: modules, export: name, layers,
+      deny_conflicts: denyConflicts, explain, ...limitFields(limits),
+    }));
+  }
+
   diffConfig(oldJson, newJson) {
     return checked(this.#rpc({ op: "config_diff", old_json: oldJson, new_json: newJson }));
   }

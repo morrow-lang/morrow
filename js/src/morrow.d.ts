@@ -209,6 +209,22 @@ export interface JsonObject { readonly [key: string]: JsonValue }
 export type ConfigDiffValue = null | boolean | number | bigint | string | readonly ConfigDiffValue[]
   | { readonly [key: string]: ConfigDiffValue };
 
+export interface ConfigLayer {
+  readonly name: string;
+  /** A JSON object keyed by parameter name. Text preserves integer precision and duplicate keys. */
+  readonly json: string;
+}
+
+export interface LayerOptions extends Omit<ConfigOptions, "args"> {
+  readonly denyConflicts?: boolean;
+  readonly explain?: string | null;
+}
+
+export interface LayerResult extends ConfigResult {
+  readonly input_schema: JsonObject;
+  readonly explanation?: JsonObject;
+}
+
 export interface ConfigResult {
   readonly ok: true;
   readonly sha256: string;
@@ -357,6 +373,7 @@ export class Morrow {
   applyFixes(modules: Modules, root?: string): ApplyFixesResult;
   runTests(modules: Modules, root?: string, limits?: Limits): TestReport;
   evalConfig(modules: Modules, options?: ConfigOptions): ConfigResult;
+  evalConfigLayers(modules: Modules, layers: readonly ConfigLayer[], options?: LayerOptions): LayerResult;
   diffConfig(oldJson: string, newJson: string): ConfigDiffResult;
   /** Static capability diff; a static upper bound on reachable externs. */
   reachDiff(options: ReachDiffOptions): ReachDiffResult;
