@@ -132,6 +132,22 @@ func (c *Config) ExplainJSON(export string, layers []ConfigLayer, path string, d
 	return takeBuffer(out), nil
 }
 
+// LayerEffectJSON compares plans with and without one layer under equal limits.
+func (c *Config) LayerEffectJSON(export string, layers []ConfigLayer, layer string, opts ConfigOptions) ([]byte, error) {
+	if err := checkConfigLayers(layers); err != nil {
+		return nil, err
+	}
+	arr, n, free := clayers(layers)
+	defer free()
+	var out, report *C.morrow_buffer
+	status := C.morrow_config_layer_effect_json(c.p, cstr(export), arr, n, cflags(opts.DenyConflicts),
+		cstr(layer), climits(opts.Limits), &out, &report)
+	if status != C.MORROW_OK {
+		return nil, configErr("explain "+export, status, report)
+	}
+	return takeBuffer(out), nil
+}
+
 // Evaluate composes layers and runs the pure export. A trap is returned as
 // a *Trap and rejected input or an Err result as a *ConfigError.
 func (c *Config) Evaluate(export string, layers []ConfigLayer, opts ConfigOptions) (*ConfigResult, error) {

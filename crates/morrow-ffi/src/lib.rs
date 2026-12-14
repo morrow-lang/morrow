@@ -53,7 +53,7 @@ pub use compile::{
 pub use config::{
     MORROW_CONFIG_DENY_CONFLICTS, morrow_config, morrow_config_compile, morrow_config_evaluate,
     morrow_config_explain_json, morrow_config_free, morrow_config_input_schema_json,
-    morrow_config_layer, morrow_config_program,
+    morrow_config_layer, morrow_config_layer_effect_json, morrow_config_program,
 };
 pub use contract::{morrow_program_reach_diff_json, morrow_program_verify_contract_report_json};
 pub use link::{

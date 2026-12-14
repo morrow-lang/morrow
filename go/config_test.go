@@ -111,6 +111,10 @@ func TestConfigExplainSchemaProgram(t *testing.T) {
 	config := compileConfig(t)
 	defer config.Close()
 	layers := []ConfigLayer{{Name: "local", JSON: `{"web":{"port":444}}`}}
+	effect, err := config.LayerEffectJSON("main", layers, "local", ConfigOptions{})
+	if err != nil || !strings.Contains(string(effect), "morrow-config-layer-effect") {
+		t.Fatalf("effect: %v %s", err, effect)
+	}
 	explained, err := config.ExplainJSON("main", layers, "web.port", false)
 	if err != nil || !strings.Contains(string(explained), `"source":"local","value":444`) {
 		t.Fatalf("explain: %v %s", err, explained)

@@ -76,6 +76,7 @@ morrow_status st = morrow_config_evaluate(config, S("main"), layers, 2,
 
 The other functions:
 
+- `morrow_config_layer_effect_json` compares the plans with and without one layer. Python exposes `config.layer_effect`, Go exposes `config.LayerEffectJSON` and Zig exposes `config.layerEffectJson`. Each plan runs with the same limits. Inspect the [report](configuration-provenance.md) for either plan's failure.
 - `morrow_config_explain_json` lists every write to one input field across the layers, such as `web.port`. The report has `"format":"morrow-config-explanation"` and one event per default, absent option or layer write.
 - `morrow_config_input_schema_json` returns a JSON Schema (draft 2020-12) for one complete input document, with source defaults and integer ranges.
 - `morrow_config_program` returns the compiled image as an ordinary `morrow_program`, for encoding, the capability manifest or linking. It stays valid after `morrow_config_free`.

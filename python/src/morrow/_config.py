@@ -210,6 +210,32 @@ class ConfigProgram:
             _raise(status, err.value, f"explain {export}")
         return take_buffer(out.value).decode("utf-8")
 
+    def layer_effect(
+        self, export: str, layers: Layers | None, layer: str, *, deny_conflicts: bool = False, limits: Any = None
+    ) -> dict[str, Any]:
+        """Compare both plans under the same limits, with and without one layer."""
+        name = export.encode("utf-8")
+        layer_b = layer.encode("utf-8")
+        arr = _LayerArray(layers)
+        c_limits = limits._c() if limits is not None else None
+        out = c_void_p()
+        err = c_void_p()
+        status = lib.morrow_config_layer_effect_json(
+            self._p,
+            _abi.to_str(name),
+            arr.array,
+            arr.count,
+            DENY_CONFLICTS if deny_conflicts else 0,
+            _abi.to_str(layer_b),
+            byref(c_limits) if c_limits is not None else None,
+            byref(out),
+            byref(err),
+        )
+        if status != Status.OK:
+            _raise(status, err.value, f"explain {export}")
+        result: dict[str, Any] = json.loads(take_buffer(out.value))
+        return result
+
     def explain(
         self, export: str, layers: Layers | None, path: str, *, deny_conflicts: bool = False
     ) -> dict[str, Any]:

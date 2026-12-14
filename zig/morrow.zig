@@ -822,6 +822,34 @@ pub const Config = struct {
         return .{ .ok = .{ .handle = out orelse return error.Internal } };
     }
 
+    /// Compare plans with and without a single layer under equal limits.
+    pub fn layerEffectJson(
+        self: Config,
+        export_name: []const u8,
+        layers: []const ConfigLayer,
+        layer: []const u8,
+        opts: ConfigOptions,
+    ) Error!ConfigReport {
+        var out: ?*c.morrow_buffer = null;
+        var report: ?*c.morrow_buffer = null;
+        const limits_ptr: ?*const Limits = if (opts.limits) |*l| l else null;
+        check(c.morrow_config_layer_effect_json(
+            self.handle,
+            toStr(export_name),
+            layers.ptr,
+            layers.len,
+            opts.flags(),
+            toStr(layer),
+            limits_ptr,
+            &out,
+            &report,
+        )) catch |err| {
+            if (report) |r| return .{ .rejected = .{ .handle = r } };
+            return err;
+        };
+        return .{ .ok = .{ .handle = out orelse return error.Internal } };
+    }
+
     /// Compose `layers` in order and run the pure `export_name`.
     pub fn evaluate(
         self: Config,

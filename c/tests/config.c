@@ -101,6 +101,13 @@ int main(void) {
     CHECK(take_contains(json, "\"source\":\"local.json\",\"value\":\"example.org\""));
 
     json = NULL;
+    CHECK(morrow_config_layer_effect_json(config, S("main"), layers, 2, 0, S("local.json"),
+                                          NULL, &json, NULL) == MORROW_OK);
+    CHECK(take_contains(json, "morrow-config-layer-effect"));
+    CHECK(morrow_config_layer_effect_json(config, S("main"), layers, 2, 0, S("missing"),
+                                          NULL, &json, &error) == MORROW_ERR_CONFIG);
+    CHECK(json == NULL);
+    CHECK(take_contains(error, "no supplied layer"));
     CHECK(morrow_config_input_schema_json(config, S("main"), &json) == MORROW_OK);
     CHECK(take_contains(json, "8080"));
 

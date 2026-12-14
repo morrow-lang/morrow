@@ -245,6 +245,7 @@ fn header_declares_every_exported_symbol() {
         "morrow_config_program",
         "morrow_config_input_schema_json",
         "morrow_config_explain_json",
+        "morrow_config_layer_effect_json",
         "morrow_config_evaluate",
     ];
     let declared: Vec<&str> = header

@@ -477,10 +477,9 @@ morrow_status morrow_config_input_schema_json(
     morrow_str export_name,
     morrow_buffer **out_json
 );
-/* Report every write to the input leaf PATH (e.g. "settings.web.port") across LAYERS:
- *   {"format":"morrow-config-explanation","version":1,"path":"..",
- *    "events":[{"kind":"default"|"absent"|"set","source":"..","value":<typed JSON>},..]}
- * FLAGS is 0 or MORROW_CONFIG_DENY_CONFLICTS. */
+/* Report every write to PATH. Record leaves use morrow-config-explanation v1.
+ * Paths through collections, options and tagged payloads use v2 with presence
+ * and replacement events. FLAGS is 0 or MORROW_CONFIG_DENY_CONFLICTS. */
 morrow_status morrow_config_explain_json(
     const morrow_config *config,
     morrow_str export_name,
@@ -488,6 +487,20 @@ morrow_status morrow_config_explain_json(
     size_t layer_count,
     uint32_t flags,
     morrow_str path,
+    morrow_buffer **out_json,
+    morrow_buffer **out_error_json
+);
+/* Compare plans with and without one uniquely named LAYER under equal LIMITS
+ * (NULL for defaults). The morrow-config-layer-effect v1 report includes
+ * either plan's failure. An invalid request returns an error status. */
+morrow_status morrow_config_layer_effect_json(
+    const morrow_config *config,
+    morrow_str export_name,
+    const morrow_config_layer *layers,
+    size_t layer_count,
+    uint32_t flags,
+    morrow_str layer,
+    const morrow_limits *limits,
     morrow_buffer **out_json,
     morrow_buffer **out_error_json
 );

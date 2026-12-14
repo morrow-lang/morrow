@@ -219,6 +219,57 @@ pub unsafe extern "C" fn morrow_config_explain_json(
     })
 }
 
+/// Compare the validated plans with and without one uniquely named layer.
+/// A failed plan is described in the report. An invalid request returns a status.
+///
+/// # Safety
+///
+/// As for `morrow_config_explain_json`, with a layer label replacing the path.
+/// `limits` must be null or a readable limits structure.
+#[allow(unsafe_code)]
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_layer_effect_json(
+    config: *const morrow_config,
+    export_name: morrow_str,
+    layers: *const morrow_config_layer,
+    layer_count: usize,
+    flags: u32,
+    layer: morrow_str,
+    limits: *const morrow_limits,
+    out_json: *mut *mut morrow_buffer,
+    out_error_json: *mut *mut morrow_buffer,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees the out-parameters are NULL or writable.
+        let (mut out_error, out) = unsafe {
+            (
+                opt_out_slot(out_error_json, ptr::null_mut()),
+                out_slot(out_json, ptr::null_mut())?,
+            )
+        };
+        // SAFETY: the caller guarantees the handle, views and layer array are valid.
+        let (config, export, layer, layers) = unsafe {
+            (
+                handle_ref(config)?,
+                str_arg(export_name)?,
+                str_arg(layer)?,
+                layers_arg(layers, layer_count, &mut out_error)?,
+            )
+        };
+        // SAFETY: limits is null or points to a readable limits structure.
+        let limits =
+            unsafe { limits.as_ref() }.map_or_else(morrow::Limits::default, |l| (*l).into());
+        find_export(config.config.program(), export)?;
+        let effect = config
+            .config
+            .explain_layer(export, &layers, layer, compose_options(flags)?, limits)
+            .map_err(|err| rejection(&err, &mut out_error))?;
+        *out = into_handle(morrow_buffer::new(effect.to_json().into_bytes()));
+        Ok(())
+    })
+}
+
 /// Compose `layers` in order into the arguments of the pure export `export_name`, then run
 /// it on a fresh VM under `limits` (`NULL` for the defaults). The export's own predicates
 /// and contracts run here.
@@ -411,16 +462,20 @@ fn compose(
     out_error: &mut Option<&mut *mut morrow_buffer>,
 ) -> FfiResult<ConfigInput> {
     find_export(config.program(), export)?;
-    config.compose(export, layers, options).map_err(|err| {
-        let message = err.to_string();
-        set_last_error(&message);
-        if let Some(slot) = out_error.as_deref_mut() {
-            *slot = into_handle(morrow_buffer::new(
-                compose_report(&err, &message).into_bytes(),
-            ));
-        }
-        morrow_status::MORROW_ERR_CONFIG
-    })
+    config
+        .compose(export, layers, options)
+        .map_err(|err| rejection(&err, out_error))
+}
+
+fn rejection(err: &ComposeError, out_error: &mut Option<&mut *mut morrow_buffer>) -> morrow_status {
+    let message = err.to_string();
+    set_last_error(&message);
+    if let Some(slot) = out_error.as_deref_mut() {
+        *slot = into_handle(morrow_buffer::new(
+            compose_report(err, &message).into_bytes(),
+        ));
+    }
+    morrow_status::MORROW_ERR_CONFIG
 }
 
 const fn compose_kind(kind: ComposeErrorKind) -> &'static str {

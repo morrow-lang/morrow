@@ -51,7 +51,7 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
 
 ### Optional configuration functions
 
-Building `morrow-ffi` with `--features config` adds six `morrow_config_*` symbols. Compile a source set once, then evaluate ordered JSON layers, explain an input or request its schema. The program accessor returns a separately owned handle. Free the configuration handle with `morrow_config_free`. Rejected configurations return `MORROW_ERR_CONFIG` (13) with an optional JSON report. VM traps retain their own status. Hosts using the extension must link a build that includes it. See [C, Python, Go and Zig](../docs/configuration-bindings.md) and [input rules](configuration.md).
+Building `morrow-ffi` with `--features config` adds seven optional `morrow_config_*` symbols. The always available `morrow_config_supported()` query reports whether the library includes them. The `morrow_config_layer_effect_json` function compares two validated plans under equal limits. Compile a source set once, then evaluate ordered JSON layers, explain an input or request its schema. The program accessor returns a separately owned handle. Free the configuration handle with `morrow_config_free`. Rejected configurations return `MORROW_ERR_CONFIG` (13) with an optional JSON report. VM traps retain their own status. Hosts using the extension must link a build that includes it. See [C, Python, Go and Zig](../docs/configuration-bindings.md) and [input rules](configuration.md).
 
 ### C ABI v1 compatibility guarantee
 

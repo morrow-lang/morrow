@@ -112,6 +112,11 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.config.evaluate("spin", {"x": {"n": 1000}}).value, 1000)
 
     def test_explain_schema_and_program(self) -> None:
+        effect = self.config.layer_effect(
+            "main", {"base": {"web": {}}, "local": {"web": {"port": 444}}}, "local"
+        )
+        self.assertEqual(effect["format"], "morrow-config-layer-effect")
+        self.assertFalse(effect["outputs"]["diff"]["identical"])
         explanation = self.config.explain(
             "main", [("base", {"web": {"port": 443}}), ("local", {"web": {"port": 444}})],
             "web.port")

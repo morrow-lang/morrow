@@ -81,6 +81,10 @@ test "explain, schema and program" {
     const config = try compileConfig();
     defer config.deinit();
     const layers = [_]morrow.ConfigLayer{morrow.configLayer("local", "{\"web\":{\"port\":444}}")};
+    const effect = try config.layerEffectJson("main", &layers, "local", .{});
+    defer effect.deinit();
+    try testing.expect(effect == .ok);
+    try testing.expect(contains(effect.ok.bytes(), "morrow-config-layer-effect"));
     const report = try config.explainJson("main", &layers, "web.port", false);
     defer report.deinit();
     try testing.expect(report == .ok);

@@ -259,6 +259,21 @@ _CONFIG_PROTOTYPES: list[tuple[str, object, list[object]]] = [
         ],
     ),
     (
+        "morrow_config_layer_effect_json",
+        c_status,
+        [
+            c_handle,
+            MorrowStr,
+            POINTER(MorrowConfigLayer),
+            c_size_t,
+            c_uint32,
+            MorrowStr,
+            POINTER(MorrowLimits),
+            c_handle_p,
+            c_handle_p,
+        ],
+    ),
+    (
         "morrow_config_evaluate",
         c_status,
         [
