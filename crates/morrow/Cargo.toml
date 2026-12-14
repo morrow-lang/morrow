@@ -18,6 +18,11 @@ path = "src/lib.rs"
 name = "session"
 required-features = ["compiler"]
 
+[[example]]
+path = "examples/recipes.rs"
+name = "recipes"
+required-features = ["strict-config"]
+
 [features]
 config-cache = []
 strict-config = ["compiler", "morrow-compiler/config", "config-cache"]

@@ -1,0 +1,283 @@
+/// Typed package recipes: shared types, shared defaults, and the pure planner.
+///
+/// Nothing here calls the host. A host sends a `Request` that names one package and the
+/// dependency plans it already locked, and gets back a `Plan` it can hash, diff, and check.
+
+/// Operating system of the build target.
+pub enum Os {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+/// CPU architecture of the build target.
+pub enum Arch {
+    X86_64,
+    Aarch64,
+}
+
+/// The platform a package is planned for.
+pub record Target {
+    arch: Arch,
+    os: Os,
+}
+
+/// One named output of one package, such as the `dev` output of `zlib`.
+pub record OutputRef {
+    package: String,
+    output: String,
+}
+
+/// A value the host renders: plain text, or a path inside a package output.
+pub enum Value {
+    Text(String),
+    Path(OutputRef, String),
+}
+
+/// One structured command-line argument: `--flag` or `--key=value`.
+pub enum Arg {
+    Flag(String),
+    Set(String, Value),
+}
+
+/// One build command, run in order inside the unpacked source tree.
+pub record Step {
+    tool: String,
+    args: List<Arg>,
+}
+
+/// How a package is built.
+pub enum Build {
+    Configure,
+    Cargo,
+}
+
+/// An optional part of a package. Its dependencies, flags, and environment switch together.
+pub record Feature {
+    name: String,
+    default: Bool = false,
+    deps: List<String> = [],
+    on: List<Arg> = [],
+    off: List<Arg> = [],
+    env: Map<String, Value> = [:],
+}
+
+/// A package definition. Field defaults are the conventions every package shares.
+pub record Package {
+    name: String,
+    version: String,
+    sha256: String,
+    /// Source archive URL; `{version}` is replaced with the planned version.
+    url: String,
+    build: Build,
+    deps: List<String> = [],
+    outputs: List<String> = ["out", "dev"],
+    flags: List<Arg> = [],
+    env: Map<String, Value> = [:],
+    features: List<Feature> = [],
+    systems: List<Os> = [Os::Linux, Os::MacOs],
+}
+
+/// Build-wide settings that apply to every package unless the host changes them.
+pub record Defaults {
+    jobs: Int = 4,
+    env: Map<String, String> = ["LC_ALL": "C", "SOURCE_DATE_EPOCH": "0"],
+}
+
+/// Replaces a package's version and source hash, for example a security update.
+pub record Pin {
+    version: String,
+    sha256: String,
+}
+
+/// A dependency the host has already planned and locked.
+pub record Locked {
+    version: String,
+    outputs: List<String>,
+    digest: String,
+}
+
+/// What the host asks for: one package on one target, with everything it depends on.
+pub record Request {
+    package: String,
+    target: Target,
+    defaults: Defaults = Defaults(),
+    /// Feature switches for this package; missing features use their default.
+    features: Map<String, Bool> = [:],
+    pin: Option<Pin> = None,
+    /// Locked plans of exactly this package's dependencies, by name.
+    inputs: Map<String, Locked> = [:],
+}
+
+/// A dependency as the plan used it.
+pub record Input {
+    version: String,
+    digest: String,
+}
+
+/// A pinned source archive.
+pub record Source {
+    url: String,
+    sha256: String,
+}
+
+/// A deterministic build plan. The host hashes it to name the package's outputs.
+pub record Plan {
+    package: String,
+    version: String,
+    system: String,
+    source: Source,
+    features: List<String>,
+    inputs: Map<String, Input>,
+    outputs: List<String>,
+    env: Map<String, Value>,
+    steps: List<Step>,
+}
+
+/// A reference to `output` of `package`.
+pub fn output(package: String, output: String) -> OutputRef {
+    OutputRef(package: package, output: output)
+}
+
+/// `--key=<path inside an output>`.
+pub fn path_arg(key: String, package: String, out: String, sub: String) -> Arg {
+    Arg::Set(key, Value::Path(output(package, out), sub))
+}
+
+fn os_name(os: Os) -> String {
+    match os {
+        Os::Linux => "linux",
+        Os::MacOs => "macos",
+        Os::Windows => "windows",
+    }
+}
+
+/// The target as a Rust-style triple, for example `x86_64-unknown-linux-gnu`.
+pub fn system(target: Target) -> String {
+    let arch = match target.arch {
+        Arch::X86_64 => "x86_64",
+        Arch::Aarch64 => "aarch64",
+    }
+    let rest = match target.os {
+        Os::Linux => "unknown-linux-gnu",
+        Os::MacOs => "apple-darwin",
+        Os::Windows => "pc-windows-msvc",
+    }
+    f"{arch}-{rest}"
+}
+
+/// The features a request turns on, in declaration order. Unknown switches are an error.
+pub fn enabled(pkg: Package, request: Request) -> Result<List<Feature>, String> {
+    for name in request.features.keys() {
+        if !pkg.features.any(|f| f.name == name) {
+            return Err(f"{pkg.name} has no feature `{name}`")
+        }
+    }
+    Ok(pkg.features.filter(|f| request.features.get(f.name).unwrap_or(f.default)))
+}
+
+fn sorted_unique(names: List<String>) -> List<String> {
+    let mut out: List<String> = []
+    for name in names.sort() {
+        if out.last() != Some(name) {
+            out.push(name)
+        }
+    }
+    out
+}
+
+/// Every dependency of the requested package, including those its enabled features add.
+pub fn deps(pkg: Package, request: Request) -> Result<List<String>, String> {
+    let features = enabled(pkg, request)?
+    Ok(sorted_unique(pkg.deps.concat(features.flat_map(|f| f.deps))))
+}
+
+fn checked_inputs(pkg: Package, request: Request) -> Result<Map<String, Input>, String> {
+    let names = deps(pkg, request)?
+    for name in request.inputs.keys() {
+        if !names.contains(name) {
+            return Err(f"{pkg.name} does not depend on {name}")
+        }
+    }
+    let mut inputs: Map<String, Input> = [:]
+    for name in names {
+        let Some(locked) = request.inputs.get(name) else {
+            return Err(f"{pkg.name} needs a locked plan for {name}")
+        }
+        inputs.insert(name, Input(version: locked.version, digest: locked.digest))
+    }
+    Ok(inputs)
+}
+
+fn build_steps(pkg: Package, request: Request, flags: List<Arg>) -> List<Step> {
+    let jobs = Arg::Set("--jobs", Value::Text(f"{request.defaults.jobs}"))
+    match pkg.build {
+        Build::Configure => [
+            Step(
+                tool: "./configure",
+                args: [
+                    path_arg("--prefix", pkg.name, "out", ""),
+                    Arg::Set("--host", Value::Text(system(request.target))),
+                ].concat(flags),
+            ),
+            Step(tool: "make", args: [jobs]),
+            Step(tool: "make", args: [Arg::Flag("install")]),
+        ],
+        Build::Cargo => [
+            Step(
+                tool: "cargo",
+                args: [
+                    Arg::Flag("build"),
+                    Arg::Flag("--release"),
+                    Arg::Flag("--locked"),
+                    Arg::Set("--target", Value::Text(system(request.target))),
+                    jobs,
+                ].concat(flags),
+            ),
+            Step(tool: "install", args: [path_arg("--into", pkg.name, "out", "bin")]),
+        ],
+    }
+}
+
+/// Plan `pkg` for `request`. Fails on an unsupported target, an unknown feature, or inputs
+/// that do not match the package's dependencies exactly.
+pub fn plan(pkg: Package, request: Request) -> Result<Plan, String> {
+    if !pkg.systems.contains(request.target.os) {
+        return Err(f"{pkg.name} does not support {os_name(request.target.os)}")
+    }
+    let features = enabled(pkg, request)?
+    let inputs = checked_inputs(pkg, request)?
+    let version = request.pin.map(|p| p.version).unwrap_or(pkg.version)
+    let sha256 = request.pin.map(|p| p.sha256).unwrap_or(pkg.sha256)
+    let mut flags = pkg.flags
+    let mut env: Map<String, Value> = [:]
+    for key, value in request.defaults.env {
+        env.insert(key, Value::Text(value))
+    }
+    for key, value in pkg.env {
+        env.insert(key, value)
+    }
+    for feature in pkg.features {
+        if features.any(|f| f.name == feature.name) {
+            flags = flags.concat(feature.on)
+            for key, value in feature.env {
+                env.insert(key, value)
+            }
+        } else {
+            flags = flags.concat(feature.off)
+        }
+    }
+    Ok(
+        Plan(
+            package: pkg.name,
+            version: version,
+            system: system(request.target),
+            source: Source(url: pkg.url.replace("{version}", version), sha256: sha256),
+            features: features.map(|f| f.name),
+            inputs: inputs,
+            outputs: pkg.outputs,
+            env: env,
+            steps: build_steps(pkg, request, flags),
+        ),
+    )
+}

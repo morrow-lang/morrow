@@ -1,0 +1,25 @@
+# Why compose inputs first?
+
+Morrow can describe a machine or package in two steps. Assemble a typed request from contributions. Then run one pure function that computes the complete plan. This gives every derived value the same inputs and keeps evaluation costs visible.
+
+## Lessons from other systems
+
+Nix needs to select parts of a large, recursive package set without building or evaluating all its alternatives. Lazy evaluation supports sharing and demand-driven selection, with a cost in evaluation order and error context. See [Dolstra's thesis](https://edolstra.github.io/pubs/phd-thesis.pdf). [Nixpkgs overlays](https://nixos.org/manual/nixpkgs/stable/#chap-overlays) distinguish previous definitions from the final package set, so a changed dependency can propagate. [NixOS modules](https://nixos.org/manual/nixos/stable/#sec-modularity) distinguish override priorities from the order of merged lists.
+
+For Morrow, put edges and scheduling in the host. Evaluate only the requested dependency closure. Pass the final dependency identities as arguments to each pure recipe. The [example](../examples/recipes/README.md) requests all five packages, revisits the graph and reuses unaffected plans. A host with a reverse index could skip visiting unrelated nodes. Mutual feedback needs an application policy. The example rejects cycles.
+
+[Pkl amendments](https://pkl-lang.org/main/current/language-reference/index.html) and [Jsonnet object layers](https://jsonnet.org/ref/language.html) let a definition refer to its eventual object. Morrow computes derived fields in a separate function. [Dhall completion](https://docs.dhall-lang.org/tutorials/Language-Tour.html) combines defaults with supplied fields. Morrow already checks default constructors, so the compiler can expose their constant values without reinterpreting source.
+
+[CUE unification](https://cuelang.org/docs/concept/the-logic-of-cue/) combines constraints and [Nickel merging](https://nickel-lang.org/user-manual/merging/) supports priorities and contracts. A universal priority or constraint calculus would require new rules for every nested value. Here the host picks order and can reject unequal writes. Guest edits handle policies such as removing a service, requiring an owner at installation or combining plugin lists.
+
+[Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md) freezes shared module values. Morrow already has value semantics and immutable programs. [Buck2 command arguments](https://buck2.build/docs/api/build/cmd_args/) retain artifact dependencies through rendering. [Nix string contexts](https://nix.dev/manual/nix/latest/language/string-context) travel with text. The example uses explicit output references inside a typed argument enum, so ordinary formatting cannot silently turn plain text into a dependency. The host checks references against a lock before displaying paths.
+
+## What stays out of the VM
+
+- A generated patch type for every record would allocate slots for absent fields, require names for imported types and run into `Option<Port>` restrictions. A handwritten patch or function can expose exactly the edits an application wants. A sparse external object is input to a decoder, never an unchecked guest value.
+- The host groups fields by the checked type and resolves each once. Applying a sequence of fully constructed records would repeatedly copy unrelated subtrees. Keeping compiler metadata in memory avoids a second serialized format and prevents mixing an image with another revision's defaults. A host with only a bytecode image must supply complete values.
+- The SDK observes contributions to a requested input, including a nested declaration span. Whole-collection replacements have one history. Tracing every guest operation would change cost and still leave arbitrary data dependencies ambiguous. The application can return named decisions as data when users need a richer explanation.
+- Direct refined elements would need proof or checks at every literal, assignment, append, insert, enum construction, combinator, generic substitution, decode, export argument, host result and return. The image erases aliases. A boundary-only scan would leave invalid intermediate values available to guest code. Keep `E0413`. Use a record with a refined field to keep a checked value. For a flat wire shape, validate base values with `Port.of` at each index. The [benchmarks](../benchmarks/config/README.md) quantify the tradeoff. Recursive boundaries that cannot enforce all predicates remain rejected.
+- Reuse the compiler's existing constant extraction, type table and default spans. Expose only exact integer intervals. A byte-length predicate on a UTF-8 string, for example, cannot be translated to JSON Schema's character count.
+
+The [composition proposal](../decisions/2026-12-14_025014099_compose-strict-inputs-before-calling-a-pure-configuration-ex.md) and [reuse proposal](../decisions/2026-12-14_030658301_scope-pure-result-reuse-to-one-prepared-configuration-sessio.md) record the tradeoffs for review.

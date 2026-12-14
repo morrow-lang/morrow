@@ -4,6 +4,10 @@ These scripts show Morrow 1.0 on its own, as a capability-gated standalone CLI t
 
 Build the CLI first with `cargo build -p morrow-lang-cli`; the binary is `target/debug/morrow`.
 
+## Programmable configuration
+
+Start with the [machine and editor guide](../docs/configuration.md). Try [five package recipes](recipes/README.md) to see a host reuse pure plans, follow output references and replan dependents.
+
 ## Standalone script
 
 `hello.mr` uses records with field defaults, enums, `match` with guards, `fold`/`filter`/`map`/`sort_by_key` with inline lambdas, the `|>` pipeline operator, f-strings, lists, and maps. It needs no host functions, so the CLI can run it directly:

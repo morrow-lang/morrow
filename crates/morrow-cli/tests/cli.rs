@@ -229,6 +229,10 @@ fn check_lithra_package_with_lib() {
 #[test]
 fn examples_are_canonically_formatted() {
     for name in [
+        "config/machine.mr",
+        "config/editor.mr",
+        "recipes/recipe.mr",
+        "recipes/packages.mr",
         "hello.mr",
         "complete.mr",
         "zdeck.mr",
