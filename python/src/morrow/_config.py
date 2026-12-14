@@ -8,16 +8,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from ctypes import byref, c_void_p
+from ctypes import byref, c_bool, c_size_t, c_void_p, sizeof
 from dataclasses import dataclass
 from typing import Any, Union
 
 from . import _abi
-from ._abi import MorrowConfigLayer, MorrowStats, lib
+from ._abi import MorrowConfigCacheStats, MorrowConfigLayer, MorrowStats, lib
 from ._errors import ConfigError, MorrowError, Stats, Status, check
 from ._values import take, take_buffer
 
 DENY_CONFLICTS = 1
+CONFIG_SESSION_DEFAULT_BYTES = 16 << 20
 
 _FORMATS = {"json": 0, "json-pretty": 1, "yaml": 2, "toml": 3, "kdl": 4}
 
@@ -35,6 +36,15 @@ def _require() -> None:
         raise MorrowError(
             Status.NOT_FOUND,
             "strict configuration needs a library built with "
+            "`cargo build -p morrow-ffi --features config`",
+        )
+
+
+def _require_session() -> None:
+    if not _abi.has_config_session:
+        raise MorrowError(
+            Status.NOT_FOUND,
+            "ConfigSession needs a library built with "
             "`cargo build -p morrow-ffi --features config`",
         )
 
@@ -87,6 +97,19 @@ class _LayerArray:
         self.array = (MorrowConfigLayer * max(self.count, 1))(*structs)
 
 
+@dataclass(frozen=True)
+class ConfigCacheStats:
+    """Bounded cache counters and current occupancy for a :class:`ConfigSession`."""
+
+    hits: int = 0
+    misses: int = 0
+    evictions: int = 0
+    refused: int = 0
+    oversized: int = 0
+    cached_results: int = 0
+    retained_bytes: int = 0
+
+
 @dataclass
 class ConfigResult:
     """A composed and evaluated configuration."""
@@ -94,6 +117,7 @@ class ConfigResult:
     value: Any
     text: str
     stats: Stats
+    cache_hit: bool = False
 
     def json(self) -> Any:
         """Parse ``text``; valid only for the ``json`` and ``json-pretty`` formats."""
@@ -185,6 +209,21 @@ class ConfigProgram:
 
     def input_schema(self, export: str) -> dict[str, Any]:
         result: dict[str, Any] = json.loads(self.input_schema_json(export))
+        return result
+
+    def output_schema_json(self, export: str) -> str:
+        """JSON Schema of a successful strict configuration result."""
+        if not _abi.has_output_schema:
+            raise MorrowError(Status.NOT_FOUND, "output schemas need a 1.4 config library")
+        name = export.encode("utf-8")
+        buf = c_void_p()
+        status = lib.morrow_config_output_schema_json(self._p, _abi.to_str(name), byref(buf))
+        if status != Status.OK:
+            _raise(status, None, f"output schema {export}")
+        return take_buffer(buf.value).decode("utf-8")
+
+    def output_schema(self, export: str) -> dict[str, Any]:
+        result: dict[str, Any] = json.loads(self.output_schema_json(export))
         return result
 
     def explain_json(
@@ -294,4 +333,209 @@ class ConfigProgram:
         result_text = take_buffer(text.value).decode("utf-8")
         return ConfigResult(
             take(value.value), result_text, Stats(int(stats.fuel_used), int(stats.mem_peak))
+        )
+
+    def session(
+        self, capacity: int = 0, *, max_bytes: int = CONFIG_SESSION_DEFAULT_BYTES
+    ) -> ConfigSession:
+        """Create a reusable :class:`ConfigSession` tied to this configuration."""
+        return ConfigSession(self, capacity, max_bytes=max_bytes)
+
+
+class ConfigSession:
+    """Reusable pure configuration session with a bounded LRU result cache.
+
+    Wraps Rust ``ConfigSession``: reuses one immutable program's execution plan and
+    VM across calls. Cache keys compare the export, exact typed arguments, and all
+    three limits (``fuel``, ``memory_bytes``, ``call_depth``). Only successful pure
+    outcomes are cached; traps, domain errors, impure exports, and entries exceeding
+    ``max_bytes`` are never retained.
+
+    Use ``capacity=0`` to reuse the prepared VM without caching results.
+    """
+
+    def __init__(
+        self,
+        source: Any,
+        capacity: int = 0,
+        *,
+        max_bytes: int = CONFIG_SESSION_DEFAULT_BYTES,
+    ) -> None:
+        _require_session()
+        from . import Program
+
+        for key, value in (("capacity", capacity), ("max_bytes", max_bytes)):
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise TypeError(f"{key} must be an integer")
+            if value < 0:
+                raise ValueError(f"{key} must be non-negative")
+            if value >= 1 << (8 * sizeof(c_size_t)):
+                raise OverflowError(f"{key} exceeds size_t")
+        out = c_void_p()
+        if isinstance(source, ConfigProgram):
+            status = lib.morrow_config_session_new(source._p, capacity, max_bytes, byref(out))
+        elif isinstance(source, Program):
+            status = lib.morrow_config_session_from_program(
+                source._p, capacity, max_bytes, byref(out)
+            )
+        else:
+            raise TypeError("source must be a ConfigProgram or Program")
+        if status != Status.OK:
+            _raise(status, None, "create config session")
+        self._ptr: int | None = out.value or 0
+
+    @classmethod
+    def from_program(
+        cls,
+        program: Any,
+        capacity: int = 0,
+        *,
+        max_bytes: int = CONFIG_SESSION_DEFAULT_BYTES,
+    ) -> ConfigSession:
+        """Create a session tied to a compiled :class:`morrow.Program` for :meth:`call`."""
+        return cls(program, capacity, max_bytes=max_bytes)
+
+    @property
+    def _p(self) -> int:
+        if self._ptr is None:
+            raise MorrowError(Status.INVALID_ARG, "ConfigSession is closed")
+        return self._ptr
+
+    def close(self) -> None:
+        ptr, self._ptr = self._ptr, None
+        if ptr:
+            lib.morrow_config_session_free(ptr)
+
+    def __enter__(self) -> ConfigSession:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # pragma: no cover - interpreter shutdown
+            pass
+
+    def stats(self) -> ConfigCacheStats:
+        """Return cumulative cache counters and current occupancy."""
+        raw = MorrowConfigCacheStats()
+        status = lib.morrow_config_session_stats(self._p, byref(raw))
+        if status != Status.OK:
+            _raise(status, None, "config session stats")
+        return ConfigCacheStats(
+            hits=int(raw.hits),
+            misses=int(raw.misses),
+            evictions=int(raw.evictions),
+            refused=int(raw.refused),
+            oversized=int(raw.oversized),
+            cached_results=int(raw.cached_results),
+            retained_bytes=int(raw.retained_bytes),
+        )
+
+    def clear(self) -> None:
+        """Drop all cached entries and reset retained bytes to zero."""
+        lib.morrow_config_session_clear(self._p)
+
+    def evaluate(
+        self,
+        export: str,
+        layers: Layers | None = None,
+        *,
+        deny_conflicts: bool = False,
+        limits: Any = None,
+        format: str = "json",
+    ) -> ConfigResult:
+        """Compose ``layers`` and run the pure ``export`` through this session's cache."""
+        from . import _take_trap
+
+        if format not in _FORMATS:
+            raise ValueError(f"format must be one of {', '.join(_FORMATS)}")
+        name = export.encode("utf-8")
+        arr = _LayerArray(layers)
+        c_limits = limits._c() if limits is not None else None
+        text = c_void_p()
+        value = c_void_p()
+        stats = MorrowStats()
+        hit = c_bool(False)
+        trap = c_void_p()
+        err = c_void_p()
+        status = lib.morrow_config_session_evaluate(
+            self._p,
+            _abi.to_str(name),
+            arr.array,
+            arr.count,
+            DENY_CONFLICTS if deny_conflicts else 0,
+            byref(c_limits) if c_limits is not None else None,
+            _FORMATS[format],
+            byref(text),
+            byref(value),
+            byref(stats),
+            byref(hit),
+            byref(trap),
+            byref(err),
+        )
+        if status == Status.TRAP and trap.value:
+            take_buffer(err.value)
+            raise _take_trap(trap.value)
+        if status != Status.OK:
+            _raise(status, err.value, f"evaluate {export}")
+        result_text = take_buffer(text.value).decode("utf-8")
+        return ConfigResult(
+            take(value.value),
+            result_text,
+            Stats(int(stats.fuel_used), int(stats.mem_peak)),
+            cache_hit=bool(hit.value),
+        )
+
+    def call(
+        self,
+        export: str,
+        *args: Any,
+        limits: Any = None,
+        format: str | None = None,
+    ) -> ConfigResult:
+        """Call the pure ``export`` with typed Python arguments through this session."""
+        from . import _Args, _take_trap
+
+        if format is not None and format not in _FORMATS:
+            raise ValueError(f"format must be one of {', '.join(_FORMATS)}")
+        name = export.encode("utf-8")
+        c_limits = limits._c() if limits is not None else None
+        text = c_void_p()
+        value = c_void_p()
+        stats = MorrowStats()
+        hit = c_bool(False)
+        trap = c_void_p()
+        err = c_void_p()
+        owned = _Args(args)
+        try:
+            status = lib.morrow_config_session_call(
+                self._p,
+                _abi.to_str(name),
+                owned.array,
+                len(owned.ptrs),
+                byref(c_limits) if c_limits is not None else None,
+                _FORMATS[format] if format is not None else 0,
+                byref(text) if format is not None else None,
+                byref(value),
+                byref(stats),
+                byref(hit),
+                byref(trap),
+                byref(err),
+            )
+        finally:
+            owned.free()
+        if status == Status.TRAP and trap.value:
+            take_buffer(err.value)
+            raise _take_trap(trap.value)
+        if status != Status.OK:
+            _raise(status, err.value, f"call {export}")
+        result_text = take_buffer(text.value).decode("utf-8") if format is not None else ""
+        return ConfigResult(
+            take(value.value),
+            result_text,
+            Stats(int(stats.fuel_used), int(stats.mem_peak)),
+            cache_hit=bool(hit.value),
         )

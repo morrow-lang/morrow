@@ -31,7 +31,14 @@ from typing import Any, Awaitable, Callable, Union
 
 from . import _abi
 from ._abi import ABI_VERSION, MorrowLimits, MorrowStats, MorrowStr, lib
-from ._config import ConfigProgram, ConfigResult, config_supported
+from ._config import (
+    CONFIG_SESSION_DEFAULT_BYTES,
+    ConfigCacheStats,
+    ConfigProgram,
+    ConfigResult,
+    ConfigSession,
+    config_supported,
+)
 from ._errors import (
     CompileError,
     ConfigError,
@@ -61,12 +68,15 @@ __version__ = "0.2.0"
 
 __all__ = [
     "ABI_VERSION",
+    "CONFIG_SESSION_DEFAULT_BYTES",
     "UNLIMITED_SLICE",
     "CallResult",
     "CompileError",
+    "ConfigCacheStats",
     "ConfigError",
     "ConfigProgram",
     "ConfigResult",
+    "ConfigSession",
     "HostCallError",
     "HostFunction",
     "I64_MAX",

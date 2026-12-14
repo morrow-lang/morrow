@@ -51,9 +51,13 @@ pub use compile::{
 };
 #[cfg(feature = "config")]
 pub use config::{
-    MORROW_CONFIG_DENY_CONFLICTS, morrow_config, morrow_config_compile, morrow_config_evaluate,
+    MORROW_CONFIG_DENY_CONFLICTS, MORROW_CONFIG_SESSION_DEFAULT_BYTES, morrow_config,
+    morrow_config_cache_stats, morrow_config_compile, morrow_config_evaluate,
     morrow_config_explain_json, morrow_config_free, morrow_config_input_schema_json,
     morrow_config_layer, morrow_config_layer_effect_json, morrow_config_program,
+    morrow_config_session, morrow_config_session_call, morrow_config_session_clear,
+    morrow_config_session_evaluate, morrow_config_session_free, morrow_config_session_from_program,
+    morrow_config_session_new, morrow_config_session_stats,
 };
 pub use contract::{morrow_program_reach_diff_json, morrow_program_verify_contract_report_json};
 pub use link::{

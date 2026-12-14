@@ -43,6 +43,22 @@ type ConfigOptions struct {
 	Limits *Limits
 	// Format of ConfigResult.Text; the zero value is compact JSON.
 	Format ConfigFormat
+	// ValueOnly skips text rendering. Text is nil on success.
+	ValueOnly bool
+}
+
+func (opts ConfigOptions) textSlot(out **C.morrow_buffer) **C.morrow_buffer {
+	if opts.ValueOnly {
+		return nil
+	}
+	return out
+}
+
+func configText(buf *C.morrow_buffer) []byte {
+	if buf == nil {
+		return nil
+	}
+	return takeBuffer(buf)
 }
 
 // ConfigError is a rejected composition or a failed evaluation. Kind is a
@@ -60,6 +76,10 @@ type ConfigError struct {
 func (e *ConfigError) Error() string { return "morrow: config " + e.Kind + ": " + e.Message }
 func (e *ConfigError) Unwrap() error { return e.status }
 
+// DefaultConfigSessionBytes is the default retained value-weight ceiling (16 MiB)
+// for a ConfigSession, matching Rust ConfigSession::new.
+const DefaultConfigSessionBytes = int(C.MORROW_CONFIG_SESSION_DEFAULT_BYTES)
+
 // ConfigResult is an evaluated configuration.
 type ConfigResult struct {
 	// Value is the owned result; close it when done.
@@ -67,6 +87,20 @@ type ConfigResult struct {
 	// Text is the result written in the requested format.
 	Text  []byte
 	Stats Stats
+	// CacheHit reports whether a ConfigSession reused a cached outcome.
+	CacheHit bool
+}
+
+// ConfigCacheStats reports cumulative cache counters and current occupancy for
+// a ConfigSession.
+type ConfigCacheStats struct {
+	Hits          uint64
+	Misses        uint64
+	Evictions     uint64
+	Refused       uint64
+	Oversized     uint64
+	CachedResults uint64
+	RetainedBytes uint64
 }
 
 // Config is a configuration compiled once with its source defaults.
@@ -89,16 +123,23 @@ func (s *Sources) CompileConfig(root string) (*Config, *Diagnostics, error) {
 
 // Close frees the configuration. Programs from Program stay valid.
 func (c *Config) Close() {
-	if c.p != nil {
+	if c != nil && c.p != nil {
 		C.morrow_config_free(c.p)
 		c.p = nil
 	}
 }
 
+func (c *Config) handle() *C.morrow_config {
+	if c == nil {
+		return nil
+	}
+	return c.p
+}
+
 // Program shares the compiled image as an independently owned Program.
 func (c *Config) Program() (*Program, error) {
 	var program *C.morrow_program
-	if err := statusErr("config program", C.morrow_config_program(c.p, &program)); err != nil {
+	if err := statusErr("config program", C.morrow_config_program(c.handle(), &program)); err != nil {
 		return nil, err
 	}
 	return &Program{p: program}, nil
@@ -108,9 +149,19 @@ func (c *Config) Program() (*Program, error) {
 // document for export, with source defaults and integer bounds.
 func (c *Config) InputSchemaJSON(export string) ([]byte, error) {
 	var buf *C.morrow_buffer
-	status := C.morrow_config_input_schema_json(c.p, cstr(export), &buf)
+	status := C.morrow_config_input_schema_json(c.handle(), cstr(export), &buf)
 	if status != C.MORROW_OK {
 		return nil, configErr("input schema "+export, status, nil)
+	}
+	return takeBuffer(buf), nil
+}
+
+// OutputSchemaJSON describes a successful strict result.
+func (c *Config) OutputSchemaJSON(export string) ([]byte, error) {
+	var buf *C.morrow_buffer
+	status := C.morrow_config_output_schema_json(c.handle(), cstr(export), &buf)
+	if status != C.MORROW_OK {
+		return nil, configErr("output schema "+export, status, nil)
 	}
 	return takeBuffer(buf), nil
 }
@@ -124,7 +175,7 @@ func (c *Config) ExplainJSON(export string, layers []ConfigLayer, path string, d
 	arr, n, free := clayers(layers)
 	defer free()
 	var out, report *C.morrow_buffer
-	status := C.morrow_config_explain_json(c.p, cstr(export), arr, n, cflags(denyConflicts),
+	status := C.morrow_config_explain_json(c.handle(), cstr(export), arr, n, cflags(denyConflicts),
 		cstr(path), &out, &report)
 	if status != C.MORROW_OK {
 		return nil, configErr("explain "+export, status, report)
@@ -140,7 +191,7 @@ func (c *Config) LayerEffectJSON(export string, layers []ConfigLayer, layer stri
 	arr, n, free := clayers(layers)
 	defer free()
 	var out, report *C.morrow_buffer
-	status := C.morrow_config_layer_effect_json(c.p, cstr(export), arr, n, cflags(opts.DenyConflicts),
+	status := C.morrow_config_layer_effect_json(c.handle(), cstr(export), arr, n, cflags(opts.DenyConflicts),
 		cstr(layer), climits(opts.Limits), &out, &report)
 	if status != C.MORROW_OK {
 		return nil, configErr("explain "+export, status, report)
@@ -160,8 +211,8 @@ func (c *Config) Evaluate(export string, layers []ConfigLayer, opts ConfigOption
 	var value *C.morrow_value
 	var stats C.morrow_stats
 	var trap *C.morrow_trap
-	status := C.morrow_config_evaluate(c.p, cstr(export), arr, n, cflags(opts.DenyConflicts),
-		climits(opts.Limits), C.uint32_t(opts.Format), &text, &value, &stats, &trap, &report)
+	status := C.morrow_config_evaluate(c.handle(), cstr(export), arr, n, cflags(opts.DenyConflicts),
+		climits(opts.Limits), C.uint32_t(opts.Format), opts.textSlot(&text), &value, &stats, &trap, &report)
 	if status == C.MORROW_ERR_TRAP && trap != nil {
 		if report != nil {
 			C.morrow_buffer_free(report)
@@ -171,7 +222,175 @@ func (c *Config) Evaluate(export string, layers []ConfigLayer, opts ConfigOption
 	if status != C.MORROW_OK {
 		return nil, configErr("evaluate "+export, status, report)
 	}
-	return &ConfigResult{Value: &Value{p: value}, Text: takeBuffer(text), Stats: statsOf(stats)}, nil
+	return &ConfigResult{Value: &Value{p: value}, Text: configText(text), Stats: statsOf(stats)}, nil
+}
+
+// ConfigSession reuses one immutable program's execution plan and VM with an
+// optional bounded LRU result cache keyed by export, exact typed arguments, and
+// all three limits. Only successful pure results are cached; traps, domain
+// errors, impure exports, and entries exceeding the byte budget are never
+// retained. Handles are not safe for concurrent use; use one session per
+// goroutine.
+type ConfigSession struct{ p *C.morrow_config_session }
+
+// NewSession creates a ConfigSession tied to c with the default 16 MiB byte
+// budget. Capacity 0 disables caching while still reusing the VM and plan.
+// The session stays valid after c is closed.
+func (c *Config) NewSession(capacity int) (*ConfigSession, error) {
+	return c.NewSessionWithBudget(capacity, DefaultConfigSessionBytes)
+}
+
+// NewSessionWithBudget creates a ConfigSession tied to c with explicit entry
+// count and retained value-weight ceilings.
+func (c *Config) NewSessionWithBudget(capacity, maxBytes int) (*ConfigSession, error) {
+	if capacity < 0 || maxBytes < 0 {
+		return nil, fmt.Errorf("new config session: %w", ErrInvalidArg)
+	}
+	var cp *C.morrow_config
+	if c != nil {
+		cp = c.p
+	}
+	var session *C.morrow_config_session
+	status := C.morrow_config_session_new(cp, C.size_t(capacity), C.size_t(maxBytes), &session)
+	if status != C.MORROW_OK {
+		return nil, configErr("new config session", status, nil)
+	}
+	return &ConfigSession{p: session}, nil
+}
+
+// NewConfigSession creates a ConfigSession tied to an ordinary compiled Program
+// for typed Call invocations, with the default 16 MiB byte budget. The session
+// stays valid after p is closed.
+func (p *Program) NewConfigSession(capacity int) (*ConfigSession, error) {
+	return p.NewConfigSessionWithBudget(capacity, DefaultConfigSessionBytes)
+}
+
+// NewConfigSessionWithBudget creates a ConfigSession tied to an ordinary
+// compiled Program with explicit entry count and retained value-weight ceilings.
+func (p *Program) NewConfigSessionWithBudget(capacity, maxBytes int) (*ConfigSession, error) {
+	if capacity < 0 || maxBytes < 0 {
+		return nil, fmt.Errorf("new config session: %w", ErrInvalidArg)
+	}
+	var pp *C.morrow_program
+	if p != nil {
+		pp = p.p
+	}
+	var session *C.morrow_config_session
+	status := C.morrow_config_session_from_program(pp, C.size_t(capacity), C.size_t(maxBytes), &session)
+	if status != C.MORROW_OK {
+		return nil, configErr("new config session", status, nil)
+	}
+	return &ConfigSession{p: session}, nil
+}
+
+// Close frees the session. Closing a nil or already closed session is a no-op.
+func (s *ConfigSession) Close() {
+	if s != nil && s.p != nil {
+		C.morrow_config_session_free(s.p)
+		s.p = nil
+	}
+}
+
+// Stats returns cumulative cache counters and current occupancy.
+func (s *ConfigSession) Stats() (ConfigCacheStats, error) {
+	var sp *C.morrow_config_session
+	if s != nil {
+		sp = s.p
+	}
+	var raw C.morrow_config_cache_stats
+	status := C.morrow_config_session_stats(sp, &raw)
+	if status != C.MORROW_OK {
+		return ConfigCacheStats{}, configErr("config session stats", status, nil)
+	}
+	return ConfigCacheStats{
+		Hits:          uint64(raw.hits),
+		Misses:        uint64(raw.misses),
+		Evictions:     uint64(raw.evictions),
+		Refused:       uint64(raw.refused),
+		Oversized:     uint64(raw.oversized),
+		CachedResults: uint64(raw.cached_results),
+		RetainedBytes: uint64(raw.retained_bytes),
+	}, nil
+}
+
+// Clear drops all cached entries and resets RetainedBytes to zero while
+// preserving cumulative counters.
+func (s *ConfigSession) Clear() {
+	if s != nil && s.p != nil {
+		C.morrow_config_session_clear(s.p)
+	}
+}
+
+// Evaluate composes layers and runs the pure export through s's bounded cache.
+// Requires a session created from Config. On cache hits, Stats still holds the
+// original deterministic run counters and CacheHit is true.
+func (s *ConfigSession) Evaluate(export string, layers []ConfigLayer, opts ConfigOptions) (*ConfigResult, error) {
+	if err := checkConfigLayers(layers); err != nil {
+		return nil, err
+	}
+	var sp *C.morrow_config_session
+	if s != nil {
+		sp = s.p
+	}
+	arr, n, free := clayers(layers)
+	defer free()
+	var text, report *C.morrow_buffer
+	var value *C.morrow_value
+	var stats C.morrow_stats
+	var hit C.bool
+	var trap *C.morrow_trap
+	status := C.morrow_config_session_evaluate(sp, cstr(export), arr, n, cflags(opts.DenyConflicts),
+		climits(opts.Limits), C.uint32_t(opts.Format), opts.textSlot(&text), &value, &stats, &hit, &trap, &report)
+	if status == C.MORROW_ERR_TRAP && trap != nil {
+		if report != nil {
+			C.morrow_buffer_free(report)
+		}
+		return nil, takeTrap(trap)
+	}
+	if status != C.MORROW_OK {
+		return nil, configErr("evaluate "+export, status, report)
+	}
+	return &ConfigResult{
+		Value:    &Value{p: value},
+		Text:     configText(text),
+		Stats:    statsOf(stats),
+		CacheHit: bool(hit),
+	}, nil
+}
+
+// Call runs the pure export on s with borrowed typed arguments. Works for
+// sessions created from either Config or Program.
+func (s *ConfigSession) Call(export string, args []ValueRef, opts ConfigOptions) (*ConfigResult, error) {
+	var sp *C.morrow_config_session
+	if s != nil {
+		sp = s.p
+	}
+	if opts.DenyConflicts {
+		return nil, fmt.Errorf("DenyConflicts requires layers: %w", ErrInvalidArg)
+	}
+	argPtrs, argc := argv(args)
+	var text, report *C.morrow_buffer
+	var value *C.morrow_value
+	var stats C.morrow_stats
+	var hit C.bool
+	var trap *C.morrow_trap
+	status := C.morrow_config_session_call(sp, cstr(export), argPtrs, argc,
+		climits(opts.Limits), C.uint32_t(opts.Format), opts.textSlot(&text), &value, &stats, &hit, &trap, &report)
+	if status == C.MORROW_ERR_TRAP && trap != nil {
+		if report != nil {
+			C.morrow_buffer_free(report)
+		}
+		return nil, takeTrap(trap)
+	}
+	if status != C.MORROW_OK {
+		return nil, configErr("call "+export, status, report)
+	}
+	return &ConfigResult{
+		Value:    &Value{p: value},
+		Text:     configText(text),
+		Stats:    statsOf(stats),
+		CacheHit: bool(hit),
+	}, nil
 }
 
 func cflags(denyConflicts bool) C.uint32_t {

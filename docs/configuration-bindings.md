@@ -4,6 +4,8 @@ Hosts written in C, Python, Go and Zig can compose typed configuration layers th
 
 This support lives in the C library (`libmorrow_ffi`) behind the optional `config` Cargo feature. It adds `morrow_config_*` functions to C ABI version 1. Existing hosts and default builds are unchanged.
 
+The 1.4 release libraries and Python wheels include the extension. Source-based handles use strict JSON to preserve absent patch fields and explicit clears. Sessions created from images alone use the legacy output mapping because an image lacks patch metadata.
+
 ## Build the library
 
 ```sh
@@ -79,7 +81,23 @@ The other functions:
 - `morrow_config_layer_effect_json` compares the plans with and without one layer. Python exposes `config.layer_effect`, Go exposes `config.LayerEffectJSON` and Zig exposes `config.layerEffectJson`. Each plan runs with the same limits. Inspect the [report](configuration-provenance.md) for either plan's failure.
 - `morrow_config_explain_json` lists every write to one input field across the layers, such as `web.port`. The report has `"format":"morrow-config-explanation"` and one event per default, absent option or layer write.
 - `morrow_config_input_schema_json` returns a JSON Schema (draft 2020-12) for one complete input document, with source defaults and integer ranges.
+- `morrow_config_output_schema_json` describes successful strict output after unwrapping an outer `Result`. In Zig, use `outputSchemaJson`.
 - `morrow_config_program` returns the compiled image as an ordinary `morrow_program`, for encoding, the capability manifest or linking. It stays valid after `morrow_config_free`.
+- `morrow_config_session_new` and `morrow_config_session_from_program` create a reusable `morrow_config_session` backed by Rust `ConfigSession`. Set `capacity` to the maximum number of cached entries (0 disables result caching while reusing the VM and plan). Set `max_bytes` to the retained value-weight ceiling (`MORROW_CONFIG_SESSION_DEFAULT_BYTES` is 16 MiB).
+- `morrow_config_session_evaluate` composes layers and evaluates through the session cache. `morrow_config_session_call` evaluates with borrowed `morrow_value` arguments on a session created from either `morrow_config` or `morrow_program`. Both report whether the result hit the cache (`out_cache_hit`) and return the original deterministic `morrow_stats` on hits and misses.
+- `morrow_config_session_stats` fills a `morrow_config_cache_stats` struct (`hits`, `misses`, `evictions`, `refused`, `oversized`, `cached_results`, `retained_bytes`). `morrow_config_session_clear` drops cached entries and resets `retained_bytes` to 0 while keeping cumulative counters. Free sessions with `morrow_config_session_free`.
+
+```c
+morrow_config_session *session = NULL;
+morrow_config_session_new(config, 8, MORROW_CONFIG_SESSION_DEFAULT_BYTES, &session);
+bool hit = false;
+morrow_config_session_evaluate(session, S("main"), layers, 2, 0, NULL,
+    MORROW_CONFIG_JSON, &text, NULL, &stats, &hit, NULL, &error);
+morrow_config_cache_stats cstats;
+morrow_config_session_stats(session, &cstats);
+morrow_config_session_clear(session);
+morrow_config_session_free(session);
+```
 
 ## Python
 
@@ -99,9 +117,22 @@ result.json()  # {"port": 443, "host": "example.org"}
 result.stats.fuel_used
 ```
 
-Layers are a list of `(label, document)` pairs or a dict in order. A document is JSON text or a JSON-compatible mapping. Errors raise `morrow.ConfigError` with `kind`, `path`, `layer` and `previous_layer`, or `morrow.TrapError` for a trap. `config.explain(export, layers, "web.port")` and `config.input_schema(export)` return parsed JSON.
+Layers are a list of `(label, document)` pairs or a dict in order. A document is JSON text or a JSON-compatible mapping. Errors raise `morrow.ConfigError` with `kind`, `path`, `layer` and `previous_layer`, or `morrow.TrapError` for a trap. `config.explain(export, layers, "web.port")`, `config.input_schema(export)` and `config.output_schema(export)` return parsed JSON.
 
 `morrow.config_supported()` is `False` when the loaded library was built without the feature. The rest of the package still works.
+
+For repeated evaluations, open a bounded `ConfigSession` from `config.session(capacity, max_bytes=...)` or `morrow.ConfigSession.from_program(program, capacity)`:
+
+```python
+with config.session(8) as session:
+    first = session.evaluate("main", [("base.json", {"web": {"port": 443}})])
+    second = session.evaluate("main", [("base.json", {"web": {"port": 443}})], format="yaml")
+    assert second.cache_hit and second.stats == first.stats
+    cache_stats = session.stats()  # ConfigCacheStats(hits=1, misses=1, ...)
+    session.clear()
+```
+
+`session.call(export, *args, limits=..., format=...)` runs a pure export directly with typed Python values (including nested `Option` values that JSON cannot distinguish).
 
 ## Go
 
@@ -115,7 +146,21 @@ result, err := config.Evaluate("main", []morrow.ConfigLayer{
 defer result.Value.Close()
 ```
 
-A rejection is a `*morrow.ConfigError` that matches `errors.Is(err, morrow.ErrConfig)`. A trap is a `*morrow.Trap`. `ExplainJSON`, `InputSchemaJSON` and `Program` mirror the C functions.
+A rejection is a `*morrow.ConfigError` that matches `errors.Is(err, morrow.ErrConfig)`. A trap is a `*morrow.Trap`. `ExplainJSON`, `InputSchemaJSON`, `OutputSchemaJSON` and `Program` mirror the C functions. Set `ValueOnly: true` to skip text formatting. Use `DenyConflicts` only with layers. A typed `Call` rejects that flag.
+
+For repeated evaluations, create a `*morrow.ConfigSession` with `config.NewSession(capacity)`, `config.NewSessionWithBudget(capacity, maxBytes)`, or `program.NewConfigSession(capacity)`:
+
+```go
+session, err := config.NewSession(8)
+defer session.Close()
+res, err := session.Evaluate("main", layers, morrow.ConfigOptions{})
+defer res.Value.Close()
+// res.CacheHit reports cache reuse; res.Stats holds the deterministic run counters.
+cacheStats, err := session.Stats()
+session.Clear()
+```
+
+`session.Call(export, args, opts)` evaluates a pure export directly with typed `ValueRef` arguments.
 
 ```sh
 cargo build -p morrow-ffi --features config
@@ -137,6 +182,20 @@ switch (outcome) {
 }
 ```
 
+Use `config.session(.{ .capacity = 8 })` or `morrow.ConfigSession.initProgram(program, .{ .capacity = 8 })` to reuse the VM and cache pure outcomes across calls:
+
+```zig
+const session = try config.session(.{ .capacity = 8, .max_bytes = 1024 * 1024 });
+defer session.deinit();
+const outcome = try session.evaluate("main", &layers, .{});
+defer outcome.deinit();
+// outcome.ok.cache_hit reports cache reuse; outcome.ok.stats keeps deterministic counters.
+const cache_stats = try session.stats();
+session.clear();
+```
+
+`session.call(export_name, args, options)` evaluates a pure export with borrowed `morrow.ValueRef` arguments.
+
 ```sh
 cargo build -p morrow-ffi --features config
 cd zig && zig build test -Dconfig=true
@@ -146,8 +205,17 @@ cd zig && zig build test -Dconfig=true
 
 Run `mise run test-ffi-config` from the repository root to test the C API and all three wrappers.
 
+## Session caching rules
+
+Every `ConfigSession` wraps the shared Rust `ConfigSession` implementation:
+
+- Cache keys match the export, exact typed arguments, and all three limits (`fuel`, `memory_bytes`, `call_depth`). A cached result never bypasses a tighter limit.
+- Only successful pure outcomes are retained. Impure exports are refused statically (`refused` increments). Traps, `Result::Err` domain errors, and entries larger than `max_bytes` (`oversized` increments) are never cached.
+- Hits return a fresh value copy and the original deterministic run statistics (`fuel_used`, `mem_peak`), so hosts can still charge cumulative budgets.
+- `capacity = 0` disables result caching while reusing the prepared execution plan and VM. Sessions are not thread-safe; keep one session per thread or worker.
+
 ## Limits
 
-- Each call composes and evaluates from scratch. The Rust `ConfigSession` result cache is not exposed through the C ABI.
 - The ABI does not read files. Hosts load layer files and convert YAML, TOML or KDL layers to JSON themselves, as `morrow config` does.
 - Layers are limited to 64 per call and 4 MiB in total, the same limits as the Rust API.
+- Session caches bound both entry count (`capacity`) and deterministic retained value weight (`max_bytes`, default 16 MiB). Budget native allocator overhead separately.

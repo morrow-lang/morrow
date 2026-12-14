@@ -743,10 +743,10 @@ pub const ConfigReport = union(enum) {
     }
 };
 
-/// Result of `Config.evaluate`. Rejected input and `Err` results come back as
-/// `.rejected` with the JSON error report.
+/// Result of `Config.evaluate` or `ConfigSession.evaluate` / `call`. Rejected input
+/// and `Err` results come back as `.rejected` with the JSON error report.
 pub const ConfigOutcome = union(enum) {
-    ok: struct { value: Value, text: Buffer, stats: Stats },
+    ok: struct { value: Value, text: Buffer, stats: Stats, cache_hit: bool = false },
     trap: Trap,
     rejected: Buffer,
 
@@ -760,6 +760,25 @@ pub const ConfigOutcome = union(enum) {
             .rejected => |buf| buf.deinit(),
         }
     }
+};
+
+pub const config_session_default_bytes: usize = c.MORROW_CONFIG_SESSION_DEFAULT_BYTES;
+
+pub const ConfigCacheStats = struct {
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    refused: u64,
+    oversized: u64,
+    cached_results: u64,
+    retained_bytes: u64,
+};
+
+pub const ConfigSessionOptions = struct {
+    /// Max cached entries. Zero disables caching while still reusing the VM and plan.
+    capacity: usize = 0,
+    /// Retained value-weight ceiling in bytes (defaults to 16 MiB).
+    max_bytes: usize = config_session_default_bytes,
 };
 
 /// A configuration compiled once with its source defaults and integer bounds.
@@ -792,6 +811,13 @@ pub const Config = struct {
     pub fn inputSchemaJson(self: Config, export_name: []const u8) Error!Buffer {
         var out: ?*c.morrow_buffer = null;
         try check(c.morrow_config_input_schema_json(self.handle, toStr(export_name), &out));
+        return .{ .handle = out orelse return error.Internal };
+    }
+
+    /// JSON Schema for successful strict output.
+    pub fn outputSchemaJson(self: Config, export_name: []const u8) Error!Buffer {
+        var out: ?*c.morrow_buffer = null;
+        try check(c.morrow_config_output_schema_json(self.handle, toStr(export_name), &out));
         return .{ .handle = out orelse return error.Internal };
     }
 
@@ -888,6 +914,144 @@ pub const Config = struct {
             .value = .{ .handle = value orelse return error.Internal },
             .text = .{ .handle = text orelse return error.Internal },
             .stats = stats,
+        } };
+    }
+
+    /// Create a reusable `ConfigSession` tied to this compiled configuration.
+    pub fn session(self: Config, options: ConfigSessionOptions) Error!ConfigSession {
+        return ConfigSession.init(self, options);
+    }
+};
+
+/// Reusable pure configuration session with a bounded LRU result cache.
+/// Reuses one immutable program's execution plan and VM across calls.
+pub const ConfigSession = struct {
+    handle: *c.morrow_config_session,
+
+    /// Create a session tied to `config` (supports both `evaluate` and `call`).
+    /// Stays valid after `config.deinit()`.
+    pub fn init(config: Config, options: ConfigSessionOptions) Error!ConfigSession {
+        var out: ?*c.morrow_config_session = null;
+        try check(c.morrow_config_session_new(config.handle, options.capacity, options.max_bytes, &out));
+        return .{ .handle = out orelse return error.Internal };
+    }
+
+    /// Create a session tied to an ordinary `program` image (supports `call`).
+    /// Stays valid after `program.deinit()`.
+    pub fn initProgram(program: Program, options: ConfigSessionOptions) Error!ConfigSession {
+        var out: ?*c.morrow_config_session = null;
+        try check(c.morrow_config_session_from_program(program.handle, options.capacity, options.max_bytes, &out));
+        return .{ .handle = out orelse return error.Internal };
+    }
+
+    pub fn deinit(self: ConfigSession) void {
+        c.morrow_config_session_free(self.handle);
+    }
+
+    /// Copy cumulative cache counters and current occupancy.
+    pub fn stats(self: ConfigSession) Error!ConfigCacheStats {
+        var raw: c.morrow_config_cache_stats = undefined;
+        try check(c.morrow_config_session_stats(self.handle, &raw));
+        return .{
+            .hits = raw.hits,
+            .misses = raw.misses,
+            .evictions = raw.evictions,
+            .refused = raw.refused,
+            .oversized = raw.oversized,
+            .cached_results = raw.cached_results,
+            .retained_bytes = raw.retained_bytes,
+        };
+    }
+
+    /// Drop all cached entries and reset `retained_bytes` to zero.
+    pub fn clear(self: ConfigSession) void {
+        c.morrow_config_session_clear(self.handle);
+    }
+
+    /// Compose `layers` and run the pure `export_name` through this session's cache.
+    pub fn evaluate(
+        self: ConfigSession,
+        export_name: []const u8,
+        layers: []const ConfigLayer,
+        options: ConfigOptions,
+    ) Error!ConfigOutcome {
+        var text: ?*c.morrow_buffer = null;
+        var value: ?*c.morrow_value = null;
+        var run_stats: Stats = undefined;
+        var hit: bool = false;
+        var trap: ?*c.morrow_trap = null;
+        var report: ?*c.morrow_buffer = null;
+        const limits_ptr: ?*const Limits = if (options.limits) |*l| l else null;
+        check(c.morrow_config_session_evaluate(
+            self.handle,
+            toStr(export_name),
+            layers.ptr,
+            layers.len,
+            options.flags(),
+            limits_ptr,
+            @intFromEnum(options.format),
+            &text,
+            &value,
+            &run_stats,
+            &hit,
+            &trap,
+            &report,
+        )) catch |err| {
+            if (trap) |t| {
+                if (report) |r| c.morrow_buffer_free(r);
+                return .{ .trap = .{ .handle = t } };
+            }
+            if (report) |r| return .{ .rejected = .{ .handle = r } };
+            return err;
+        };
+        return .{ .ok = .{
+            .value = .{ .handle = value orelse return error.Internal },
+            .text = .{ .handle = text orelse return error.Internal },
+            .stats = run_stats,
+            .cache_hit = hit,
+        } };
+    }
+
+    /// Run the pure `export_name` with borrowed typed `args` through this session's cache.
+    pub fn call(
+        self: ConfigSession,
+        export_name: []const u8,
+        args: []const ValueRef,
+        options: ConfigOptions,
+    ) Error!ConfigOutcome {
+        var text: ?*c.morrow_buffer = null;
+        var value: ?*c.morrow_value = null;
+        var run_stats: Stats = undefined;
+        var hit: bool = false;
+        var trap: ?*c.morrow_trap = null;
+        var report: ?*c.morrow_buffer = null;
+        const limits_ptr: ?*const Limits = if (options.limits) |*l| l else null;
+        check(c.morrow_config_session_call(
+            self.handle,
+            toStr(export_name),
+            @ptrCast(args.ptr),
+            args.len,
+            limits_ptr,
+            @intFromEnum(options.format),
+            &text,
+            &value,
+            &run_stats,
+            &hit,
+            &trap,
+            &report,
+        )) catch |err| {
+            if (trap) |t| {
+                if (report) |r| c.morrow_buffer_free(r);
+                return .{ .trap = .{ .handle = t } };
+            }
+            if (report) |r| return .{ .rejected = .{ .handle = r } };
+            return err;
+        };
+        return .{ .ok = .{
+            .value = .{ .handle = value orelse return error.Internal },
+            .text = .{ .handle = text orelse return error.Internal },
+            .stats = run_stats,
+            .cache_hit = hit,
         } };
     }
 };

@@ -1,4 +1,4 @@
-# Morrow v1.3 Host API, C99 ABI & Conformance
+# Morrow v1.4 Host API, C99 ABI & Conformance
 
 ## 1. Rust Embedding API (`crates/morrow`)
 
@@ -51,7 +51,9 @@ The hand-written header `c/include/morrow.h` is the authoritative C99 ABI for C,
 
 ### Optional configuration functions
 
-Building `morrow-ffi` with `--features config` adds seven optional `morrow_config_*` symbols. The always available `morrow_config_supported()` query reports whether the library includes them. The `morrow_config_layer_effect_json` function compares two validated plans under equal limits. Compile a source set once, then evaluate ordered JSON layers, explain an input or request its schema. The program accessor returns a separately owned handle. Free the configuration handle with `morrow_config_free`. Rejected configurations return `MORROW_ERR_CONFIG` (13) with an optional JSON report. VM traps retain their own status. Hosts using the extension must link a build that includes it. See [C, Python, Go and Zig](../docs/configuration-bindings.md) and [input rules](configuration.md).
+Building `morrow-ffi` with `--features config` adds optional `morrow_config_*` symbols. The always available `morrow_config_supported()` query reports whether the library includes them. The `morrow_config_layer_effect_json` function compares two validated plans under equal limits. Compile a source set once, then evaluate ordered JSON layers, explain an input or request either the complete input schema or the successful output schema. The program accessor returns a separately owned handle. Free the configuration handle with `morrow_config_free`. Rejected configurations return `MORROW_ERR_CONFIG` (13) with an optional JSON report. VM traps retain their own status. Hosts using the extension must link a build that includes it. See [C, Python, Go and Zig](../docs/configuration-bindings.md) and [input rules](configuration.md).
+
+Use `morrow_config_session_new` to reuse a compiled configuration or `morrow_config_session_from_program` to invoke a pure export on typed arguments. A session owns its program reference, permits one call at a time and retains successful outcomes within entry and byte limits. The host can inspect statistics, clear retained values and free the session independently of the program. A cache hit reports the original fuel and logical memory. The release binaries include the extension.
 
 ### C ABI v1 compatibility guarantee
 

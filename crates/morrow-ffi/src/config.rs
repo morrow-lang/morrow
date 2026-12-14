@@ -13,9 +13,12 @@ use core::ptr;
 use std::sync::Arc;
 
 use morrow::config::{
-    ComposeError, ComposeErrorKind, ComposeOptions, ConfigInput, ConfigLayer, ConfigProgram,
+    CacheStats, ComposeError, ComposeErrorKind, ComposeOptions, ConfigInput, ConfigLayer,
+    ConfigProgram, ConfigSession, Lookup,
 };
-use morrow::{CompileLimits, CompileOptions, ConfigError, ConfigFormat, Program};
+use morrow::{
+    CompileLimits, CompileOptions, ConfigError, ConfigFormat, HostValue, Outcome, Program,
+};
 
 use crate::buffer::morrow_buffer;
 use crate::compile::{morrow_diagnostics, morrow_program, morrow_sources, push_json_str};
@@ -23,18 +26,62 @@ use crate::replay::set_last_error;
 use crate::trap::morrow_trap;
 use crate::types::{morrow_limits, morrow_stats, morrow_status, morrow_str};
 use crate::util::{
-    FfiResult, free_handle, handle_ref, into_handle, opt_out_slot, out_slot, run, run_or,
-    slice_arg, str_arg,
+    FfiResult, free_handle, handle_mut, handle_ref, into_handle, opt_out_slot, out_slot, run,
+    run_or, slice_arg, str_arg,
 };
 use crate::value::{into_owned, morrow_value};
 
 /// Reject distinct explicit writes to one input leaf (`MORROW_CONFIG_DENY_CONFLICTS`).
 pub const MORROW_CONFIG_DENY_CONFLICTS: u32 = 1;
 
+/// Default retained value-weight ceiling for `morrow_config_session` (16 MiB).
+pub const MORROW_CONFIG_SESSION_DEFAULT_BYTES: usize = 16 << 20;
+
 /// A program compiled for strict configuration, with its source defaults (`morrow_config`).
 #[derive(Debug)]
 pub struct morrow_config {
-    config: ConfigProgram,
+    config: Arc<ConfigProgram>,
+}
+
+/// Reusable pure configuration session (`morrow_config_session`), backed by Rust `ConfigSession`.
+pub struct morrow_config_session {
+    config: Option<Arc<ConfigProgram>>,
+    session: ConfigSession,
+}
+
+/// Cache counters and current occupancy (`morrow_config_cache_stats`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct morrow_config_cache_stats {
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub refused: u64,
+    pub oversized: u64,
+    pub cached_results: u64,
+    pub retained_bytes: u64,
+}
+
+impl morrow_config_cache_stats {
+    fn from_session(session: &ConfigSession) -> Self {
+        let CacheStats {
+            hits,
+            misses,
+            evictions,
+            refused,
+            oversized,
+            ..
+        } = session.stats();
+        Self {
+            hits,
+            misses,
+            evictions,
+            refused,
+            oversized,
+            cached_results: u64::try_from(session.cached_results()).unwrap_or(u64::MAX),
+            retained_bytes: u64::try_from(session.retained_bytes()).unwrap_or(u64::MAX),
+        }
+    }
 }
 
 /// One named sparse JSON layer (`morrow_config_layer`). Both views are borrowed for the call.
@@ -78,7 +125,9 @@ pub unsafe extern "C" fn morrow_config_compile(
         };
         match ConfigProgram::compile(sources.set(), root, &options) {
             Ok(config) => {
-                *out_config = into_handle(morrow_config { config });
+                *out_config = into_handle(morrow_config {
+                    config: Arc::new(config),
+                });
                 Ok(())
             }
             Err(err) => {
@@ -143,6 +192,35 @@ pub unsafe extern "C" fn morrow_config_input_schema_json(
     export_name: morrow_str,
     out_json: *mut *mut morrow_buffer,
 ) -> morrow_status {
+    // SAFETY: forwarded unchanged under the contract above.
+    unsafe { config_schema(config, export_name, out_json, ConfigProgram::input_schema) }
+}
+
+/// JSON Schema of the successful strict output after unwrapping an outer Result.
+/// The caller owns `*out_json`.
+///
+/// # Safety
+///
+/// `config` must be `NULL` or a live handle; `export_name` must be a valid view;
+/// `out_json` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_output_schema_json(
+    config: *const morrow_config,
+    export_name: morrow_str,
+    out_json: *mut *mut morrow_buffer,
+) -> morrow_status {
+    // SAFETY: forwarded unchanged under the contract above.
+    unsafe { config_schema(config, export_name, out_json, ConfigProgram::output_schema) }
+}
+
+#[allow(unsafe_code)]
+unsafe fn config_schema(
+    config: *const morrow_config,
+    export_name: morrow_str,
+    out_json: *mut *mut morrow_buffer,
+    schema: fn(&ConfigProgram, &str) -> Result<String, ConfigError>,
+) -> morrow_status {
     with_error(|| {
         // SAFETY: the caller guarantees the out-parameter, handle and view are valid.
         let (out, config, export) = unsafe {
@@ -154,7 +232,7 @@ pub unsafe extern "C" fn morrow_config_input_schema_json(
         };
         let config = &config.config;
         find_export(config.program(), export)?;
-        let schema = config.input_schema(export).map_err(|err| {
+        let schema = schema(config, export).map_err(|err| {
             set_last_error(&err.to_string());
             morrow_status::MORROW_ERR_CONFIG
         })?;
@@ -307,21 +385,22 @@ pub unsafe extern "C" fn morrow_config_evaluate(
 ) -> morrow_status {
     with_error(|| {
         // SAFETY: the caller guarantees every out-parameter is NULL or writable.
-        let (out_text, out_value, out_stats, out_trap, mut out_error) = unsafe {
-            (
-                opt_out_slot(out_text, ptr::null_mut()),
-                opt_out_slot(out_value, ptr::null_mut()),
-                opt_out_slot(out_stats, morrow_stats::default()),
-                opt_out_slot(out_trap, ptr::null_mut()),
-                opt_out_slot(out_error_json, ptr::null_mut()),
-            )
+        let mut out = unsafe {
+            EvalOutputs {
+                text: opt_out_slot(out_text, ptr::null_mut()),
+                value: opt_out_slot(out_value, ptr::null_mut()),
+                stats: opt_out_slot(out_stats, morrow_stats::default()),
+                cache_hit: None,
+                trap: opt_out_slot(out_trap, ptr::null_mut()),
+                error: opt_out_slot(out_error_json, ptr::null_mut()),
+            }
         };
         // SAFETY: the caller guarantees the handle, views, layers and limits are valid.
         let (config, export, layers, limits) = unsafe {
             (
                 handle_ref(config)?,
                 str_arg(export_name)?,
-                layers_arg(layers, layer_count, &mut out_error)?,
+                layers_arg(layers, layer_count, &mut out.error)?,
                 limits
                     .as_ref()
                     .map_or_else(morrow::Limits::default, |l| (*l).into()),
@@ -334,39 +413,359 @@ pub unsafe extern "C" fn morrow_config_evaluate(
             export,
             &layers,
             compose_options(flags)?,
-            &mut out_error,
+            &mut out.error,
         )?;
         let program = config.program();
-        let outcome = match morrow::eval_pure_value(program, export, &input.args, limits) {
-            Ok(outcome) => outcome,
-            Err(ConfigError::Trap(trap)) => {
-                let message = trap.message.clone();
-                if let Some(slot) = out_stats {
-                    *slot = trap.stats.into();
-                }
-                if let Some(slot) = out_trap {
-                    *slot = into_handle(morrow_trap::new(trap));
-                }
-                let _ = report(&mut out_error, "trap", &message);
-                return Err(morrow_status::MORROW_ERR_TRAP);
-            }
-            Err(err) => return Err(config_error(&mut out_error, &err)),
-        };
-        if let Some(slot) = out_stats {
-            *slot = outcome.stats.into();
-        }
-        if let Some(slot) = out_text {
-            let ty = morrow::export_output_type(program, export)
-                .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
-            let text = morrow::format_value(program, &ty, &outcome.value, format)
-                .map_err(|err| config_error(&mut out_error, &err))?;
-            *slot = into_handle(morrow_buffer::new(text.into_bytes()));
-        }
-        if let Some(slot) = out_value {
-            *slot = into_owned(outcome.value);
-        }
+        let result = morrow::eval_pure_value(program, export, &input.args, limits)
+            .map(|outcome| (outcome, Lookup::Miss));
+        finish_eval(program, Some(config), export, format, result, &mut out)
+    })
+}
+
+/// Create a reusable pure configuration session tied to `config`.
+///
+/// `capacity` bounds the number of cached entries (0 disables result caching while still
+/// reusing the prepared VM and execution plan). `max_bytes` bounds retained value weight
+/// (use `MORROW_CONFIG_SESSION_DEFAULT_BYTES` for 16 MiB). The session stays valid after
+/// `config` is freed.
+///
+/// # Safety
+///
+/// `config` must be `NULL` or a live handle; `out_session` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_new(
+    config: *const morrow_config,
+    capacity: usize,
+    max_bytes: usize,
+    out_session: *mut *mut morrow_config_session,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees the out-parameter and handle are valid.
+        let (out, config) =
+            unsafe { (out_slot(out_session, ptr::null_mut())?, handle_ref(config)?) };
+        let shared = Arc::clone(&config.config);
+        let program = Arc::clone(shared.program());
+        *out = into_handle(morrow_config_session {
+            config: Some(shared),
+            session: ConfigSession::with_budget(program, capacity, max_bytes),
+        });
         Ok(())
     })
+}
+
+/// Create a reusable pure configuration session tied to an ordinary compiled `program`.
+///
+/// Supports `morrow_config_session_call` with typed values; `morrow_config_session_evaluate`
+/// requires a session created from `morrow_config`. The session stays valid after `program`
+/// is freed.
+///
+/// # Safety
+///
+/// `program` must be `NULL` or a live handle; `out_session` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_from_program(
+    program: *const morrow_program,
+    capacity: usize,
+    max_bytes: usize,
+    out_session: *mut *mut morrow_config_session,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees the out-parameter and handle are valid.
+        let (out, program) = unsafe {
+            (
+                out_slot(out_session, ptr::null_mut())?,
+                handle_ref(program)?,
+            )
+        };
+        *out = into_handle(morrow_config_session {
+            config: None,
+            session: ConfigSession::with_budget(Arc::clone(program.program()), capacity, max_bytes),
+        });
+        Ok(())
+    })
+}
+
+/// Free a configuration session handle. `NULL` is a no-op.
+///
+/// # Safety
+///
+/// `session` must be `NULL` or a live handle that is not used afterwards.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_free(session: *mut morrow_config_session) {
+    // SAFETY: the caller guarantees `session` is NULL or a live handle.
+    run_or((), || unsafe { free_handle(session) });
+}
+
+/// Copy cache counters and current occupancy into `*out_stats`.
+///
+/// # Safety
+///
+/// `session` must be `NULL` or a live handle; `out_stats` must be valid for writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_stats(
+    session: *const morrow_config_session,
+    out_stats: *mut morrow_config_cache_stats,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees the out-parameter and handle are valid.
+        let (out, session) = unsafe {
+            (
+                out_slot(out_stats, morrow_config_cache_stats::default())?,
+                handle_ref(session)?,
+            )
+        };
+        *out = morrow_config_cache_stats::from_session(&session.session);
+        Ok(())
+    })
+}
+
+/// Drop all retained cache entries and reset `retained_bytes` to 0. Cumulative counters
+/// (`hits`, `misses`, `evictions`, `refused`, `oversized`) are preserved. `NULL` is a no-op.
+///
+/// # Safety
+///
+/// `session` must be `NULL` or a live handle used from one thread at a time.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_clear(session: *mut morrow_config_session) {
+    run_or((), || {
+        // SAFETY: the caller guarantees `session` is NULL or a live handle.
+        if let Ok(session) = unsafe { handle_mut(session) } {
+            session.session.clear();
+        }
+    });
+}
+
+/// Compose `layers` in order and evaluate the pure export `export_name` through `session`.
+///
+/// Requires a session created by `morrow_config_session_new`. Every out-parameter is
+/// optional. On success `*out_cache_hit` reports whether the result came from the bounded
+/// cache and `*out_stats` holds the deterministic run counters (identical on hits and misses).
+///
+/// # Safety
+///
+/// `session` must be `NULL` or a live handle used from one thread at a time; `export_name`
+/// must be a valid view; `layers` must point to `layer_count` layers with valid views (or
+/// be `NULL` when the count is 0); `limits` must be `NULL` or readable; each out-parameter
+/// must be `NULL` or writable.
+#[allow(unsafe_code)]
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_evaluate(
+    session: *mut morrow_config_session,
+    export_name: morrow_str,
+    layers: *const morrow_config_layer,
+    layer_count: usize,
+    flags: u32,
+    limits: *const morrow_limits,
+    format: u32,
+    out_text: *mut *mut morrow_buffer,
+    out_value: *mut *mut morrow_value,
+    out_stats: *mut morrow_stats,
+    out_cache_hit: *mut bool,
+    out_trap: *mut *mut morrow_trap,
+    out_error_json: *mut *mut morrow_buffer,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees every out-parameter is NULL or writable.
+        let mut out = unsafe {
+            EvalOutputs {
+                text: opt_out_slot(out_text, ptr::null_mut()),
+                value: opt_out_slot(out_value, ptr::null_mut()),
+                stats: opt_out_slot(out_stats, morrow_stats::default()),
+                cache_hit: opt_out_slot(out_cache_hit, false),
+                trap: opt_out_slot(out_trap, ptr::null_mut()),
+                error: opt_out_slot(out_error_json, ptr::null_mut()),
+            }
+        };
+        // SAFETY: the caller guarantees the handle, views, layers and limits are valid.
+        let (session, export, layers, limits) = unsafe {
+            (
+                handle_mut(session)?,
+                str_arg(export_name)?,
+                layers_arg(layers, layer_count, &mut out.error)?,
+                limits
+                    .as_ref()
+                    .map_or_else(morrow::Limits::default, |l| (*l).into()),
+            )
+        };
+        let format = format_arg(format)?;
+        let options = compose_options(flags)?;
+        let morrow_config_session { config, session } = session;
+        let Some(config) = config.as_deref() else {
+            set_last_error(
+                "configuration session has no source metadata; create it from morrow_config",
+            );
+            return Err(morrow_status::MORROW_ERR_INVALID_ARG);
+        };
+        let input = compose(config, export, &layers, options, &mut out.error)?;
+        let result = session.eval(export, &input.args, limits);
+        finish_eval(
+            session.program(),
+            Some(config),
+            export,
+            format,
+            result,
+            &mut out,
+        )
+    })
+}
+
+/// Evaluate the pure export `export_name` on `session` with borrowed typed `args`.
+///
+/// Works for sessions created from either `morrow_config` or `morrow_program`. `args` are
+/// borrowed for the call; the caller retains ownership. Every out-parameter is optional.
+///
+/// # Safety
+///
+/// `session` must be `NULL` or a live handle used from one thread at a time; `export_name`
+/// must be a valid view; `args` must point to `argc` live value pointers (or be `NULL` when
+/// `argc` is 0); `limits` must be `NULL` or readable; each out-parameter must be `NULL` or
+/// writable.
+#[allow(unsafe_code, clippy::too_many_arguments, clippy::similar_names)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_config_session_call(
+    session: *mut morrow_config_session,
+    export_name: morrow_str,
+    args: *const *const morrow_value,
+    argc: usize,
+    limits: *const morrow_limits,
+    format: u32,
+    out_text: *mut *mut morrow_buffer,
+    out_value: *mut *mut morrow_value,
+    out_stats: *mut morrow_stats,
+    out_cache_hit: *mut bool,
+    out_trap: *mut *mut morrow_trap,
+    out_error_json: *mut *mut morrow_buffer,
+) -> morrow_status {
+    with_error(|| {
+        // SAFETY: the caller guarantees every out-parameter is NULL or writable.
+        let mut out = unsafe {
+            EvalOutputs {
+                text: opt_out_slot(out_text, ptr::null_mut()),
+                value: opt_out_slot(out_value, ptr::null_mut()),
+                stats: opt_out_slot(out_stats, morrow_stats::default()),
+                cache_hit: opt_out_slot(out_cache_hit, false),
+                trap: opt_out_slot(out_trap, ptr::null_mut()),
+                error: opt_out_slot(out_error_json, ptr::null_mut()),
+            }
+        };
+        // SAFETY: the caller guarantees the handle, view, argument array and limits are valid.
+        let (session, export, limits) = unsafe {
+            (
+                handle_mut(session)?,
+                str_arg(export_name)?,
+                limits
+                    .as_ref()
+                    .map_or_else(morrow::Limits::default, |l| (*l).into()),
+            )
+        };
+        let format = format_arg(format)?;
+        let expected = find_export(session.session.program(), export)?;
+        if argc != expected {
+            return Err(config_error(
+                &mut out.error,
+                &ConfigError::ArityMismatch {
+                    export: export.to_owned(),
+                    expected,
+                    got: argc,
+                },
+            ));
+        }
+        // SAFETY: the caller guarantees argc valid argument views.
+        let args = unsafe { borrow_args(args, argc)? };
+        let result = session.session.eval(export, &args, limits);
+        finish_eval(
+            session.session.program(),
+            session.config.as_deref(),
+            export,
+            format,
+            result,
+            &mut out,
+        )
+    })
+}
+
+struct EvalOutputs<'a> {
+    text: Option<&'a mut *mut morrow_buffer>,
+    value: Option<&'a mut *mut morrow_value>,
+    stats: Option<&'a mut morrow_stats>,
+    cache_hit: Option<&'a mut bool>,
+    trap: Option<&'a mut *mut morrow_trap>,
+    error: Option<&'a mut *mut morrow_buffer>,
+}
+
+fn finish_eval(
+    program: &Program,
+    config: Option<&ConfigProgram>,
+    export: &str,
+    format: ConfigFormat,
+    result: Result<(Outcome, Lookup), ConfigError>,
+    out: &mut EvalOutputs<'_>,
+) -> FfiResult {
+    let (outcome, lookup) = match result {
+        Ok(pair) => pair,
+        Err(ConfigError::Trap(trap)) => {
+            let message = trap.message.clone();
+            if let Some(slot) = out.stats.as_deref_mut() {
+                *slot = trap.stats.into();
+            }
+            if let Some(slot) = out.trap.as_deref_mut() {
+                *slot = into_handle(morrow_trap::new(trap));
+            }
+            let _ = report(&mut out.error, "trap", &message);
+            return Err(morrow_status::MORROW_ERR_TRAP);
+        }
+        Err(err) => return Err(config_error(&mut out.error, &err)),
+    };
+    let formatted = if out.text.is_some() {
+        let ty = morrow::export_output_type(program, export)
+            .ok_or(morrow_status::MORROW_ERR_NOT_FOUND)?;
+        let text = config
+            .map_or_else(
+                || morrow::format_value(program, &ty, &outcome.value, format),
+                |cfg| cfg.format_value(&ty, &outcome.value, format),
+            )
+            .map_err(|err| config_error(&mut out.error, &err))?;
+        Some(text)
+    } else {
+        None
+    };
+    if let Some(slot) = out.stats.as_deref_mut() {
+        *slot = outcome.stats.into();
+    }
+    if let Some(slot) = out.cache_hit.as_deref_mut() {
+        *slot = matches!(lookup, Lookup::Hit);
+    }
+    if let (Some(slot), Some(text)) = (out.text.as_deref_mut(), formatted) {
+        *slot = into_handle(morrow_buffer::new(text.into_bytes()));
+    }
+    if let Some(slot) = out.value.as_deref_mut() {
+        *slot = into_owned(outcome.value);
+    }
+    Ok(())
+}
+
+/// Clone `argc` borrowed value pointers for one call.
+///
+/// # Safety
+///
+/// `args` must point to `argc` pointers (or be `NULL` when `argc` is 0), each `NULL` or
+/// a live value handle for the duration of the call.
+#[allow(unsafe_code)]
+unsafe fn borrow_args(args: *const *const morrow_value, count: usize) -> FfiResult<Vec<HostValue>> {
+    // SAFETY: forwarded caller guarantee.
+    let ptrs = unsafe { slice_arg(args, count)? };
+    ptrs.iter()
+        .map(|&ptr| {
+            // SAFETY: each element is NULL or a live value pointer for this call.
+            Ok(unsafe { handle_ref(ptr)? }.host_value().clone())
+        })
+        .collect()
 }
 
 /// Clear the thread's last error, run `body`, and leave a generic message when the body
@@ -388,9 +787,9 @@ fn with_error(body: impl FnOnce() -> FfiResult) -> morrow_status {
     })
 }
 
-fn find_export(program: &Program, export: &str) -> FfiResult {
-    if program.find_export(export).is_some() {
-        Ok(())
+fn find_export(program: &Program, export: &str) -> FfiResult<usize> {
+    if let Some((_, desc)) = program.find_export(export) {
+        Ok(desc.sig.params.len())
     } else {
         set_last_error(&format!("export `{export}` not found"));
         Err(morrow_status::MORROW_ERR_NOT_FOUND)

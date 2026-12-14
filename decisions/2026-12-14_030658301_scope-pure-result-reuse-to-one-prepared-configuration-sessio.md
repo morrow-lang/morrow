@@ -3,13 +3,13 @@ schema_version = 1
 id = "01M9S892BXY9TY93DHPJ9QKB1J"
 title = "Scope pure result reuse to one prepared configuration session"
 date = "2026-12-14"
-status = "proposed"
+status = "accepted"
 tags = ["config", "performance", "embedding"]
 +++
 
 ## Decision
 
-Offer a small, optional least-recently-used cache in the Rust configuration host. Match the export, exact typed arguments and all three limits inside a session tied to one immutable program.
+Offer a small, optional least-recently-used cache in the Rust configuration host and expose the same sessions through C ABI v1. Match the export, exact typed arguments and all three limits inside a session tied to one immutable program.
 
 ## Why
 

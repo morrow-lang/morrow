@@ -244,9 +244,17 @@ fn header_declares_every_exported_symbol() {
         "morrow_config_free",
         "morrow_config_program",
         "morrow_config_input_schema_json",
+        "morrow_config_output_schema_json",
         "morrow_config_explain_json",
         "morrow_config_layer_effect_json",
         "morrow_config_evaluate",
+        "morrow_config_session_new",
+        "morrow_config_session_from_program",
+        "morrow_config_session_free",
+        "morrow_config_session_stats",
+        "morrow_config_session_clear",
+        "morrow_config_session_evaluate",
+        "morrow_config_session_call",
     ];
     let declared: Vec<&str> = header
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

@@ -58,6 +58,20 @@ class MorrowConfigLayer(Structure):
     _fields_ = [("name", MorrowStr), ("json", MorrowStr)]
 
 
+class MorrowConfigCacheStats(Structure):
+    """``morrow_config_cache_stats``: cache counters and current occupancy."""
+
+    _fields_ = [
+        ("hits", c_uint64),
+        ("misses", c_uint64),
+        ("evictions", c_uint64),
+        ("refused", c_uint64),
+        ("oversized", c_uint64),
+        ("cached_results", c_uint64),
+        ("retained_bytes", c_uint64),
+    ]
+
+
 # C enums are int-sized; every Morrow enum value is small and non-negative.
 c_status = c_int
 c_enum = c_int
@@ -294,6 +308,56 @@ _CONFIG_PROTOTYPES: list[tuple[str, object, list[object]]] = [
 ]
 
 
+_CONFIG_SESSION_PROTOTYPES: list[tuple[str, object, list[object]]] = [
+    ("morrow_config_session_new", c_status, [c_handle, c_size_t, c_size_t, c_handle_p]),
+    ("morrow_config_session_from_program", c_status, [c_handle, c_size_t, c_size_t, c_handle_p]),
+    ("morrow_config_session_free", None, [c_handle]),
+    (
+        "morrow_config_session_stats",
+        c_status,
+        [c_handle, POINTER(MorrowConfigCacheStats)],
+    ),
+    ("morrow_config_session_clear", None, [c_handle]),
+    (
+        "morrow_config_session_evaluate",
+        c_status,
+        [
+            c_handle,
+            MorrowStr,
+            POINTER(MorrowConfigLayer),
+            c_size_t,
+            c_uint32,
+            POINTER(MorrowLimits),
+            c_uint32,
+            c_handle_p,
+            c_handle_p,
+            POINTER(MorrowStats),
+            POINTER(c_bool),
+            c_handle_p,
+            c_handle_p,
+        ],
+    ),
+    (
+        "morrow_config_session_call",
+        c_status,
+        [
+            c_handle,
+            MorrowStr,
+            c_handle_p,
+            c_size_t,
+            POINTER(MorrowLimits),
+            c_uint32,
+            c_handle_p,
+            c_handle_p,
+            POINTER(MorrowStats),
+            POINTER(c_bool),
+            c_handle_p,
+            c_handle_p,
+        ],
+    ),
+]
+
+
 def _bind(cdll: ctypes.CDLL) -> ctypes.CDLL:
     for name, restype, argtypes in _PROTOTYPES:
         fn = getattr(cdll, name)
@@ -315,6 +379,10 @@ def _bind_optional(cdll: ctypes.CDLL, prototypes: list[tuple[str, object, list[o
 
 lib = _bind(_load())
 has_config = _bind_optional(lib, _CONFIG_PROTOTYPES)
+has_output_schema = _bind_optional(lib, [
+    ("morrow_config_output_schema_json", c_status, [c_handle, MorrowStr, c_handle_p]),
+])
+has_config_session = _bind_optional(lib, _CONFIG_SESSION_PROTOTYPES)
 
 _found_version = lib.morrow_abi_version()
 if _found_version != ABI_VERSION:

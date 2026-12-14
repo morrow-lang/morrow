@@ -477,6 +477,12 @@ morrow_status morrow_config_input_schema_json(
     morrow_str export_name,
     morrow_buffer **out_json
 );
+/* JSON Schema of a successful strict result. Unwraps the outer Result, if present. */
+morrow_status morrow_config_output_schema_json(
+    const morrow_config *config,
+    morrow_str export_name,
+    morrow_buffer **out_json
+);
 /* Report every write to PATH. Record leaves use morrow-config-explanation v1.
  * Paths through collections, options and tagged payloads use v2 with presence
  * and replacement events. FLAGS is 0 or MORROW_CONFIG_DENY_CONFLICTS. */
@@ -518,6 +524,97 @@ morrow_status morrow_config_evaluate(
     morrow_buffer **out_text,
     morrow_value **out_value,
     morrow_stats *out_stats,
+    morrow_trap **out_trap,
+    morrow_buffer **out_error_json
+);
+
+/* Reusable pure configuration session (`morrow_config_session`), backed by Rust
+ * `ConfigSession`. Reuses one immutable program's execution plan and VM with an
+ * optional bounded LRU result cache keyed by export, exact typed arguments, and
+ * all three limits (fuel, memory_bytes, call_depth).
+ *
+ * Only successful pure results are retained; traps, domain errors, impure exports,
+ * and entries exceeding max_bytes are never cached. Cache hits return a fresh copy
+ * of the value and the original deterministic morrow_stats. Handles are not
+ * thread-safe; use one session per thread. */
+typedef struct morrow_config_session morrow_config_session;
+
+#define MORROW_CONFIG_SESSION_DEFAULT_BYTES (16u * 1024u * 1024u)
+
+typedef struct morrow_config_cache_stats {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t evictions;
+    uint64_t refused;
+    uint64_t oversized;
+    uint64_t cached_results;
+    uint64_t retained_bytes;
+} morrow_config_cache_stats;
+
+/* Create a session tied to CONFIG for both layer evaluation and typed calls.
+ * CAPACITY is the max cached entry count (0 disables result caching while still
+ * reusing the prepared VM and execution plan). MAX_BYTES bounds retained value
+ * weight; use MORROW_CONFIG_SESSION_DEFAULT_BYTES for 16 MiB. The session stays
+ * valid after CONFIG is freed. */
+morrow_status morrow_config_session_new(
+    const morrow_config *config,
+    size_t capacity,
+    size_t max_bytes,
+    morrow_config_session **out_session
+);
+/* Create a session tied to an ordinary compiled PROGRAM image for typed calls
+ * (layer evaluation requires source metadata from morrow_config). The session
+ * stays valid after PROGRAM is freed. */
+morrow_status morrow_config_session_from_program(
+    const morrow_program *program,
+    size_t capacity,
+    size_t max_bytes,
+    morrow_config_session **out_session
+);
+void morrow_config_session_free(morrow_config_session *session);
+/* Copy cache counters and current occupancy into *out_stats. */
+morrow_status morrow_config_session_stats(
+    const morrow_config_session *session,
+    morrow_config_cache_stats *out_stats
+);
+/* Drop all retained entries and reset retained_bytes to 0. Cumulative counters
+ * (hits, misses, evictions, refused, oversized) are preserved. NULL is a no-op. */
+void morrow_config_session_clear(morrow_config_session *session);
+/* Compose LAYERS and evaluate the pure export through SESSION's bounded cache.
+ * Requires a session created from morrow_config. LIMITS may be NULL for defaults;
+ * FORMAT is a morrow_config_format. Every out-parameter may be NULL. On success,
+ * *out_cache_hit reports whether the cached outcome was reused and *out_stats
+ * holds the deterministic run counters (identical on hits and misses). */
+morrow_status morrow_config_session_evaluate(
+    morrow_config_session *session,
+    morrow_str export_name,
+    const morrow_config_layer *layers,
+    size_t layer_count,
+    uint32_t flags,
+    const morrow_limits *limits,
+    uint32_t format,
+    morrow_buffer **out_text,
+    morrow_value **out_value,
+    morrow_stats *out_stats,
+    bool *out_cache_hit,
+    morrow_trap **out_trap,
+    morrow_buffer **out_error_json
+);
+/* Evaluate the pure export on SESSION with borrowed typed ARGS. Works for
+ * sessions created from either morrow_config or morrow_program. LIMITS may be
+ * NULL for defaults; FORMAT is a morrow_config_format. Every out-parameter may
+ * be NULL. */
+morrow_status morrow_config_session_call(
+    morrow_config_session *session,
+    morrow_str export_name,
+    const morrow_value *const *args,
+    size_t argc,
+    const morrow_limits *limits,
+    uint32_t format,
+    morrow_buffer **out_text,
+    morrow_value **out_value,
+    morrow_stats *out_stats,
+    bool *out_cache_hit,
     morrow_trap **out_trap,
     morrow_buffer **out_error_json
 );
