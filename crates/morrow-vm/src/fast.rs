@@ -1,18 +1,23 @@
 //! Pre-decoded, superinstruction-fused execution plan for [`Program`].
 //!
 //! A [`FastPlan`] is built in a single linear pass over `Program::code` (1-to-1 indexed by
-//! bytecode `pc`, so jump targets never shift). Every fused [`FastOp`] preserves the exact
-//! fuel, memory, trap, and slice-yield behavior of the underlying MRBC instructions: when a
-//! fused sequence would cross a fuel/slice boundary or hit any slow/error path, the VM falls
-//! back to single-instruction execution at the same `pc` with zero observable state change.
+//! bytecode `pc`, so jump targets never shift). Every fused [`FastOp`] is 8 bytes wide and
+//! preserves the exact fuel, memory, trap, and slice-yield behavior of the underlying MRBC
+//! instructions: when a fused sequence would cross a fuel/slice boundary or hit any slow/error
+//! path, the VM falls back to single-instruction execution at the same `pc` with zero
+//! observable state change.
 //!
-//! Three plan-level fusions go beyond straight-line superinstructions:
+//! Four plan-level fusions go beyond straight-line superinstructions:
 //!
 //! - **Guarded loops** ([`LoopPlan`]): a back-edge loop made of one integer exit test, at
 //!   most one effect (unique-list store or append, or an integer update), and an integer
-//!   step followed by `JUMP head`. The VM runs whole iterations at once, but only after
-//!   checking fuel, slice capacity, list uniqueness, bounds, and overflow for the iteration;
-//!   on any miss it stops at the loop head, the same state single-stepping would reach.
+//!   step followed by `JUMP head`. The VM runs whole iterations at once in hoisted registers
+//!   (or batched list mutations), only after checking fuel, slice capacity, list uniqueness,
+//!   bounds, memory headroom, and overflow; on any miss it stops at the loop head.
+//! - **Guarded conditional-skip scans** ([`ScanPlan`]): a `ListGetBranch` whose taken branch
+//!   jumps to a loop footer (`test; step; JUMP head` or `step; JUMP test`) that returns to the
+//!   same branch, scanning skipped boolean elements in a tight register loop over a single
+//!   list borrow.
 //! - **Branch on a list element** ([`FastOp::ListGetBranch`]): `list[i]` / `!list[i]`
 //!   tests that feed a conditional jump.
 //! - **Scalar leaf calls** ([`LeafPlan`]): a one-argument callee whose body starts with an
@@ -89,6 +94,93 @@ pub(crate) enum IntBin {
     Rem,
     Lt,
     Le,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnaryOp {
+    ListLen,
+    StrByteLen,
+    StrIsEmpty,
+    ListIsEmpty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StrPred {
+    MatchesGlob,
+    StartsWith,
+    EndsWith,
+}
+
+pub(crate) const fn pack_cmp(cmp: IntCmp, jump_if: bool) -> u8 {
+    let c = match cmp {
+        IntCmp::Lt => 0,
+        IntCmp::Le => 1,
+        IntCmp::Eq => 2,
+    };
+    if jump_if { c | 4 } else { c }
+}
+
+pub(crate) const fn unpack_cmp(flags: u8) -> (IntCmp, bool) {
+    let cmp = match flags & 3 {
+        0 => IntCmp::Lt,
+        1 => IntCmp::Le,
+        _ => IntCmp::Eq,
+    };
+    (cmp, (flags & 4) != 0)
+}
+
+pub(crate) const fn pack_add_store(is_sub: bool, extra: u8) -> u8 {
+    (extra << 1) | if is_sub { 1 } else { 0 }
+}
+
+pub(crate) const fn unpack_add_store(flags: u8) -> (bool, u8) {
+    ((flags & 1) != 0, flags >> 1)
+}
+
+pub(crate) const fn pack_bin_store(op: IntBin, extra: u8) -> u8 {
+    let bits = match op {
+        IntBin::Add => 0,
+        IntBin::Sub => 1,
+        IntBin::Mul => 2,
+        _ => 3,
+    };
+    (extra << 2) | bits
+}
+
+pub(crate) const fn unpack_bin_store(flags: u8) -> (IntBin, u8) {
+    let op = match flags & 3 {
+        0 => IntBin::Add,
+        1 => IntBin::Sub,
+        2 => IntBin::Mul,
+        _ => IntBin::Div,
+    };
+    (op, flags >> 2)
+}
+
+pub(crate) const fn pack_list_branch(branch_on: bool, extra: u8) -> u8 {
+    (extra << 1) | if branch_on { 1 } else { 0 }
+}
+
+pub(crate) const fn unpack_list_branch(flags: u8) -> (bool, u8) {
+    ((flags & 1) != 0, flags >> 1)
+}
+
+pub(crate) const fn pack_str_pred(pred: StrPred, has_jump: bool, jump_if: bool) -> u8 {
+    let p = match pred {
+        StrPred::MatchesGlob => 0,
+        StrPred::StartsWith => 1,
+        StrPred::EndsWith => 2,
+    };
+    p | if has_jump { 4 } else { 0 } | if jump_if { 8 } else { 0 }
+}
+
+pub(crate) const fn unpack_str_pred(flags: u8) -> (StrPred, bool, bool) {
+    let pred = match flags & 3 {
+        0 => StrPred::MatchesGlob,
+        1 => StrPred::StartsWith,
+        _ => StrPred::EndsWith,
+    };
+    (pred, (flags & 4) != 0, (flags & 8) != 0)
 }
 
 /// Integer operand of a fused sequence: a local slot or an immediate constant.
@@ -183,6 +275,26 @@ pub(crate) struct LoopPlan {
     pub(crate) full_fuel: u64,
     /// Operand stack slots the unfused instructions need.
     pub(crate) stack_need: usize,
+}
+
+/// A guarded conditional-skip list scan starting at a `ListGetBranch` at `head`:
+/// `head: LOAD list; LOAD idx; LIST_GET; [NOT;] JUMP_IF_* footer`
+/// `footer: test(exit); step; JUMP head` (when `test_before_step` is true), or
+/// `footer: step; JUMP test_pc` where `test_pc` falls through to `head` (`test_before_step == false`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScanPlan {
+    pub(crate) list: u16,
+    pub(crate) idx: u16,
+    pub(crate) skip_on: bool,
+    pub(crate) test_before_step: bool,
+    pub(crate) branch_fuel: u64,
+    pub(crate) body_pc: u32,
+    pub(crate) branch_jump_pc: u32,
+    pub(crate) test: LoopTest,
+    pub(crate) step: ArithStore,
+    pub(crate) test_jump_pc: u32,
+    pub(crate) back_jump_pc: u32,
+    pub(crate) skip_full_fuel: u64,
 }
 
 /// What a leaf callee does after its entry compare-and-branch.
@@ -357,56 +469,76 @@ fn leaf_plan(program: &Program, code: &[u32]) -> Option<LeafPlan> {
     })
 }
 
-/// Pre-decoded fast instruction or fused superinstruction at a single bytecode `pc`.
+/// Pre-decoded 8-byte fast instruction or fused superinstruction at a single bytecode `pc`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum FastOp {
     // --- Fused superinstructions ---
-    /// `LOAD a; CONST imm; LT_I|LE_I; JUMP_IF_FALSE|TRUE target` (4 ops, extra=3).
+    /// `LOAD a; CONST imm; LT_I|LE_I; [NOT]; [DUP]; JUMP_IF_FALSE|TRUE target; [POP]`.
     JumpIfCmpLocalConst {
-        a: u16,
-        cmp: IntCmp,
-        jump_if: bool,
-        target: u32,
-        imm: i64,
+        a: u8,
+        flags: u8,
+        target: u16,
+        magnitude: u16,
     },
-    /// `LOAD a; LOAD b; LT_I|LE_I|EQ; JUMP_IF_FALSE|TRUE target` (4 ops, extra=3 or 4).
+    /// `LOAD a; LOAD b; LT_I|LE_I|EQ; JUMP_IF_FALSE|TRUE target` (4 ops; supports Int, Bool, String Eq).
     JumpIfCmpLocals {
-        a: u16,
-        b: u16,
-        cmp: IntCmp,
+        a: u8,
+        b: u8,
+        flags: u8,
+        target: u32,
+    },
+    /// `LOAD a; LOAD b; EQ` (3 ops, zero RC churn on strings).
+    EqLocals {
+        a: u8,
+        b: u8,
+    },
+    /// `LOAD a; LOAD b; EQ; DUP; JUMP_IF_TRUE|FALSE target; POP` (5 or 6 ops, zero RC churn).
+    EqLocalsShortCircuit {
+        a: u8,
+        b: u8,
         jump_if: bool,
         target: u32,
+    },
+    /// `LOAD a; LOAD b; BUILTIN matches_glob|starts_with|ends_with [; JUMP_IF_* target]` (3 or 4 ops).
+    StrPredLocals {
+        a: u8,
+        b: u8,
+        flags: u8,
+        target: u32,
+    },
+    /// `LOAD a; (LIST_LEN | String.byte_len | String.is_empty | List.is_empty)` (2 ops, zero RC churn).
+    LoadUnary {
+        a: u16,
+        kind: UnaryOp,
     },
     /// `LOAD a; CONST imm; ADD_I|SUB_I; STORE dst [; JUMP t]` (4 or 5 ops).
     AddConstStore {
-        a: u16,
-        dst: u16,
-        is_sub: bool,
-        extra: u8,
-        next_pc: u32,
-        imm: i64,
+        a: u8,
+        dst: u8,
+        flags: u8,
+        next_pc: u16,
+        imm: i16,
     },
     /// `LOAD a; LOAD b; ADD_I|SUB_I|MUL_I; STORE dst [; JUMP t]` (4 or 5 ops).
     BinopLocalsStore {
-        a: u16,
-        b: u16,
-        dst: u16,
-        op: IntBin,
-        extra: u8,
-        next_pc: u32,
+        a: u8,
+        b: u8,
+        dst: u8,
+        flags: u8,
+        next_pc: u16,
     },
     /// `LOAD a; CONST imm; ADD_I|SUB_I; CALL func_idx` for 1-arg 1-local functions.
     AddConstCall1 {
-        a: u16,
+        a: u8,
         is_sub: bool,
-        func_idx: u32,
-        imm: i64,
+        func_idx: u16,
+        imm: i16,
     },
     /// `LOAD a; CONST imm; ADD_I|SUB_I` (3 ops, extra=2).
     AddConstPush {
-        a: u16,
+        a: u8,
         is_sub: bool,
-        imm: i64,
+        imm: i32,
     },
     /// `LOAD a; RET` for nested frames (2 ops, extra=1).
     LoadRet {
@@ -416,32 +548,32 @@ pub(crate) enum FastOp {
     AddIRet,
     /// `LOAD list; LOAD idx; LIST_GET [; STORE dst]` (3 or 4 ops, no list RC churn).
     ListGetLocal {
-        list: u16,
-        idx: u16,
-        dst: u16,
+        list: u8,
+        idx: u8,
+        dst: u8,
         store: bool,
     },
     /// `TAKE list; LOAD idx; TRUE|FALSE; LIST_SET; STORE list` (5 ops, extra=4).
     ListSetLocalBool {
-        list: u16,
-        idx: u16,
+        list: u8,
+        idx: u8,
         val: bool,
     },
     /// `TAKE list; LOAD idx; LOAD val; LIST_SET; STORE list` (5 ops, extra=4).
     ListSetLocal {
-        list: u16,
-        idx: u16,
-        val: u16,
+        list: u8,
+        idx: u8,
+        val: u8,
     },
     /// `TAKE list; TRUE|FALSE; LIST_PUSH; STORE list` (4 ops, extra=3).
     ListPushLocalBool {
-        list: u16,
+        list: u8,
         val: bool,
     },
     /// `TAKE list; LOAD val; LIST_PUSH; STORE list` (4 ops, extra=3).
     ListPushLocal {
-        list: u16,
-        val: u16,
+        list: u8,
+        val: u8,
     },
     /// `LOAD rec; FIELD_GET field` (2 ops, extra=1, no rec RC churn).
     LoadField {
@@ -449,16 +581,17 @@ pub(crate) enum FastOp {
         field: u16,
     },
     /// `LOAD list; LOAD idx; LIST_GET; [NOT;] JUMP_IF_FALSE|TRUE target` on a `Bool`
-    /// element (4 or 5 ops). Branches when the element equals `branch_on`.
+    /// element (4 or 5 ops).
     ListGetBranch {
-        list: u16,
-        idx: u16,
-        branch_on: bool,
-        extra: u8,
+        list: u8,
+        idx: u8,
+        flags: u8,
         target: u32,
     },
     /// Guarded loop superinstruction; index into [`FastPlan::loops`].
     Loop(u32),
+    /// Guarded conditional-skip list scan; index into [`FastPlan::scans`].
+    ListScan(u32),
 
     // --- Single pre-decoded fast instructions ---
     Nop,
@@ -467,7 +600,12 @@ pub(crate) enum FastOp {
     Load(u16),
     Store(u16),
     Take(u16),
-    PushConst(Value),
+    PushUnit,
+    PushBool(bool),
+    PushInt32(i32),
+    PushConstStr(u32),
+    /// Index into [`FastPlan::consts`] for 64-bit ints outside `i32` and canonical floats.
+    PushPool(u32),
     Jump(u32),
     JumpIf {
         jump_if: bool,
@@ -496,12 +634,16 @@ pub(crate) enum FastOp {
     Slow,
 }
 
+const _: () = assert!(core::mem::size_of::<FastOp>() == 8);
+
 /// Pre-decoded execution plan attached to an instantiated [`Program`].
 #[derive(Debug, Clone)]
 pub struct FastPlan {
     pub(crate) funcs: Vec<FastFunc>,
     pub(crate) ops: Vec<FastOp>,
+    pub(crate) consts: Vec<Value>,
     pub(crate) loops: Vec<LoopPlan>,
+    pub(crate) scans: Vec<ScanPlan>,
 }
 
 impl FastPlan {
@@ -513,7 +655,9 @@ impl FastPlan {
             .map(|f| FastFunc::from_desc(program, f))
             .collect();
         let mut ops = vec![FastOp::Slow; program.code.len()];
+        let mut consts = Vec::new();
         let mut loops = Vec::new();
+        let mut scans = Vec::new();
         for func in &funcs {
             if !func.valid {
                 continue;
@@ -524,10 +668,24 @@ impl FastPlan {
             let Some(dst) = ops.get_mut(func.code_start..func.code_end) else {
                 continue;
             };
-            decode_function(program, &funcs, func, code, dst);
-            fuse_loops(program, func, code, dst, &mut loops);
+            decode_function(
+                program,
+                &funcs,
+                func,
+                code,
+                dst,
+                &mut consts,
+                &mut loops,
+                &mut scans,
+            );
         }
-        Self { funcs, ops, loops }
+        Self {
+            funcs,
+            ops,
+            consts,
+            loops,
+            scans,
+        }
     }
 }
 
@@ -540,6 +698,15 @@ fn local_u16(operand: u32, local_count: usize) -> Option<u16> {
     let idx = usize::try_from(operand).ok()?;
     if idx < local_count {
         u16::try_from(idx).ok()
+    } else {
+        None
+    }
+}
+
+fn local_u8(operand: u32, local_count: usize) -> Option<u8> {
+    let idx = usize::try_from(operand).ok()?;
+    if idx < local_count {
+        u8::try_from(idx).ok()
     } else {
         None
     }
@@ -567,13 +734,34 @@ fn const_value(program: &Program, idx: u32) -> Option<Value> {
     }
 }
 
-#[allow(clippy::too_many_lines)] // flat single-pass decoder
+fn decode_const_op(program: &Program, arg: u32, consts: &mut Vec<Value>) -> FastOp {
+    let Some(v) = const_value(program, arg) else {
+        return FastOp::Slow;
+    };
+    let mut push_pool = |val: Value| {
+        u32::try_from(consts.len()).map_or(FastOp::Slow, |idx| {
+            consts.push(val);
+            FastOp::PushPool(idx)
+        })
+    };
+    match v {
+        Value::Int(n) => i32::try_from(n).map_or_else(|_| push_pool(v), FastOp::PushInt32),
+        Value::ConstStr(id) => FastOp::PushConstStr(id),
+        Value::Float(_) => push_pool(v),
+        _ => FastOp::Slow,
+    }
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // single-pass decoder
 fn decode_function(
     program: &Program,
     funcs: &[FastFunc],
     func: &FastFunc,
     code: &[u32],
     out: &mut [FastOp],
+    consts: &mut Vec<Value>,
+    loops: &mut Vec<LoopPlan>,
+    scans: &mut Vec<ScanPlan>,
 ) {
     let len = code.len();
     let local_count = func.local_count;
@@ -603,12 +791,26 @@ fn decode_function(
             OP_POP => FastOp::Pop,
             OP_DUP => FastOp::Dup,
             OP_NOP => FastOp::Nop,
-            OP_UNIT => FastOp::PushConst(Value::Unit),
-            OP_TRUE => FastOp::PushConst(Value::Bool(true)),
-            OP_FALSE => FastOp::PushConst(Value::Bool(false)),
-            OP_CONST => const_value(program, arg0).map_or(FastOp::Slow, FastOp::PushConst),
+            OP_UNIT => FastOp::PushUnit,
+            OP_TRUE => FastOp::PushBool(true),
+            OP_FALSE => FastOp::PushBool(false),
+            OP_CONST => decode_const_op(program, arg0, consts),
             OP_JUMP => {
-                if usize::try_from(arg0).is_ok_and(|t| t < len) {
+                if let Ok(target) = usize::try_from(arg0)
+                    && target < len
+                {
+                    if target < pc {
+                        try_fuse_back_edge(
+                            program,
+                            func.local_count,
+                            code,
+                            out,
+                            target,
+                            pc,
+                            loops,
+                            scans,
+                        );
+                    }
                     FastOp::Jump(arg0)
                 } else {
                     FastOp::Slow
@@ -687,6 +889,45 @@ fn decode_function(
     }
 }
 
+// The low three bits are pack_cmp. Keep the 8-byte dispatch entry even
+// for unsigned upper bounds such as 65535.
+pub(crate) const NEGATIVE: u8 = 8;
+pub(crate) const NEGATE: u8 = 16;
+pub(crate) const SHORT_CIRCUIT: u8 = 32;
+
+fn compare_const(code: &[u32], a: u8, imm: i64, op: u8, code_len: usize) -> Option<FastOp> {
+    let mut tail = code.get(3..)?.iter().copied().map(split_word).peekable();
+    let mut flags = 0;
+    let magnitude = u16::try_from(imm.unsigned_abs()).ok()?;
+    if imm < 0 {
+        flags |= NEGATIVE;
+    }
+    if tail.next_if(|&(o, _)| o == OP_NOT).is_some() {
+        flags |= NEGATE;
+    }
+    if tail.next_if(|&(o, _)| o == OP_DUP).is_some() {
+        flags |= SHORT_CIRCUIT;
+    }
+    let (jump, target) = tail.next()?;
+    if !matches!(jump, OP_JUMP_IF_TRUE | OP_JUMP_IF_FALSE)
+        || usize::try_from(target).ok()? >= code_len
+        || (flags & SHORT_CIRCUIT != 0 && tail.next()?.0 != OP_POP)
+    {
+        return None;
+    }
+    let cmp = if op == OP_LT_I {
+        IntCmp::Lt
+    } else {
+        IntCmp::Le
+    };
+    Some(FastOp::JumpIfCmpLocalConst {
+        a,
+        flags: flags | pack_cmp(cmp, jump == OP_JUMP_IF_TRUE),
+        target: u16::try_from(target).ok()?,
+        magnitude,
+    })
+}
+
 #[allow(clippy::too_many_lines)] // flat pattern recognizer for LOAD-led superinstructions
 fn fuse_load(
     program: &Program,
@@ -705,109 +946,167 @@ fn fuse_load(
         let field = u16::try_from(arg1).ok()?;
         return Some(FastOp::LoadField { rec: a, field });
     }
+    if op1 == OP_LIST_LEN {
+        return Some(FastOp::LoadUnary {
+            a,
+            kind: UnaryOp::ListLen,
+        });
+    }
+    if op1 == OP_BUILTIN {
+        let kind = match arg1 {
+            BUILTIN_STRING_BYTE_LEN => Some(UnaryOp::StrByteLen),
+            BUILTIN_STRING_IS_EMPTY => Some(UnaryOp::StrIsEmpty),
+            BUILTIN_LIST_IS_EMPTY => Some(UnaryOp::ListIsEmpty),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Some(FastOp::LoadUnary { a, kind });
+        }
+    }
+    let a8 = u8::try_from(a).ok()?;
     if op1 == OP_CONST
         && let Some(imm) = const_int(program, arg1)
         && let Some(&w2) = code.get(pc.wrapping_add(2))
     {
         let (op2, _) = split_word(w2);
         if matches!(op2, OP_LT_I | OP_LE_I)
-            && let Some(&w3) = code.get(pc.wrapping_add(3))
+            && let Some(branch) = compare_const(code.get(pc..)?, a8, imm, op2, code_len)
         {
-            let (op3, target) = split_word(w3);
-            if matches!(op3, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
-                && usize::try_from(target).is_ok_and(|t| t < code_len)
-            {
-                return Some(FastOp::JumpIfCmpLocalConst {
-                    a,
-                    cmp: if op2 == OP_LT_I {
-                        IntCmp::Lt
-                    } else {
-                        IntCmp::Le
-                    },
-                    jump_if: op3 == OP_JUMP_IF_TRUE,
-                    target,
-                    imm,
-                });
-            }
+            return Some(branch);
         }
         if matches!(op2, OP_ADD_I | OP_SUB_I) {
             let is_sub = op2 == OP_SUB_I;
-            if let Some(&w3) = code.get(pc.wrapping_add(3)) {
+            if let Ok(imm16) = i16::try_from(imm)
+                && let Some(&w3) = code.get(pc.wrapping_add(3))
+            {
                 let (op3, arg3) = split_word(w3);
                 if op3 == OP_STORE
-                    && let Some(dst) = local_u16(arg3, local_count)
+                    && let Some(dst) = local_u8(arg3, local_count)
                 {
                     if let Some(&w4) = code.get(pc.wrapping_add(4))
                         && let (OP_JUMP, jt) = split_word(w4)
                         && usize::try_from(jt).is_ok_and(|t| t < code_len)
+                        && let Ok(next_pc) = u16::try_from(jt)
                     {
                         return Some(FastOp::AddConstStore {
-                            a,
+                            a: a8,
                             dst,
-                            is_sub,
-                            extra: 4,
-                            next_pc: jt,
-                            imm,
+                            flags: pack_add_store(is_sub, 4),
+                            next_pc,
+                            imm: imm16,
                         });
                     }
-                    let next_pc = u32::try_from(pc.wrapping_add(4)).ok()?;
-                    return Some(FastOp::AddConstStore {
-                        a,
-                        dst,
-                        is_sub,
-                        extra: 3,
-                        next_pc,
-                        imm,
-                    });
+                    if let Ok(next_pc) = u16::try_from(pc.wrapping_add(4)) {
+                        return Some(FastOp::AddConstStore {
+                            a: a8,
+                            dst,
+                            flags: pack_add_store(is_sub, 3),
+                            next_pc,
+                            imm: imm16,
+                        });
+                    }
                 }
                 if op3 == OP_CALL
                     && let Ok(f_idx) = usize::try_from(arg3)
+                    && let Ok(func_idx) = u16::try_from(arg3)
                     && let Some(callee) = funcs.get(f_idx)
                     && callee.valid
                     && callee.argc == 1
                     && callee.local_count == 1
                 {
                     return Some(FastOp::AddConstCall1 {
-                        a,
+                        a: a8,
                         is_sub,
-                        func_idx: arg3,
-                        imm,
+                        func_idx,
+                        imm: imm16,
                     });
                 }
             }
-            return Some(FastOp::AddConstPush { a, is_sub, imm });
+            if let Ok(imm32) = i32::try_from(imm) {
+                return Some(FastOp::AddConstPush {
+                    a: a8,
+                    is_sub,
+                    imm: imm32,
+                });
+            }
         }
     }
     if op1 == OP_LOAD
-        && let Some(b) = local_u16(arg1, local_count)
+        && let Some(b) = local_u8(arg1, local_count)
         && let Some(&w2) = code.get(pc.wrapping_add(2))
     {
-        let (op2, _) = split_word(w2);
-        if matches!(op2, OP_LT_I | OP_LE_I | OP_EQ)
-            && let Some(&w3) = code.get(pc.wrapping_add(3))
-        {
-            let (op3, target) = split_word(w3);
-            if matches!(op3, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
-                && usize::try_from(target).is_ok_and(|t| t < code_len)
-            {
-                let cmp = match op2 {
-                    OP_LT_I => IntCmp::Lt,
-                    OP_LE_I => IntCmp::Le,
-                    _ => IntCmp::Eq,
-                };
-                return Some(FastOp::JumpIfCmpLocals {
-                    a,
+        let (op2, arg2) = split_word(w2);
+        if matches!(op2, OP_LT_I | OP_LE_I | OP_EQ) {
+            if let Some(&w3) = code.get(pc.wrapping_add(3)) {
+                let (op3, target) = split_word(w3);
+                if matches!(op3, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
+                    && usize::try_from(target).is_ok_and(|t| t < code_len)
+                {
+                    let cmp = match op2 {
+                        OP_LT_I => IntCmp::Lt,
+                        OP_LE_I => IntCmp::Le,
+                        _ => IntCmp::Eq,
+                    };
+                    return Some(FastOp::JumpIfCmpLocals {
+                        a: a8,
+                        b,
+                        flags: pack_cmp(cmp, op3 == OP_JUMP_IF_TRUE),
+                        target,
+                    });
+                }
+                // `LOAD a; LOAD b; EQ; DUP; JUMP_IF_TRUE|FALSE target; POP` (short-circuit || / &&)
+                if op2 == OP_EQ
+                    && op3 == OP_DUP
+                    && let Some([w4, w5]) = words::<2>(code, pc.wrapping_add(4))
+                    && let (jop, sc_target) = split_word(w4)
+                    && matches!(jop, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
+                    && usize::try_from(sc_target).is_ok_and(|t| t < code_len)
+                    && split_word(w5).0 == OP_POP
+                {
+                    return Some(FastOp::EqLocalsShortCircuit {
+                        a: a8,
+                        b,
+                        jump_if: jop == OP_JUMP_IF_TRUE,
+                        target: sc_target,
+                    });
+                }
+            }
+            if op2 == OP_EQ {
+                return Some(FastOp::EqLocals { a: a8, b });
+            }
+        }
+        if op2 == OP_BUILTIN {
+            let pred = match arg2 {
+                BUILTIN_STRING_MATCHES_GLOB => Some(StrPred::MatchesGlob),
+                BUILTIN_STRING_STARTS_WITH => Some(StrPred::StartsWith),
+                BUILTIN_STRING_ENDS_WITH => Some(StrPred::EndsWith),
+                _ => None,
+            };
+            if let Some(pred) = pred {
+                if let Some(&w3) = code.get(pc.wrapping_add(3))
+                    && let (jop, target) = split_word(w3)
+                    && matches!(jop, OP_JUMP_IF_FALSE | OP_JUMP_IF_TRUE)
+                    && usize::try_from(target).is_ok_and(|t| t < code_len)
+                {
+                    return Some(FastOp::StrPredLocals {
+                        a: a8,
+                        b,
+                        flags: pack_str_pred(pred, true, jop == OP_JUMP_IF_TRUE),
+                        target,
+                    });
+                }
+                return Some(FastOp::StrPredLocals {
+                    a: a8,
                     b,
-                    cmp,
-                    jump_if: op3 == OP_JUMP_IF_TRUE,
-                    target,
+                    flags: pack_str_pred(pred, false, false),
+                    target: 0,
                 });
             }
         }
         if matches!(op2, OP_ADD_I | OP_SUB_I | OP_MUL_I)
             && let Some(&w3) = code.get(pc.wrapping_add(3))
             && let (OP_STORE, arg3) = split_word(w3)
-            && let Some(dst) = local_u16(arg3, local_count)
+            && let Some(dst) = local_u8(arg3, local_count)
         {
             let op = match op2 {
                 OP_ADD_I => IntBin::Add,
@@ -817,43 +1116,43 @@ fn fuse_load(
             if let Some(&w4) = code.get(pc.wrapping_add(4))
                 && let (OP_JUMP, jt) = split_word(w4)
                 && usize::try_from(jt).is_ok_and(|t| t < code_len)
+                && let Ok(next_pc) = u16::try_from(jt)
             {
                 return Some(FastOp::BinopLocalsStore {
-                    a,
+                    a: a8,
                     b,
                     dst,
-                    op,
-                    extra: 4,
-                    next_pc: jt,
+                    flags: pack_bin_store(op, 4),
+                    next_pc,
                 });
             }
-            let next_pc = u32::try_from(pc.wrapping_add(4)).ok()?;
-            return Some(FastOp::BinopLocalsStore {
-                a,
-                b,
-                dst,
-                op,
-                extra: 3,
-                next_pc,
-            });
+            if let Ok(next_pc) = u16::try_from(pc.wrapping_add(4)) {
+                return Some(FastOp::BinopLocalsStore {
+                    a: a8,
+                    b,
+                    dst,
+                    flags: pack_bin_store(op, 3),
+                    next_pc,
+                });
+            }
         }
         if op2 == OP_LIST_GET {
-            if let Some(op) = fuse_list_get_branch(code, pc, a, b, code_len) {
+            if let Some(op) = fuse_list_get_branch(code, pc, a8, b, code_len) {
                 return Some(op);
             }
             if let Some(&w3) = code.get(pc.wrapping_add(3))
                 && let (OP_STORE, arg3) = split_word(w3)
-                && let Some(dst) = local_u16(arg3, local_count)
+                && let Some(dst) = local_u8(arg3, local_count)
             {
                 return Some(FastOp::ListGetLocal {
-                    list: a,
+                    list: a8,
                     idx: b,
                     dst,
                     store: true,
                 });
             }
             return Some(FastOp::ListGetLocal {
-                list: a,
+                list: a8,
                 idx: b,
                 dst: 0,
                 store: false,
@@ -864,6 +1163,7 @@ fn fuse_load(
 }
 
 fn fuse_take(code: &[u32], pc: usize, list: u16, local_count: usize) -> Option<FastOp> {
+    let list8 = u8::try_from(list).ok()?;
     let (op1, arg1) = split_word(*code.get(pc.wrapping_add(1))?);
     let (op2, arg2) = split_word(*code.get(pc.wrapping_add(2))?);
     let (op3, arg3) = split_word(*code.get(pc.wrapping_add(3))?);
@@ -872,45 +1172,59 @@ fn fuse_take(code: &[u32], pc: usize, list: u16, local_count: usize) -> Option<F
         && op3 == OP_LIST_SET
         && let Some(&w4) = code.get(pc.wrapping_add(4))
         && let (OP_STORE, store_arg) = split_word(w4)
-        && store_arg == u32::from(list)
-        && let Some(idx) = local_u16(arg1, local_count)
-        && idx != list
+        && store_arg == u32::from(list8)
+        && let Some(idx) = local_u8(arg1, local_count)
+        && idx != list8
     {
         match op2 {
             OP_TRUE => {
                 return Some(FastOp::ListSetLocalBool {
-                    list,
+                    list: list8,
                     idx,
                     val: true,
                 });
             }
             OP_FALSE => {
                 return Some(FastOp::ListSetLocalBool {
-                    list,
+                    list: list8,
                     idx,
                     val: false,
                 });
             }
             OP_LOAD => {
-                if let Some(val) = local_u16(arg2, local_count)
-                    && val != list
+                if let Some(val) = local_u8(arg2, local_count)
+                    && val != list8
                 {
-                    return Some(FastOp::ListSetLocal { list, idx, val });
+                    return Some(FastOp::ListSetLocal {
+                        list: list8,
+                        idx,
+                        val,
+                    });
                 }
             }
             _ => {}
         }
     }
     // Pattern 2: TAKE list; (TRUE|FALSE|LOAD val); LIST_PUSH; STORE list
-    if op2 == OP_LIST_PUSH && op3 == OP_STORE && arg3 == u32::from(list) {
+    if op2 == OP_LIST_PUSH && op3 == OP_STORE && arg3 == u32::from(list8) {
         match op1 {
-            OP_TRUE => return Some(FastOp::ListPushLocalBool { list, val: true }),
-            OP_FALSE => return Some(FastOp::ListPushLocalBool { list, val: false }),
+            OP_TRUE => {
+                return Some(FastOp::ListPushLocalBool {
+                    list: list8,
+                    val: true,
+                });
+            }
+            OP_FALSE => {
+                return Some(FastOp::ListPushLocalBool {
+                    list: list8,
+                    val: false,
+                });
+            }
             OP_LOAD => {
-                if let Some(val) = local_u16(arg1, local_count)
-                    && val != list
+                if let Some(val) = local_u8(arg1, local_count)
+                    && val != list8
                 {
-                    return Some(FastOp::ListPushLocal { list, val });
+                    return Some(FastOp::ListPushLocal { list: list8, val });
                 }
             }
             _ => {}
@@ -923,8 +1237,8 @@ fn fuse_take(code: &[u32], pc: usize, list: u16, local_count: usize) -> Option<F
 fn fuse_list_get_branch(
     code: &[u32],
     pc: usize,
-    list: u16,
-    idx: u16,
+    list: u8,
+    idx: u8,
     code_len: usize,
 ) -> Option<FastOp> {
     let (op3, arg3) = split_word(*code.get(pc.wrapping_add(3))?);
@@ -942,8 +1256,7 @@ fn fuse_list_get_branch(
     Some(FastOp::ListGetBranch {
         list,
         idx,
-        branch_on: jump_if != negate,
-        extra,
+        flags: pack_list_branch(jump_if != negate, extra),
         target,
     })
 }
@@ -1113,36 +1426,143 @@ fn parse_loop(program: &Program, code: &[u32], head: usize, locals: usize) -> Op
     })
 }
 
-/// Replace the op at every recognized loop head with a [`FastOp::Loop`].
-fn fuse_loops(
+/// Recognize a conditional-skip scan loop whose back edge at `jump_pc` jumps to `head`.
+///
+/// Shape A (`for` footer): `head` is a `ListGetBranch` whose taken target is `footer`, where
+/// `footer` is `test(exit); step; JUMP head` (`jump_pc = footer + 8`).
+/// Shape B (`while` header): `head` is `test(exit)` falling through to `branch_pc = head + 4`,
+/// a `ListGetBranch` whose taken target is `step_pc = jump_pc - 4` (`step; JUMP head`).
+fn parse_scan(
     program: &Program,
-    func: &FastFunc,
+    code: &[u32],
+    out: &[FastOp],
+    head: usize,
+    jump_pc: usize,
+    locals: usize,
+) -> Option<(usize, ScanPlan)> {
+    // Shape A: `head` is `ListGetBranch -> footer`, `footer` is `test; step; JUMP head`.
+    if let Some(&FastOp::ListGetBranch {
+        list,
+        idx,
+        flags,
+        target,
+    }) = out.get(head)
+    {
+        let (skip_on, extra) = unpack_list_branch(flags);
+        let footer = usize::try_from(target).ok()?;
+        if footer > head
+            && footer.checked_add(8) == Some(jump_pc)
+            && let Some(test) = parse_test(program, code, footer, locals)
+            && let Some((step, jp)) =
+                parse_step(program, code, footer.checked_add(4)?, head, locals)
+            && jp == jump_pc
+            && list != idx
+            && test.a == u16::from(idx)
+            && step.a == u16::from(idx)
+            && step.dst == u16::from(idx)
+            && step.op == IntBin::Add
+            && !matches!(test.b, IntSrc::Local(s) if s == u16::from(idx))
+            && !matches!(step.b, IntSrc::Local(s) if s == u16::from(idx))
+        {
+            let branch_len = usize::from(extra).checked_add(1)?;
+            let branch_fuel = u64::from(extra).saturating_add(1);
+            let plan = ScanPlan {
+                list: u16::from(list),
+                idx: u16::from(idx),
+                skip_on,
+                test_before_step: true,
+                branch_fuel,
+                body_pc: u32::try_from(head.checked_add(branch_len)?).ok()?,
+                branch_jump_pc: u32::try_from(head.checked_add(usize::from(extra))?).ok()?,
+                test,
+                step,
+                test_jump_pc: u32::try_from(footer.checked_add(3)?).ok()?,
+                back_jump_pc: u32::try_from(jump_pc).ok()?,
+                skip_full_fuel: branch_fuel.saturating_add(test.fuel).saturating_add(5),
+            };
+            return Some((head, plan));
+        }
+    }
+
+    // Shape B: `head` is `test`, `branch_pc = head + 4` is `ListGetBranch -> step_pc`,
+    // `step_pc = jump_pc - 4` is `step; JUMP head`.
+    let branch_pc = head.checked_add(4)?;
+    if let Some(&FastOp::ListGetBranch {
+        list,
+        idx,
+        flags,
+        target,
+    }) = out.get(branch_pc)
+    {
+        let (skip_on, extra) = unpack_list_branch(flags);
+        let step_pc = usize::try_from(target).ok()?;
+        if step_pc > branch_pc
+            && step_pc.checked_add(4) == Some(jump_pc)
+            && let Some(test) = parse_test(program, code, head, locals)
+            && let Some((step, jp)) = parse_step(program, code, step_pc, head, locals)
+            && jp == jump_pc
+            && list != idx
+            && test.a == u16::from(idx)
+            && step.a == u16::from(idx)
+            && step.dst == u16::from(idx)
+            && step.op == IntBin::Add
+            && !matches!(test.b, IntSrc::Local(s) if s == u16::from(idx))
+            && !matches!(step.b, IntSrc::Local(s) if s == u16::from(idx))
+        {
+            let branch_len = usize::from(extra).checked_add(1)?;
+            let branch_fuel = u64::from(extra).saturating_add(1);
+            let plan = ScanPlan {
+                list: u16::from(list),
+                idx: u16::from(idx),
+                skip_on,
+                test_before_step: false,
+                branch_fuel,
+                body_pc: u32::try_from(branch_pc.checked_add(branch_len)?).ok()?,
+                branch_jump_pc: u32::try_from(branch_pc.checked_add(usize::from(extra))?).ok()?,
+                test,
+                step,
+                test_jump_pc: u32::try_from(head.checked_add(3)?).ok()?,
+                back_jump_pc: u32::try_from(jump_pc).ok()?,
+                skip_full_fuel: branch_fuel.saturating_add(test.fuel).saturating_add(5),
+            };
+            return Some((branch_pc, plan));
+        }
+    }
+
+    None
+}
+
+/// Try to fuse a backward `JUMP head` at `jump_pc` into a `Loop` or `ListScan`.
+#[allow(clippy::too_many_arguments)]
+fn try_fuse_back_edge(
+    program: &Program,
+    local_count: usize,
     code: &[u32],
     out: &mut [FastOp],
+    head: usize,
+    jump_pc: usize,
     loops: &mut Vec<LoopPlan>,
+    scans: &mut Vec<ScanPlan>,
 ) {
-    for (jump_pc, &word) in code.iter().enumerate() {
-        let (OP_JUMP, target) = split_word(word) else {
-            continue;
-        };
-        let Ok(head) = usize::try_from(target) else {
-            continue;
-        };
-        if head >= jump_pc || matches!(out.get(head), Some(FastOp::Loop(_))) {
-            continue;
-        }
-        let Some(plan) = parse_loop(program, code, head, func.local_count) else {
-            continue;
-        };
-        if usize::try_from(plan.back_jump_pc).ok() != Some(jump_pc) {
-            continue;
-        }
-        let Ok(idx) = u32::try_from(loops.len()) else {
-            return;
-        };
-        if let Some(slot) = out.get_mut(head) {
-            *slot = FastOp::Loop(idx);
-            loops.push(plan);
-        }
+    if !matches!(out.get(head), Some(FastOp::Loop(_) | FastOp::ListScan(_)))
+        && let Some(plan) = parse_loop(program, code, head, local_count)
+        && usize::try_from(plan.back_jump_pc).ok() == Some(jump_pc)
+        && let Ok(idx) = u32::try_from(loops.len())
+        && let Some(slot) = out.get_mut(head)
+    {
+        *slot = FastOp::Loop(idx);
+        loops.push(plan);
+        return;
+    }
+    if let Some((scan_pc, scan)) = parse_scan(program, code, out, head, jump_pc, local_count)
+        && !matches!(
+            out.get(scan_pc),
+            Some(FastOp::Loop(_) | FastOp::ListScan(_))
+        )
+        && let Ok(idx) = u32::try_from(scans.len())
+        && let Some(slot) = out.get_mut(scan_pc)
+    {
+        *slot = FastOp::ListScan(idx);
+        scans.push(scan);
     }
 }

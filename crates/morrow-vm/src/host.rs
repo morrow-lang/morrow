@@ -124,44 +124,64 @@ fn len_u64(len: usize) -> u64 {
 /// Logical bytes the VM would need to hold `hv` (same table as runtime objects).
 ///
 /// Scalars and payload-free variants are `0`; every string, list, map, record, and
-/// payload-bearing variant counts its own logical size. Iterative, so arbitrarily deep host
+/// payload-bearing variant counts its own logical size. Traversal uses bounded recursion, so arbitrarily deep host
 /// values cannot overflow the native stack.
 pub fn host_value_logical_bytes(hv: &HostValue) -> u64 {
     let mut total = 0u64;
     let mut work: Vec<&HostValue> = Vec::new();
-    work.push(hv);
+    // Visit ordinary values directly. Only spill unusually deep subtrees to
+    // the work list, keeping both native stack depth and wide-list space small.
+    measure_host_value(hv, 0, &mut total, &mut work);
     while let Some(v) = work.pop() {
-        match v {
-            HostValue::Unit | HostValue::Bool(_) | HostValue::Int(_) | HostValue::Float(_) => {}
-            HostValue::String(s) => {
-                total = total.saturating_add(string_logical_bytes(len_u64(s.len())));
-            }
-            HostValue::List(items) => {
-                total = total.saturating_add(list_logical_bytes(len_u64(items.len())));
-                work.extend(items.iter());
-            }
-            HostValue::Map(entries) => {
-                total = total.saturating_add(map_logical_bytes(len_u64(entries.len())));
-                for (k, val) in entries {
-                    if let MapKey::String(s) = k {
-                        total = total.saturating_add(string_logical_bytes(len_u64(s.len())));
-                    }
-                    work.push(val);
-                }
-            }
-            HostValue::Record { fields, .. } => {
-                total = total.saturating_add(record_logical_bytes(len_u64(fields.len())));
-                work.extend(fields.iter());
-            }
-            HostValue::Variant { fields, .. } => {
-                if !fields.is_empty() {
-                    total = total.saturating_add(record_logical_bytes(len_u64(fields.len())));
-                }
-                work.extend(fields.iter());
-            }
-        }
+        measure_host_value(v, 0, &mut total, &mut work);
     }
     total
+}
+
+fn measure_host_value<'a>(
+    v: &'a HostValue,
+    depth: u32,
+    total: &mut u64,
+    work: &mut Vec<&'a HostValue>,
+) {
+    if depth >= MAX_TYPE_DEPTH {
+        work.push(v);
+        return;
+    }
+    let children = match v {
+        HostValue::Unit | HostValue::Bool(_) | HostValue::Int(_) | HostValue::Float(_) => return,
+        HostValue::String(s) => {
+            *total = total.saturating_add(string_logical_bytes(len_u64(s.len())));
+            return;
+        }
+        HostValue::List(items) => {
+            *total = total.saturating_add(list_logical_bytes(len_u64(items.len())));
+            items
+        }
+        HostValue::Map(entries) => {
+            *total = total.saturating_add(map_logical_bytes(len_u64(entries.len())));
+            for (k, val) in entries {
+                if let MapKey::String(s) = k {
+                    *total = total.saturating_add(string_logical_bytes(len_u64(s.len())));
+                }
+                measure_host_value(val, depth.saturating_add(1), total, work);
+            }
+            return;
+        }
+        HostValue::Variant { fields, .. } if fields.is_empty() => return,
+        HostValue::Record { fields, .. } | HostValue::Variant { fields, .. } => {
+            *total = total.saturating_add(record_logical_bytes(len_u64(fields.len())));
+            fields
+        }
+    };
+    for child in children {
+        if !matches!(
+            child,
+            HostValue::Unit | HostValue::Bool(_) | HostValue::Int(_) | HostValue::Float(_)
+        ) {
+            measure_host_value(child, depth.saturating_add(1), total, work);
+        }
+    }
 }
 
 /// Validate `hv` against `expected` and allocate it into `heap`.
@@ -290,7 +310,9 @@ fn import_variant_payload(
     )
 }
 
-#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps validation auditable
+// Keep scalar validation in the caller's loop, including for fields of
+// records. No child allocation or reference counting is needed for scalars.
+#[inline]
 fn import_rec(
     hv: &HostValue,
     expected: &TypeRef,
@@ -301,12 +323,24 @@ fn import_rec(
     if depth > MAX_TYPE_DEPTH {
         return Err(TrapKind::HostTypeMismatch);
     }
-    let next = depth.saturating_add(1);
     match (expected, hv) {
         (TypeRef::Unit, HostValue::Unit) => Ok(Value::Unit),
         (TypeRef::Bool, HostValue::Bool(b)) => Ok(Value::Bool(*b)),
         (TypeRef::Int, HostValue::Int(n)) => Ok(Value::Int(*n)),
         (TypeRef::Float, HostValue::Float(f)) => canonicalize_float(*f).map(Value::Float),
+        _ => import_object(hv, expected, program, heap, depth.saturating_add(1)),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps validation auditable
+fn import_object(
+    hv: &HostValue,
+    expected: &TypeRef,
+    program: &Program,
+    heap: &mut Heap,
+    next: u32,
+) -> Result<Value, TrapKind> {
+    match (expected, hv) {
         (TypeRef::String, HostValue::String(s)) => import_string(s, heap),
         (TypeRef::List(inner), HostValue::List(items)) => {
             let vals = import_children(

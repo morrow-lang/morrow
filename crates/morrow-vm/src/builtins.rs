@@ -102,13 +102,12 @@ fn release_children(heap: &mut Heap, obj: HeapObj) {
 /// Allocate `obj`, which owns its children. If the allocation is not affordable, the
 /// children are released before the trap is returned.
 pub(crate) fn alloc_owning(heap: &mut Heap, obj: HeapObj) -> Result<Value, TrapKind> {
-    if let Err(kind) = ensure_alloc(heap, obj.logical_bytes()) {
+    let bytes = obj.logical_bytes();
+    if let Err(kind) = heap.charge_allocation(bytes) {
         release_children(heap, obj);
         return Err(kind);
     }
-    // The probe guarantees the charge succeeds; only arena slot exhaustion (impossible within
-    // `MAX_RUN_MEMORY_BYTES`) could still fail here.
-    heap.alloc(obj)
+    heap.insert_charged(obj, bytes)
 }
 
 /// Retain every value in `vals`, rolling back on failure.

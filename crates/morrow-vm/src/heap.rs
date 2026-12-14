@@ -272,8 +272,18 @@ impl Heap {
     /// Charge fuel + logical memory and insert a new object with `rc = 1`.
     pub fn alloc(&mut self, obj: HeapObj) -> Result<Value, TrapKind> {
         let bytes = obj.logical_bytes();
+        self.charge_allocation(bytes)?;
+        self.insert_charged(obj, bytes)
+    }
+
+    pub(crate) fn charge_allocation(&mut self, bytes: u64) -> Result<(), TrapKind> {
         self.meter.charge_fuel(alloc_fuel(bytes))?;
-        self.meter.reserve_mem(bytes)?;
+        self.meter.reserve_mem(bytes)
+    }
+
+    // Only called after charging both allocation fuel and memory. Keep the
+    // object in the caller until then so it can roll back any owned children.
+    pub(crate) fn insert_charged(&mut self, obj: HeapObj, bytes: u64) -> Result<Value, TrapKind> {
         let slot = Slot {
             rc: 1,
             logical_bytes: bytes,
@@ -466,26 +476,12 @@ impl Heap {
         if self.meter.reserve_mem(bytes).is_err() {
             return None;
         }
-        let slot = Slot {
-            rc: 1,
-            logical_bytes: bytes,
-            obj,
-        };
-        let idx = if let Some(free_idx) = self.free_list.pop() {
-            let slot_pos = usize::try_from(free_idx).ok()?;
-            let target = self.slots.get_mut(slot_pos)?;
-            *target = Some(slot);
-            free_idx
+        if let Ok(value) = self.insert_charged(obj, bytes) {
+            Some(value)
         } else {
-            let Ok(next_idx) = u32::try_from(self.slots.len()) else {
-                self.meter.release_mem(bytes);
-                return None;
-            };
-            self.slots.push(Some(slot));
-            next_idx
-        };
-        self.live_objects = self.live_objects.saturating_add(1);
-        Some(Value::HeapRef(idx))
+            self.meter.release_mem(bytes);
+            None
+        }
     }
 
     /// Push `val` onto a uniquely owned (`rc == 1`) list, reserving one element's logical

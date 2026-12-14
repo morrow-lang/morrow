@@ -387,3 +387,22 @@ fn vm_is_reusable_after_traps() {
         assert_eq!(out.value, HostValue::Int(4));
     }
 }
+
+#[test]
+fn logical_bytes_charge_every_child_across_spill_depths() {
+    use morrow_core::costs::{
+        list_logical_bytes, map_logical_bytes, record_logical_bytes, string_logical_bytes,
+    };
+    use morrow_vm::host::host_value_logical_bytes;
+
+    let mut value = HostValue::Map(vec![(MapKey::String("λ".into()), some(s("abc")))]);
+    let mut expected = map_logical_bytes(1)
+        + string_logical_bytes(2)
+        + record_logical_bytes(1)
+        + string_logical_bytes(3);
+    for _ in 0..99 {
+        value = HostValue::List(vec![value, none(), HostValue::Int(5), s("x")]);
+        expected += list_logical_bytes(4) + string_logical_bytes(1);
+        assert_eq!(host_value_logical_bytes(&value), expected);
+    }
+}
