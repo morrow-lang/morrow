@@ -31,10 +31,10 @@ Install [Morrow from the VS Code Marketplace](https://marketplace.visualstudio.c
 code --install-extension morrow-lang.morrow
 ```
 
-For an offline install, download [morrow-vscode-1.4.0.vsix](https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-vscode-1.4.0.vsix) and run this command in the download directory.
+For an offline install, download [morrow-vscode-1.4.1.vsix](https://github.com/morrow-lang/morrow/releases/download/v1.4.1/morrow-vscode-1.4.1.vsix) and run this command in the download directory.
 
 ```sh
-code --install-extension morrow-vscode-1.4.0.vsix
+code --install-extension morrow-vscode-1.4.1.vsix
 ```
 
 To build from source, use Node.js 20 or newer and run these commands from the repository root.
@@ -43,7 +43,7 @@ To build from source, use Node.js 20 or newer and run these commands from the re
 cd editors/vscode
 npm ci
 npm run package
-code --install-extension morrow-1.4.0.vsix
+code --install-extension morrow-1.4.1.vsix
 ```
 
 Settings (all optional):

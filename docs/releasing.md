@@ -7,7 +7,7 @@ A GitHub release can be live while the playground and package managers still ser
 Set `tag` to the release you want to check. Run these commands from the repository root in Bash.
 
 ```sh
-tag=v1.4.0
+tag=v1.4.1
 version=${tag#v}
 dist=$(mktemp -d)
 gh release download "$tag" --dir "$dist" || exit 1

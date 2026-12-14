@@ -1,6 +1,6 @@
 # tree-sitter-morrow
 
-A [Tree-sitter](https://tree-sitter.github.io/) grammar for Morrow v0.9 (`.mr` files). Zed, Neovim, and Helix use it for syntax highlighting, indentation, bracket matching, and the symbol outline.
+A [Tree-sitter](https://tree-sitter.github.io/) grammar for Morrow (`.mr` files). Zed, Neovim, and Helix use it for syntax highlighting, indentation, bracket matching, and the symbol outline.
 
 The generated parser (`src/parser.c`, `src/grammar.json`, `src/node-types.json`, and `src/tree_sitter/`) is committed. Editors compile it directly, so you do not need Node.js or the Tree-sitter CLI just to use the grammar.
 

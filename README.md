@@ -15,6 +15,8 @@ Morrow is a small, statically typed programming language you embed in your app. 
 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
+[Morrow 1.4.1](https://github.com/morrow-lang/morrow/releases/tag/v1.4.1) cuts the time to compile the fleet example by 74% and compose 64 configuration layers by 57% compared with 1.4.0. See the [measurements and tradeoffs](benchmarks/config/performance.md).
+
 [Morrow 1.4.0](https://github.com/morrow-lang/morrow/releases/tag/v1.4.0) adds [typed patches](docs/patches.md), refined collections and [strict configuration layers](docs/configuration.md). Trace a setting to its source or compare plans with and without an override. See the [migration guide](docs/migrating-to-1.4.md).
 
 ## One language, three apps
@@ -38,11 +40,11 @@ With Homebrew, run `brew install niklas-heer/tap/morrow`.
 You can also install the [Morrow CLI](https://crates.io/crates/morrow-lang-cli) with Rust 1.97 or newer.
 
 ```sh
-cargo install morrow-lang-cli --version 1.4.0 --locked
+cargo install morrow-lang-cli --version 1.4.1 --locked
 morrow --version
 ```
 
-Or [download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/tag/v1.4.0). The release includes the [JavaScript package](js/README.md#install), [Python wheels](python/README.md#install) and [VS Code extension](editors/README.md#vs-code).
+Or [download a binary for Linux, macOS or Windows](https://github.com/morrow-lang/morrow/releases/tag/v1.4.1). The release includes the [JavaScript package](js/README.md#install), [Python wheels](python/README.md#install) and [VS Code extension](editors/README.md#vs-code).
 
 For Arch Linux or Nix, follow the [platform instructions](https://morrow-lang.org/#install) and check `morrow --version`. To build from a checkout, run `cargo build --release -p morrow-lang-cli`.
 
@@ -158,7 +160,7 @@ The virtual machine limits instruction cost, logical memory and call depth. Your
 
 Morrow uses a bytecode interpreter and reference counting. It favors quick startup and predictable instruction costs. The language omits a JIT compiler and escaping closures.
 
-The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON processing and numeric loops with Lua, LuaJIT, Rhai and native Rust. The [published measurements](benchmarks/results.json) cover **Morrow 0.9**.
+The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON processing and numeric loops with Lua, LuaJIT, Rhai and native Rust. The [published measurements](benchmarks/results.json) cover **Morrow 1.4.1**.
 
 ## How Morrow is tested
 

@@ -4,20 +4,20 @@
   // Copied verbatim from benchmarks/results.json (p50, p95 in microseconds; footprint in bytes).
   // The site verification script checks every number against that file.
   const BENCH_RESULTS = {
-    measured: "2026-12-10T10:07:32+00:00",
+    measured: "2026-12-14T11:39:36+00:00",
     machine: "AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics",
     workloads: {
-      cold_vm_new: { morrow: [0.02, 0.02], lua55: [7.154, 7.354], luajit: [26.892, 29.857], rhai: [72.338, 77.036] },
-      cold_plugin_call: { morrow: [18.666, 19.196], lua55: [24.216, 25.438], luajit: [37.842, 40.957], rhai: [186.133, 195.842], rust: [0.47, 0.471] },
-      warm_completer_50: { morrow: [12.363, 12.564], morrow_stepped: [12.604, 13.165], lua55: [8.737, 12.885], luajit: [4.939, 10.51], rhai: [89.059, 92.917], rust: [0.311, 0.33] },
-      warm_json_digest: { morrow: [1.873, 1.924], lua55: [51.458, 56.437], luajit: [5.801, 12.584], rhai: [4.899, 4.99], rust: [0.872, 0.912] },
-      warm_sieve_2000: { morrow: [74.441, 77.287], lua55: [38.113, 39.625], luajit: [6.162, 8.686], rhai: [1498.324, 1527.51], rust: [1.813, 1.823] },
-      warm_fib_22: { morrow: [812.843, 822.18], lua55: [788.016, 796.752], luajit: [92.676, 96.172], rhai: [20921.774, 22387.075], rust: [29.947, 30.108] },
+      cold_vm_new: { morrow: [0.02, 0.02], lua55: [7.164, 7.405], luajit: [28.154, 33.894], rhai: [74.341, 83.339] },
+      cold_plugin_call: { morrow: [17.142, 18.104], lua55: [21.991, 25.399], luajit: [41.679, 47.139], rhai: [191.555, 209.759], rust: [0.341, 0.35] },
+      warm_completer_50: { morrow: [10.149, 10.48], morrow_stepped: [10.39, 10.77], lua55: [8.806, 13.065], luajit: [5.37, 11.101], rhai: [89.4, 116.772], rust: [0.341, 0.351] },
+      warm_json_digest: { morrow: [1.823, 1.873], lua55: [51.307, 56.197], luajit: [6.152, 46.699], rhai: [5.029, 5.159], rust: [0.922, 0.982] },
+      warm_sieve_2000: { morrow: [13.655, 13.737], lua55: [39.305, 43.513], luajit: [6.382, 9.228], rhai: [1522.668, 2223.382], rust: [2.034, 2.044] },
+      warm_fib_22: { morrow: [811.094, 824.609], lua55: [771.328, 812.826], luajit: [93.108, 97.976], rhai: [21499.986, 33802.058], rust: [39.305, 43.754] },
     },
     footprint: {
       rust_baseline_binary: 286192,
-      morrow_vm_only_delta: 287144,
-      morrow_full_delta: 1296912,
+      morrow_vm_only_delta: 309432,
+      morrow_full_delta: 1752824,
       rhai_full_delta: 1622576,
       liblua_5_5_so: 301000,
       libluajit_5_1_so: 620792,
@@ -25,7 +25,7 @@
   };
 
   const ENGINES = {
-    morrow: { name: "Morrow 0.9", cls: "bar-morrow" },
+    morrow: { name: "Morrow 1.4.1", cls: "bar-morrow" },
     morrow_stepped: { name: "Morrow stepped", cls: "bar-stepped" },
     lua55: { name: "Lua 5.5.1", cls: "bar-lua" },
     luajit: { name: "LuaJIT 2.1", cls: "bar-luajit" },
@@ -37,7 +37,7 @@
     startup: {
       workload: "cold_vm_new",
       subs: { morrow: "Vm::new()", lua55: "luaL_newstate + safe libs", luajit: "luaL_newstate + safe + jit", rhai: "Engine::new()" },
-      note: "Create an empty VM. This excludes compiling or loading a script and calling it.",
+      note: "Morrow creates an empty VM near the clock resolution. Lua also opens libraries and closes the state. Compare cold calls for a full plugin request.",
     },
     cold: {
       workload: "cold_plugin_call",
@@ -52,7 +52,7 @@
     completer: {
       workload: "warm_completer_50",
       subs: { rust: "reference baseline", luajit: "warm JIT trace", lua55: "warm interpreter", morrow: "warm blocking call", morrow_stepped: "slice=200 + deferred host", rhai: "warm AST interpreter" },
-      note: "Rank 50 Git branches and keep the top 12. The stepped variant pauses every 200 instructions and handles a deferred host call.",
+      note: "Rank 50 Git branches and keep the top 12. The stepped variant pauses every 200 fuel units and handles a deferred host call.",
     },
     compute: {
       workload: "warm_sieve_2000",
@@ -272,8 +272,8 @@ loop {
     }
 }`,
         output: `warm completer, 50 branches:
-blocking call     12.36 us p50 (12.56 us p95, lower than Lua 5.5's 12.88 us)
-200-fuel slices   12.60 us p50 (+2.0% for full preemption)`,
+blocking call     ${BENCH_RESULTS.workloads.warm_completer_50.morrow[0].toFixed(2)} us p50 (${BENCH_RESULTS.workloads.warm_completer_50.morrow[1].toFixed(2)} us p95)
+200-fuel slices   ${BENCH_RESULTS.workloads.warm_completer_50.morrow_stepped[0].toFixed(2)} us p50 (${BENCH_RESULTS.workloads.warm_completer_50.morrow_stepped[1].toFixed(2)} us p95)`,
       },
       tradeoff: "If your scripts are short and trusted, a blocking call is fine in any engine. Slices matter when a keystroke must cancel work mid-frame.",
     },
@@ -819,13 +819,13 @@ nix run github:morrow-lang/morrow -- run -e '1 + 2'
 
 # Or install into your profile
 nix profile install github:morrow-lang/morrow`,
-    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.4.0-x86_64-unknown-linux-gnu/bin/morrow --version`,
-    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.4.0-aarch64-apple-darwin/bin/morrow --version`,
-    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.4.0/morrow-1.4.0-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
+    linux_x64: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.1/morrow-1.4.1-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.4.1-x86_64-unknown-linux-gnu/bin/morrow --version`,
+    macos_arm: `curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.4.1/morrow-1.4.1-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.4.1-aarch64-apple-darwin/bin/morrow --version`,
+    windows: `Invoke-WebRequest -Uri https://github.com/morrow-lang/morrow/releases/download/v1.4.1/morrow-1.4.1-x86_64-pc-windows-msvc.zip -OutFile morrow.zip
 Expand-Archive morrow.zip -DestinationPath .
-.\\morrow-1.4.0-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
+.\\morrow-1.4.1-x86_64-pc-windows-msvc\\bin\\morrow.exe --version`,
     cargo: `# Install the morrow CLI and LSP from crates.io (Rust 1.97+)
 cargo install morrow-lang-cli
 morrow --version`
@@ -915,7 +915,7 @@ morrow replay plugins/sample.mr traces/sample.json`;
     return Object.keys(view.subs).filter((e) => data[e]).map((e) => {
       const [p50, p95] = data[e];
       let cmp = `p95 ${fmtNum(p95)} us`;
-      if (e !== "morrow" && e !== "morrow_stepped" && e !== "rust") {
+      if (key !== "startup" && e !== "morrow" && e !== "morrow_stepped" && e !== "rust") {
         const ratio = p50 / morrow;
         cmp += ratio >= 1 ? `, Morrow ${fmtRatio(ratio)}x faster` : `, ${fmtRatio(1 / ratio)}x faster than Morrow`;
       }

@@ -229,6 +229,9 @@ for name, w in workloads.items():
     r = w["results"]
     ratios = []
     for engine in ("lua55", "rhai"):
+        if name == "cold_vm_new":
+            ratios.append("–")
+            continue
         x = r["morrow"]["p50_us"] / r[engine]["p50_us"]
         ratios.append(f"{x:.2f}×" if x >= 0.1 else f"{x:.2g}×")
     lines.append(f"| `{name}` | " + " | ".join(cell(r.get(k)) for k, _ in cols) +
