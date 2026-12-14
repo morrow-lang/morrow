@@ -1,0 +1,95 @@
+/// An editor can store an ordered list of typed edits in a workspace profile.
+pub record Settings {
+    wrap: Bool = true,
+    ruler: Int = 80,
+    font: Option<String> = Some("Mono"),
+    plugins: List<String> = ["files"],
+    keys: Map<String, String> = ["F1": "help"],
+}
+
+/// Only workspace-editable fields belong here. The enum preserves a clear
+/// operation across typed JSON, where nested options would both encode as null.
+pub enum FontEdit {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+pub record Patch {
+    wrap: Option<Bool> = None,
+    ruler: Option<Int> = None,
+    font: FontEdit = FontEdit::Keep,
+}
+
+impl Settings {
+    pub pure fn apply(self, change: Patch) -> Settings {
+        let font = match change.font {
+            FontEdit::Keep => self.font,
+            FontEdit::Clear => None,
+            FontEdit::Set(name) => Some(name),
+        }
+        Settings(..self, wrap: change.wrap.unwrap_or(self.wrap), ruler: change.ruler.unwrap_or(self.ruler), font: font)
+    }
+}
+
+pub enum Edit {
+    Configure(Patch),
+    Before(List<String>),
+    After(List<String>),
+    Disable(String),
+    Bind(Map<String, String>),
+    Unbind(String),
+}
+
+pub pure fn main(base: Settings, edits: List<Edit>) -> Settings {
+    let mut out = base
+    for edit in edits {
+        match edit {
+            Edit::Before(xs) => {
+                out.plugins = xs.concat(out.plugins)
+            },
+            Edit::After(xs) => {
+                out.plugins = out.plugins.concat(xs)
+            },
+            Edit::Disable(name) => {
+                out.plugins = out.plugins.filter(|x| x != name)
+            },
+            Edit::Bind(bindings) => {
+                out.keys = out.keys.merge(bindings)
+            },
+            Edit::Unbind(key) => {
+                let _ = out.keys.remove(key)
+            },
+            Edit::Configure(change) => {
+                out = out.apply(change)
+            },
+        }
+    }
+    out
+}
+
+test "edits run in order and leave the base untouched" {
+    let base = Settings()
+    assert(main(base, []) == base)
+    let result = main(
+        base,
+        [
+            Edit::After(["lint", "files"]),
+            Edit::Before(["git"]),
+            Edit::Disable("files"),
+            Edit::Bind(["F1": "docs", "F2": "rename"]),
+            Edit::Unbind("F2"),
+            Edit::Configure(Patch(font: FontEdit::Clear, ruler: Some(0))),
+        ],
+    )
+    assert(result == Settings(plugins: ["git", "lint"], keys: ["F1": "docs"], font: None, ruler: 0))
+    assert(base == Settings())
+}
+
+test "independent workspace patches preserve omissions" {
+    let base = Settings()
+    let project = Patch(wrap: Some(false), font: FontEdit::Set("Code"))
+    let local = Patch(ruler: Some(0))
+    assert(base.apply(Patch()) == base)
+    assert(base.apply(project).apply(local) == Settings(wrap: false, ruler: 0, font: Some("Code")))
+}

@@ -177,7 +177,8 @@ impl Sub {
                  --check <path.mr>] [--json] (see `morrow interface --help`)"
             }
             Self::Config => {
-                "morrow config eval|diff|schema [options] <file.mr> (see `morrow config --help`)"
+                "morrow config eval|diff|schema|explain [options] <file.mr> (see `morrow config \
+                 --help`)"
             }
             Self::Repl => {
                 "morrow repl [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>]"
@@ -252,7 +253,7 @@ Commands:
   explain   Explain an error code with a broken and a fixed example
   bindgen   Generate typed host bindings (Rust, Go, TS, Python, Swift, C#, Zig)
   interface Generate a .mr host interface from MCP tools/list or JSON Schema
-  config    Evaluate a pure config export to JSON/YAML/TOML/KDL, diff, or schema
+  config    Evaluate, compare, describe, or explain a pure configuration
   repl      Start an interactive type-checked Morrow shell
   skills    List, inspect, or install bundled AI agent skills
   init      Scaffold a host app with a typed interface, generated bindings, a
@@ -882,12 +883,14 @@ No `morrow.toml` is read: pass every imported module with --lib.
 
 const CONFIG_HELP: &str = "\
 Evaluate a pure config export and write it as JSON, YAML, TOML, or KDL; compare two
-configs semantically; or print the JSON Schema of a config.
+configs semantically; print the JSON Schema of a config; or explain where one input
+value came from.
 
 Usage:
   morrow config eval [options] <file.mr>
   morrow config diff [options] <old.mr> <new.mr>
   morrow config schema [options] <file.mr>
+  morrow config explain [options] <file.mr> <param.path>
 
 Common options:
   --fn <export>         Exported function to evaluate (default: main)
@@ -912,10 +915,34 @@ diff options:
   --arg <name>=<json>   Pass the same typed JSON argument to both configs
   --json                Print the diff as JSON (RFC 6902-style operations)
   --exit-code           Exit 1 when the configs differ (default: exit 0)
+  --fuel, --memory, --depth   As for eval, per config
 
 schema options:
   --of output|input     Describe the export's value (default; an outer
                         `Result<T, String>` describes T) or its parameters object
+  --strict              With `--of input`: the strict input schema, as checked
+                        by strict composition
+
+Strict input options (eval, diff, explain):
+  --strict              Check sparse layers, apply declared defaults, then run
+                        the export. Later writes replace earlier ones. Records
+                        combine by field. Lists and maps replace as a unit.
+  --layer <file>        Add a layer: a JSON object of named arguments, or a
+                        .toml, .yaml, .yml, or .kdl file converted to JSON by a
+                        sandboxed std.* adapter under the same limits (repeatable,
+                        in order; implies --strict)
+  --deny-conflicts      Fail when two layers set the same value differently
+                        (implies --strict)
+  With --strict, all `--arg` values form one final layer and a name may appear
+  only once. Layers and `--arg` values may hold at most 4 MiB in all, and a
+  command takes at most 64 layers, counting the `--arg` layer.
+
+explain options:
+  <param.path>          The input value to explain, starting with the parameter
+                        name, such as `opts.web.port`
+  --json                Print the explanation as JSON
+  explain always composes strictly and evaluates the export first, so a value
+  that breaks a contract is reported instead of explained.
 
 A config export must be pure: `morrow config` refuses, before running anything, an
 export from which any `extern fn` is reachable. An export returning
@@ -1673,6 +1700,19 @@ pub struct ConfigArg {
     pub json: String,
 }
 
+/// Most layers one `morrow config` command composes, counting the `--arg` layer.
+pub const MAX_CONFIG_LAYERS: usize = 64;
+
+/// Strict input composition: `--strict`, `--layer`, and `--deny-conflicts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigCompose {
+    /// Compose arguments strictly (given `--strict`, or implied by the other two flags).
+    pub strict: bool,
+    /// `--layer` files, in order.
+    pub layers: Vec<PathBuf>,
+    pub deny_conflicts: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigEvalArgs {
     pub libs: Vec<Lib>,
@@ -1680,6 +1720,7 @@ pub struct ConfigEvalArgs {
     pub export: String,
     pub format: ConfigFormat,
     pub args: Vec<ConfigArg>,
+    pub compose: ConfigCompose,
     pub stamp: bool,
     pub check: Option<PathBuf>,
     pub output: Option<PathBuf>,
@@ -1693,6 +1734,7 @@ pub struct ConfigDiffArgs {
     pub new: PathBuf,
     pub export: String,
     pub args: Vec<ConfigArg>,
+    pub compose: ConfigCompose,
     pub json: bool,
     pub exit_code: bool,
     pub limits: LimitArgs,
@@ -1711,6 +1753,22 @@ pub struct ConfigSchemaArgs {
     pub input: PathBuf,
     pub export: String,
     pub of: SchemaOf,
+    /// `--strict`: the strict input schema (only with `--of input`).
+    pub strict: bool,
+}
+
+/// `morrow config explain`: always strict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigExplainArgs {
+    pub libs: Vec<Lib>,
+    pub input: PathBuf,
+    /// The input value to explain, starting with the parameter name (`opts.web.port`).
+    pub path: String,
+    pub export: String,
+    pub args: Vec<ConfigArg>,
+    pub compose: ConfigCompose,
+    pub json: bool,
+    pub limits: LimitArgs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1718,6 +1776,7 @@ pub enum ConfigArgs {
     Eval(ConfigEvalArgs),
     Diff(ConfigDiffArgs),
     Schema(ConfigSchemaArgs),
+    Explain(ConfigExplainArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1824,6 +1883,7 @@ impl Command {
             Self::Fix(a) => a.json,
             Self::Interface(a) => a.json,
             Self::Config(ConfigArgs::Diff(a)) => a.json,
+            Self::Config(ConfigArgs::Explain(a)) => a.json,
             Self::Skills(SkillsArgs::List(a)) => a.json,
             Self::Skills(SkillsArgs::Show(a)) => a.json,
             Self::Skills(SkillsArgs::Install(a)) => a.json,
@@ -2833,6 +2893,9 @@ struct ConfigFlags {
     json: bool,
     exit_code: bool,
     of: Option<SchemaOf>,
+    strict: bool,
+    layers: Vec<PathBuf>,
+    deny_conflicts: bool,
     /// Flags given, for rejecting the ones the chosen command does not take.
     seen: Vec<String>,
     positionals: Vec<String>,
@@ -2893,6 +2956,7 @@ fn parse_config_flags(t: &mut Tokens) -> Result<Option<ConfigFlags>, UsageError>
                 .args
                 .push(parse_config_arg(t.sub, &t.value(&name, inline)?)?),
             "--check" => flags.check = Some(PathBuf::from(t.value(&name, inline)?)),
+            "--layer" => flags.layers.push(PathBuf::from(t.value(&name, inline)?)),
             "-o" | "--output" => flags.output = Some(PathBuf::from(t.value(&name, inline)?)),
             "--fuel" | "--memory" | "--depth" => {
                 let value = t.value(&name, inline)?;
@@ -2911,12 +2975,14 @@ fn parse_config_flags(t: &mut Tokens) -> Result<Option<ConfigFlags>, UsageError>
                     }
                 });
             }
-            "--pretty" | "--stamp" | "--json" | "--exit-code" => {
+            "--pretty" | "--stamp" | "--json" | "--exit-code" | "--strict" | "--deny-conflicts" => {
                 t.switch(&name, inline.as_ref())?;
                 match name.as_str() {
                     "--pretty" => flags.pretty = true,
                     "--stamp" => flags.stamp = true,
                     "--json" => flags.json = true,
+                    "--strict" => flags.strict = true,
+                    "--deny-conflicts" => flags.deny_conflicts = true,
                     _ => flags.exit_code = true,
                 }
             }
@@ -2945,6 +3011,30 @@ impl ConfigFlags {
     fn export(&mut self) -> String {
         self.export.take().unwrap_or_else(|| String::from("main"))
     }
+
+    /// The strict composition flags. `--layer` and `--deny-conflicts` imply `--strict`;
+    /// `always` makes it strict regardless (`explain`).
+    fn compose(&mut self, sub: Option<Sub>, always: bool) -> Result<ConfigCompose, UsageError> {
+        let layers = std::mem::take(&mut self.layers);
+        let strict = always || self.strict || self.deny_conflicts || !layers.is_empty();
+        let count = layers
+            .len()
+            .saturating_add(usize::from(strict && !self.args.is_empty()));
+        if count > MAX_CONFIG_LAYERS {
+            return Err(UsageError::new(
+                sub,
+                format!(
+                    "too many layers: {count} (at most {MAX_CONFIG_LAYERS}, counting the \
+                     `--arg` layer)"
+                ),
+            ));
+        }
+        Ok(ConfigCompose {
+            strict,
+            layers,
+            deny_conflicts: self.deny_conflicts,
+        })
+    }
 }
 
 fn config_positionals(
@@ -2969,17 +3059,20 @@ fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
     let Some(action) = t.items.next() else {
         return Err(UsageError::new(
             t.sub,
-            "missing config command (`eval`, `diff`, or `schema`)",
+            "missing config command (`eval`, `diff`, `schema`, or `explain`)",
         ));
     };
     let help = Ok(Command::Help(Some(Sub::Config)));
     if matches!(action.as_str(), "-h" | "--help" | "help") {
         return help;
     }
-    if !matches!(action.as_str(), "eval" | "diff" | "schema") {
+    if !matches!(action.as_str(), "eval" | "diff" | "schema" | "explain") {
         return Err(UsageError::new(
             t.sub,
-            format!("unknown config command `{action}` (expected `eval`, `diff`, or `schema`)"),
+            format!(
+                "unknown config command `{action}` (expected `eval`, `diff`, `schema`, or \
+                 `explain`)"
+            ),
         ));
     }
     let Some(mut flags) = parse_config_flags(t)? else {
@@ -2989,6 +3082,7 @@ fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
     let sub = t.sub;
     match action.as_str() {
         "eval" => parse_config_eval(sub, flags, positionals),
+        "explain" => parse_config_explain(sub, flags, positionals),
         "diff" => {
             flags.only(
                 sub,
@@ -3002,8 +3096,12 @@ fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
                     "--fuel",
                     "--memory",
                     "--depth",
+                    "--strict",
+                    "--layer",
+                    "--deny-conflicts",
                 ],
             )?;
+            let compose = flags.compose(sub, false)?;
             let mut paths =
                 config_positionals(sub, positionals, &["old config file", "new config file"])?
                     .into_iter();
@@ -3015,23 +3113,82 @@ fn parse_config(t: &mut Tokens) -> Result<Command, UsageError> {
                 old,
                 new,
                 args: flags.args,
+                compose,
                 json: flags.json,
                 exit_code: flags.exit_code,
                 limits: flags.limits,
             })))
         }
         _ => {
-            flags.only(sub, "schema", &["--lib", "--fn", "--of"])?;
+            flags.only(sub, "schema", &["--lib", "--fn", "--of", "--strict"])?;
             let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
             let input = paths.next().unwrap_or_default();
+            let of = flags.of.unwrap_or(SchemaOf::Output);
+            if flags.strict && of != SchemaOf::Input {
+                return Err(UsageError::new(
+                    sub,
+                    "`--strict` describes inputs only; pass `--of input` with it",
+                ));
+            }
             Ok(Command::Config(ConfigArgs::Schema(ConfigSchemaArgs {
                 export: flags.export(),
                 libs: flags.libs,
                 input,
-                of: flags.of.unwrap_or(SchemaOf::Output),
+                of,
+                strict: flags.strict,
             })))
         }
     }
+}
+
+fn parse_config_explain(
+    sub: Option<Sub>,
+    mut flags: ConfigFlags,
+    positionals: Vec<String>,
+) -> Result<Command, UsageError> {
+    flags.only(
+        sub,
+        "explain",
+        &[
+            "--lib",
+            "--fn",
+            "--arg",
+            "--json",
+            "--fuel",
+            "--memory",
+            "--depth",
+            "--strict",
+            "--layer",
+            "--deny-conflicts",
+        ],
+    )?;
+    let compose = flags.compose(sub, true)?;
+    let mut paths =
+        config_positionals(sub, positionals, &["input file", "input path to explain"])?.into_iter();
+    let input = paths.next().unwrap_or_default();
+    let path = paths.next().unwrap_or_default();
+    let Some(path) = path.to_str().map(str::to_owned) else {
+        return Err(UsageError::new(sub, "the input path must be valid UTF-8"));
+    };
+    let first = path.split(['.', '[']).next().unwrap_or_default();
+    if !is_plain_identifier(first) {
+        return Err(UsageError::new(
+            sub,
+            format!(
+                "input path `{path}` must start with a parameter name, such as `opts.web.port`"
+            ),
+        ));
+    }
+    Ok(Command::Config(ConfigArgs::Explain(ConfigExplainArgs {
+        export: flags.export(),
+        libs: flags.libs,
+        input,
+        path,
+        args: flags.args,
+        compose,
+        json: flags.json,
+        limits: flags.limits,
+    })))
 }
 
 fn parse_config_eval(
@@ -3043,10 +3200,23 @@ fn parse_config_eval(
         sub,
         "eval",
         &[
-            "--lib", "--fn", "--format", "--pretty", "--arg", "--stamp", "--check", "--output",
-            "--fuel", "--memory", "--depth",
+            "--lib",
+            "--fn",
+            "--format",
+            "--pretty",
+            "--arg",
+            "--stamp",
+            "--check",
+            "--output",
+            "--fuel",
+            "--memory",
+            "--depth",
+            "--strict",
+            "--layer",
+            "--deny-conflicts",
         ],
     )?;
+    let compose = flags.compose(sub, false)?;
     let mut paths = config_positionals(sub, positionals, &["input file"])?.into_iter();
     let input = paths.next().unwrap_or_default();
     let format = match (flags.format.unwrap_or(ConfigFormat::Json), flags.pretty) {
@@ -3077,6 +3247,7 @@ fn parse_config_eval(
         input,
         format,
         args: flags.args,
+        compose,
         stamp: flags.stamp,
         check: flags.check,
         output: flags.output,
@@ -5110,6 +5281,16 @@ mod tests {
             &["config", "diff", "a.mr"],
             &["config", "diff", "--format", "yaml", "a.mr", "b.mr"],
             &["config", "schema", "--of", "both", "a.mr"],
+            &["config", "schema", "--strict", "a.mr"],
+            &["config", "schema", "--strict", "--of", "output", "a.mr"],
+            &[
+                "config", "schema", "--layer", "l.json", "--of", "input", "a.mr",
+            ],
+            &["config", "explain", "a.mr"],
+            &["config", "explain", "a.mr", ".port"],
+            &["config", "explain", "a.mr", "opts.port", "extra"],
+            &["config", "explain", "--format", "yaml", "a.mr", "opts"],
+            &["config", "eval", "--strict=yes", "a.mr"],
         ] {
             assert!(parse(argv(bad)).is_err(), "{bad:?}");
         }
@@ -5121,5 +5302,77 @@ mod tests {
             parse(argv(&["config", "diff", "-h"])).unwrap(),
             Command::Help(Some(Sub::Config))
         );
+    }
+
+    #[test]
+    fn parses_strict_config() {
+        let cmd = parse(argv(&["config", "eval", "app.mr"])).unwrap();
+        let Command::Config(ConfigArgs::Eval(args)) = cmd else {
+            panic!("expected config eval, got {cmd:?}");
+        };
+        assert_eq!(args.compose, ConfigCompose::default());
+
+        let cmd = parse(argv(&[
+            "config",
+            "eval",
+            "--layer",
+            "base.json",
+            "--layer=prod.toml",
+            "--deny-conflicts",
+            "app.mr",
+        ]))
+        .unwrap();
+        let Command::Config(ConfigArgs::Eval(args)) = cmd else {
+            panic!("expected config eval, got {cmd:?}");
+        };
+        assert!(args.compose.strict);
+        assert!(args.compose.deny_conflicts);
+        assert_eq!(
+            args.compose.layers,
+            [PathBuf::from("base.json"), PathBuf::from("prod.toml")]
+        );
+
+        let cmd = parse(argv(&["config", "diff", "--strict", "a.mr", "b.mr"])).unwrap();
+        let Command::Config(ConfigArgs::Diff(args)) = cmd else {
+            panic!("expected config diff, got {cmd:?}");
+        };
+        assert!(args.compose.strict);
+        assert_eq!(args.compose.layers, Vec::<PathBuf>::new());
+
+        let cmd = parse(argv(&[
+            "config", "schema", "--strict", "--of", "input", "a.mr",
+        ]))
+        .unwrap();
+        let Command::Config(ConfigArgs::Schema(args)) = cmd else {
+            panic!("expected config schema, got {cmd:?}");
+        };
+        assert!(args.strict);
+
+        let cmd = parse(argv(&[
+            "config",
+            "explain",
+            "--json",
+            "--arg",
+            "opts={}",
+            "a.mr",
+            "opts.web.port",
+        ]))
+        .unwrap();
+        assert!(cmd.wants_json());
+        let Command::Config(ConfigArgs::Explain(args)) = cmd else {
+            panic!("expected config explain, got {cmd:?}");
+        };
+        assert!(args.compose.strict);
+        assert_eq!(args.path, "opts.web.port");
+        assert_eq!(args.export, "main");
+
+        let mut many: Vec<String> = ["config", "eval"].map(String::from).to_vec();
+        for i in 0..MAX_CONFIG_LAYERS {
+            many.push(format!("--layer=l{i}.json"));
+        }
+        many.push(String::from("a.mr"));
+        assert!(parse(many.clone()).is_ok());
+        many.insert(2, String::from("--arg=x=1"));
+        assert!(parse(many).is_err());
     }
 }

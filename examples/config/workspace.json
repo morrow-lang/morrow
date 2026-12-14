@@ -1,0 +1,9 @@
+{
+  "base": { "wrap": false },
+  "edits": [
+    { "Before": ["git"] },
+    { "After": ["lint"] },
+    { "Bind": { "F1": "docs", "F2": "rename" } },
+    { "Configure": { "font": "Clear" } }
+  ]
+}

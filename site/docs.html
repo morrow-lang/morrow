@@ -67,7 +67,7 @@
               <li><a href="#first-script">First script</a></li>
               <li><a href="#manifest">morrow.toml</a></li>
               <li><a href="#cli">CLI reference</a></li>
-              <li><a href="#cli-config">morrow config eval, diff, and schema</a></li>
+              <li><a href="#cli-config">morrow config eval, diff, schema and explain</a></li>
               <li><a href="#repl">Interactive REPL</a></li>
               <li><a href="#skills">Bundled AI agent skills</a></li>
               <li><a href="#standalone">Standalone capability-gated scripts</a></li>
@@ -374,12 +374,14 @@ depth = 64                   # call frames
         <p>A file's root module name is its file stem, or <code>main</code> if the stem is not a valid identifier. <code>morrow run</code> detects bytecode by the <code>MRBC</code> magic bytes or the <code>.mrb</code> extension.</p>
 
         <h3 id="cli-config">Config evaluation, diff, and JSON Schema</h3>
-        <p>All three config commands take <code>--fn &lt;export&gt;</code> (default <code>main</code>) and repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>. Evaluation rejects exports that can reach an <code>extern fn</code> before running them. An outer <code>Result&lt;T, String&gt;</code> yields the value on <code>Ok</code> and fails with the supplied message on <code>Err</code>.</p>
+        <p>All config commands take <code>--fn &lt;export&gt;</code> (default <code>main</code>) and repeatable <code>--lib &lt;name&gt;=&lt;path&gt;</code>. Evaluation rejects exports that can reach an <code>extern fn</code> before running them. An outer <code>Result&lt;T, String&gt;</code> yields the value on <code>Ok</code> and fails with the supplied message on <code>Err</code>.</p>
         <div class="table-scroll">
           <table class="ref">
             <thead><tr><th>Command</th><th>Options</th></tr></thead>
             <tbody>
               <tr><td><code>config eval</code></td><td><code>--format json|yaml|toml|kdl</code> (default JSON), <code>--pretty</code> (JSON), repeatable <code>--arg &lt;name&gt;=&lt;json&gt;</code>, and <code>--fuel</code>, <code>--memory</code>, <code>--depth</code> to override the execution limits.</td></tr>
+              <tr><td><code>config eval</code> and <code>diff</code></td><td>Use <code>--strict</code> for checked fields and defaults. Repeat <code>--layer &lt;file&gt;</code> for sparse JSON, TOML, YAML or KDL. Later writes win unless you pass <code>--deny-conflicts</code>. Files precede the final <code>--arg</code> layer. Both flags imply strict mode.</td></tr>
+              <tr><td><code>config explain</code></td><td><code>morrow config explain app.mr opts.web.port --layer shared.json --json</code> reports observed writes after validation. <code>config schema --of input --strict</code> describes a complete document.</td></tr>
               <tr><td><code>config eval</code> files</td><td><code>-o</code> or <code>--output</code> writes atomically. <code>--check &lt;path&gt;</code> compares exact bytes and exits 1 on drift. <code>--stamp</code> adds a source path and canonical JSON SHA-256 comment to YAML, TOML, or KDL.</td></tr>
               <tr><td><code>config diff</code></td><td>Repeatable <code>--arg &lt;name&gt;=&lt;json&gt;</code> passes the same typed arguments to both exports. <code>--json</code> prints RFC 6902-style changes. <code>--exit-code</code> returns 1 when values differ.</td></tr>
               <tr><td><code>config schema</code></td><td><code>--of output</code> (default) describes the value inside an outer <code>Result</code>. <code>--of input</code> describes an object keyed by parameter name. Both emit Draft 2020-12 JSON Schema from types without evaluating the export.</td></tr>
@@ -2218,6 +2220,7 @@ for args in events {
         <p>For cancellation or deferred calls, use <code>session.invoke("update", &amp;args, limits)?.capture(TranscriptCapture::OnFailure)</code>. Resume in slices and take the transcript before propagating a trap. Dropping the invocation cancels unfinished work. See the <a href="https://github.com/morrow-lang/morrow/blob/v1.3.0/crates/morrow/examples/session.rs">runnable Rust example</a> and <a href="https://github.com/morrow-lang/morrow/blob/v1.3.0/benchmarks/zeile.md">Zeile measurements</a>.</p>
 
         <h4 id="rust-config">Pure config evaluation and output</h4>
+        <p>Enable <code>strict-config</code> to compile sources with <code>morrow::config::ConfigProgram</code>. Call <code>compose</code> with ordered layers and pass the arguments to <code>ConfigSession::eval</code> for full validation. Use capacity zero to reuse the VM without keeping results. Image-only hosts can enable just <code>config-cache</code>. See the <a href="https://github.com/morrow-lang/morrow/blob/main/docs/configuration.md">configuration guide</a>.</p>
         <p>Use <code>morrow::eval_pure&lt;T&gt;</code> with a compiled program and a Rust type that implements <code>FromValue</code>. It rejects reachable host functions, unwraps an outer Morrow <code>Result</code>, and returns <code>ConfigError::Domain</code> for <code>Err</code>. Use <code>morrow::eval_config_source&lt;T&gt;</code> with the <code>compiler</code> feature to compile and evaluate in one call. It also returns the program and the augmented source set.</p>
         <pre data-lang="rust" data-title="morrow config API">
 pub fn eval_pure&lt;T: FromValue&gt;(

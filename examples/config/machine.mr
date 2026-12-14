@@ -1,0 +1,115 @@
+/// Compose inputs before computing any firewall rules.
+pub type Port = Int where self >= 1 && self <= 65535
+
+pub record Web {
+    enabled: Bool = false,
+    port: Port = 8080,
+    public: Bool = false,
+    banner: Option<String> = None,
+}
+
+pub record Machine {
+    web: Web = Web(),
+    packages: List<String> = ["ca-certificates"],
+    extraPorts: List<Int> = [],
+}
+
+pub record Plan {
+    web: Web,
+    firewall: List<Int>,
+    packages: List<String>,
+}
+
+pub pure fn main(machine: Machine) -> Result<Plan, String> {
+    let web = machine.web
+    if web.public && !web.enabled {
+        return Err("machine.web.public requires an enabled web service")
+    }
+    let mut ports = machine.extraPorts
+    for i in 0..ports.len() {
+        if Port.of(ports[i]).is_none() {
+            return Err(f"machine.extraPorts[{i}] must be between 1 and 65535")
+        }
+    }
+    if web.public {
+        ports.push(web.port)
+    }
+    let packages = if web.enabled {
+        machine.packages.concat(["nginx"])
+    } else {
+        machine.packages
+    }
+    Ok(Plan(web: web, firewall: ports.sort().unique(), packages: packages.unique()))
+}
+
+/// A programmable profile can update one field in a nested record.
+pure fn secure(base: Machine) -> Machine {
+    Machine(..base, web: Web(..base.web, enabled: true, public: true, port: 443))
+}
+
+test "derive from the last service port" {
+    let base = Machine(extraPorts: [22])
+    let production = secure(base)
+    let Ok(plan) = main(production) else {
+        assert(false)
+        return
+    }
+    assert(plan.firewall == [22, 443])
+    assert(base.web.port == 8080)
+    assert(plan.packages == ["ca-certificates", "nginx"])
+}
+
+test "reject inconsistent settings and name an invalid port" {
+    assert(main(Machine(web: Web(public: true))).is_err())
+    assert(main(Machine(extraPorts: [80, 0])) == Err("machine.extraPorts[1] must be between 1 and 65535"))
+}
+
+/// Only Install can create a service. SetPort edits an existing entry.
+pub record Service {
+    owner: String,
+    web: Web = Web(),
+}
+
+pub enum Change {
+    Install(String, Service),
+    SetPort(String, Int),
+    Remove(String),
+}
+
+pub pure fn services(base: Map<String, Service>, changes: List<Change>) -> Result<Map<String, Service>, String> {
+    let mut out = base
+    for change in changes {
+        match change {
+            Change::Install(name, service) => {
+                if out.get(name).is_some() {
+                    return Err(f"service {name} already installed")
+                }
+                out.insert(name, service)
+            },
+            Change::SetPort(name, value) => {
+                let Some(service) = out.get(name) else {
+                    return Err(f"unknown service {name}")
+                }
+                let Some(port) = Port.of(value) else {
+                    return Err(f"invalid port for service {name}")
+                }
+                let web = Web(..service.web, port: port)
+                out.insert(name, Service(..service, web: web))
+            },
+            Change::Remove(name) => {
+                let _ = out.remove(name)
+            },
+        }
+    }
+    Ok(out)
+}
+
+test "named service updates keep required fields" {
+    let setup = Change::Install("docs", Service(owner: "team"))
+    let edit = Change::SetPort("docs", 8443)
+    let expected = Service(owner: "team", web: Web(port: 8443))
+    assert(services([:], [setup, edit]) == Ok(["docs": expected]))
+    assert(services([:], [setup, setup]).is_err())
+    assert(services([:], [edit]).is_err())
+    assert(services([:], [setup, Change::Remove("docs")]) == Ok([:]))
+}

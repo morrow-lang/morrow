@@ -1,22 +1,24 @@
 //! `morrow config`: evaluate pure config exports to JSON, YAML, TOML, or KDL, compare two
-//! configs semantically, and print a config's JSON Schema. All I/O happens here; evaluation,
-//! rendering, diffing, and schema generation live in `morrow::config`.
+//! configs semantically, print a config's JSON Schema, and explain where a strictly composed
+//! input value came from. All I/O happens here; evaluation, composition, rendering, diffing,
+//! and schema generation live in `morrow::config`.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::Path;
 use std::sync::Arc;
 
+use morrow::config::{ComposeOptions, ConfigInput, ConfigLayer, ConfigProgram};
 use morrow::{
     CompileLimits, CompileOptions, ConfigError, ConfigFormat, FnSig, HostValue, Limits, Program,
     SourceSet, SymbolKind, TypeRef,
 };
 
 use crate::args::{
-    ConfigArg, ConfigArgs, ConfigDiffArgs, ConfigEvalArgs, ConfigSchemaArgs, Lib, LimitArgs,
-    SchemaOf,
+    ConfigArg, ConfigArgs, ConfigCompose, ConfigDiffArgs, ConfigEvalArgs, ConfigExplainArgs,
+    ConfigSchemaArgs, Lib, LimitArgs, SchemaOf,
 };
 use crate::bindgen::param_names;
 use crate::commands::{discover, read_text};
@@ -27,6 +29,7 @@ pub fn config(args: &ConfigArgs) -> Result<(), Failure> {
         ConfigArgs::Eval(a) => eval(a),
         ConfigArgs::Diff(a) => diff(a),
         ConfigArgs::Schema(a) => schema(a),
+        ConfigArgs::Explain(a) => explain(a),
     }
 }
 
@@ -66,26 +69,61 @@ fn compile(input: &Path, libs: &[Lib], json: bool) -> Result<Compiled, Failure> 
     })
 }
 
+/// The signature of `export`, or an error naming the exports there are.
+fn export_signature<'p>(program: &'p Program, export: &str) -> Result<&'p FnSig, Failure> {
+    if let Some((_, func)) = program.find_export(export) {
+        return Ok(&func.sig);
+    }
+    let exports: Vec<&str> = program
+        .funcs
+        .iter()
+        .filter(|f| f.is_export)
+        .map(|f| f.name.as_str())
+        .collect();
+    let available = if exports.is_empty() {
+        String::from("the config has no `pub fn` exports")
+    } else {
+        format!("available exports: {}", exports.join(", "))
+    };
+    Err(Failure::Error(format!(
+        "export `{export}` not found; {available}"
+    )))
+}
+
+/// Run the pure `export` and return its value with its (unwrapped) type. A trap is reported
+/// against `sources` (as JSON on stdout when `json`).
+fn run_pure(
+    program: &Arc<Program>,
+    sources: &SourceSet,
+    export: &str,
+    args: &[HostValue],
+    limits: Limits,
+    json: bool,
+) -> Result<(HostValue, TypeRef), Failure> {
+    match morrow::eval_pure_value(program, export, args, limits) {
+        Ok(outcome) => {
+            let ty = morrow::export_output_type(program, export)
+                .ok_or_else(|| Failure::Error(format!("export `{export}` not found")))?;
+            Ok((outcome.value, ty))
+        }
+        Err(ConfigError::Trap(trap)) => {
+            if json {
+                report::stdout(&report::trap_json(&trap))?;
+            } else {
+                report::stderr(&report::render_trap(&trap, Some(sources), Stream::Stderr));
+            }
+            Err(Failure::Reported)
+        }
+        Err(err @ ConfigError::ImpureExport { .. }) => Err(Failure::Error(format!(
+            "{err}; `morrow config` evaluates only exports that reach no `extern fn`"
+        ))),
+        Err(err) => Err(config_failure(&err)),
+    }
+}
+
 impl Compiled {
     fn signature(&self, export: &str) -> Result<&FnSig, Failure> {
-        if let Some((_, func)) = self.program.find_export(export) {
-            return Ok(&func.sig);
-        }
-        let exports: Vec<&str> = self
-            .program
-            .funcs
-            .iter()
-            .filter(|f| f.is_export)
-            .map(|f| f.name.as_str())
-            .collect();
-        let available = if exports.is_empty() {
-            String::from("the config has no `pub fn` exports")
-        } else {
-            format!("available exports: {}", exports.join(", "))
-        };
-        Err(Failure::Error(format!(
-            "export `{export}` not found; {available}"
-        )))
+        export_signature(&self.program, export)
     }
 
     /// Source names of `export`'s parameters (`arg0`, `arg1`, ... if they cannot be found).
@@ -175,31 +213,319 @@ impl Compiled {
         json: bool,
     ) -> Result<(HostValue, TypeRef), Failure> {
         let args = self.arguments(export, given)?;
-        let limits = limits.resolve(self.limits);
-        match morrow::eval_pure_value(&self.program, export, &args, limits) {
-            Ok(outcome) => {
-                let ty = morrow::export_output_type(&self.program, export)
-                    .ok_or_else(|| Failure::Error(format!("export `{export}` not found")))?;
-                Ok((outcome.value, ty))
-            }
-            Err(ConfigError::Trap(trap)) => {
-                if json {
-                    report::stdout(&report::trap_json(&trap))?;
-                } else {
-                    report::stderr(&report::render_trap(
-                        &trap,
-                        Some(&self.sources),
-                        Stream::Stderr,
-                    ));
-                }
-                Err(Failure::Reported)
-            }
-            Err(err @ ConfigError::ImpureExport { .. }) => Err(Failure::Error(format!(
-                "{err}; `morrow config` evaluates only exports that reach no `extern fn`"
-            ))),
-            Err(err) => Err(config_failure(&err)),
+        run_pure(
+            &self.program,
+            &self.sources,
+            export,
+            &args,
+            limits.resolve(self.limits),
+            json,
+        )
+    }
+}
+
+// ----- strict composition -----------------------------------------------------------------
+
+/// Most bytes the `--layer` files and `--arg` values of one command may hold together.
+const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Name of the final layer built from every `--arg`.
+const ARG_LAYER: &str = "--arg";
+
+/// A config compiled for strict input composition.
+struct Strict {
+    config: ConfigProgram,
+    /// The project's `[limits]`, the defaults for `--fuel`, `--memory`, and `--depth`.
+    limits: Limits,
+}
+
+fn compile_strict(input: &Path, libs: &[Lib], json: bool) -> Result<Strict, Failure> {
+    let text = read_text(input)?;
+    let (user_sources, root, manifest) = discover(input, &text, libs)?;
+    let config = ConfigProgram::compile(&user_sources, &root, &options()).map_err(|err| {
+        report::diagnostics(&err, err.sources(), json, "compile");
+        Failure::Reported
+    })?;
+    Ok(Strict {
+        config,
+        limits: manifest.map_or_else(Limits::default, |m| m.limits),
+    })
+}
+
+impl Strict {
+    /// Compose `export`'s arguments from `layers`, explaining `explain` when given.
+    fn compose(
+        &self,
+        export: &str,
+        layers: &Layers,
+        compose: &ConfigCompose,
+        explain: Option<&str>,
+    ) -> Result<ConfigInput, Failure> {
+        export_signature(self.config.program(), export)?;
+        let layers = layers.as_layers();
+        let mut options = ComposeOptions::default().deny_conflicts(compose.deny_conflicts);
+        options.explain = explain;
+        self.config
+            .compose(export, &layers, options)
+            .map_err(|err| Failure::Error(err.to_string()))
+    }
+
+    /// Run `export` on composed arguments, which enforces the config's contracts.
+    fn evaluate(
+        &self,
+        export: &str,
+        args: &[HostValue],
+        limits: LimitArgs,
+        json: bool,
+    ) -> Result<(HostValue, TypeRef), Failure> {
+        run_pure(
+            self.config.program(),
+            self.config.sources(),
+            export,
+            args,
+            limits.resolve(self.limits),
+            json,
+        )
+    }
+}
+
+/// How a layer file is written, from its extension. Anything else is read as JSON.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayerFormat {
+    Json,
+    Toml,
+    Yaml,
+    Kdl,
+}
+
+impl LayerFormat {
+    fn of(path: &Path) -> Self {
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        if ext.eq_ignore_ascii_case("toml") {
+            Self::Toml
+        } else if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+            Self::Yaml
+        } else if ext.eq_ignore_ascii_case("kdl") {
+            Self::Kdl
+        } else {
+            Self::Json
         }
     }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Json => "JSON",
+            Self::Toml => "TOML",
+            Self::Yaml => "YAML",
+            Self::Kdl => "KDL",
+        }
+    }
+
+    /// A pure guest module whose `convert` export turns this format into JSON with the
+    /// bundled `std.*` parser, so untrusted layer text is parsed inside the metered VM.
+    const fn adapter(self) -> &'static str {
+        match self {
+            Self::Json => "pub fn convert(text: String) -> String { text }\n",
+            Self::Toml => {
+                "import std.toml\n\npub fn convert(text: String) -> Result<String, String> {\n    \
+                 toml.to_json(text).map_err(|e| f\"line {e.line}: {e.message}\")\n}\n"
+            }
+            Self::Yaml => {
+                "import std.yaml\n\npub fn convert(text: String) -> Result<String, String> {\n    \
+                 yaml.to_json(text)\n}\n"
+            }
+            Self::Kdl => {
+                "import std.kdl\n\npub fn convert(text: String) -> Result<String, String> {\n    \
+                 kdl.to_json(text)\n}\n"
+            }
+        }
+    }
+}
+
+/// Converts non-JSON layers, compiling each format's adapter once.
+struct Adapters {
+    limits: Limits,
+    compiled: Vec<(LayerFormat, Arc<Program>)>,
+}
+
+impl Adapters {
+    fn program(&mut self, format: LayerFormat) -> Result<Arc<Program>, Failure> {
+        if let Some((_, program)) = self.compiled.iter().find(|(f, _)| *f == format) {
+            return Ok(Arc::clone(program));
+        }
+        let internal = |err: &dyn std::fmt::Display| {
+            Failure::Error(format!(
+                "internal error: cannot build the {} layer adapter: {err}",
+                format.name()
+            ))
+        };
+        let mut sources = SourceSet::new();
+        sources
+            .add("layer_adapter", format.adapter())
+            .map_err(|err| internal(&err))?;
+        let (program, _) = morrow::compile_with_sources(&sources, "layer_adapter", &options())
+            .map_err(|err| internal(&err))?;
+        self.compiled.push((format, Arc::clone(&program)));
+        Ok(program)
+    }
+
+    /// The JSON text of the layer `path` holds, run under the caller's limits.
+    fn convert(
+        &mut self,
+        path: &Path,
+        format: LayerFormat,
+        text: String,
+    ) -> Result<String, Failure> {
+        if format == LayerFormat::Json {
+            return Ok(text);
+        }
+        let program = self.program(format)?;
+        let failed = |err: &dyn std::fmt::Display| {
+            Failure::Error(format!(
+                "cannot read layer `{}` as {}: {err}",
+                path.display(),
+                format.name()
+            ))
+        };
+        let outcome = match morrow::eval_pure_value(
+            &program,
+            "convert",
+            &[HostValue::String(text)],
+            self.limits,
+        ) {
+            Ok(outcome) => outcome,
+            Err(ConfigError::Domain(message)) => return Err(failed(&message)),
+            Err(err) => return Err(failed(&err)),
+        };
+        match outcome.value {
+            HostValue::String(json) => Ok(json),
+            _ => Err(failed(&"the adapter did not return a string")),
+        }
+    }
+}
+
+/// The layers of one command in order: each `--layer` file, then one layer of every `--arg`.
+struct Layers {
+    layers: Vec<(String, String)>,
+}
+
+impl Layers {
+    /// Read and convert the layers, at most [`MAX_INPUT_BYTES`] in all. Adapters run under
+    /// `limits`.
+    fn load(compose: &ConfigCompose, args: &[ConfigArg], limits: Limits) -> Result<Self, Failure> {
+        let mut budget = MAX_INPUT_BYTES;
+        let mut converted = MAX_INPUT_BYTES;
+        let mut adapters = Adapters {
+            limits,
+            compiled: Vec::new(),
+        };
+        let mut layers = Vec::with_capacity(compose.layers.len().saturating_add(1));
+        for path in &compose.layers {
+            let bytes = read_bounded(path, &mut budget)?;
+            let text = String::from_utf8(bytes).map_err(|_| {
+                Failure::Error(format!("layer `{}` is not valid UTF-8", path.display()))
+            })?;
+            let json = adapters.convert(path, LayerFormat::of(path), text)?;
+            let label = path.display().to_string();
+            converted = converted
+                .checked_sub(json.len().saturating_add(label.len()))
+                .ok_or_else(|| input_too_large(&label))?;
+            layers.push((label, json));
+        }
+        if !args.is_empty() {
+            layers.push((
+                String::from(ARG_LAYER),
+                arg_layer(args, budget.min(converted.saturating_sub(ARG_LAYER.len())))?,
+            ));
+        }
+        Ok(Self { layers })
+    }
+
+    fn as_layers(&self) -> Vec<ConfigLayer<'_>> {
+        self.layers
+            .iter()
+            .map(|(name, json)| ConfigLayer { name, json })
+            .collect()
+    }
+}
+
+fn input_too_large(at: &str) -> Failure {
+    Failure::Error(format!(
+        "layers and `--arg` values hold more than {} MiB in all (at {at})",
+        MAX_INPUT_BYTES / (1024 * 1024)
+    ))
+}
+
+/// Read `path`, charging its size to `budget`, without ever reading past the budget.
+fn read_bounded(path: &Path, budget: &mut usize) -> Result<Vec<u8>, Failure> {
+    let shown = path.display();
+    let cannot = |err: io::Error| Failure::Error(format!("cannot read layer `{shown}`: {err}"));
+    let file = fs::File::open(path).map_err(cannot)?;
+    let cap = u64::try_from(*budget).unwrap_or(u64::MAX).saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(cap).read_to_end(&mut bytes).map_err(cannot)?;
+    *budget = budget
+        .checked_sub(bytes.len())
+        .ok_or_else(|| input_too_large(&format!("layer `{shown}`")))?;
+    Ok(bytes)
+}
+
+/// One JSON object of every `--arg`, each value checked to be exactly one JSON value.
+fn arg_layer(args: &[ConfigArg], budget: usize) -> Result<String, Failure> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut out = String::from("{");
+    for arg in args {
+        if !names.insert(&arg.name) {
+            return Err(Failure::Error(format!(
+                "`--arg {}` is given more than once",
+                arg.name
+            )));
+        }
+        let bytes = arg
+            .name
+            .len()
+            .saturating_add(arg.json.len())
+            .saturating_add(4)
+            .saturating_add(usize::from(names.len() > 1));
+        if bytes > budget.saturating_sub(out.len()) {
+            return Err(input_too_large(&format!("`--arg {}`", arg.name)));
+        }
+        if names.len() > 1 {
+            out.push(',');
+        }
+        // Names are identifiers (checked while parsing), so they need no escaping.
+        let _ = write!(out, "\"{}\":{}", arg.name, arg.json);
+        morrow::config::validate_config_json(&arg.json).map_err(|err| {
+            Failure::Error(format!("`--arg {}` is not valid JSON: {err}", arg.name))
+        })?;
+    }
+    out.push('}');
+    Ok(out)
+}
+
+/// Evaluate `export` of `input` with legacy `--arg` decoding, or composed strictly.
+fn evaluate_input(
+    input: &Path,
+    libs: &[Lib],
+    export: &str,
+    args: &[ConfigArg],
+    compose: &ConfigCompose,
+    limits: LimitArgs,
+    json: bool,
+) -> Result<(Arc<Program>, HostValue, TypeRef), Failure> {
+    if !compose.strict {
+        let compiled = compile(input, libs, json)?;
+        let (value, ty) = compiled.evaluate(export, args, limits, json)?;
+        return Ok((compiled.program, value, ty));
+    }
+    let strict = compile_strict(input, libs, json)?;
+    let layers = Layers::load(compose, args, limits.resolve(strict.limits))?;
+    let composed = strict.compose(export, &layers, compose, None)?;
+    let (value, ty) = strict.evaluate(export, &composed.args, limits, json)?;
+    Ok((Arc::clone(strict.config.program()), value, ty))
 }
 
 fn config_failure(err: &ConfigError) -> Failure {
@@ -216,9 +542,10 @@ fn file_name(path: &Path) -> String {
 // ----- eval -------------------------------------------------------------------------------
 
 fn eval(a: &ConfigEvalArgs) -> Result<(), Failure> {
-    let compiled = compile(&a.input, &a.libs, false)?;
-    let (value, ty) = compiled.evaluate(&a.export, &a.args, a.limits, false)?;
-    let program = &compiled.program;
+    let (program, value, ty) = evaluate_input(
+        &a.input, &a.libs, &a.export, &a.args, &a.compose, a.limits, false,
+    )?;
+    let program = &program;
     let mut text =
         morrow::format_value(program, &ty, &value, a.format).map_err(|e| config_failure(&e))?;
     let canonical =
@@ -332,14 +659,35 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), Failure> {
 // ----- diff -------------------------------------------------------------------------------
 
 fn canonical_json(input: &Path, a: &ConfigDiffArgs) -> Result<String, Failure> {
-    let compiled = compile(input, &a.libs, a.json)?;
-    let (value, ty) = compiled.evaluate(&a.export, &a.args, a.limits, a.json)?;
-    morrow::value_to_typed_json(&compiled.program, &ty, &value).map_err(|e| config_failure(&e))
+    let (program, value, ty) = evaluate_input(
+        input, &a.libs, &a.export, &a.args, &a.compose, a.limits, a.json,
+    )?;
+    morrow::value_to_typed_json(&program, &ty, &value).map_err(|e| config_failure(&e))
 }
 
 fn diff(a: &ConfigDiffArgs) -> Result<(), Failure> {
-    let old = canonical_json(&a.old, a)?;
-    let new = canonical_json(&a.new, a)?;
+    let (old, new) = if a.compose.strict {
+        let before = compile_strict(&a.old, &a.libs, a.json)?;
+        let after = compile_strict(&a.new, &a.libs, a.json)?;
+        // Read a single snapshot. Adapters must satisfy both projects' limits.
+        let left = a.limits.resolve(before.limits);
+        let right = a.limits.resolve(after.limits);
+        let limits = Limits {
+            fuel: left.fuel.min(right.fuel),
+            memory_bytes: left.memory_bytes.min(right.memory_bytes),
+            call_depth: left.call_depth.min(right.call_depth),
+        };
+        let layers = Layers::load(&a.compose, &a.args, limits)?;
+        let render = |strict: &Strict| {
+            let input = strict.compose(&a.export, &layers, &a.compose, None)?;
+            let (value, ty) = strict.evaluate(&a.export, &input.args, a.limits, a.json)?;
+            morrow::value_to_typed_json(strict.config.program(), &ty, &value)
+                .map_err(|e| config_failure(&e))
+        };
+        (render(&before)?, render(&after)?)
+    } else {
+        (canonical_json(&a.old, a)?, canonical_json(&a.new, a)?)
+    };
     let diff = morrow::diff_json(&old, &new).map_err(|e| config_failure(&e))?;
     if a.json {
         let mut text = diff.to_json();
@@ -358,6 +706,18 @@ fn diff(a: &ConfigDiffArgs) -> Result<(), Failure> {
 // ----- schema -----------------------------------------------------------------------------
 
 fn schema(a: &ConfigSchemaArgs) -> Result<(), Failure> {
+    if a.strict {
+        let strict = compile_strict(&a.input, &a.libs, false)?;
+        export_signature(strict.config.program(), &a.export)?;
+        let mut text = strict
+            .config
+            .input_schema(&a.export)
+            .map_err(|e| config_failure(&e))?;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        return report::stdout(&text);
+    }
     let compiled = compile(&a.input, &a.libs, false)?;
     let sig = compiled.signature(&a.export)?;
     let program = &compiled.program;
@@ -374,5 +734,30 @@ fn schema(a: &ConfigSchemaArgs) -> Result<(), Failure> {
             morrow::json_schema_for_params(program, &params, Some(&format!("{title} arguments")))
         }
     };
+    report::stdout(&text)
+}
+
+// ----- explain ----------------------------------------------------------------------------
+
+fn explain(a: &ConfigExplainArgs) -> Result<(), Failure> {
+    let strict = compile_strict(&a.input, &a.libs, a.json)?;
+    let layers = Layers::load(&a.compose, &a.args, a.limits.resolve(strict.limits))?;
+    let composed = strict.compose(&a.export, &layers, &a.compose, Some(&a.path))?;
+    // Run the export first: a value that breaks a contract is an error, not an answer.
+    strict.evaluate(&a.export, &composed.args, a.limits, a.json)?;
+    let Some(explanation) = composed.explanation else {
+        return Err(Failure::Error(format!(
+            "no explanation for input path `{}`",
+            a.path
+        )));
+    };
+    let mut text = if a.json {
+        explanation.to_json()
+    } else {
+        explanation.to_string()
+    };
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
     report::stdout(&text)
 }

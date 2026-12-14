@@ -65,6 +65,19 @@ async function compilePreset(call, key, source = PRESETS[key].source) {
   return call("compile", { root: preset.root, sources: sourcesFor(preset, source) });
 }
 
+test("a machine override changes the service and firewall together", async () => {
+  const { call } = await loadRuntime();
+  const preset = PRESETS.config;
+  for (const port of [8080, 443]) {
+    const source = preset.source.replace("port: 8080", `port: ${port}`);
+    const result = await call("config_eval", { root: preset.root, sources: sourcesFor(preset, source) });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const plan = JSON.parse(result.json);
+    assert.equal(plan.port, port);
+    assert.deepEqual(plan.firewall, [port]);
+  }
+});
+
 test("the module imports nothing from its host", async () => {
   const runtime = await loadRuntime();
   assert.deepEqual(runtime.imports, []);

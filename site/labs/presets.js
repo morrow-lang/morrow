@@ -306,6 +306,15 @@ pub fn complete(ctx: zdeck.Context) -> List<zdeck.Candidate> {
 import std.size
 import std.net
 
+record Web {
+    port: Int = 8000,
+    public: Bool = false,
+}
+
+pure fn production(base: Web) -> Web {
+    Web(..base, public: true)
+}
+
 pub record Probe {
     path: String,
     interval_ms: Int,
@@ -316,6 +325,7 @@ pub record Deployment {
     image: String,
     replicas: Int,
     port: Int,
+    firewall: List<Int>,
     timeout_ms: Int,
     memory_limit_bytes: Int,
     allow_cidrs: List<String>,
@@ -333,11 +343,13 @@ pub fn main() -> Result<Deployment, String> {
     if replicas < 1 || replicas > 20 {
         return Err("replicas must be between 1 and 20")
     }
+    let web = Web(..production(Web()), port: 8080)
     Ok(Deployment(
         name: "checkout-api",
         image: "ghcr.io/acme/checkout:1.42.0",
         replicas: replicas,
-        port: 8080,
+        port: web.port,
+        firewall: if web.public { [web.port] } else { [] },
         timeout_ms: duration.parse("30s")?,
         memory_limit_bytes: size.parse("512MiB")?,
         allow_cidrs: [net.format_cidr(internal), net.format_cidr(office)],

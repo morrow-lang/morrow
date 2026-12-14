@@ -21,11 +21,17 @@ morrow config schema deploy.mr --of output                          # Draft 2020
 morrow config schema deploy.mr --of input                           # JSON Schema for export parameters
 ```
 
+## Compose inputs
+
+Use `morrow config eval app.mr --layer shared.json --layer local.toml` for sparse data. Each document names the parameters. Later layers override individual record fields. Lists, maps and options replace as a unit. Omission preserves a value and JSON null clears an option. Use `--deny-conflicts` to reject different explicit values. Compute derived settings once in the export.
+
+`morrow config schema app.mr --of input --strict` describes a complete document with field defaults and recognized integer ranges. `morrow config explain app.mr opts.web.port --layer shared.json --json` shows observed inputs. Run the export for full validation.
+
 ## Authoring guidelines
 
 - **Use typed records with defaults, field puns, `impl` helpers, and `..base` overrides** to avoid copy-pasted environment blocks and catch typos at `morrow check`. Annotate config entry points with `pub pure fn` to enforce zero host calls at compile time.
 - **Generate starter schemas from existing JSON Schema:** run `morrow interface from-json-schema schema.json --out types.mr` (`--check` in CI) to turn an existing Draft 2020-12 JSON Schema into typed Morrow records and enums.
-- **Encode value rules as refined types (v1.0):** `pub type Port = Int where self >= 1 && self <= 65535 else "a port is between 1 and 65535"` on a record field turns a bad literal such as `Listener(port: 0)` into a compile error (`E0412` with your message; `E0410` when the value cannot be proven). Convert computed or `--arg` values with `Port.of(x)`, which returns `Option<Port>`. The generated JSON Schema keeps the base type (`integer`) and does not encode the predicate, so keep runtime validation for files edited by hand.
+- **Encode value rules as refined types (v1.0):** `pub type Port = Int where self >= 1 && self <= 65535 else "a port is between 1 and 65535"` on a record field turns a bad literal such as `Listener(port: 0)` into a compile error (`E0412` with your message; `E0410` when the value cannot be proven). Convert computed or `--arg` values with `Port.of(x)`, which returns `Option<Port>`. The legacy JSON Schema keeps the base type (`integer`) and does not encode the predicate, so keep runtime validation for files edited by hand.
 - **Add `requires` / `ensures` to helpers** that derive values (`ensures result >= 1`). They always run, and a failure stops `morrow config eval` with an `AssertionFailed` trap at the broken clause instead of rendering a bad file.
 - **Return `Result<Config, String>`** when validating invariants (port ranges, non-overlapping CIDRs, valid durations/sizes). `morrow config eval` unwraps `Ok(v)` and fails cleanly with the `Err(msg)` string.
 - **Parse units and network specs with `std.*`:** `std.duration.parse("30s")`, `std.size.parse("512MiB")`, `std.net.parse_cidr("10.0.0.0/8")`, `std.url.parse(...)`, `std.cron.parse(...)`.

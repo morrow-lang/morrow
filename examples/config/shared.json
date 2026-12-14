@@ -1,0 +1,7 @@
+{
+  "machine": {
+    "web": { "enabled": true, "port": 8000, "banner": "Preview" },
+    "extraPorts": [22],
+    "packages": ["ca-certificates", "curl"]
+  }
+}
