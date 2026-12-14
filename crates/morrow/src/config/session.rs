@@ -231,25 +231,26 @@ impl ConfigSession {
         if self.capacity > 0 {
             // Consecutive hits only compare the argument once. For the rest,
             // hash once per lookup to skip long common prefixes on misses.
-            let index = if self
-                .entries
-                .front()
-                .is_some_and(|e| e.export == id && e.limits == limits && e.args == args)
+            if let Some(entry) = self.entries.front()
+                && entry.export == id
+                && entry.limits == limits
+                && entry.args == args
             {
-                Some(0)
-            } else {
-                candidate = key(args, self.budget);
-                candidate.and_then(|(hash, _)| {
-                    self.entries
-                        .iter()
-                        .enumerate()
-                        .skip(1)
-                        .find(|(_, e)| {
-                            e.export == id && e.limits == limits && e.hash == hash && e.args == args
-                        })
-                        .map(|(i, _)| i)
-                })
-            };
+                // Already most recent. Do not remove and reinsert the same entry.
+                self.stats.hits = self.stats.hits.saturating_add(1);
+                return Ok((entry.outcome.clone(), Lookup::Hit));
+            }
+            candidate = key(args, self.budget);
+            let index = candidate.and_then(|(hash, _)| {
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, e)| {
+                        e.export == id && e.limits == limits && e.hash == hash && e.args == args
+                    })
+                    .map(|(i, _)| i)
+            });
             if let Some(entry) = index.and_then(|i| self.entries.remove(i)) {
                 let outcome = entry.outcome.clone();
                 self.entries.push_front(entry);

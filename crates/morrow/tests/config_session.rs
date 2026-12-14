@@ -108,6 +108,12 @@ fn memo_is_bounded_and_evicts_the_least_recently_used() {
     assert_eq!(square(&mut memo, 1), Lookup::Miss);
     assert_eq!(square(&mut memo, 2), Lookup::Miss);
     assert_eq!(square(&mut memo, 1), Lookup::Hit);
+    let weight = memo.retained_bytes();
+    for _ in 0..8 {
+        assert_eq!(square(&mut memo, 1), Lookup::Hit);
+    }
+    assert_eq!(memo.stats().hits, 9);
+    assert_eq!(memo.retained_bytes(), weight);
     assert_eq!(square(&mut memo, 3), Lookup::Miss);
     assert_eq!(memo.cached_results(), 2);
     assert_eq!(memo.stats().evictions, 1);
