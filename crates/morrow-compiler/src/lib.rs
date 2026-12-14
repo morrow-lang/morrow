@@ -7,6 +7,8 @@ pub mod analysis;
 pub(crate) mod caps;
 mod casing;
 pub mod check;
+#[cfg(feature = "config")]
+pub mod config;
 pub mod emit;
 pub mod hir;
 pub(crate) mod prove;

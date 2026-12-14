@@ -18,6 +18,7 @@ morrow-core.workspace = true
 morrow-syntax = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
+morrow = { workspace = true, features = ["strict-config"] }
 morrow-ffi = { workspace = true, features = ["compiler", "stdlib", "regex"] }
 
 [lints]

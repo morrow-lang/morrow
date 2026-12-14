@@ -1,0 +1,32 @@
+//! call: main()
+//! expect: value [Settings(true, 80, Some("Mono"), ["files"]), Settings(false, 0, None, []), Settings(true, 80, Some("Mono"), ["files"])]
+record Settings {
+    wrap: Bool = true,
+    ruler: Int = 80,
+    font: Option<String> = Some("Mono"),
+    plugins: List<String> = ["files"],
+}
+
+// In source, Some(None) clears the field. Omission keeps it.
+record Patch {
+    wrap: Option<Bool> = None,
+    ruler: Option<Int> = None,
+    font: Option<Option<String>> = None,
+    plugins: Option<List<String>> = None,
+}
+
+pure fn apply(base: Settings, edit: Patch) -> Settings {
+    Settings(
+        wrap: edit.wrap.unwrap_or(base.wrap),
+        ruler: edit.ruler.unwrap_or(base.ruler),
+        font: edit.font.unwrap_or(base.font),
+        plugins: edit.plugins.unwrap_or(base.plugins),
+    )
+}
+
+pub pure fn main() -> List<Settings> {
+    let base = Settings()
+    let shared = apply(base, Patch(wrap: Some(false), ruler: Some(0)))
+    let local = Patch(font: Some(None), plugins: Some([]))
+    [apply(base, Patch()), apply(shared, local), base]
+}

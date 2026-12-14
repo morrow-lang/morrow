@@ -709,6 +709,17 @@ pub fn direct_calls(func: &HirFn) -> (Vec<u32>, Vec<u32>) {
 /// and record constructors whose parts are all constant evaluate to the [`HostValue`] the
 /// VM would hand a host; anything else (including duplicate map keys) yields `None`.
 pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> {
+    constant_value::<false>(expr, types)
+}
+
+// Debug metadata deliberately declines duplicate map keys. Strict defaults
+// must match source constructors even for maps nested inside other values.
+#[cfg(feature = "config")]
+pub(crate) fn config_default(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> {
+    constant_value::<true>(expr, types)
+}
+
+fn constant_value<const LAST_WINS: bool>(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> {
     match &expr.kind {
         HirExprKind::Unit => Some(HostValue::Unit),
         HirExprKind::Bool(b) => Some(HostValue::Bool(*b)),
@@ -718,27 +729,39 @@ pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> 
         HirExprKind::Unary {
             op: UnaryOp::Neg,
             expr: inner,
-        } => match const_host_value(inner, types)? {
+        } => match constant_value::<LAST_WINS>(inner, types)? {
             HostValue::Int(n) => n.checked_neg().map(HostValue::Int),
             HostValue::Float(f) => Some(HostValue::Float(-f)),
             _ => None,
         },
         HirExprKind::List(items) => items
             .iter()
-            .map(|item| const_host_value(item, types))
+            .map(|item| constant_value::<LAST_WINS>(item, types))
             .collect::<Option<Vec<_>>>()
             .map(HostValue::List),
         HirExprKind::Map(entries) => {
             let mut out: Vec<(MapKey, HostValue)> = Vec::with_capacity(entries.len());
             for (key, value) in entries {
-                let key = match const_host_value(key, types)? {
+                let key = match constant_value::<LAST_WINS>(key, types)? {
                     HostValue::Int(n) => MapKey::Int(n),
                     HostValue::String(s) => MapKey::String(s),
                     _ => return None,
                 };
-                out.push((key, const_host_value(value, types)?));
+                out.push((key, constant_value::<LAST_WINS>(value, types)?));
             }
             out.sort_by(|a, b| a.0.cmp(&b.0));
+            if LAST_WINS {
+                // A source map literal overwrites earlier writes in source order.
+                // Stable sorting puts the final write last within each group.
+                out.dedup_by(|later, first| {
+                    if later.0 != first.0 {
+                        return false;
+                    }
+                    core::mem::swap(&mut first.1, &mut later.1);
+                    true
+                });
+                return Some(HostValue::Map(out));
+            }
             let unique = out.windows(2).all(|w| match w {
                 [a, b] => a.0 != b.0,
                 _ => true,
@@ -753,7 +776,7 @@ pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> 
             let (type_name, variant_name) = variant_names(*type_id, *variant_idx, types)?;
             let fields = args
                 .iter()
-                .map(|arg| const_host_value(arg, types))
+                .map(|arg| constant_value::<LAST_WINS>(arg, types))
                 .collect::<Option<Vec<_>>>()?;
             Some(HostValue::Variant {
                 type_name,
@@ -769,7 +792,7 @@ pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> 
             };
             let fields = fields
                 .iter()
-                .map(|field| const_host_value(field, types))
+                .map(|field| constant_value::<LAST_WINS>(field, types))
                 .collect::<Option<Vec<_>>>()?;
             Some(HostValue::Record {
                 type_name: name.clone(),
@@ -777,7 +800,7 @@ pub fn const_host_value(expr: &HirExpr, types: &TypeTable) -> Option<HostValue> 
             })
         }
         HirExprKind::Block(block) if block.stmts.is_empty() => {
-            const_host_value(block.tail.as_deref()?, types)
+            constant_value::<LAST_WINS>(block.tail.as_deref()?, types)
         }
         _ => None,
     }

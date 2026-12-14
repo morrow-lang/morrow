@@ -20,6 +20,7 @@ required-features = ["compiler"]
 
 [features]
 config-cache = []
+strict-config = ["compiler", "morrow-compiler/config", "config-cache"]
 default = ["compiler", "stdlib", "fmt", "analysis", "regex", "debug", "snapshot", "symbolic"]
 compiler = ["dep:morrow-compiler", "dep:morrow-syntax"]
 stdlib = ["std-any", "morrow-std/all"]

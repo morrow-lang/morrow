@@ -277,6 +277,14 @@ expands through too many other aliases. Flatten it with a named record.",
         verify: Verify::No,
     },
     Entry {
+        code: "E0112",
+        title: "strict configuration defaults are too large",
+        explanation: "Repeated nesting can expand a short source file into many copies of a default. Strict configuration limits the total expanded defaults. Supply large collections as inputs or construct them once in a metered function.",
+        broken: "record Group { a: Child = Child(), b: Child = Child() } // repeated at many levels",
+        fixed: "record Group { children: List<Child> = [] }",
+        verify: Verify::No,
+    },
+    Entry {
         code: "E0200",
         title: "mismatched types",
         explanation: "A value has a different type than its context requires: a `let` \

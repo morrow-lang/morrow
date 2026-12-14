@@ -13,6 +13,7 @@ categories = ["compilers", "embedded", "no-std"]
 [features]
 default = []
 analysis = []
+config = []
 
 [dependencies]
 morrow-bytecode.workspace = true

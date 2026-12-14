@@ -89,6 +89,7 @@ Each versioned report names its version in a JSON member. Within one version:
 
 | Report | Produced by | Version member |
 | --- | --- | --- |
+| [Configuration explanation](configuration.md#explanations-and-limits) v1 | `morrow config explain --json`, `ConfigExplanation::to_json` | `"format": "morrow-config-explanation"`, `"version": 1` |
 | `morrow-profile` v1 | `morrow profile --json`, `morrow::profile` | `"format": "morrow-profile"`, `"version": 1` |
 | `morrow-impact` v1 | `morrow impact --json`, `morrow::impact` | `"format": "morrow-impact"`, `"schema_version": 1` |
 | `morrow-reach` v1 | `morrow reach --json`, `morrow_program_export_reaches_json` | `"schema_version": 1` |

@@ -6,6 +6,30 @@
 //! statically with [`export_reaches`] before a single instruction runs, so a config can never
 //! touch the host, the filesystem, or the network.
 //!
+//! # Strict input
+//!
+//! Enable the `strict-config` feature for source defaults, typed layers, input
+//! history and a reusable pure session. A call to `compose` prepares arguments.
+//! Call the export to check guest refinements and contracts.
+//!
+//! ```
+//! # #[cfg(feature = "strict-config")]
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! use morrow::{Limits, SourceSet, config::{ConfigLayer, ConfigProgram, ConfigSession}};
+//! let mut sources = SourceSet::new();
+//! sources.add("app", "record App { jobs: Int = 4 } pub pure fn main(app: App) -> Int { app.jobs }")?;
+//! let config = ConfigProgram::compile(&sources, "app", &Default::default())?;
+//! let layer = ConfigLayer { name: "local", json: r#"{"app":{}}"# };
+//! let input = config.compose("main", &[layer], Default::default())?;
+//! let mut session = ConfigSession::new(config.program().clone(), 8);
+//! let (run, _) = session.eval("main", &input.args, Limits::default())?;
+//! assert_eq!(run.value, morrow::HostValue::Int(4));
+//! # Ok(())
+//! # }
+//! # #[cfg(feature = "strict-config")]
+//! # example().unwrap();
+//! ```
+//!
 //! # Typed JSON
 //!
 //! Values are rendered with the same mapping as Morrow's `json.encode` builtin:
@@ -57,6 +81,13 @@ pub const JSON_SCHEMA_DRAFT: &str = "https://json-schema.org/draft/2020-12/schem
 mod session;
 #[cfg(feature = "config-cache")]
 pub use session::{CacheStats, ConfigSession, Lookup};
+#[cfg(feature = "strict-config")]
+mod strict;
+#[cfg(feature = "strict-config")]
+pub use strict::{
+    ComposeError, ComposeErrorKind, ComposeOptions, ConfigExplanation, ConfigInput, ConfigLayer,
+    ConfigProgram, validate_config_json,
+};
 
 // ----- formats ----------------------------------------------------------------------------
 
@@ -1055,7 +1086,7 @@ pub fn parse_typed_json_arg(
 ) -> Result<HostValue, ConfigError> {
     let node = json_read::parse(json).map_err(decode_err)?;
     let mut path = String::from("$");
-    from_node(program, ty, &node, &mut path, 0)
+    from_node(&mut Legacy, program, ty, &node, &mut path, 0)
 }
 
 fn none_value() -> HostValue {
@@ -1082,32 +1113,93 @@ fn node_mismatch(program: &Program, ty: &TypeRef, node: &Json, path: &str) -> Co
     ))
 }
 
-/// Decode `node` at `path` + `segment`, restoring `path` afterwards.
-fn from_child(
+trait DecodeRecords {
+    type Error: From<ConfigError>;
+    fn record(
+        &mut self,
+        program: &Program,
+        id: crate::TypeId,
+        entries: &[(String, Json)],
+        path: &mut String,
+        next: u32,
+    ) -> Result<HostValue, Self::Error>;
+}
+
+struct Legacy;
+
+impl DecodeRecords for Legacy {
+    type Error = ConfigError;
+    fn record(
+        &mut self,
+        program: &Program,
+        id: crate::TypeId,
+        entries: &[(String, Json)],
+        path: &mut String,
+        next: u32,
+    ) -> Result<HostValue, ConfigError> {
+        let Some(TypeDef::Record { name, fields }) = program.types.get(id) else {
+            return Err(decode_err(format!("{path}: unknown record type")));
+        };
+        let mut out = Vec::with_capacity(fields.len());
+        for field in fields {
+            let found = entries.iter().find(|(key, _)| *key == field.name);
+            let value = match (found, &field.ty) {
+                (Some((key, value)), field_ty) => from_child(
+                    self,
+                    program,
+                    field_ty,
+                    value,
+                    path,
+                    format_args!(".{key}"),
+                    next,
+                )?,
+                (None, TypeRef::Option(_)) => none_value(),
+                (None, _) => {
+                    return Err(decode_err(format!(
+                        "{path}: missing field `{}`",
+                        field.name
+                    )));
+                }
+            };
+            out.push(value);
+        }
+        Ok(HostValue::Record {
+            type_name: name.clone(),
+            fields: out,
+        })
+    }
+}
+
+/// Decode `node` at `path` + `segment`, retaining the full path on error.
+fn from_child<D: DecodeRecords>(
+    decoder: &mut D,
     program: &Program,
     ty: &TypeRef,
     node: &Json,
     path: &mut String,
     segment: fmt::Arguments<'_>,
     depth: u32,
-) -> Result<HostValue, ConfigError> {
+) -> Result<HostValue, D::Error> {
     let len = path.len();
     let _ = path.write_fmt(segment);
-    let result = from_node(program, ty, node, path, depth);
-    path.truncate(len);
+    let result = from_node(decoder, program, ty, node, path, depth);
+    if result.is_ok() {
+        path.truncate(len);
+    }
     result
 }
 
 #[allow(clippy::too_many_lines)] // one arm per `TypeRef` shape keeps the mapping auditable
-fn from_node(
+fn from_node<D: DecodeRecords>(
+    decoder: &mut D,
     program: &Program,
     ty: &TypeRef,
     node: &Json,
     path: &mut String,
     depth: u32,
-) -> Result<HostValue, ConfigError> {
+) -> Result<HostValue, D::Error> {
     if depth > MAX_DEPTH {
-        return Err(depth_error());
+        return Err(depth_error().into());
     }
     let next = depth.saturating_add(1);
     match (ty, node) {
@@ -1117,23 +1209,25 @@ fn from_node(
             if text.contains(['.', 'e', 'E']) {
                 return Err(decode_err(format!(
                     "{path}: expected Int, found a number with a fraction or exponent"
-                )));
+                ))
+                .into());
             }
             text.parse::<i64>()
                 .map(HostValue::Int)
-                .map_err(|_| decode_err(format!("{path}: integer out of range for Int")))
+                .map_err(|_| decode_err(format!("{path}: integer out of range for Int")).into())
         }
         (TypeRef::Float, Json::Number(text)) => text
             .parse::<f64>()
             .ok()
             .and_then(|f| canonicalize_float(f).ok())
             .map(HostValue::Float)
-            .ok_or_else(|| decode_err(format!("{path}: number out of range for Float"))),
+            .ok_or_else(|| decode_err(format!("{path}: number out of range for Float")).into()),
         (TypeRef::String, Json::String(s)) => Ok(HostValue::String(s.clone())),
         (TypeRef::List(inner), Json::Array(items)) => {
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 out.push(from_child(
+                    decoder,
                     program,
                     inner,
                     item,
@@ -1162,7 +1256,27 @@ fn from_node(
                         MapKey::Int(n)
                     }
                 };
-                let value = from_child(program, val_ty, value, path, format_args!(".{key}"), next)?;
+                let value = if key.is_empty() || key.contains(['.', '[', ']', '"']) {
+                    from_child(
+                        decoder,
+                        program,
+                        val_ty,
+                        value,
+                        path,
+                        format_args!("[{}]", compact(&s(key))),
+                        next,
+                    )?
+                } else {
+                    from_child(
+                        decoder,
+                        program,
+                        val_ty,
+                        value,
+                        path,
+                        format_args!(".{key}"),
+                        next,
+                    )?
+                };
                 out.push((map_key, value));
             }
             // The reader rejects duplicate keys, including escaped spellings.
@@ -1170,21 +1284,24 @@ fn from_node(
             Ok(HostValue::Map(out))
         }
         (TypeRef::Option(_), Json::Null) => Ok(none_value()),
-        (TypeRef::Option(inner), _) => from_node(program, inner, node, path, next).map(some_value),
+        (TypeRef::Option(inner), _) => {
+            from_node(decoder, program, inner, node, path, next).map(some_value)
+        }
         (TypeRef::Result(ok, err), Json::Object(entries)) => {
             let [(tag, payload)] = entries.as_slice() else {
-                return Err(decode_err(format!(
-                    "{path}: expected exactly one of `Ok` or `Err`"
-                )));
+                return Err(
+                    decode_err(format!("{path}: expected exactly one of `Ok` or `Err`")).into(),
+                );
             };
             let payload_ty = match tag.as_str() {
                 "Ok" => ok,
                 "Err" => err,
                 _ => {
-                    return Err(decode_err(format!("{path}: unknown variant `{tag}`")));
+                    return Err(decode_err(format!("{path}: unknown variant `{tag}`")).into());
                 }
             };
             let value = from_child(
+                decoder,
                 program,
                 payload_ty,
                 payload,
@@ -1199,34 +1316,11 @@ fn from_node(
             })
         }
         (TypeRef::Record(id), Json::Object(entries)) => {
-            let Some(TypeDef::Record { name, fields }) = program.types.get(*id) else {
-                return Err(node_mismatch(program, ty, node, path));
-            };
-            let mut out = Vec::with_capacity(fields.len());
-            for field in fields {
-                let found = entries.iter().find(|(key, _)| *key == field.name);
-                let value = match (found, &field.ty) {
-                    (Some((key, value)), field_ty) => {
-                        from_child(program, field_ty, value, path, format_args!(".{key}"), next)?
-                    }
-                    (None, TypeRef::Option(_)) => none_value(),
-                    (None, _) => {
-                        return Err(decode_err(format!(
-                            "{path}: missing field `{}`",
-                            field.name
-                        )));
-                    }
-                };
-                out.push(value);
-            }
-            Ok(HostValue::Record {
-                type_name: name.clone(),
-                fields: out,
-            })
+            decoder.record(program, *id, entries, path, next)
         }
         (TypeRef::Enum(id), Json::String(_) | Json::Object(_)) => {
             let Some(TypeDef::Enum { name, variants }) = program.types.get(*id) else {
-                return Err(node_mismatch(program, ty, node, path));
+                return Err(node_mismatch(program, ty, node, path).into());
             };
             let (tag, payload) = match node {
                 Json::String(tag) => (tag, None),
@@ -1235,27 +1329,31 @@ fn from_node(
                     _ => {
                         return Err(decode_err(format!(
                             "{path}: expected exactly one variant key"
-                        )));
+                        ))
+                        .into());
                     }
                 },
-                _ => return Err(node_mismatch(program, ty, node, path)),
+                _ => return Err(node_mismatch(program, ty, node, path).into()),
             };
             let Some(def) = variants.iter().find(|v| v.name == *tag) else {
-                return Err(decode_err(format!("{path}: unknown variant `{tag}`")));
+                return Err(decode_err(format!("{path}: unknown variant `{tag}`")).into());
             };
             let fields = match (payload, def.payload.as_slice()) {
                 (None, []) => Vec::new(),
                 (None, _) => {
                     return Err(decode_err(format!(
                         "{path}: variant `{tag}` has a payload; expected an object"
-                    )));
+                    ))
+                    .into());
                 }
                 (Some(_), []) => {
                     return Err(decode_err(format!(
                         "{path}: variant `{tag}` has no payload; expected a string"
-                    )));
+                    ))
+                    .into());
                 }
                 (Some(value), [single]) => vec![from_child(
+                    decoder,
                     program,
                     single,
                     value,
@@ -1267,6 +1365,7 @@ fn from_node(
                     let mut out = Vec::with_capacity(items.len());
                     for (i, (item, item_ty)) in items.iter().zip(many).enumerate() {
                         out.push(from_child(
+                            decoder,
                             program,
                             item_ty,
                             item,
@@ -1281,7 +1380,8 @@ fn from_node(
                     return Err(decode_err(format!(
                         "{path}: variant `{tag}` expects an array of exactly {} payload values",
                         many.len()
-                    )));
+                    ))
+                    .into());
                 }
             };
             Ok(HostValue::Variant {
@@ -1290,7 +1390,7 @@ fn from_node(
                 fields,
             })
         }
-        _ => Err(node_mismatch(program, ty, node, path)),
+        _ => Err(node_mismatch(program, ty, node, path).into()),
     }
 }
 
@@ -1582,20 +1682,28 @@ fn def_ref(name: &str) -> Json {
     obj(vec![("$ref", Json::String(pointer))])
 }
 
-fn schema_node(program: &Program, ty: &TypeRef) -> Json {
+fn schema_node<const STRICT: bool>(program: &Program, ty: &TypeRef) -> Json {
     match ty {
         TypeRef::Unit => type_schema("null"),
         TypeRef::Bool => type_schema("boolean"),
+        TypeRef::Int if STRICT => obj(vec![
+            ("type", s("integer")),
+            ("minimum", Json::Number(i64::MIN.to_string())),
+            ("maximum", Json::Number(i64::MAX.to_string())),
+        ]),
         TypeRef::Int => type_schema("integer"),
         TypeRef::Float => type_schema("number"),
         TypeRef::String => type_schema("string"),
         TypeRef::List(inner) => obj(vec![
             ("type", s("array")),
-            ("items", schema_node(program, inner)),
+            ("items", schema_node::<STRICT>(program, inner)),
         ]),
         TypeRef::Map(MapKeyType::String, value) => obj(vec![
             ("type", s("object")),
-            ("additionalProperties", schema_node(program, value)),
+            (
+                "additionalProperties",
+                schema_node::<STRICT>(program, value),
+            ),
         ]),
         TypeRef::Map(MapKeyType::Int, value) => obj(vec![
             ("type", s("object")),
@@ -1603,14 +1711,17 @@ fn schema_node(program: &Program, ty: &TypeRef) -> Json {
                 "propertyNames",
                 obj(vec![("pattern", s("^(0|-?[1-9][0-9]*)$"))]),
             ),
-            ("additionalProperties", schema_node(program, value)),
+            (
+                "additionalProperties",
+                schema_node::<STRICT>(program, value),
+            ),
         ]),
-        TypeRef::Option(inner) => nullable(schema_node(program, inner)),
+        TypeRef::Option(inner) => nullable(schema_node::<STRICT>(program, inner)),
         TypeRef::Result(ok, err) => obj(vec![(
             "oneOf",
             Json::Array(vec![
-                tagged_schema("Ok", schema_node(program, ok)),
-                tagged_schema("Err", schema_node(program, err)),
+                tagged_schema("Ok", schema_node::<STRICT>(program, ok)),
+                tagged_schema("Err", schema_node::<STRICT>(program, err)),
             ]),
         )]),
         TypeRef::Record(id) | TypeRef::Enum(id) => {
@@ -1622,13 +1733,16 @@ fn schema_node(program: &Program, ty: &TypeRef) -> Json {
     }
 }
 
-fn def_schema(program: &Program, def: &TypeDef) -> Json {
+fn def_schema<const STRICT: bool>(program: &Program, def: &TypeDef) -> Json {
     match def {
         TypeDef::Record { fields, .. } => {
             let mut properties = Vec::new();
             let mut required = Vec::new();
             for field in fields {
-                properties.push((field.name.clone(), schema_node(program, &field.ty)));
+                properties.push((
+                    field.name.clone(),
+                    schema_node::<STRICT>(program, &field.ty),
+                ));
                 if !matches!(field.ty, TypeRef::Option(_)) {
                     required.push(Json::String(field.name.clone()));
                 }
@@ -1650,12 +1764,12 @@ fn def_schema(program: &Program, def: &TypeDef) -> Json {
             }
             for variant in variants.iter().filter(|v| !v.payload.is_empty()) {
                 let payload = if let [single] = variant.payload.as_slice() {
-                    schema_node(program, single)
+                    schema_node::<STRICT>(program, single)
                 } else {
                     let items: Vec<Json> = variant
                         .payload
                         .iter()
-                        .map(|ty| schema_node(program, ty))
+                        .map(|ty| schema_node::<STRICT>(program, ty))
                         .collect();
                     let n = items.len();
                     obj(vec![
@@ -1684,7 +1798,7 @@ fn schema_document<'a>(
     body: Json,
 ) -> String {
     let defs: BTreeMap<_, _> = crate::schema::reachable_defs(&program.types, roots)
-        .map(|def| (def.name().to_owned(), def_schema(program, def)))
+        .map(|def| (def.name().to_owned(), def_schema::<false>(program, def)))
         .collect();
     let mut entries = vec![(String::from("$schema"), s(JSON_SCHEMA_DRAFT))];
     if let Some(title) = title {
@@ -1710,7 +1824,7 @@ fn schema_document<'a>(
 /// are `required`; enums become `oneOf` unit-name strings and single-key tagged objects;
 /// `Option<T>` admits `null`. Every record and enum is defined once under `$defs`.
 pub fn json_schema_for_type(program: &Program, ty: &TypeRef, title: Option<&str>) -> String {
-    schema_document(program, [ty], title, schema_node(program, ty))
+    schema_document(program, [ty], title, schema_node::<false>(program, ty))
 }
 
 /// JSON Schema (Draft 2020-12) for an object holding one named argument per parameter, as
@@ -1723,7 +1837,7 @@ pub fn json_schema_for_params(
     let mut properties = Vec::new();
     let mut required = Vec::new();
     for (name, ty) in params {
-        properties.push((name.clone(), schema_node(program, ty)));
+        properties.push((name.clone(), schema_node::<false>(program, ty)));
         if !matches!(ty, TypeRef::Option(_)) {
             required.push(Json::String(name.clone()));
         }

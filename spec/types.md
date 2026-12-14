@@ -191,6 +191,8 @@ The compiler enforces the predicate in each of these places, statically or at ru
 - a lambda or `mock` parameter annotation;
 - a property test parameter (take the base type and discard inputs with `assume(...)`).
 
+A configuration can accept a list of base values and call `Port.of` at each index, returning the index of the first invalid value. A record with a refined field preserves the stronger type across later operations. See [configuration inputs](configuration.md).
+
 A boundary that would need recursive validation of refined fields is rejected with `E0413`. Otherwise a record type whose fields are refined may appear anywhere, including inside containers (`List<Line>` where `Line` has a `cents: Cents` field). Morrow code can only build such a record through a checked construction, and values that enter from outside are checked at runtime at any depth.
 
 ### Where the compiler proves refinements

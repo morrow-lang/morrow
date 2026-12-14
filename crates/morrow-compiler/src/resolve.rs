@@ -619,6 +619,9 @@ pub struct FieldDefaults<'a> {
     /// user type table; enums and fields without a default hold `None`).
     pub decls: Vec<Vec<Option<(usize, &'a Expr)>>>,
     state: RefCell<Vec<Vec<DefaultState>>>,
+    /// Strict hosts request a bounded copy of the complete set of defaults.
+    #[cfg(feature = "config")]
+    pub(crate) expansion: core::cell::Cell<Option<usize>>,
 }
 
 impl<'a> FieldDefaults<'a> {
@@ -630,6 +633,8 @@ impl<'a> FieldDefaults<'a> {
         Self {
             decls,
             state: RefCell::new(state),
+            #[cfg(feature = "config")]
+            expansion: core::cell::Cell::new(None),
         }
     }
 

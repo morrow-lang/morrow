@@ -1,0 +1,11 @@
+//! expect: diagnostics E0410
+type Port = Int where self > 0 && self <= 65535
+
+record Web {
+    port: Port = 8080,
+}
+
+pub pure fn main() -> Web {
+    let base = Web()
+    Web(..base, port: 0)
+}

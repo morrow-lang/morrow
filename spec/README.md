@@ -12,6 +12,7 @@ This directory is the single source of truth shared by the Rust reference implem
 4. [vm-and-limits.md](vm-and-limits.md): Deterministic `Int`/`Float`/`Map`/`String` semantics, reference-counted copy-on-write arena, exact fuel schedule, logical memory byte table, trap model, `Vm::call_site()`, `MRCK` v1 checkpoints, `MRSE` v1 sealed checkpoint envelopes, schedule stability, and external observation (debugger, Replay, profiler, coverage).
 5. [ffi-and-conformance.md](ffi-and-conformance.md): Rust embedding API, C99 `morrow.h` ABI & ownership rules, the C ABI v1 additive guarantee, shared conformance `.mr` test format and corpus coverage, canonical JSON output, and deterministic simulation testing (DST) invariants.
 6. [compatibility.md](compatibility.md): The v1.0 stability contract: what stays compatible across v1.x for each independently versioned surface, and what a host must still enforce itself.
+7. [configuration.md](configuration.md) covers the optional strict CLI and Rust inputs, schema rules, observed input history and result reuse.
 
 ## Design Invariants
 

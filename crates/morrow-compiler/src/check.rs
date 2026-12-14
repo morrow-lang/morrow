@@ -13,6 +13,7 @@
 //! | `E0105` | Duplicate or empty `test` name. |
 //! | `E0110` | Unproductive type or cyclic field default. |
 //! | `E0111` | Type nests deeper than `CompileLimits::max_type_depth`. |
+//! | `E0112` | Strict configuration defaults exceed the expansion budget. |
 //! | `E0200` | Type mismatch. |
 //! | `E0201` | Type cannot be inferred; annotation required. |
 //! | `E0202` | Wrong number of arguments. |
@@ -268,7 +269,13 @@ pub fn check_with_options(
     options: &CompileOptions,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
-    check_sources_impl(sources, root_module, options, false, diags)
+    check_sources_impl(
+        sources,
+        root_module,
+        options,
+        &mut MetadataMode::None,
+        diags,
+    )
 }
 
 /// Like [`check_with_options`], also filling every function's [`HirFn::locals`] with its
@@ -279,14 +286,27 @@ pub fn check_with_debug_locals(
     options: &CompileOptions,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
-    check_sources_impl(sources, root_module, options, true, diags)
+    check_sources_impl(
+        sources,
+        root_module,
+        options,
+        &mut MetadataMode::Debug,
+        diags,
+    )
 }
 
-fn check_sources_impl(
+pub(crate) enum MetadataMode {
+    None,
+    Debug,
+    #[cfg(feature = "config")]
+    Config(Box<crate::config::Metadata>),
+}
+
+pub(crate) fn check_sources_impl(
     sources: &SourceSet,
     root_module: &str,
     options: &CompileOptions,
-    collect_locals: bool,
+    metadata: &mut MetadataMode,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let limits = &options.limits;
@@ -338,7 +358,7 @@ fn check_sources_impl(
         options,
         &candidates,
         Some(sources),
-        collect_locals,
+        metadata,
         diags,
     )
 }
@@ -392,7 +412,7 @@ pub fn check_parsed_modules_with_options(
         options,
         &candidates,
         None,
-        false,
+        &mut MetadataMode::None,
         diags,
     )
 }
@@ -403,7 +423,7 @@ fn check_modules(
     options: &CompileOptions,
     candidates: &[&str],
     sources: Option<&SourceSet>,
-    collect_locals: bool,
+    metadata: &mut MetadataMode,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<HirProgram> {
     let limits = &options.limits;
@@ -411,11 +431,16 @@ fn check_modules(
     d.sources = sources;
     let graph = build_module_graph_with(modules, root_module, candidates, false, &mut d)?;
     let globals = collect_globals(graph, limits, &mut d);
+    #[cfg(feature = "config")]
+    if matches!(metadata, MetadataMode::Config(_)) {
+        globals.field_defaults.expansion.set(Some(16 << 20));
+    }
     let _ = lower_field_defaults(&globals, &mut d, false);
-    let field_defaults = if collect_locals {
-        field_default_table(&globals)
-    } else {
+    let collect_locals = matches!(metadata, MetadataMode::Debug);
+    let field_defaults = if matches!(metadata, MetadataMode::None) {
         Vec::new()
+    } else {
+        field_default_table(&globals, metadata)
     };
     let mono = RefCell::new(MonoState::new(globals.fns.len()));
     let table = check_contract_table(&globals, &mut d, Some(&mono));
@@ -484,6 +509,10 @@ fn check_modules(
             mocks,
         });
     }
+    #[cfg(feature = "config")]
+    if let MetadataMode::Config(out) = metadata {
+        crate::config::collect(&globals, &table, out);
+    }
     Some(HirProgram {
         types: globals.table.clone(),
         externs: globals.externs.clone(),
@@ -495,8 +524,9 @@ fn check_modules(
 }
 
 /// Every declared record field default with its declaration span and constant value
-/// (for debug sidecars), sorted by `(type_id, field_idx)`.
-fn field_default_table(g: &Globals<'_>) -> Vec<HirFieldDefault> {
+/// (for debug sidecars or strict configuration), sorted by `(type_id, field_idx)`.
+#[cfg_attr(not(feature = "config"), allow(clippy::needless_pass_by_ref_mut))]
+fn field_default_table(g: &Globals<'_>, mode: &mut MetadataMode) -> Vec<HirFieldDefault> {
     let mut out = Vec::new();
     for (ty, fields) in g.field_defaults.decls.iter().enumerate() {
         let Some(type_id) = u16::try_from(ty)
@@ -514,7 +544,17 @@ fn field_default_table(g: &Globals<'_>) -> Vec<HirFieldDefault> {
                 continue;
             };
             let value = match g.field_defaults.state(ty, field) {
-                Some(DefaultState::Done(Some(hir))) => const_host_value(&hir, &g.table),
+                Some(DefaultState::Done(Some(hir))) => match mode {
+                    #[cfg(feature = "config")]
+                    MetadataMode::Config(meta) => {
+                        if matches!(hir.kind, HirExprKind::RecordInit { .. }) {
+                            meta.origins
+                                .insert((type_id, field), crate::config::Origin::new(&hir));
+                        }
+                        crate::hir::config_default(&hir, &g.table)
+                    }
+                    _ => const_host_value(&hir, &g.table),
+                },
                 _ => None,
             };
             out.push(HirFieldDefault {
@@ -1427,7 +1467,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
     /// reported at the declaration).
     fn field_default(&mut self, id: TypeId, field: usize) -> Option<HirExpr> {
         let ty = type_index(id)?;
-        match self.g.field_defaults.state(ty, field)? {
+        let value = match self.g.field_defaults.state(ty, field)? {
             DefaultState::Done(hir) => hir,
             DefaultState::Lowering => {
                 let (_, expr) = self.g.field_defaults.decl(ty, field)?;
@@ -1457,6 +1497,38 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     _ => None,
                 }
             }
+        }?;
+        // Never assemble a single huge list of repeated constructors before
+        // applying the aggregate limit to the completed declaration.
+        #[cfg(feature = "config")]
+        if self.in_default && !self.charge_default(&value) {
+            return None;
+        }
+        Some(value)
+    }
+
+    #[cfg(feature = "config")]
+    fn charge_default(&mut self, value: &HirExpr) -> bool {
+        let Some(left) = self.g.field_defaults.expansion.get() else {
+            return true;
+        };
+        let mut cost = 0usize;
+        crate::hir::visit_expr(value, &mut |node| {
+            cost = cost.saturating_add(128);
+            if let HirExprKind::String(text) = &node.kind {
+                cost = cost.saturating_add(text.len());
+            }
+        });
+        if let Some(rest) = left.checked_sub(cost) {
+            self.g.field_defaults.expansion.set(Some(rest));
+            true
+        } else {
+            self.d.error(
+                "E0112",
+                value.span,
+                "strict configuration defaults exceed the expansion budget",
+            );
+            false
         }
     }
 
@@ -1470,6 +1542,10 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             .field_defaults
             .set_state(ty, field, DefaultState::Lowering);
         let hir = self.check_default(expr, &want, record);
+        // Bound the expanded tree before saving it or copying it into another
+        // constructor. The ordinary compiler and debug sidecars do no extra walk.
+        #[cfg(feature = "config")]
+        let hir = hir.filter(|value| self.charge_default(value));
         self.g
             .field_defaults
             .set_state(ty, field, DefaultState::Done(hir));

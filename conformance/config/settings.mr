@@ -1,0 +1,17 @@
+type Port = Int where self > 0 && self <= 65535
+
+pub record Web {
+    port: Port = 8080,
+    on: Bool = true,
+}
+
+pub record Settings {
+    web: Web = Web(port: 8000),
+    title: Option<String> = Some("draft"),
+    jobs: Int = 1,
+    tags: List<String> = ["default"],
+}
+
+pub pure fn main(settings: Settings) -> Settings {
+    settings
+}
