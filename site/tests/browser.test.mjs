@@ -284,6 +284,7 @@ test("hero: one language in a game, an editor and an AI tool, and the starter sw
 
   await page.fill("#starter-host", "python");
   assert.match(await page.text("#starter-code"), /--host python --template plugin suggest/);
+  assert.equal(await page.text("#vs-grid .vs-engine.morrow"), `Morrow ${await page.text(".nav-version")}`);
   await assertClean(page, "hero");
   await page.close();
 });
@@ -884,11 +885,38 @@ test("the playground opens on the homepage completer and runs an edited prefix",
   assert.equal(await page.evaluate("document.querySelector('#pg-input').value"), custom);
   await page.click("#diagnostics-tab");
   await page.waitFor(labSettled.diagnostics);
+  assert.equal(await page.text(".vs-engine.morrow"), `Morrow ${await page.text(".nav-version")}`);
   await page.click("#v09-tab");
   await page.waitFor(labSettled.v09);
   assert.equal(await page.evaluate("document.querySelector('#pg-input').value"), custom);
   await assertNoOverflow(page, "completion lab");
   await assertClean(page, "completion lab");
+  await page.close();
+});
+
+test("handbook: setup matches the browser runtime and standalone examples pass", async () => {
+  const page = await open("/docs.html");
+  const { call } = await loadRuntime();
+  const { version } = await call("version");
+  const series = version.split(".").slice(0, 2).join(".");
+  const section = (id) => page.evaluate(`(() => {
+    const heading = document.getElementById(${js(id)});
+    const blocks = [];
+    for (let el = heading.nextElementSibling; el && el.tagName !== "H3"; el = el.nextElementSibling) {
+      for (const pre of el.querySelectorAll("pre")) blocks.push(pre.textContent);
+    }
+    return blocks;
+  })()`);
+  assert.equal(await page.text(".nav-version"), `v${version}`);
+  assert.ok((await section("manifest"))[0].includes(`morrow = "${series}"`));
+  assert.ok((await section("python"))[0].includes(`expanded_assets/v${version} morrow==${version}`));
+  assert.ok((await section("javascript"))[0].includes(`download/v${version}/morrow-lang-morrow-${version}.tgz`));
+  for (const id of ["first-script", "records", "field-puns", "impl-methods", "generics", "std-unicode"]) {
+    const source = (await section(id)).find((block) => block.includes('test "'));
+    assert.ok(source, `missing example in ${id}`);
+    const result = await call("run_tests", { root: "main", sources: { main: source } });
+    assert.ok(result.ok && result.passed > 0 && !result.failed, `${id}: ${JSON.stringify(result)}`);
+  }
   await page.close();
 });
 

@@ -992,7 +992,10 @@ morrow replay plugins/sample.mr traces/sample.json`;
   function renderScenario(id) {
     const s = SCENARIOS.find((x) => x.id === id);
     if (!s || !vsGrid) return;
-    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua) + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai) + vsCard("morrow", "morrow", "Morrow 1.0", s.morrow);
+    const version = document.querySelector(".nav-version").textContent;
+    vsGrid.innerHTML = vsCard("lua", "lua", "Lua 5.5", s.lua)
+      + vsCard("rhai", "rhai", "Rhai 1.27", s.rhai)
+      + vsCard("morrow", "morrow", `Morrow ${escHtml(version)}`, s.morrow);
     vsTrade.innerHTML = `${escHtml(s.tradeoff)}`;
     vsTry.href = s.playground;
     vsTry.textContent = s.playground.startsWith("/sandbox.html")

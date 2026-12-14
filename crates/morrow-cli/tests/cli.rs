@@ -93,6 +93,31 @@ fn help_and_version() {
 }
 
 #[test]
+fn handbook_lists_every_cli_command() {
+    let handbook =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/docs.html"))
+            .unwrap();
+    let (_, reference) = handbook.split_once("id=\"cli\"").unwrap();
+    let (table, _) = reference.split_once("</table>").unwrap();
+    let out = morrow(&["--help"]);
+    assert_exit(&out, 0);
+    let help = stdout(&out);
+    let (_, commands) = help.split_once("Commands:\n").unwrap();
+    let (commands, _) = commands.split_once("\nOptions:").unwrap();
+    for line in commands.lines().filter_map(|line| line.strip_prefix("  ")) {
+        if line.starts_with(' ') {
+            continue; // Wrapped description.
+        }
+        let command = line.split_whitespace().next().unwrap();
+        assert!(
+            table.contains(&format!("morrow {command} "))
+                || table.contains(&format!("morrow {command}</code>")),
+            "missing `morrow {command}` in the handbook CLI table"
+        );
+    }
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let out = morrow(&["frobnicate"]);
     assert_exit(&out, 2);

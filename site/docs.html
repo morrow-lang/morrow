@@ -274,7 +274,7 @@ $ morrow init --host typescript --template agent --json</pre>
           <li>Existing files are never overwritten without <code>--force</code>. <code>--dry-run</code> prints the plan, and <code>--json</code> prints it for tools.</li>
         </ul>
 
-        <p>For a generated host, follow the <a href="#python">Python</a> or <a href="#javascript">TypeScript</a> installation instructions below to use the matching 1.2.0 package.</p>
+        <p>If you generated a <a href="#python">Python</a> or <a href="#javascript">TypeScript</a> project with Morrow 1.2.0, use the install command below for your language in place of the one in the generated README. For <a href="#go">Go</a>, set up the C header and static library first.</p>
 
         <h3 id="first-script">First script</h3>
         <p>A Morrow file is a module: a list of imports, constants, types, functions, and tests. Nothing runs when a module loads. The host (or <code>morrow run</code>) calls a <code>pub fn</code> by name.</p>
@@ -309,7 +309,7 @@ test result: ok. 1 passed; 0 failed
         <pre data-lang="toml" data-title="morrow.toml">
 [package]
 name = "zdeck-plugins"
-morrow = "0.4"
+morrow = "1.2"
 
 [modules]
 roots = ["src"]              # every .mr below is a module: src/git/branches.mr is `git.branches`
@@ -343,6 +343,7 @@ depth = 64                   # call frames
           <table class="ref">
             <thead><tr><th>Command</th><th>Usage</th><th>What it does</th></tr></thead>
             <tbody>
+              <tr><td><code>init</code></td><td><code>morrow init --host &lt;rust|go|typescript|python&gt; [--template plugin|rules|agent] [--name &lt;name&gt;] [--dry-run] [--force] [--json] [dir]</code></td><td><a href="#morrow-init">Create a host app</a> with a sample plugin, tests and recorded calls.</td></tr>
               <tr><td><code>check</code></td><td><code>morrow check [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Typecheck and report diagnostics.</td></tr>
               <tr><td><code>fmt</code></td><td><code>morrow fmt [--check | --write] &lt;file.mr&gt;</code></td><td>Print, check, or rewrite canonical formatting.</td></tr>
               <tr><td><code>fix</code></td><td><code>morrow fix [--dry-run] [--json] [--lib ...] &lt;file.mr&gt;</code></td><td>Apply every machine-applicable compiler fix in place.</td></tr>
@@ -354,9 +355,12 @@ depth = 64                   # call frames
               <tr><td><code>compile</code></td><td><code>morrow compile [--json] [--lib ...] &lt;file.mr&gt; -o &lt;out.mrb&gt;</code></td><td>Write verified bytecode.</td></tr>
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
               <tr><td><code>test</code></td><td><code>morrow test [--fuzz] [--cases N] [--seed N|0xHEX|random] [--shrink-limit N] [--fuzz-out &lt;dir&gt;] [--json] [--lib ...] &lt;file.mr&gt;</code><br><code>morrow test --replay &lt;trace.json|dir&gt; [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] [file]</code></td><td>Run every <code>test</code> block on a fresh VM, including deterministic shrinking fuzzing for parameterized tests, or <a href="#regression-replay">replay recorded production traces</a> against changed code.</td></tr>
+              <tr><td><code>compare</code></td><td><code>morrow compare [--fn &lt;export&gt;] [--cases N] [--domain &lt;json|@path&gt;] [--save-test &lt;path.mr&gt;] [--json] &lt;old&gt; &lt;new&gt;</code></td><td><a href="#compare-explore">Find a small input</a> where two versions disagree.</td></tr>
+              <tr><td><code>explore</code></td><td><code>morrow explore [--fn &lt;export&gt;] [--cases N] [--domain &lt;json|@path&gt;] [--exhaustive] [--symbolic] [--json] &lt;file&gt;</code></td><td><a href="#compare-explore">Check branch coverage</a> and find inputs that reach each branch.</td></tr>
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
               <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|removed|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions (<code>.mr</code>, <code>.mrb</code>, or JSON lockfile).</td></tr>
               <tr><td><code>replay</code></td><td><code>morrow replay [--debug] [--tests] [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code><br><code>morrow replay --diff [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] &lt;old&gt; &lt;new&gt;</code></td><td>Re-run a recorded transcript bit for bit, step forwards and backwards interactively with <code>--debug</code>, or compare two transcripts (or a program against one) with <code>--diff</code>.</td></tr>
+              <tr><td><code>impact</code></td><td><code>morrow impact --against &lt;trace.json|dir&gt; [--baseline &lt;old.mr|old.mrb|reach.json&gt;] [--inspect &lt;group&gt; | --save-test &lt;group&gt;] [--json] [file]</code></td><td><a href="#impact">Replay recorded calls</a> to see which results and permissions changed.</td></tr>
               <tr><td><code>profile</code></td><td><code>morrow profile [--json] [--html &lt;out.html&gt;] [--lines] [--top N] [--export &lt;fn&gt;] [--arg &lt;json&gt;]... [--replay &lt;trace.json&gt;] &lt;file&gt;</code><br><code>morrow profile --diff [--max-fuel-regression-pct P] [--max-memory-regression-pct P] &lt;base.json&gt; &lt;head.json&gt;</code></td><td>Report exact fuel and memory per function, stack, and line, write a flame graph, or fail CI when a change exceeds a budget. See <a href="#profile">profiling</a>.</td></tr>
               <tr><td><code>dap</code></td><td><code>morrow dap</code></td><td>Run the replay-backed Debug Adapter Protocol server over stdio (supports <code>stepBack</code> and <code>reverseContinue</code>).</td></tr>
               <tr><td><code>config eval</code></td><td><code>morrow config eval [--format json|yaml|toml|kdl] &lt;file.mr&gt;</code></td><td>Render the value of a pure export. See <a href="#cli-config">config commands</a>.</td></tr>
@@ -598,8 +602,13 @@ pub record Endpoint {
     tls: Bool = false,
 }
 
-let api = Endpoint(host: "api.internal")                 // port 8080, tls false
-let secure = Endpoint(..api, port: 443, tls: true)        // copy api, override two fields
+test "copy an endpoint and override two fields" {
+    let api = Endpoint(host: "api.internal")
+    let secure = Endpoint(..api, port: 443, tls: true)
+    assert_eq(api.port, 8080)
+    assert_eq(secure.host, api.host)
+    assert(secure.tls)
+}
 
 fn is_local(e: Endpoint) -&gt; Bool {
     match e {
@@ -618,6 +627,11 @@ record Entry {
     count: Int = 0,
 }
 
+record Point {
+    x: Int,
+    y: Int,
+}
+
 record Line {
     from: Point,
     to: Point,
@@ -632,7 +646,11 @@ pure fn width(line: Line) -&gt; Int {
     (x2 - x1).abs()
 }
 
-let Entry(name, count) = entry("api", 3)  // name = "api", count = 3
+test "unpack an entry" {
+    let Entry(name, count) = entry("api", 3)
+    assert_eq(name, "api")
+    assert_eq(count, 3)
+}
 </pre>
         <p><code>let Pattern = value</code> destructures with any pattern that always matches, such as a record pattern. A pattern that can fail, such as <code>Some(x)</code>, still needs <code>let ... else</code>. Without it you get <code>E0242</code>.</p>
 
@@ -679,8 +697,10 @@ impl Point {
     }
 }
 
-let p = Point.origin().shift(3, -4)   // Point(x: 3, y: -4)
-let d = p.manhattan()                 // 7
+test "distance from the origin" {
+    let p = Point.origin().shift(3, -4)
+    assert_eq(p.manhattan(), 7)
+}
 </pre>
         <p>The compiler resolves every method call at compile time, so there are no vtables and no lookup at run time. Methods can be <code>pub</code>, generic, and carry <code>pure</code> or <code>uses [...]</code> <a href="#capability-contracts">contracts</a>. Morrow has no traits, so an <code>impl</code> block belongs to exactly one type. Stack traces and profiles name a method <code>Type.method</code>, such as <code>Point.shift</code>.</p>
 
@@ -696,8 +716,10 @@ pure fn pick_first&lt;A, B&gt;(a: A, b: B) -&gt; A {
     a
 }
 
-let ints = take_top([5, 3, 1], 2)                 // take_top&lt;Int&gt;: [5, 3]
-let names = take_top(["api", "db", "cache"], 2)   // take_top&lt;String&gt;: ["api", "db"]
+test "infer the element type" {
+    assert_eq(take_top([5, 3, 1], 2), [5, 3])
+    assert_eq(take_top(["api", "db", "cache"], 2), ["api", "db"])
+}
 </pre>
         <p>Root module exports must stay concrete, because hosts call them by a fixed signature. A generic <code>pub fn</code> in the root module is error <code>E0350</code>. A generic function that calls itself with an ever larger type, such as <code>grow([x])</code> inside <code>grow&lt;T&gt;</code>, would need endless copies and is error <code>E0351</code>. The compiler also caps how many copies it makes and how deeply they nest, and reports <code>E0351</code> past that cap.</p>
 

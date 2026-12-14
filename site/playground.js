@@ -232,6 +232,7 @@ worker.init().then((info) => {
     return;
   }
   state.ready = true;
+  $(".vs-engine.morrow").textContent = `Morrow v${info.version}`;
   put(statusEl,
     statusPill("ok", null, h("span", { class: "ws-dot" }), `WASM ready in ${fmtMs(info.elapsedMs || 0)}`),
     statusPill("", "WebAssembly.Module.imports(module).length === 0, checked in your browser",
