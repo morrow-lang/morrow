@@ -671,10 +671,11 @@ test result: ok. 2 passed; 0 failed</pre>
           <pre class="code-body" data-lang="sh" data-bare>
 morrow config eval machine.mr --layer shared.json --layer production.json --layer atlas.json
 morrow config explain machine.mr machine.web.port --layer shared.json --layer atlas.json
+morrow config explain machine.mr --layer shared.json --layer production.json --layer atlas.json --without-layer atlas.json
 morrow config schema machine.mr --of input --strict
 </pre>
         </div>
-        <p class="bench-note">A layer can omit fields. Later layers change only the supplied record fields. Lists and maps replace whole collections. See the <a href="/docs.html#cli-config">strict CLI options</a>.</p>
+        <p class="bench-note">A layer can omit fields. Later layers change only the supplied record fields. Lists and maps replace whole collections. In source, <a href="/docs.html#typed-patches">named patches</a> carry typed edits. The machine uses <code>List&lt;Port&gt;</code> for its firewall. See the <a href="/docs.html#cli-config">strict CLI options</a>.</p>
       </div>
     </section>
 

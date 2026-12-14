@@ -11,12 +11,12 @@ pub record Web {
 pub record Machine {
     web: Web = Web(),
     packages: List<String> = ["ca-certificates"],
-    extraPorts: List<Int> = [],
+    extraPorts: List<Port> = [],
 }
 
 pub record Plan {
     web: Web,
-    firewall: List<Int>,
+    firewall: List<Port>,
     packages: List<String>,
 }
 
@@ -25,12 +25,7 @@ pub pure fn main(machine: Machine) -> Result<Plan, String> {
     if web.public && !web.enabled {
         return Err("machine.web.public requires an enabled web service")
     }
-    let mut ports = machine.extraPorts
-    for i in 0..ports.len() {
-        if Port.of(ports[i]).is_none() {
-            return Err(f"machine.extraPorts[{i}] must be between 1 and 65535")
-        }
-    }
+    let mut ports: List<Port> = machine.extraPorts
     if web.public {
         ports.push(web.port)
     }
@@ -42,9 +37,17 @@ pub pure fn main(machine: Machine) -> Result<Plan, String> {
     Ok(Plan(web: web, firewall: ports.sort().unique(), packages: packages.unique()))
 }
 
-/// A programmable profile can update one field in a nested record.
+patch WebPatch for Web
+
+patch MachinePatch for Machine {
+    web: WebPatch,
+}
+
+/// Apply one shared profile, then a smaller machine-specific edit.
 pure fn secure(base: Machine) -> Machine {
-    Machine(..base, web: Web(..base.web, enabled: true, public: true, port: 443))
+    let public = MachinePatch(web: WebPatch(enabled: Some(true), public: Some(true)))
+    let local = MachinePatch(web: WebPatch(port: Some(443)))
+    local.apply(public.apply(base))
 }
 
 test "derive from the last service port" {
@@ -59,9 +62,8 @@ test "derive from the last service port" {
     assert(plan.packages == ["ca-certificates", "nginx"])
 }
 
-test "reject inconsistent settings and name an invalid port" {
+test "reject inconsistent settings" {
     assert(main(Machine(web: Web(public: true))).is_err())
-    assert(main(Machine(extraPorts: [80, 0])) == Err("machine.extraPorts[1] must be between 1 and 65535"))
 }
 
 /// Only Install can create a service. SetPort edits an existing entry.
@@ -72,7 +74,7 @@ pub record Service {
 
 pub enum Change {
     Install(String, Service),
-    SetPort(String, Int),
+    SetPort(String, Port),
     Remove(String),
 }
 
@@ -86,12 +88,9 @@ pub pure fn services(base: Map<String, Service>, changes: List<Change>) -> Resul
                 }
                 out.insert(name, service)
             },
-            Change::SetPort(name, value) => {
+            Change::SetPort(name, port) => {
                 let Some(service) = out.get(name) else {
                     return Err(f"unknown service {name}")
-                }
-                let Some(port) = Port.of(value) else {
-                    return Err(f"invalid port for service {name}")
                 }
                 let web = Web(..service.web, port: port)
                 out.insert(name, Service(..service, web: web))

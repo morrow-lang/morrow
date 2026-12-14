@@ -20,6 +20,7 @@ validator = Draft202012Validator(schema)
 cases = [
     {}, {"web": {}}, {"web": {"banner": None}}, {"packages": []},
     {"extraPorts": [1 << 64]}, {"bad": False}, {"web": {"enabled": False}},
+    *[{"extraPorts": [80, port]} for port in (0, 1, 65535, 65536)],
     {"web": {"name": "bad"}}, {"packages": ["ok", 1]},
     *[{"web": {"port": port}} for port in (0, 1, 443, 65535, 65536, None, "80", False)],
 ]

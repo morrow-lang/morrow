@@ -24,10 +24,18 @@ machine.web.port = 443
 
 Append `--arg 'machine={"web":{"port":8443}}'` to either production command. Both the service and firewall follow the new port. Add `--json` to an explanation for a versioned event list. Treat this report like the input itself. It can contain secrets, including overwritten values.
 
+To compare validated plans, remove one layer for a second evaluation.
+
+```sh
+morrow config explain machine.mr --layer shared.json --layer production.json --layer atlas.json --without-layer atlas.json
+```
+
+The comparison shows one input change, `/machine/web/port`, and two output changes, `/web/port` and `/firewall/1`. All three move from 8000 to 443 when Atlas is present. See [entry histories and layer effects](configuration-provenance.md) for missing entries, validation failures and the JSON reports.
+
 ## Choose a way to contribute
 
-- **Code** can use a pure function from `Machine` to `Machine`. The `secure` function copies the base and updates only the nested web fields. Record updates keep the usual static checks, value semantics, formatter and editor support.
-- **Stored edits** can use an ordinary [patch record](../conformance/run/typed_patch.mr). In source, `None` keeps a field and `Some(None)` clears an option. Typed JSON represents both by `null`. The editor uses `FontEdit` with `Keep`, `Clear` and `Set` for edits that cross the wire. Apply independent changes with `base.apply(project).apply(local)`.
+- **Code** can use a pure function from `Machine` to `Machine`. The `secure` function builds two [named patches](patches.md) and applies them in order. Write `patch WebPatch for Web` once, then use `WebPatch(port: Some(443)).apply(base)`. A single local edit can use `Web(..base, port: 443)`. Record updates keep the usual static checks, value semantics, formatter and editor support.
+- **In-memory edits** can also use an ordinary [patch record](../conformance/run/typed_patch.mr). In source, `None` keeps a field and `Some(None)` clears an option. Typed JSON represents both by `null`. The editor uses `FontEdit` with `Keep`, `Clear` and `Set` for edits that cross the wire. Apply independent changes with `base.apply(project).apply(local)`.
 - **Data files** can use sparse records. An omitted field keeps its earlier value. A present option with `null` clears it. Lists and maps replace entirely. To append, prepend, remove or merge, send explicit operations like the [editor](../examples/config/editor.mr).
 
 ```sh
@@ -51,7 +59,7 @@ morrow config eval machine.mr --strict --arg 'machine={"extraPorts":[80,0]}'
 morrow config eval machine.mr --deny-conflicts --layer shared.json --layer atlas.json
 ```
 
-The errors suggest `port`, name `machine.extraPorts[1]`, and identify both conflicting layers. `--deny-conflicts` allows identical writes. Leave it off when an override is intentional. Compare two source revisions with the same layers using `morrow config diff old.mr new.mr --layer shared.json --json`. Use `morrow impact` on recorded calls for evidence about changes to code. An input history cannot tell you which branch produced a firewall rule.
+The machine declares `extraPorts: List<Port>`. The compiler proves writes to the list and the export checks incoming elements. Strict decoding checks each layer against the same integer bounds, even if a later layer replaces the list. The errors suggest `port`, name `machine.extraPorts[1]`, and identify both conflicting layers. `--deny-conflicts` allows identical writes. Leave it off when an override is intentional. Compare two source revisions with the same layers using `morrow config diff old.mr new.mr --layer shared.json --json`. Use `morrow impact` on recorded calls for evidence about changes to code. An input history cannot tell you which branch produced a firewall rule.
 
 | Input | Missing field | Unknown record key | Refinement |
 | --- | --- | --- | --- |
@@ -62,6 +70,8 @@ The errors suggest `port`, name `machine.extraPorts[1]`, and identify both confl
 The schema describes a complete document. A sparse profile can omit required keys. A schema validator cannot enforce arbitrary guest predicates. An assertion in a guest predicate can point to the parameter or declaration without naming a nested field. Return a domain error with a path when that distinction matters. See the [exact rules and limits](../spec/configuration.md).
 
 JSON is the SDK input. The CLI converts `.toml`, `.yaml`, `.yml` and `.kdl` files through the bundled `std.toml`, `std.yaml` and `std.kdl` `to_json` functions. Their supported subsets and errors apply. Each conversion gets its own VM budget. TOML has no null. Use a final JSON layer, a named edit like `FontEdit::Clear`, or a final `--arg` to clear an option.
+
+For C, Python, Go and Zig, see [strict configuration bindings](configuration-bindings.md).
 
 ## Embed the same workflow in Rust
 

@@ -25,7 +25,9 @@ morrow config schema deploy.mr --of input                           # JSON Schem
 
 Use `morrow config eval app.mr --layer shared.json --layer local.toml` for sparse data. Each document names the parameters. Later layers override individual record fields. Lists, maps and options replace as a unit. Omission preserves a value and JSON null clears an option. Use `--deny-conflicts` to reject different explicit values. Compute derived settings once in the export.
 
-`morrow config schema app.mr --of input --strict` describes a complete document with field defaults and recognized integer ranges. `morrow config explain app.mr opts.web.port --layer shared.json --json` shows observed inputs. Run the export for full validation.
+`morrow config schema app.mr --of input --strict` describes a complete document with field defaults and recognized integer ranges. `morrow config explain app.mr opts.web.port --layer shared.json --json` shows observed inputs. Use `opts.hosts[0].port` for a collection entry. Replace the path with `--without-layer shared.json` to compare two validated plans.
+
+Declare `patch WebPatch for Web` to carry an edit in memory. Apply it with `WebPatch(port: Some(443)).apply(base)`. Omission keeps a field. `Some(None)` clears an option. Keep JSON edits in sparse layers because nested options lose that distinction. Use `List<Port>` for a checked list of ports.
 
 ## Authoring guidelines
 
