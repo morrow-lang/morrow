@@ -202,8 +202,16 @@ fn plan_text(plan: &InitPlan, dir: &Path, dry_run: bool) -> String {
     out.push_str(
         "  morrow impact --against traces/ --baseline permissions.reach.json plugins/sample.mr\n",
     );
-    let _ = writeln!(out, "  {}", run_command(plan.host));
-    out.push_str("See README.md for the full tour.\n");
+    let docs = host_docs(plan.host);
+    if docs.setup.is_empty() {
+        let _ = writeln!(out, "  {}", docs.run);
+    } else {
+        let _ = writeln!(
+            out,
+            "See \"Run the host\" in README.md for setup before running `{}`.",
+            docs.run
+        );
+    }
     out
 }
 
@@ -419,15 +427,6 @@ fn add_host_app(plan: &mut InitPlan, host: InitHost, files: &TemplateFiles, name
                 .replace("# @@HOST@@", files.py_host.trim_end());
             plan.add("main.py", main);
         }
-    }
-}
-
-const fn run_command(host: InitHost) -> &'static str {
-    match host {
-        InitHost::Rust => "cargo run",
-        InitHost::Go => "go run .",
-        InitHost::TypeScript => "npm start",
-        InitHost::Python => "python3 main.py",
     }
 }
 
@@ -666,8 +665,6 @@ struct HostDocs {
     run: &'static str,
     watch: &'static str,
     check: &'static str,
-    /// How to check the `traces/latest.json` this host records.
-    latest: &'static str,
 }
 
 const fn host_docs(host: InitHost) -> HostDocs {
@@ -679,8 +676,6 @@ const fn host_docs(host: InitHost) -> HostDocs {
             run: "cargo run",
             watch: "cargo run -- --watch",
             check: "cargo test",
-            latest: "Each call is recorded to `traces/latest.json`; replay it exactly with \
-                     `morrow replay plugins/sample.mr traces/latest.json`.",
         },
         InitHost::Go => HostDocs {
             title: "Go",
@@ -698,27 +693,19 @@ const fn host_docs(host: InitHost) -> HostDocs {
             run: "go run .",
             watch: "go run . --watch",
             check: "go vet ./...",
-            latest: "Each call is recorded to `traces/latest.json`; replay it exactly with \
-                     `morrow replay plugins/sample.mr traces/latest.json`.",
         },
         InitHost::TypeScript => HostDocs {
             title: "TypeScript",
             app: "`package.json`, `tsconfig.json`, `src/index.ts`",
             setup: "The host runs on Node.js 23.6 or newer, which runs TypeScript directly. \
-                    `@morrow-lang/morrow` runs Morrow in WebAssembly and ships `morrow.wasm` \
-                    in the package, so `npm install` is all the setup it needs. Set \
-                    `MORROW_WASM` to load a different build of the module.\n\n\
+                    Run `npm install` in this directory. The dependency in `package.json` points \
+                    to the matching GitHub release and includes `morrow.wasm`.\n\n\
                     ```sh\n\
                     npm install\n\
                     ```\n",
             run: "npm start",
             watch: "npm start -- --watch",
             check: "npm run typecheck",
-            latest: "Each call is recorded to `traces/latest.json`, and `morrow impact \
-                     --against traces/` replays it. `morrow replay` refuses it: the \
-                     WebAssembly runtime registers modules in a different order than the CLI, \
-                     so the program digest differs even though every call, value, and counter \
-                     matches.",
         },
         InitHost::Python => HostDocs {
             title: "Python",
@@ -738,8 +725,6 @@ const fn host_docs(host: InitHost) -> HostDocs {
             run: "python3 main.py",
             watch: "python3 main.py --watch",
             check: "python3 -m py_compile main.py src/bindings.py",
-            latest: "Each call is recorded to `traces/latest.json`; replay it exactly with \
-                     `morrow replay plugins/sample.mr traces/latest.json`.",
         },
     }
 }
@@ -868,7 +853,8 @@ fn readme(host: InitHost, template: InitTemplate, name: &str) -> String {
          the running one only after every step passes: the source changed, it compiles, it \
          matches the interface contract, `{export}` reaches only host functions inside the \
          host's ceiling, and the plugin's own tests pass. If any step fails, the previous \
-         version keeps serving. {latest}\n\n\
+         version keeps serving. Replay the latest call with \
+         `morrow replay {PLUGIN_PATH} traces/latest.json`.\n\n\
          With `--watch`, the host keeps running and reloads the plugin whenever the file changes.\n\n\
          ## Change the plugin safely\n\n\
          {workflow}\n\
@@ -890,7 +876,6 @@ fn readme(host: InitHost, template: InitTemplate, name: &str) -> String {
         run = h.run,
         watch = h.watch,
         check = h.check,
-        latest = h.latest,
         workflow = t.workflow,
         regenerate = bindgen_command(host, "--out"),
         check_bindings = bindgen_command(host, "--check"),

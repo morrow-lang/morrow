@@ -139,11 +139,6 @@ function transcriptValue(value: MorrowValue): unknown {
  * Run `exportName` as a stepped session, answer its host calls from `hosts`, and return the
  * result with a transcript in the format `morrow impact` and `morrow replay` read. The
  * WebAssembly runtime has no recorder of its own, so the host writes the transcript itself.
- *
- * The WebAssembly runtime registers modules in name order and the `morrow` CLI registers the
- * plugin first, so the two compile byte-different programs with different digests. Every
- * call, value, and counter matches, so `morrow impact --against traces/` replays these
- * transcripts, but `morrow replay` refuses them on the digest check.
  */
 async function recordCall(
   program: Program,
@@ -193,7 +188,7 @@ async function serve(active: Active): Promise<void> {
   console.log(`generation ${active.generation}: ${describe(done)} (${done.fuelUsed} fuel)`);
   mkdirSync(dirname(LATEST_TRACE), { recursive: true });
   writeFileSync(LATEST_TRACE, transcript + "\n");
-  console.log(`recorded ${LATEST_TRACE}; check it with \`morrow impact --against traces/ ${PLUGIN_PATH}\``);
+  console.log(`recorded ${LATEST_TRACE}; replay it with \`morrow replay ${PLUGIN_PATH} ${LATEST_TRACE}\``);
 }
 
 function message(err: unknown): string {
