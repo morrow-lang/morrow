@@ -3,7 +3,10 @@
   "name": "morrow-lang",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "."
+    "directory": ".",
+    "run_worker_first": [
+      "/_events/*"
+    ]
   },
   "routes": [
     {
@@ -13,6 +16,17 @@
     {
       "pattern": "www.morrow-lang.org",
       "custom_domain": true
+    }
+  ],
+  "main": "worker.mjs",
+  "ratelimits": [
+    {
+      "name": "EVENT_LIMIT",
+      "namespace_id": "16122030",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
     }
   ]
 }

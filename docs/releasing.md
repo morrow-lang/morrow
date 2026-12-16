@@ -27,7 +27,15 @@ rg -F "morrow_wasm-$version.wasm" site/wasm-worker.js
 (cd site && wrangler deploy --dry-run --outdir "$dist/worker")
 ```
 
-For an approved production deployment, run `(cd site && wrangler deploy --message "Morrow $tag")`. Check both domains against the tested files.
+For production, deploy the private `MorrowMetrics` receiver first. Set `COUNTER_SERVICE` to its Worker name. Generate the deployment configuration in the ignored `.wrangler` directory and review the bindings before publishing.
+
+```sh
+node site/config.mjs
+wrangler deploy --config site/.wrangler/production.json --dry-run
+wrangler deploy --config site/.wrangler/production.json --message "Morrow $tag"
+```
+
+Check both domains against the tested files. The site sends an empty request for each fixed action at most once per page load. Check that the private report shows a homepage load. Play and Replay count when a visitor starts the game. Autoplay and Pause do not count. A rule change counts after a successful edit. Block `/_events/*` and try the game again. Roll the site back before retiring the receiver.
 
 ```sh
 for domain in morrow-lang.org www.morrow-lang.org; do

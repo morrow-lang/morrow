@@ -24,6 +24,9 @@ const DESKTOP_NAV_MIN = 961;
 const WORKER_PROBE = `(() => {
   const Real = window.Worker;
   window.__workers = [];
+  window.__gameActions = [];
+  for (const name of ["morrow:game-run", "morrow:rule-change"])
+    document.addEventListener(name, () => window.__gameActions.push(name));
   window.Worker = class extends Real {
     constructor(...args) {
       super(...args);
@@ -260,9 +263,15 @@ test("hero: one language in a game, an editor and an AI tool, and the starter sw
   const game = () => page.evaluate("({ ...document.querySelector('#game').dataset })");
   assert.equal(await page.evaluate("document.querySelector('#apps').dataset.app"), "game", "the game opens first");
   assert.equal((await game()).alive, "2");
+  assert.deepEqual(await page.evaluate("window.__gameActions"), []);
+  if (await page.evaluate("document.querySelector('#game-play').getAttribute('aria-label') === 'Pause'"))
+    await page.click("#game-play");
+  assert.deepEqual(await page.evaluate("window.__gameActions"), []);
+  await page.click("#game-play");
   await page.click("#game-change");
   await page.waitFor("document.querySelector('#game').dataset.alive === '5'", 20000, "the crowd rule");
   assert.equal(await page.evaluate("document.querySelectorAll('#game-code .ln-add').length"), 3);
+  assert.deepEqual(await page.evaluate("window.__gameActions"), ["morrow:game-run", "morrow:rule-change"]);
   await assertNoOverflow(page, "hero game");
 
   await page.click("#apps-tab-editor");

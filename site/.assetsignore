@@ -1,4 +1,6 @@
 wrangler.jsonc
+worker.mjs
+config.mjs
 .assetsignore
 tests/
 .wrangler/

@@ -501,6 +501,12 @@ export function createTinyWorld(ctx) {
     loop();
   }
 
+  async function applyEdit() {
+    const ok = await compile();
+    if (ok) document.dispatchEvent(new Event("morrow:rule-change"));
+    return ok;
+  }
+
   // Compile the rule. On success, fork the world at the current tick.
   async function compile() {
     const mine = ++seq;
@@ -566,7 +572,11 @@ export function createTinyWorld(ctx) {
     cursor = Math.min(timeline.length - 1, Math.max(0, want));
     render();
   });
-  playBtn.addEventListener("click", () => (playing ? pause() : play()));
+  playBtn.addEventListener("click", () => {
+    if (playing) return pause();
+    play();
+    if (playing) document.dispatchEvent(new Event("morrow:game-run"));
+  });
   stepBtn.addEventListener("click", () => {
     pause();
     advance();
@@ -591,7 +601,7 @@ export function createTinyWorld(ctx) {
     }
     pause();
     ctx.setSource(next);
-    compile().then((ok) => {
+    applyEdit().then((ok) => {
       if (ok && ghost) play();
     });
   });
@@ -615,7 +625,7 @@ export function createTinyWorld(ctx) {
     },
     onSourceChange() {
       pause();
-      compile();
+      applyEdit();
     },
     reset() {
       seed = DEFAULT_SEED;

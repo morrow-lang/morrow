@@ -358,8 +358,14 @@ function createGame(root, setLive) {
   }
 
   const ctx = { call: null };
-  change.addEventListener("click", () => use(!edited, true).catch(fail));
-  play.addEventListener("click", () => (running ? stop() : start()));
+  change.addEventListener("click", () => use(!edited, true).then(() => {
+    document.dispatchEvent(new Event("morrow:rule-change"));
+  }).catch(fail));
+  play.addEventListener("click", () => {
+    if (running) return stop();
+    start();
+    if (running) document.dispatchEvent(new Event("morrow:game-run"));
+  });
   window.addEventListener("resize", () => draw());
   showCode();
 
