@@ -1,9 +1,10 @@
 //! Multi-threaded deterministic simulation soak runner for Morrow.
 //!
-//! Splits a deterministic seed range across worker threads with `std::thread::scope`,
-//! executes all three DST workloads (differential oracle + fault injection + `FastPlan`
-//! parity, bytecode mutation fuzzer, and single-instruction slicing + cancellation),
-//! and writes JSON, Markdown summary, and failure reports.
+//! Runs every workload registered in `morrow_conformance::workload::WORKLOADS`, one after
+//! another, each sharded across worker threads with `std::thread::scope`. Each workload runs
+//! `--seeds` scaled by its weight (`--weights`), starting at `--start`. The fixed conformance
+//! corpus of workload 4 runs once per campaign. Writes JSON, a Markdown summary, and a
+//! failure report with a replay command per failing seed.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -14,13 +15,16 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Instant;
 
-use morrow_conformance::dst::{
-    DstConfig, DstFailure, Workload1Stats, Workload2Stats, Workload3Stats, run_workload1,
-    run_workload2, run_workload3,
+use morrow_conformance::corpus::default_corpus_root;
+use morrow_conformance::dst::{DstConfig, DstFailure};
+use morrow_conformance::workload::{
+    Coverage, VmRuns, WORKLOADS, Workload, WorkloadInfo, WorkloadReport, find,
 };
 use morrow_core::json::JsonWriter;
 
-const DEFAULT_SOAK_SEEDS: u64 = 520_000;
+/// Base seeds of the long campaign (`mise run soak-long`); each workload scales it by its
+/// weight.
+const DEFAULT_SOAK_SEEDS: u64 = 5_200_000;
 const RUNS_PER_DAY_MODEL: f64 = 1_000.0;
 const DAYS_PER_YEAR: f64 = 365.25;
 
@@ -28,181 +32,220 @@ struct Args {
     start: u64,
     seeds: u64,
     threads: usize,
+    /// Selected workload numbers, in registry order.
+    only: Vec<u64>,
+    /// Weight overrides in percent, by workload number.
+    weights: BTreeMap<u64, u64>,
     out: Option<String>,
     summary_md: Option<String>,
     failure_report: Option<String>,
     help: bool,
 }
 
+impl Args {
+    fn weight(&self, info: &WorkloadInfo) -> u64 {
+        self.weights
+            .get(&info.number)
+            .copied()
+            .unwrap_or(info.weight_percent)
+    }
+}
+
+/// One workload's merged result and wall time.
+struct Ran {
+    report: WorkloadReport,
+    weight_percent: u64,
+    wall_secs: f64,
+}
+
 struct ReportSummary<'a> {
     args: &'a Args,
     elapsed_secs: f64,
-    w1: &'a Workload1Stats,
-    w2: &'a Workload2Stats,
-    w3: &'a Workload3Stats,
-    total_vm_runs: u64,
+    ran: &'a [Ran],
+    vm_runs_counted: u64,
+    vm_runs_estimated: u64,
     simulated_years: f64,
     total_failures: usize,
-    first_failure: Option<&'a DstFailure>,
+    coverage_misses: usize,
+}
+
+impl ReportSummary<'_> {
+    const fn total_vm_runs(&self) -> u64 {
+        self.vm_runs_counted.saturating_add(self.vm_runs_estimated)
+    }
+
+    fn first_failure(&self) -> Option<&DstFailure> {
+        self.ran.iter().find_map(|r| r.report.failures.first())
+    }
+}
+
+fn parse_u64(flag: &str, val: &str) -> Result<u64, String> {
+    val.trim()
+        .parse::<u64>()
+        .map_err(|e| format!("invalid {flag} `{val}`: {e}"))
+}
+
+fn lookup(selector: &str) -> Result<u64, String> {
+    find(selector)
+        .map(|w| w.info().number)
+        .ok_or_else(|| format!("unknown workload `{selector}` (registered: {})", list()))
+}
+
+fn list() -> String {
+    WORKLOADS
+        .iter()
+        .map(|w| w.info().number.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn parse_only(val: &str, only: &mut Vec<u64>) -> Result<(), String> {
+    for part in val.split(',').filter(|p| !p.trim().is_empty()) {
+        let number = lookup(part)?;
+        if !only.contains(&number) {
+            only.push(number);
+        }
+    }
+    Ok(())
+}
+
+fn parse_weights(val: &str, weights: &mut BTreeMap<u64, u64>) -> Result<(), String> {
+    for part in val.split(',').filter(|p| !p.trim().is_empty()) {
+        let (name, pct) = part
+            .split_once('=')
+            .ok_or_else(|| format!("invalid --weights entry `{part}`; expected N=PERCENT"))?;
+        weights.insert(lookup(name)?, parse_u64("--weights percent", pct)?);
+    }
+    Ok(())
 }
 
 fn parse_args() -> Result<Args, String> {
-    let default_threads = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let mut start = 0u64;
-    let mut seeds = DEFAULT_SOAK_SEEDS;
-    let mut threads = default_threads;
-    let mut out = None;
-    let mut summary_md = None;
-    let mut failure_report = None;
-    let mut help = false;
-
+    let mut args = Args {
+        start: 0,
+        seeds: DEFAULT_SOAK_SEEDS,
+        threads: thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        only: Vec::new(),
+        weights: BTreeMap::new(),
+        out: None,
+        summary_md: None,
+        failure_report: None,
+        help: false,
+    };
     let mut iter = env::args().skip(1);
     while let Some(arg) = iter.next() {
+        let mut value = || {
+            iter.next()
+                .ok_or_else(|| format!("missing value for {arg}"))
+        };
         match arg.as_str() {
-            "--start" => {
-                let val = iter.next().ok_or("missing value for --start")?;
-                start = val
-                    .parse::<u64>()
-                    .map_err(|e| format!("invalid --start `{val}`: {e}"))?;
-            }
-            "--seeds" => {
-                let val = iter.next().ok_or("missing value for --seeds")?;
-                seeds = val
-                    .parse::<u64>()
-                    .map_err(|e| format!("invalid --seeds `{val}`: {e}"))?;
-            }
+            "--start" => args.start = parse_u64("--start", &value()?)?,
+            "--seeds" => args.seeds = parse_u64("--seeds", &value()?)?,
             "--threads" => {
-                let val = iter.next().ok_or("missing value for --threads")?;
-                threads = val
+                let val = value()?;
+                args.threads = val
                     .parse::<usize>()
                     .map_err(|e| format!("invalid --threads `{val}`: {e}"))?;
-                if threads == 0 {
+                if args.threads == 0 {
                     return Err(String::from("--threads must be >= 1"));
                 }
             }
-            "--out" => {
-                let val = iter.next().ok_or("missing value for --out")?;
-                out = Some(val);
-            }
-            "--summary-md" => {
-                let val = iter.next().ok_or("missing value for --summary-md")?;
-                summary_md = Some(val);
-            }
-            "--failure-report" => {
-                let val = iter.next().ok_or("missing value for --failure-report")?;
-                failure_report = Some(val);
-            }
-            "--help" | "-h" => {
-                help = true;
-            }
+            "--only" => parse_only(&value()?, &mut args.only)?,
+            "--weights" => parse_weights(&value()?, &mut args.weights)?,
+            "--out" => args.out = Some(value()?),
+            "--summary-md" => args.summary_md = Some(value()?),
+            "--failure-report" => args.failure_report = Some(value()?),
+            "--help" | "-h" => args.help = true,
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
+    Ok(args)
+}
 
-    Ok(Args {
-        start,
-        seeds,
-        threads,
+fn usage() -> String {
+    let mut out = String::from(
+        "Usage: morrow-soak [--start N] [--seeds N] [--threads N] [--only W[,W..]]\n\
+         \x20                  [--weights W=PERCENT[,..]] [--out PATH] [--summary-md PATH]\n\
+         \x20                  [--failure-report PATH]\n\n",
+    );
+    let _ = writeln!(
         out,
-        summary_md,
-        failure_report,
-        help,
-    })
-}
-
-fn merge_counts_string(dst: &mut BTreeMap<String, u64>, src: BTreeMap<String, u64>) {
-    for (k, v) in src {
-        let entry = dst.entry(k).or_insert(0);
-        *entry = entry.saturating_add(v);
+        "Each workload runs `--seeds` x its weight / 100 seeds (rounded up) from `--start`.\n\
+         Default: --start 0 --seeds {DEFAULT_SOAK_SEEDS} --threads <num_cpus>, every workload.\n\n\
+         Registered workloads (default weight):"
+    );
+    for w in WORKLOADS {
+        let info = w.info();
+        let _ = writeln!(
+            out,
+            "  {}  {:<32} {:>5}%",
+            info.number, info.title, info.weight_percent
+        );
     }
+    out
 }
 
-fn merge_counts_static(dst: &mut BTreeMap<&'static str, u64>, src: BTreeMap<&'static str, u64>) {
-    for (k, v) in src {
-        let entry = dst.entry(k).or_insert(0);
-        *entry = entry.saturating_add(v);
+fn push_f64(w: &mut JsonWriter, value: f64) {
+    w.push_raw(&format!("{value:.2}"));
+}
+
+fn push_count(w: &mut JsonWriter, n: usize) {
+    w.push_u64(u64::try_from(n).unwrap_or(u64::MAX));
+}
+
+fn format_workload_json(w: &mut JsonWriter, ran: &Ran) {
+    let report = &ran.report;
+    w.push_raw(",\n  ");
+    w.push_str(report.info.id);
+    w.push_raw(": {\n    \"seeds\": ");
+    w.push_u64(report.seeds);
+    for (key, value) in &report.counters {
+        if matches!(*key, "seeds" | "vm_runs" | "failures") {
+            continue;
+        }
+        w.push_raw(",\n    ");
+        w.push_str(key);
+        w.push_raw(": ");
+        w.push_u64(*value);
     }
-}
-
-fn merge_w1(dst: &mut Workload1Stats, src: Workload1Stats) {
-    dst.seeds = dst.seeds.saturating_add(src.seeds);
-    dst.values = dst.values.saturating_add(src.values);
-    merge_counts_string(&mut dst.traps, src.traps);
-    dst.oracle_agreed = dst.oracle_agreed.saturating_add(src.oracle_agreed);
-    dst.oracle_skipped = dst.oracle_skipped.saturating_add(src.oracle_skipped);
-    dst.fault_injections = dst.fault_injections.saturating_add(src.fault_injections);
-    dst.vm_runs = dst.vm_runs.saturating_add(src.vm_runs);
-    dst.total_fuel = dst.total_fuel.saturating_add(src.total_fuel);
-    dst.max_mem_peak = dst.max_mem_peak.max(src.max_mem_peak);
-    dst.failures.extend(src.failures);
-}
-
-fn merge_w2(dst: &mut Workload2Stats, src: Workload2Stats) {
-    dst.iterations = dst.iterations.saturating_add(src.iterations);
-    dst.decode_rejected = dst.decode_rejected.saturating_add(src.decode_rejected);
-    dst.decoded = dst.decoded.saturating_add(src.decoded);
-    dst.exports_run = dst.exports_run.saturating_add(src.exports_run);
-    dst.values = dst.values.saturating_add(src.values);
-    merge_counts_string(&mut dst.traps, src.traps);
-    merge_counts_static(&mut dst.mutations, src.mutations);
-    dst.failures.extend(src.failures);
-}
-
-fn merge_w3(dst: &mut Workload3Stats, src: Workload3Stats) {
-    dst.seeds = dst.seeds.saturating_add(src.seeds);
-    dst.programs = dst.programs.saturating_add(src.programs);
-    dst.values = dst.values.saturating_add(src.values);
-    merge_counts_string(&mut dst.traps, src.traps);
-    dst.single_step_slices = dst
-        .single_step_slices
-        .saturating_add(src.single_step_slices);
-    dst.random_slices = dst.random_slices.saturating_add(src.random_slices);
-    dst.provided = dst.provided.saturating_add(src.provided);
-    dst.cancelled_mid_run = dst.cancelled_mid_run.saturating_add(src.cancelled_mid_run);
-    dst.cancelled_pending = dst.cancelled_pending.saturating_add(src.cancelled_pending);
-    dst.finished_before_cancel = dst
-        .finished_before_cancel
-        .saturating_add(src.finished_before_cancel);
-    dst.failures.extend(src.failures);
-}
-
-fn chunk_configs(start: u64, seeds: u64, threads: usize) -> Vec<DstConfig> {
-    if seeds == 0 {
-        return Vec::new();
+    w.push_raw(",\n    \"vm_runs\": ");
+    w.push_u64(report.vm_runs.total());
+    w.push_raw(",\n    \"vm_runs_method\": ");
+    w.push_str(report.vm_runs.method());
+    w.push_raw(",\n    \"weight_percent\": ");
+    w.push_u64(ran.weight_percent);
+    w.push_raw(",\n    \"seed_start\": ");
+    w.push_u64(report.config.start);
+    w.push_raw(",\n    \"wall_seconds\": ");
+    push_f64(w, ran.wall_secs);
+    w.push_raw(",\n    \"coverage\": ");
+    match &report.coverage {
+        Coverage::Skipped => w.push_str("skipped"),
+        Coverage::Met => w.push_str("met"),
+        Coverage::Missed(message) => w.push_str(&format!("missed: {message}")),
     }
-    let worker_count = u64::try_from(threads).unwrap_or(1).clamp(1, seeds);
-    let base = seeds.checked_div(worker_count).unwrap_or(0);
-    let rem = seeds.checked_rem(worker_count).unwrap_or(0);
-    let mut chunks = Vec::new();
-    let mut cursor = start;
-    for idx in 0..worker_count {
-        let len = base.saturating_add(u64::from(idx < rem));
-        chunks.push(DstConfig {
-            start: cursor,
-            seeds: len,
-        });
-        cursor = cursor.saturating_add(len);
-    }
-    chunks
+    w.push_raw(",\n    \"failures\": ");
+    push_count(w, report.failures.len());
+    w.push_raw("\n  }");
 }
 
 fn format_report_json(summary: &ReportSummary<'_>) -> String {
     let mut w = JsonWriter::new();
-    w.push_raw("{\n");
-    w.push_raw("  \"version\": ");
+    w.push_raw("{\n  \"version\": ");
     w.push_str(env!("CARGO_PKG_VERSION"));
     w.push_raw(",\n  \"seed_start\": ");
     w.push_u64(summary.args.start);
     w.push_raw(",\n  \"seeds_per_workload\": ");
     w.push_u64(summary.args.seeds);
     w.push_raw(",\n  \"threads\": ");
-    w.push_u64(u64::try_from(summary.args.threads).unwrap_or(1));
+    push_count(&mut w, summary.args.threads);
     w.push_raw(",\n  \"elapsed_seconds\": ");
-    w.push_raw(&format!("{:.2}", summary.elapsed_secs));
+    push_f64(&mut w, summary.elapsed_secs);
     w.push_raw(",\n  \"total_failures\": ");
-    w.push_u64(u64::try_from(summary.total_failures).unwrap_or(u64::MAX));
+    push_count(&mut w, summary.total_failures);
+    w.push_raw(",\n  \"coverage_misses\": ");
+    push_count(&mut w, summary.coverage_misses);
     w.push_raw(",\n  \"first_failure\": ");
-    if let Some(fail) = summary.first_failure {
+    if let Some(fail) = summary.first_failure() {
         w.push_raw("{\"workload\": ");
         w.push_str(fail.workload);
         w.push_raw(", \"seed\": ");
@@ -214,123 +257,106 @@ fn format_report_json(summary: &ReportSummary<'_>) -> String {
         w.push_raw("null");
     }
     w.push_raw(",\n  \"total_distinct_vm_runs\": ");
-    w.push_u64(summary.total_vm_runs);
+    w.push_u64(summary.total_vm_runs());
+    w.push_raw(",\n  \"vm_runs_counted\": ");
+    w.push_u64(summary.vm_runs_counted);
+    w.push_raw(",\n  \"vm_runs_estimated\": ");
+    w.push_u64(summary.vm_runs_estimated);
     w.push_raw(",\n  \"usage_model_runs_per_day\": 1000");
     w.push_raw(",\n  \"simulated_years\": ");
-    w.push_raw(&format!("{:.2}", summary.simulated_years));
-    w.push_raw(",\n  \"workload1\": {\n    \"seeds\": ");
-    w.push_u64(summary.w1.seeds);
-    w.push_raw(",\n    \"oracle_agreed\": ");
-    w.push_u64(summary.w1.oracle_agreed);
-    w.push_raw(",\n    \"oracle_skipped\": ");
-    w.push_u64(summary.w1.oracle_skipped);
-    w.push_raw(",\n    \"fault_injections\": ");
-    w.push_u64(summary.w1.fault_injections);
-    w.push_raw(",\n    \"vm_runs\": ");
-    w.push_u64(summary.w1.vm_runs);
-    w.push_raw(",\n    \"total_fuel\": ");
-    w.push_u64(summary.w1.total_fuel);
-    w.push_raw(",\n    \"max_mem_peak\": ");
-    w.push_u64(summary.w1.max_mem_peak);
-    w.push_raw(",\n    \"failures\": ");
-    w.push_u64(u64::try_from(summary.w1.failures.len()).unwrap_or(u64::MAX));
-    w.push_raw("\n  },\n  \"workload2\": {\n    \"mutated_images\": ");
-    w.push_u64(summary.w2.iterations);
-    w.push_raw(",\n    \"decode_rejected\": ");
-    w.push_u64(summary.w2.decode_rejected);
-    w.push_raw(",\n    \"decoded\": ");
-    w.push_u64(summary.w2.decoded);
-    w.push_raw(",\n    \"exports_run\": ");
-    w.push_u64(summary.w2.exports_run);
-    w.push_raw(",\n    \"failures\": ");
-    w.push_u64(u64::try_from(summary.w2.failures.len()).unwrap_or(u64::MAX));
-    w.push_raw("\n  },\n  \"workload3\": {\n    \"seeds\": ");
-    w.push_u64(summary.w3.seeds);
-    w.push_raw(",\n    \"programs\": ");
-    w.push_u64(summary.w3.programs);
-    w.push_raw(",\n    \"single_step_slices\": ");
-    w.push_u64(summary.w3.single_step_slices);
-    w.push_raw(",\n    \"random_slices\": ");
-    w.push_u64(summary.w3.random_slices);
-    w.push_raw(",\n    \"host_calls_provided\": ");
-    w.push_u64(summary.w3.provided);
-    w.push_raw(",\n    \"cancelled_mid_run\": ");
-    w.push_u64(summary.w3.cancelled_mid_run);
-    w.push_raw(",\n    \"cancelled_pending\": ");
-    w.push_u64(summary.w3.cancelled_pending);
-    w.push_raw(",\n    \"failures\": ");
-    w.push_u64(u64::try_from(summary.w3.failures.len()).unwrap_or(u64::MAX));
-    w.push_raw("\n  }\n}\n");
+    push_f64(&mut w, summary.simulated_years);
+    w.push_raw(",\n  \"workloads_run\": [");
+    for (idx, ran) in summary.ran.iter().enumerate() {
+        if idx > 0 {
+            w.push_raw(", ");
+        }
+        w.push_str(ran.report.info.id);
+    }
+    w.push_raw("]");
+    for ran in summary.ran {
+        format_workload_json(&mut w, ran);
+    }
+    w.push_raw("\n}\n");
     w.into_string()
 }
 
 fn format_summary_md(summary: &ReportSummary<'_>) -> String {
-    let status = if summary.total_failures == 0 {
+    let status = if summary.total_failures == 0 && summary.coverage_misses == 0 {
         "PASS"
     } else {
         "FAIL"
     };
-    let end_seed = summary.args.start.saturating_add(summary.args.seeds);
     let mut out = String::new();
     let _ = writeln!(out, "## Morrow DST Soak Summary ({status})\n");
     let _ = writeln!(
         out,
-        "- **Seed range:** `{}..{}` (`{}` seeds per workload across `{}` threads in `{:.2}s`)",
-        summary.args.start,
-        end_seed,
-        summary.args.seeds,
-        summary.args.threads,
-        summary.elapsed_secs
+        "- **Seeds:** `{}` base seeds from `{}`, scaled per workload by its weight, across `{}` threads in `{:.2}s`",
+        summary.args.seeds, summary.args.start, summary.args.threads, summary.elapsed_secs
     );
     let _ = writeln!(
         out,
-        "- **Simulated volume:** `{}` distinct VM runs (`{:.2}` years at 1,000 runs/day)",
-        summary.total_vm_runs, summary.simulated_years
-    );
-    let _ = writeln!(out, "- **Failures:** `{}`\n", summary.total_failures);
-    let _ = writeln!(out, "| Workload | Metric | Count | Failures |");
-    let _ = writeln!(out, "| --- | --- | ---: | ---: |");
-    let _ = writeln!(
-        out,
-        "| Workload 1 (oracle + `FastPlan` + faults) | Oracle agreed / Fault injections / VM runs | {} / {} / {} | {} |",
-        summary.w1.oracle_agreed,
-        summary.w1.fault_injections,
-        summary.w1.vm_runs,
-        summary.w1.failures.len()
+        "- **Simulated volume:** `{}` VM runs (`{}` counted, `{}` estimated; `{:.2}` years at 1,000 runs/day)",
+        summary.total_vm_runs(),
+        summary.vm_runs_counted,
+        summary.vm_runs_estimated,
+        summary.simulated_years
     );
     let _ = writeln!(
         out,
-        "| Workload 2 (bytecode mutation fuzzer) | Mutated images / Executed exports | {} / {} | {} |",
-        summary.w2.iterations,
-        summary.w2.exports_run,
-        summary.w2.failures.len()
+        "- **Failures:** `{}` (coverage misses: `{}`)\n",
+        summary.total_failures, summary.coverage_misses
     );
     let _ = writeln!(
         out,
-        "| Workload 3 (slicing + cancel) | Single-step slices / Host calls / Cancels | {} / {} / {} | {} |",
-        summary.w3.single_step_slices,
-        summary.w3.provided,
-        summary.w3.cancelled_mid_run,
-        summary.w3.failures.len()
+        "| Workload | Seeds (weight) | VM runs | Wall | Counters | Failures |"
     );
+    let _ = writeln!(out, "| --- | ---: | ---: | ---: | --- | ---: |");
+    for ran in summary.ran {
+        let r = &ran.report;
+        let counters = r
+            .counters
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(
+            out,
+            "| {} ({}) | {} ({}%) | {} ({}) | {:.1}s | {} | {} |",
+            r.info.id,
+            r.info.title,
+            r.seeds,
+            ran.weight_percent,
+            r.vm_runs.total(),
+            r.vm_runs.method(),
+            ran.wall_secs,
+            counters,
+            r.failures.len()
+        );
+    }
     out
 }
 
-fn format_failure_report(
-    w1: &[DstFailure],
-    w2: &[DstFailure],
-    w3: &[DstFailure],
-    total: usize,
-) -> String {
+fn format_failure_report(summary: &ReportSummary<'_>) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "### Simulation failures ({total} total)\n");
-    for (idx, failure) in w1
+    let _ = writeln!(
+        out,
+        "### Simulation failures ({} total, {} coverage misses)\n",
+        summary.total_failures, summary.coverage_misses
+    );
+    for ran in summary.ran {
+        if let Coverage::Missed(message) = &ran.report.coverage {
+            let _ = writeln!(
+                out,
+                "- **Coverage miss in `{}`:** {message}\n",
+                ran.report.info.id
+            );
+        }
+    }
+    let failures = summary
+        .ran
         .iter()
-        .chain(w2.iter())
-        .chain(w3.iter())
-        .take(10)
-        .enumerate()
-    {
+        .flat_map(|r| r.report.failures.iter().map(move |f| (r, f)));
+    for (idx, (ran, failure)) in failures.take(10).enumerate() {
         let _ = writeln!(
             out,
             "#### Failure {}: `{}` (seed `{}`)\n",
@@ -338,13 +364,11 @@ fn format_failure_report(
             failure.workload,
             failure.seed
         );
-        let _ = writeln!(out, "```sh");
         let _ = writeln!(
             out,
-            "MORROW_DST_SEED_START={} MORROW_DST_SEEDS=1 cargo test --release -p morrow-conformance --test dst_tests -- --nocapture",
-            failure.seed
+            "```sh\n{}\n```\n",
+            ran.report.replay_command(failure.seed)
         );
-        let _ = writeln!(out, "```\n");
         let _ = writeln!(out, "```text\n{}\n```\n", failure.message);
         if let Some(src) = &failure.source {
             let _ = writeln!(
@@ -372,47 +396,45 @@ fn u64_to_f64_lossy(v: u64) -> f64 {
     hi.mul_add(4_294_967_296.0, lo)
 }
 
-fn print_failures(failures: &[DstFailure]) {
-    for failure in failures.iter().take(5) {
-        eprintln!("{failure}");
-    }
+fn selected(args: &Args) -> Vec<&'static dyn Workload> {
+    WORKLOADS
+        .iter()
+        .copied()
+        .filter(|w| args.only.is_empty() || args.only.contains(&w.info().number))
+        .collect()
 }
 
-fn run_parallel_soak(args: &Args) -> Result<(Workload1Stats, Workload2Stats, Workload3Stats), ()> {
-    let chunks = chunk_configs(args.start, args.seeds, args.threads);
-    let results: Result<Vec<(Workload1Stats, Workload2Stats, Workload3Stats)>, ()> =
-        thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(chunks.len());
-            for cfg in chunks {
-                handles.push(scope.spawn(move || {
-                    let w1 = run_workload1(cfg);
-                    let w2 = run_workload2(cfg);
-                    let w3 = run_workload3(cfg);
-                    (w1, w2, w3)
-                }));
-            }
-            let mut out = Vec::with_capacity(handles.len());
-            for handle in handles {
-                if let Ok(triple) = handle.join() {
-                    out.push(triple);
-                } else {
-                    eprintln!("error: soak worker thread panicked");
-                    return Err(());
-                }
-            }
-            Ok(out)
+fn run_campaign(args: &Args) -> Result<Vec<Ran>, String> {
+    let corpus_root = default_corpus_root();
+    let mut ran = Vec::new();
+    for workload in selected(args) {
+        let info = workload.info();
+        let weight_percent = args.weight(info);
+        let config = DstConfig {
+            start: args.start,
+            seeds: WorkloadInfo::weighted_seeds(args.seeds, weight_percent),
+        };
+        eprintln!(
+            "{}: {} seeds from {} ({}% of {}) ...",
+            info.id, config.seeds, config.start, weight_percent, args.seeds
+        );
+        let started = Instant::now();
+        let report = workload.run_sharded(config, Some(&corpus_root), args.threads)?;
+        let wall_secs = started.elapsed().as_secs_f64();
+        eprintln!(
+            "{}: done in {wall_secs:.1}s, {} VM runs ({}), {} failure(s)",
+            info.id,
+            report.vm_runs.total(),
+            report.vm_runs.method(),
+            report.failures.len()
+        );
+        ran.push(Ran {
+            report,
+            weight_percent,
+            wall_secs,
         });
-
-    let results = results?;
-    let mut w1 = Workload1Stats::default();
-    let mut w2 = Workload2Stats::default();
-    let mut w3 = Workload3Stats::default();
-    for (p1, p2, p3) in results {
-        merge_w1(&mut w1, p1);
-        merge_w2(&mut w2, p2);
-        merge_w3(&mut w3, p3);
     }
-    Ok((w1, w2, w3))
+    Ok(ran)
 }
 
 fn main() -> ExitCode {
@@ -424,45 +446,45 @@ fn main() -> ExitCode {
         }
     };
     if args.help {
-        println!(
-            "Usage: morrow-soak [--start N] [--seeds N] [--threads N] [--out PATH] [--summary-md PATH] [--failure-report PATH]\n\
-             Default: --start 0 --seeds {DEFAULT_SOAK_SEEDS} --threads <num_cpus>"
-        );
+        print!("{}", usage());
         return ExitCode::SUCCESS;
     }
 
     let started = Instant::now();
-    let Ok((w1, w2, w3)) = run_parallel_soak(&args) else {
-        return ExitCode::FAILURE;
+    let ran = match run_campaign(&args) {
+        Ok(ran) => ran,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
     };
-
     let elapsed_secs = started.elapsed().as_secs_f64();
-    let total_vm_runs = w1
-        .vm_runs
-        .saturating_add(w2.exports_run)
-        .saturating_add(w3.programs.saturating_mul(5));
-    let simulated_years = u64_to_f64_lossy(total_vm_runs) / (RUNS_PER_DAY_MODEL * DAYS_PER_YEAR);
-    let total_failures = w1
-        .failures
-        .len()
-        .saturating_add(w2.failures.len())
-        .saturating_add(w3.failures.len());
-    let first_failure = w1
-        .failures
-        .first()
-        .or_else(|| w2.failures.first())
-        .or_else(|| w3.failures.first());
 
+    let mut vm_runs_counted = 0u64;
+    let mut vm_runs_estimated = 0u64;
+    for r in &ran {
+        match r.report.vm_runs {
+            VmRuns::Counted(n) => vm_runs_counted = vm_runs_counted.saturating_add(n),
+            VmRuns::Estimated(n) => vm_runs_estimated = vm_runs_estimated.saturating_add(n),
+        }
+    }
+    let total_failures = ran
+        .iter()
+        .fold(0usize, |n, r| n.saturating_add(r.report.failures.len()));
+    let coverage_misses = ran
+        .iter()
+        .filter(|r| matches!(r.report.coverage, Coverage::Missed(_)))
+        .count();
     let summary = ReportSummary {
         args: &args,
         elapsed_secs,
-        w1: &w1,
-        w2: &w2,
-        w3: &w3,
-        total_vm_runs,
-        simulated_years,
+        ran: &ran,
+        vm_runs_counted,
+        vm_runs_estimated,
+        simulated_years: u64_to_f64_lossy(vm_runs_counted.saturating_add(vm_runs_estimated))
+            / (RUNS_PER_DAY_MODEL * DAYS_PER_YEAR),
         total_failures,
-        first_failure,
+        coverage_misses,
     };
 
     let report = format_report_json(&summary);
@@ -474,29 +496,113 @@ fn main() -> ExitCode {
         eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
-
-    if let Some(path) = &args.summary_md {
-        let md = format_summary_md(&summary);
-        if let Err(err) = write_file_creating_parents(path, &md) {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
-    }
-
-    if total_failures > 0 {
-        if let Some(path) = &args.failure_report {
-            let md =
-                format_failure_report(&w1.failures, &w2.failures, &w3.failures, total_failures);
-            if let Err(err) = write_file_creating_parents(path, &md) {
-                eprintln!("error: {err}");
-            }
-        }
-        eprintln!("SOAK FAILED with {total_failures} failure(s):");
-        print_failures(&w1.failures);
-        print_failures(&w2.failures);
-        print_failures(&w3.failures);
+    if let Some(path) = &args.summary_md
+        && let Err(err) = write_file_creating_parents(path, &format_summary_md(&summary))
+    {
+        eprintln!("error: {err}");
         return ExitCode::FAILURE;
     }
 
-    ExitCode::SUCCESS
+    if total_failures == 0 && coverage_misses == 0 {
+        return ExitCode::SUCCESS;
+    }
+    if let Some(path) = &args.failure_report
+        && let Err(err) = write_file_creating_parents(path, &format_failure_report(&summary))
+    {
+        eprintln!("error: {err}");
+    }
+    eprintln!(
+        "SOAK FAILED with {total_failures} failure(s) and {coverage_misses} coverage miss(es):"
+    );
+    for r in &ran {
+        if let Coverage::Missed(message) = &r.report.coverage {
+            eprintln!("{}: coverage missed: {message}", r.report.info.id);
+        }
+        for failure in r.report.failures.iter().take(5) {
+            eprintln!(
+                "{failure}\nreplay: {}",
+                r.report.replay_command(failure.seed)
+            );
+        }
+    }
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_report_has_a_replay_command_per_failure() {
+        let mut report = find("3")
+            .unwrap()
+            .run(
+                DstConfig {
+                    start: 40,
+                    seeds: 1,
+                },
+                None,
+            )
+            .unwrap();
+        report.failures.push(DstFailure {
+            workload: "workload3",
+            seed: 41,
+            message: String::from("slice_fuel=1 differs"),
+            source: Some(String::from("pub fn main() -> Int { 1 }\n")),
+        });
+        report.coverage = Coverage::Missed(String::from("no lockstep run"));
+        let ran = [Ran {
+            report,
+            weight_percent: 25,
+            wall_secs: 0.5,
+        }];
+        let args = Args {
+            start: 40,
+            seeds: 4,
+            threads: 2,
+            only: vec![3],
+            weights: BTreeMap::new(),
+            out: None,
+            summary_md: None,
+            failure_report: None,
+            help: false,
+        };
+        let summary = ReportSummary {
+            args: &args,
+            elapsed_secs: 1.0,
+            ran: &ran,
+            vm_runs_counted: 0,
+            vm_runs_estimated: 42,
+            simulated_years: 0.0,
+            total_failures: 1,
+            coverage_misses: 1,
+        };
+        let md = format_failure_report(&summary);
+        assert!(
+            md.contains("--only 3 --weights 3=100 --start 41 --seeds 1"),
+            "{md}"
+        );
+        assert!(
+            md.contains("Coverage miss in `workload3`:** no lockstep run"),
+            "{md}"
+        );
+        assert!(md.contains("pub fn main() -> Int { 1 }"), "{md}");
+        let json = format_report_json(&summary);
+        assert!(json.contains("\"first_failure\": {\"workload\": \"workload3\", \"seed\": 41"));
+        assert!(json.contains("\"coverage\": \"missed: no lockstep run\""));
+        assert!(format_summary_md(&summary).starts_with("## Morrow DST Soak Summary (FAIL)"));
+    }
+
+    #[test]
+    fn parses_only_and_weights() {
+        let mut only = Vec::new();
+        parse_only("w3, 1,3", &mut only).unwrap();
+        assert_eq!(only, [3, 1]);
+        let mut weights = BTreeMap::new();
+        parse_weights("workload2=5,4=0", &mut weights).unwrap();
+        assert_eq!(weights.get(&2), Some(&5));
+        assert_eq!(weights.get(&4), Some(&0));
+        assert!(parse_weights("2", &mut weights).is_err());
+        assert!(parse_only("7", &mut only).is_err());
+    }
 }

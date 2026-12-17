@@ -18,6 +18,7 @@ pub mod json;
 pub mod oracle;
 pub mod refine;
 pub mod testhost;
+pub mod workload;
 
 pub const CONFORMANCE_SCHEMA_VERSION: u32 = 1;
 
