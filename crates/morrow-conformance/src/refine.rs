@@ -54,22 +54,12 @@ pub struct KnownIssue {
     pub matches: fn(&RefineViolation) -> bool,
 }
 
-/// The obligation of a wildcard `let` is skipped altogether, so its predicate may fail or
-/// trap.
-fn wildcard_let(v: &RefineViolation) -> bool {
-    v.site == Site::Let && v.detail == "let _"
-}
-
-/// Prover gaps found by this workload whose product fix is pending. Remove an entry once
-/// the fix lands; the workload then fails if the symptom ever returns.
-pub const KNOWN_ISSUES: &[KnownIssue] = &[KnownIssue {
-    name: "wildcard-let-unproven",
-    description: "`let _: R = v` skips the refinement obligation: with \
-                  `type Pos = Int where self > 0`, `let _: Pos = -5` compiles while \
-                  `let y: Pos = -5` is rejected with E0410 (check.rs only records a \
-                  `let` refinement when the binding gets a slot)",
-    matches: wildcard_let,
-}];
+/// Prover gaps whose product fix is pending, matched on their exact symptom.
+///
+/// Remove an entry once the fix lands; the workload then fails if the symptom ever returns.
+/// Empty: the one gap found so far (`let _: Pos = -5` compiled because a wildcard binding got
+/// no slot, so its obligation was never recorded) is fixed in check.rs.
+pub const KNOWN_ISSUES: &[KnownIssue] = &[];
 
 /// Name of the known issue matching `v`, if any.
 pub fn known_issue(v: &RefineViolation) -> Option<&'static str> {
@@ -2425,25 +2415,17 @@ mod tests {
     }
 
     #[test]
-    fn wildcard_let_repro_is_the_named_known_issue() {
+    fn wildcard_let_obligations_are_proven() {
         let src = "type Pos = Int where self > 0\npub fn main() -> Int {\n    let _: Pos = -5\n    1\n}\n";
         let ast = parse_module(src).expect("parses");
         let report = oracle::eval_refined(&ast, "main", &[], OracleConfig::default());
         let [v] = report.violations.as_slice() else {
             panic!("expected one violation, got {:?}", report.violations);
         };
-        assert_eq!(known_issue(v), Some("wildcard-let-unproven"));
-        // Once the compiler proves `let _` annotations this program is rejected; until
-        // then it compiles, which is the symptom the known issue covers.
-        if let Err(diags) = compile_single("main", src) {
-            assert!(diags.iter().any(|d| d.code == "E0410"), "{:?}", &*diags);
-        }
-
-        let named = "type Pos = Int where self > 0\npub fn main() -> Int {\n    let p: Pos = -5\n    p\n}\n";
-        let ast = parse_module(named).expect("parses");
-        let report = oracle::eval_refined(&ast, "main", &[], OracleConfig::default());
-        assert!(report.violations.iter().all(|v| known_issue(v).is_none()));
-        assert!(compile_single("main", named).is_err());
+        assert_eq!((v.site, v.detail.as_str()), (Site::Let, "let _"));
+        assert!(known_issue(v).is_none());
+        let diags = compile_single("main", src).expect_err("`let _: Pos = -5` must not compile");
+        assert!(diags.iter().any(|d| d.code == "E0410"), "{:?}", &*diags);
     }
 
     #[test]

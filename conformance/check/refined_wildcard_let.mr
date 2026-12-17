@@ -1,0 +1,9 @@
+//! expect: diagnostics E0410
+// A wildcard binding still has to satisfy its refined annotation, even though the value is
+// discarded.
+type Pos = Int where self > 0
+
+pub fn main() -> Int {
+    let _: Pos = -5
+    1
+}

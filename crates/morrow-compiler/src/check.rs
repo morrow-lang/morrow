@@ -2282,16 +2282,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     .as_ref()
                     .map(|te| self.g.nested(self.module, te, self.type_params.as_ref()))
                     .unwrap_or_default();
-                let slot = if name == "_" && nested.empty() {
+                let refine = ty.as_ref().and_then(|te| {
+                    self.g
+                        .refine_of_with_params(self.module, te, self.type_params.as_ref())
+                });
+                // A wildcard still needs a slot when its annotation carries a refinement, so
+                // the prover sees the obligation (`let _: Pos = -5` must not compile).
+                let slot = if name == "_" && nested.empty() && refine.is_none() {
                     None
                 } else {
                     Some(self.bind(name, Some(bound_ty), *mutable, site))
                 };
-                if let (Some(te), Some(slot)) = (ty, slot)
-                    && let Some(refine) =
-                        self.g
-                            .refine_of_with_params(self.module, te, self.type_params.as_ref())
-                {
+                if let (Some(te), Some(slot), Some(refine)) = (ty, slot, refine) {
                     self.let_refines.push((slot, refine, te.span));
                 }
                 let mut checked = checked;

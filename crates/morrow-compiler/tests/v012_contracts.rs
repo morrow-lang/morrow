@@ -1380,6 +1380,7 @@ fn nested_refinements_are_checked_at_construction_and_mutation() {
         "pub fn bad() -> List<Positive> { [1].map(|x| 0) }",
         "pub fn bad(v: Result<Int, Int>) -> Result<Int, Positive> { Ok(v?) }",
         "pub fn bad() { let _: List<Positive> = [0] }",
+        "pub fn bad() { let _: Positive = 0 }",
         "record S { n:Int }\ntype Valid = S where self.n > 0\npub fn bad() { let mut xs: List<Valid> = [S(n:1)]\n xs[0].n = 0 }",
     ] {
         assert_code(body, "E0410");
