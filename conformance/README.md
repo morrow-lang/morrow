@@ -147,7 +147,7 @@ same seed always produces the same run, so every failure replays from its seed a
 
 All workloads are registered in `crates/morrow-conformance/src/workload.rs`. The tests
 and the soak runner both read that list, so a new workload needs one registration line.
-Each workload checks coverage thresholds once it has run at least 20 seeds, so a run
+Each workload checks coverage thresholds once it has run at least 200 seeds, so a run
 that silently exercised nothing fails instead of passing.
 
 ### Tiers

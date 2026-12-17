@@ -1681,7 +1681,8 @@ impl Workload1Stats {
         ]
     }
 
-    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    /// Coverage thresholds; call only after merging all shards, and only from
+    /// [`crate::workload::MIN_COVERAGE_SEEDS`] seeds on.
     ///
     /// At least 80% of all programs must complete (90% of safe ones from 100 safe seeds on),
     /// every [`HAZARD_EVERY`]-th seed must be a hazard program, hazard programs must trap
@@ -2229,7 +2230,8 @@ impl Workload2Stats {
         out
     }
 
-    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    /// Coverage thresholds; call only after merging all shards, and only from
+    /// [`crate::workload::MIN_COVERAGE_SEEDS`] seeds on.
     ///
     /// At least 25% of images must run an export (about 33% do), validation must reject
     /// some images, exports must produce both values and traps, and from 200 seeds on every
@@ -3326,7 +3328,8 @@ impl Workload3Stats {
         ]
     }
 
-    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    /// Coverage thresholds; call only after merging all shards, and only from
+    /// [`crate::workload::MIN_COVERAGE_SEEDS`] seeds on.
     pub fn check_coverage(&self) -> Result<(), String> {
         let checks = [
             (

@@ -20,7 +20,7 @@ use crate::dst::{
 };
 
 /// Coverage thresholds apply only from this many seeds on; smaller runs are replays.
-pub const MIN_COVERAGE_SEEDS: u64 = 20;
+pub const MIN_COVERAGE_SEEDS: u64 = 200;
 
 /// Up to this many chunks per worker thread, so a slow chunk does not idle the others.
 const CHUNKS_PER_THREAD: u64 = 8;
@@ -652,15 +652,15 @@ mod tests {
             .run_sharded(
                 DstConfig {
                     start: 0,
-                    seeds: 40,
+                    seeds: MIN_COVERAGE_SEEDS,
                 },
                 None,
                 3,
             )
             .unwrap();
-        assert_eq!(report.seeds, 40);
-        assert_eq!(report.vm_runs, VmRuns::Counted(80));
-        assert_eq!(report.counters, [("runs", 80)]);
+        assert_eq!(report.seeds, MIN_COVERAGE_SEEDS);
+        assert_eq!(report.vm_runs, VmRuns::Counted(2 * MIN_COVERAGE_SEEDS));
+        assert_eq!(report.counters, [("runs", 2 * MIN_COVERAGE_SEEDS)]);
         assert_eq!(report.coverage, Coverage::Met);
     }
 

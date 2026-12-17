@@ -547,7 +547,8 @@ impl Workload6Stats {
         parts.join(" ")
     }
 
-    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    /// Coverage thresholds; call only after merging all shards, and only from
+    /// [`crate::workload::MIN_COVERAGE_SEEDS`] seeds on.
     pub fn check_coverage(&self) -> Result<(), String> {
         let checks: [(bool, &str); 18] = [
             (self.captures_yielded > 0, "no yielded checkpoint captured"),

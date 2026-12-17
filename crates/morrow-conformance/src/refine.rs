@@ -2032,7 +2032,8 @@ impl Workload5Stats {
         out
     }
 
-    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    /// Coverage thresholds; call only after merging all shards, and only from
+    /// [`crate::workload::MIN_COVERAGE_SEEDS`] seeds on.
     pub fn check_coverage(&self) -> Result<(), String> {
         let mut problems = Vec::new();
         let pct = |part: u64, whole: u64| part.saturating_mul(100).checked_div(whole).unwrap_or(0);
