@@ -117,6 +117,9 @@ pub struct HirContracts {
     pub ret_refine: Option<u32>,
     /// `let` bindings annotated with a refined type: `(slot, alias index, annotation span)`.
     pub let_refines: Vec<(u32, u32, Span)>,
+    /// Wildcard `let _: R = v` bindings with a refined annotation, which keep no slot:
+    /// `(statement span, alias index, annotation span)`.
+    pub wildcard_refines: Vec<(Span, u32, Span)>,
     /// `Type.of(x)` sites: `(span of the call, alias index)`.
     pub of_sites: Vec<(Span, u32)>,
 }
@@ -134,6 +137,7 @@ impl HirContracts {
             && self.ret_refine.is_none()
             && self.param_refines.iter().all(Option::is_none)
             && self.let_refines.is_empty()
+            && self.wildcard_refines.is_empty()
             && self.of_sites.is_empty()
     }
 }

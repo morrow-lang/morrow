@@ -380,8 +380,7 @@ fn assigned_in_place(place: &HirLValue, out: &mut BTreeSet<u32>) {
     }
 }
 
-/// Insert every local slot `expr` may write (an over-approximation) into `out`.
-pub fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
+fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
     visit_expr(expr, &mut |e| match &e.kind {
         HirExprKind::MutMethod { target, .. } => {
             out.insert(target.root_slot);
@@ -1102,6 +1101,16 @@ impl<'p> Prover<'p, '_, '_> {
         match &stmt.kind {
             HirStmtKind::Let { slot, value } => {
                 let mut v = self.eval(value, false);
+                if slot.is_none()
+                    && let Some((_, refine, ann)) = self.contracts.and_then(|c| {
+                        c.wildcard_refines
+                            .iter()
+                            .find(|(at, _, _)| *at == stmt.span)
+                            .copied()
+                    })
+                {
+                    self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
+                }
                 if let Some(slot) = slot {
                     self.slot_tys.insert(*slot, value.ty.clone());
                     if let Some((shape, ann)) =

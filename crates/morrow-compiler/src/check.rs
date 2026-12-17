@@ -77,7 +77,7 @@ use crate::hir::{
     HirBlock, HirClause, HirConstValue, HirContracts, HirExpr, HirExprKind, HirFieldDefault, HirFn,
     HirLValue, HirLValueStep, HirListHofKind, HirLocal, HirMatchArm, HirMutOp, HirOptionHofKind,
     HirPattern, HirPatternKind, HirProgram, HirPubConst, HirResultHofKind, HirStmt, HirStmtKind,
-    HirTest, const_host_value,
+    HirTest, const_host_value, visit_expr,
 };
 use crate::prove::expr_text;
 use crate::resolve::{
@@ -1539,6 +1539,42 @@ const fn is_trivial(expr: &HirExpr) -> bool {
     )
 }
 
+/// Insert every local slot `expr` may assign or mutate in place into `out`, in one pass.
+///
+/// [`visit_expr`] reaches every nested expression, including those inside loop bodies, but
+/// not statements; [`written_in_stmts`] adds the assignment roots of each block's statements
+/// and walks loop bodies statement by statement only, so no node is visited twice.
+fn written_locals(expr: &HirExpr, out: &mut BTreeSet<u32>) {
+    visit_expr(expr, &mut |e| match &e.kind {
+        HirExprKind::MutMethod { target, .. } => {
+            out.insert(target.root_slot);
+        }
+        HirExprKind::Block(block)
+        | HirExprKind::If {
+            then_block: block, ..
+        } => written_in_stmts(block, out),
+        _ => {}
+    });
+}
+
+/// Assignment roots of `block`'s statements and, recursively, of its loop bodies.
+fn written_in_stmts(block: &HirBlock, out: &mut BTreeSet<u32>) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            HirStmtKind::Assign { target, .. } => {
+                out.insert(target.root_slot);
+            }
+            HirStmtKind::ForList { body, .. }
+            | HirStmtKind::ForListIndexed { body, .. }
+            | HirStmtKind::ForMap { body, .. }
+            | HirStmtKind::ForRange { body, .. }
+            | HirStmtKind::ForRangeInclusive { body, .. }
+            | HirStmtKind::While { body, .. } => written_in_stmts(body, out),
+            _ => {}
+        }
+    }
+}
+
 /// Per-function checking context.
 #[allow(clippy::struct_excessive_bools)] // independent per-body checking modes
 struct Fcx<'g, 'a, 'x, 'd> {
@@ -1582,6 +1618,7 @@ struct Fcx<'g, 'a, 'x, 'd> {
     decode_slots: BTreeSet<u32>,
     checked_decodes: BTreeMap<u32, RefinedShape>,
     let_refines: Vec<(u32, u32, Span)>,
+    wildcard_refines: Vec<(Span, u32, Span)>,
     /// `Type.of(x)` sites: `(call span, alias index)`.
     of_sites: Vec<(Span, u32)>,
 }
@@ -1623,6 +1660,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             decode_slots: BTreeSet::new(),
             checked_decodes: BTreeMap::new(),
             let_refines: Vec::new(),
+            wildcard_refines: Vec::new(),
             of_sites: Vec::new(),
         }
     }
@@ -2286,15 +2324,18 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                     self.g
                         .refine_of_with_params(self.module, te, self.type_params.as_ref())
                 });
-                // A wildcard still needs a slot when its annotation carries a refinement, so
-                // the prover sees the obligation (`let _: Pos = -5` must not compile).
-                let slot = if name == "_" && nested.empty() && refine.is_none() {
+                let slot = if name == "_" && nested.empty() {
                     None
                 } else {
                     Some(self.bind(name, Some(bound_ty), *mutable, site))
                 };
-                if let (Some(te), Some(slot), Some(refine)) = (ty, slot, refine) {
-                    self.let_refines.push((slot, refine, te.span));
+                if let (Some(te), Some(refine)) = (ty, refine) {
+                    match slot {
+                        Some(slot) => self.let_refines.push((slot, refine, te.span)),
+                        // A wildcard keeps no slot (its value is popped), but the prover still
+                        // owes its annotation a proof: `let _: Pos = -5` must not compile.
+                        None => self.wildcard_refines.push((span, refine, te.span)),
+                    }
                 }
                 let mut checked = checked;
                 if let (Some(te), Some(slot)) = (ty, slot)
@@ -4494,7 +4535,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut written = BTreeSet::new();
         for idx in &source_order {
             if let Some(value) = values.get(*idx) {
-                crate::prove::assigned_in_expr(value, &mut written);
+                written_locals(value, &mut written);
             }
         }
         let order_free = |e: &HirExpr| match e.kind {
@@ -9002,6 +9043,7 @@ impl Fcx<'_, '_, '_, '_> {
         base.nested_locals = core::mem::take(&mut self.nested_locals);
         base.checked_decodes = core::mem::take(&mut self.checked_decodes);
         base.let_refines = core::mem::take(&mut self.let_refines);
+        base.wildcard_refines = core::mem::take(&mut self.wildcard_refines);
         base.of_sites = core::mem::take(&mut self.of_sites);
         (!base.is_empty()).then(|| bx(base))
     }
