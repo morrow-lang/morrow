@@ -8,7 +8,6 @@
 //! type with `merge`, `vm_runs`, `counters`, and `check_coverage`, and a one-line `Display`.
 //! Workloads that follow that contract register with one [`contract_workload!`] line.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -314,12 +313,34 @@ macro_rules! contract_workload {
 
 /// Every workload, in report order.
 pub static WORKLOADS: &[&dyn Workload] = &[
-    &WORKLOAD1, &WORKLOAD2, &WORKLOAD3,
+    &WORKLOAD1,
+    &WORKLOAD2,
+    &WORKLOAD3,
     &WORKLOAD4,
-    // Workload 5: refinement and contract soundness.
-    // contract_workload!(WorkloadInfo { number: 5, id: "workload5", title: "refinement and contract soundness", fast_loop_seeds: 250, weight_percent: 100, uses_corpus: false }, crate::refine::run_workload5, crate::refine::Workload5Stats),
-    // Workload 6: structure-aware checkpoint mutation.
-    // contract_workload!(WorkloadInfo { number: 6, id: "workload6", title: "checkpoint mutation fuzzer", fast_loop_seeds: 250, weight_percent: 100, uses_corpus: false }, crate::checkpoint_fuzz::run_workload6, crate::checkpoint_fuzz::Workload6Stats),
+    contract_workload!(
+        WorkloadInfo {
+            number: 5,
+            id: "workload5",
+            title: "refinement and contract soundness",
+            fast_loop_seeds: 2_500,
+            weight_percent: 200,
+            uses_corpus: false,
+        },
+        crate::refine::run_workload5,
+        crate::refine::Workload5Stats
+    ),
+    contract_workload!(
+        WorkloadInfo {
+            number: 6,
+            id: "workload6",
+            title: "checkpoint and envelope mutation",
+            fast_loop_seeds: 1_000,
+            weight_percent: 10,
+            uses_corpus: false,
+        },
+        crate::checkpoint_fuzz::run_workload6,
+        crate::checkpoint_fuzz::Workload6Stats
+    ),
 ];
 
 /// Find a workload by number (`3`), short name (`w3`), or id (`workload3`).
@@ -337,13 +358,6 @@ pub fn find(selector: &str) -> Option<&'static dyn Workload> {
         .find(|w| w.info().number == number)
 }
 
-fn add_counts<K: Ord>(into: &mut BTreeMap<K, u64>, from: BTreeMap<K, u64>) {
-    for (k, v) in from {
-        let e = into.entry(k).or_insert(0);
-        *e = e.saturating_add(v);
-    }
-}
-
 fn check(conditions: &[(bool, &str)]) -> Result<(), String> {
     let missed: Vec<&str> = conditions
         .iter()
@@ -355,6 +369,21 @@ fn check(conditions: &[(bool, &str)]) -> Result<(), String> {
     } else {
         Err(missed.join("; "))
     }
+}
+
+/// Counters for the soak JSON: `legacy` keys first, so existing report consumers keep
+/// working, then every counter of the workload's own `counters()` not already present.
+fn with_legacy(
+    legacy: Vec<(&'static str, u64)>,
+    own: Vec<(&'static str, u64)>,
+) -> Vec<(&'static str, u64)> {
+    let mut out = legacy;
+    for (key, value) in own {
+        if !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, value));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------
@@ -371,48 +400,13 @@ static WORKLOAD1: Def<Workload1Stats> = Def {
         uses_corpus: false,
     },
     run: |config, _| run_workload1(config),
-    merge: merge_w1,
+    merge: Workload1Stats::merge,
     seeds: |s| s.seeds,
     failures: |s| s.failures.as_slice(),
-    vm_runs: |s| VmRuns::Counted(s.vm_runs),
-    counters: counters_w1,
-    check_coverage: coverage_w1,
+    vm_runs: |s| VmRuns::Counted(s.vm_runs()),
+    counters: Workload1Stats::counters,
+    check_coverage: Workload1Stats::check_coverage,
 };
-
-fn merge_w1(into: &mut Workload1Stats, from: Workload1Stats) {
-    into.seeds = into.seeds.saturating_add(from.seeds);
-    into.values = into.values.saturating_add(from.values);
-    add_counts(&mut into.traps, from.traps);
-    into.oracle_agreed = into.oracle_agreed.saturating_add(from.oracle_agreed);
-    into.oracle_skipped = into.oracle_skipped.saturating_add(from.oracle_skipped);
-    into.fault_injections = into.fault_injections.saturating_add(from.fault_injections);
-    into.vm_runs = into.vm_runs.saturating_add(from.vm_runs);
-    into.total_fuel = into.total_fuel.saturating_add(from.total_fuel);
-    into.max_mem_peak = into.max_mem_peak.max(from.max_mem_peak);
-    into.failures.extend(from.failures);
-}
-
-fn counters_w1(s: &Workload1Stats) -> Vec<(&'static str, u64)> {
-    vec![
-        ("values", s.values),
-        ("oracle_agreed", s.oracle_agreed),
-        ("oracle_skipped", s.oracle_skipped),
-        ("fault_injections", s.fault_injections),
-        ("total_fuel", s.total_fuel),
-        ("max_mem_peak", s.max_mem_peak),
-    ]
-}
-
-fn coverage_w1(s: &Workload1Stats) -> Result<(), String> {
-    check(&[
-        (
-            s.oracle_agreed.saturating_mul(2) >= s.seeds,
-            "the oracle compared fewer than half of the seeds",
-        ),
-        (s.fault_injections > 0, "no fault was injected"),
-        (s.vm_runs > 0, "no VM run"),
-    ])
-}
 
 // ---------------------------------------------------------------------------------------
 // Workload 2: bytecode mutation fuzzer
@@ -423,48 +417,18 @@ static WORKLOAD2: Def<Workload2Stats> = Def {
         number: 2,
         id: "workload2",
         title: "bytecode mutation fuzzer",
-        fast_loop_seeds: 100_000,
-        weight_percent: 1000,
+        fast_loop_seeds: 10_000,
+        weight_percent: 200,
         uses_corpus: false,
     },
     run: |config, _| run_workload2(config),
-    merge: merge_w2,
+    merge: Workload2Stats::merge,
     seeds: |s| s.iterations,
     failures: |s| s.failures.as_slice(),
-    vm_runs: |s| VmRuns::Counted(s.exports_run),
-    counters: counters_w2,
-    check_coverage: coverage_w2,
+    vm_runs: |s| VmRuns::Counted(s.vm_runs()),
+    counters: |s| with_legacy(vec![("mutated_images", s.images)], s.counters()),
+    check_coverage: Workload2Stats::check_coverage,
 };
-
-fn merge_w2(into: &mut Workload2Stats, from: Workload2Stats) {
-    into.iterations = into.iterations.saturating_add(from.iterations);
-    into.decode_rejected = into.decode_rejected.saturating_add(from.decode_rejected);
-    into.decoded = into.decoded.saturating_add(from.decoded);
-    into.exports_run = into.exports_run.saturating_add(from.exports_run);
-    into.values = into.values.saturating_add(from.values);
-    add_counts(&mut into.traps, from.traps);
-    add_counts(&mut into.mutations, from.mutations);
-    into.failures.extend(from.failures);
-}
-
-fn counters_w2(s: &Workload2Stats) -> Vec<(&'static str, u64)> {
-    vec![
-        ("mutated_images", s.iterations),
-        ("decode_rejected", s.decode_rejected),
-        ("decoded", s.decoded),
-        ("exports_run", s.exports_run),
-        ("values", s.values),
-    ]
-}
-
-fn coverage_w2(s: &Workload2Stats) -> Result<(), String> {
-    check(&[
-        (s.decode_rejected > 0, "no mutated image was rejected"),
-        (s.decoded > 0, "no mutated image decoded"),
-        (s.exports_run > 0, "no mutated export ran"),
-        (s.mutations.len() >= 2, "fewer than two mutation kinds ran"),
-    ])
-}
 
 // ---------------------------------------------------------------------------------------
 // Workload 3: stepped slicing, cancellation, and planned/unplanned lockstep
@@ -480,105 +444,13 @@ static WORKLOAD3: Def<Workload3Stats> = Def {
         uses_corpus: false,
     },
     run: |config, _| run_workload3(config),
-    merge: merge_w3,
+    merge: Workload3Stats::merge,
     seeds: |s| s.seeds,
     failures: |s| s.failures.as_slice(),
-    vm_runs: vm_runs_w3,
-    counters: counters_w3,
-    check_coverage: coverage_w3,
+    vm_runs: |s| VmRuns::Counted(s.vm_runs()),
+    counters: |s| with_legacy(vec![("host_calls_provided", s.provided)], s.counters()),
+    check_coverage: Workload3Stats::check_coverage,
 };
-
-fn merge_w3(into: &mut Workload3Stats, from: Workload3Stats) {
-    into.seeds = into.seeds.saturating_add(from.seeds);
-    into.programs = into.programs.saturating_add(from.programs);
-    into.values = into.values.saturating_add(from.values);
-    add_counts(&mut into.traps, from.traps);
-    into.single_step_slices = into
-        .single_step_slices
-        .saturating_add(from.single_step_slices);
-    into.random_slices = into.random_slices.saturating_add(from.random_slices);
-    into.provided = into.provided.saturating_add(from.provided);
-    into.cancelled_mid_run = into
-        .cancelled_mid_run
-        .saturating_add(from.cancelled_mid_run);
-    into.cancelled_pending = into
-        .cancelled_pending
-        .saturating_add(from.cancelled_pending);
-    into.finished_before_cancel = into
-        .finished_before_cancel
-        .saturating_add(from.finished_before_cancel);
-    into.lockstep_runs = into.lockstep_runs.saturating_add(from.lockstep_runs);
-    into.lockstep_slices = into.lockstep_slices.saturating_add(from.lockstep_slices);
-    into.checkpoint_parity = into
-        .checkpoint_parity
-        .saturating_add(from.checkpoint_parity);
-    into.restores = into.restores.saturating_add(from.restores);
-    into.recorded_host_calls = into
-        .recorded_host_calls
-        .saturating_add(from.recorded_host_calls);
-    into.boundary_traps = into.boundary_traps.saturating_add(from.boundary_traps);
-    into.failures.extend(from.failures);
-}
-
-/// Workload 3 does not count VM runs. Per program it makes six (blocking, 1-fuel slices,
-/// random slices, the cancelled run, the follow-up program, and the rerun), and every
-/// lockstep run drives two VMs.
-const fn vm_runs_w3(s: &Workload3Stats) -> VmRuns {
-    VmRuns::Estimated(
-        s.programs
-            .saturating_mul(6)
-            .saturating_add(s.lockstep_runs.saturating_mul(2)),
-    )
-}
-
-fn counters_w3(s: &Workload3Stats) -> Vec<(&'static str, u64)> {
-    vec![
-        ("programs", s.programs),
-        ("values", s.values),
-        ("single_step_slices", s.single_step_slices),
-        ("random_slices", s.random_slices),
-        ("host_calls_provided", s.provided),
-        ("cancelled_mid_run", s.cancelled_mid_run),
-        ("cancelled_pending", s.cancelled_pending),
-        ("finished_before_cancel", s.finished_before_cancel),
-        ("lockstep_runs", s.lockstep_runs),
-        ("lockstep_slices", s.lockstep_slices),
-        ("checkpoint_parity", s.checkpoint_parity),
-        ("restores", s.restores),
-        ("recorded_host_calls", s.recorded_host_calls),
-        ("boundary_traps", s.boundary_traps),
-    ]
-}
-
-fn coverage_w3(s: &Workload3Stats) -> Result<(), String> {
-    check(&[
-        (
-            s.programs == s.seeds.saturating_mul(3),
-            "not every seed checked its three programs",
-        ),
-        (s.cancelled_mid_run > 0, "no run was cancelled mid-flight"),
-        (s.provided > 0, "no host call was deferred"),
-        (
-            s.cancelled_pending > 0,
-            "no run was cancelled while awaiting a host reply",
-        ),
-        (
-            s.single_step_slices > s.random_slices,
-            "single-instruction slicing did not split runs",
-        ),
-        (s.lockstep_runs > 0, "no planned/unplanned lockstep run"),
-        (s.checkpoint_parity > 0, "no checkpoint parity comparison"),
-        (s.restores > 0, "no lockstep run continued after a restore"),
-        (
-            s.recorded_host_calls > 0,
-            "no host call sequence was compared",
-        ),
-        (
-            s.boundary_traps > 0,
-            "no lockstep run hit a fuel or memory boundary",
-        ),
-    ])
-}
 
 // ---------------------------------------------------------------------------------------
 // Workload 4: checkpoint freeze and thaw

@@ -70,10 +70,8 @@ fast_loop_test!(dst_workload2_bytecode_mutation_fuzzer, "workload2");
 fast_loop_test!(dst_workload3_stepped_slicing_and_cancellation, "workload3");
 fast_loop_test!(dst_workload4_checkpoint_freeze_and_thaw, "workload4");
 
-// Workloads 5 and 6 keep their own test files (`dst_refine.rs`, `dst_checkpoint_fuzz.rs`);
-// once registered in `src/workload.rs` they can move here as one line each:
-// fast_loop_test!(dst_workload5_refinement_soundness, "workload5");
-// fast_loop_test!(dst_workload6_checkpoint_mutation, "workload6");
+fast_loop_test!(dst_workload5_refinement_soundness, "workload5");
+fast_loop_test!(dst_workload6_checkpoint_and_envelope_mutation, "workload6");
 
 /// The soak JSON keys of workloads 1 to 3 must stay stable for existing report consumers.
 #[test]

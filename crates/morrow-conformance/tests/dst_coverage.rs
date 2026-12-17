@@ -2,11 +2,18 @@
 //! while a separate hazard population keeps trap paths covered, and mutated images reach
 //! validation and planned/unplanned execution.
 //!
-//! Seed count defaults to 250; raise it with `MORROW_DST_SEEDS` like the other DST tests.
+//! The fast-loop runs and their `check_coverage()` live in `dst_tests.rs`; these tests pin
+//! the exact accounting on a small fixed seed range.
 
 use morrow_conformance::dst::{
     DstConfig, DstFailure, HAZARD_EVERY, MUTANTS_PER_SEED, Workload1Stats, Workload2Stats,
     generate_program, is_hazard_seed, run_workload1, run_workload2,
+};
+
+/// Large enough for the coverage thresholds, small enough to stay cheap.
+const FIXED: DstConfig = DstConfig {
+    start: 0,
+    seeds: 200,
 };
 
 fn report(failures: &[DstFailure]) -> String {
@@ -20,7 +27,7 @@ fn report(failures: &[DstFailure]) -> String {
 
 #[test]
 fn dst_workload1_completes_most_programs_and_keeps_hazards() {
-    let config = DstConfig::from_env();
+    let config = FIXED;
     let stats = run_workload1(config);
     println!("seed range {}..+{}: {stats}", config.start, config.seeds);
     assert!(
@@ -38,7 +45,7 @@ fn dst_workload1_completes_most_programs_and_keeps_hazards() {
 
 #[test]
 fn dst_workload2_mutants_reach_validation_and_execution() {
-    let config = DstConfig::from_env();
+    let config = FIXED;
     let stats = run_workload2(config);
     println!("seed range {}..+{}: {stats}", config.start, config.seeds);
     assert!(
