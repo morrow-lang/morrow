@@ -6,7 +6,9 @@
 //! - **Workload 1** generates a random well-typed Morrow program per seed and checks
 //!   formatter idempotency, AST invariance under formatting, compilation, bytecode
 //!   round-tripping, VM execution with an empty arena afterwards, agreement with the
-//!   independent [`crate::oracle`], and exact fuel / memory boundary fault injection.
+//!   independent [`crate::oracle`], and exact fuel / memory boundary fault injection. Safe
+//!   programs guard every index and map lookup so most complete; every [`HAZARD_EVERY`]-th
+//!   seed is an unguarded hazard program that keeps trap paths covered.
 //! - **Workload 2** mutates valid encoded `.mrb` images (bit flips, truncations, header
 //!   tweaks, random instruction words, and structural program edits) and requires that
 //!   decoding and execution never panic, never hang, never exceed limits, and always leave
@@ -279,6 +281,9 @@ struct Gen {
     budget: u32,
     indent_unit: &'static str,
     has_consts: bool,
+    /// Safe programs guard every list index and map lookup with a length or key check, so
+    /// they run to completion and reach fault injection; hazard programs do not.
+    safe: bool,
 }
 
 impl Gen {
@@ -332,6 +337,10 @@ impl Gen {
             0..=64 => self.rng.below(21).to_string(),
             65..=79 => format!("(-{})", self.rng.below(20).saturating_add(1)),
             80..=94 => self.rng.below(10_000).saturating_add(100).to_string(),
+            // Safe programs keep most extreme literals, but fewer of them overflow.
+            _ if self.safe && self.rng.chance(60) => {
+                self.rng.below(1_000_000).saturating_add(10_000).to_string()
+            }
             _ => String::from(self.rng.pick(
                 &[
                     "9223372036854775807",
@@ -359,12 +368,67 @@ impl Gen {
         String::from(self.rng.pick(&KEY_LITS, "\"a\""))
     }
 
+    /// Index operand: never negative in safe programs, sometimes `-1` in hazard programs.
     fn small_index(&mut self) -> String {
         match self.rng.below(100) {
             0..=59 => String::from("0"),
             60..=84 => String::from("1"),
             85..=95 => self.rng.below(4).saturating_add(2).to_string(),
+            _ if self.safe => String::from("2"),
             _ => String::from("(-1)"),
+        }
+    }
+
+    /// Bind `base` to a fresh name `t` and evaluate `then(t)` when `cond(t)` holds, else a
+    /// leaf of `default_ty`. Hazard programs evaluate `then` on `(base)` directly.
+    fn guarded_read(
+        &mut self,
+        base: &str,
+        cond: impl FnOnce(&str) -> String,
+        then: impl FnOnce(&str) -> String,
+        default_ty: Ty,
+    ) -> String {
+        if !self.safe {
+            return then(&format!("({base})"));
+        }
+        let t = self.fresh("g");
+        let fallback = self.leaf(default_ty, false);
+        format!(
+            "{{ let {t} = {base}; if {} {{ {} }} else {{ {fallback} }} }}",
+            cond(&t),
+            then(&t)
+        )
+    }
+
+    /// Read element `idx` of the list at `{base}{path}`, then apply `tail`.
+    fn list_read(&mut self, base: &str, path: &str, tail: &str, default_ty: Ty) -> String {
+        let i = self.small_index();
+        self.guarded_read(
+            base,
+            |t| format!("{i} < {t}{path}.len()"),
+            |t| format!("{t}{path}[{i}]{tail}"),
+            default_ty,
+        )
+    }
+
+    /// Read key `k` of the map `base`, then apply `tail`.
+    fn map_read(&mut self, base: &str, k: &str, tail: &str, default_ty: Ty) -> String {
+        self.guarded_read(
+            base,
+            |t| format!("{t}.contains_key({k})"),
+            |t| format!("{t}[{k}]{tail}"),
+            default_ty,
+        )
+    }
+
+    /// Emit `stmt`, wrapped in `if cond { .. }` in safe programs.
+    fn push_guarded(&self, level: usize, cond: &str, stmt: &str, lines: &mut Vec<String>) {
+        if self.safe {
+            self.push_line(level, &format!("if {cond} {{"), lines);
+            self.push_line(level.saturating_add(1), stmt, lines);
+            self.push_line(level, "}", lines);
+        } else {
+            self.push_line(level, stmt, lines);
         }
     }
 
@@ -700,12 +764,13 @@ impl Gen {
                 format!("({}).{m}()", self.expr(Ty::Str, d, false))
             }
             8 => {
-                let i = self.small_index();
-                format!("({})[{i}]", self.expr(Ty::ListInt, d, false))
+                let l = self.expr(Ty::ListInt, d, false);
+                self.list_read(&l, "", "", Ty::Int)
             }
             9 => {
                 let k = self.hit_key();
-                format!("({})[{k}]", self.expr(Ty::MapStrInt, d, false))
+                let m = self.expr(Ty::MapStrInt, d, false);
+                self.map_read(&m, &k, "", Ty::Int)
             }
             10 => {
                 let f = self.rng.pick(&["x", "y"], "x");
@@ -727,18 +792,25 @@ impl Gen {
             }
             15 => format!("({}).tags.len()", self.expr(Ty::Point, d, false)),
             16 => {
-                let i = self.small_index();
                 let f = self.rng.pick(&["x", "y"], "x");
-                format!("({})[{i}].{f}", self.expr(Ty::ListPoint, d, false))
+                let l = self.expr(Ty::ListPoint, d, false);
+                self.list_read(&l, "", &format!(".{f}"), Ty::Int)
             }
             17 => {
                 let k = self.hit_key();
                 let i = self.small_index();
-                format!("({})[{k}][{i}]", self.expr(Ty::MapStrList, d, false))
+                let m = self.expr(Ty::MapStrList, d, false);
+                self.guarded_read(
+                    &m,
+                    |t| format!("{t}.contains_key({k}) && {i} < {t}[{k}].len()"),
+                    |t| format!("{t}[{k}][{i}]"),
+                    Ty::Int,
+                )
             }
             18 => {
                 let k = self.hit_key();
-                format!("({})[{k}].len()", self.expr(Ty::MapStrList, d, false))
+                let m = self.expr(Ty::MapStrList, d, false);
+                self.map_read(&m, &k, ".len()", Ty::Int)
             }
             _ => self.leaf(Ty::Int, false),
         }
@@ -892,12 +964,12 @@ impl Gen {
                 format!("({s}).slice({lo}, {hi}).unwrap_or(\"?\")")
             }
             9 => {
-                let i = self.small_index();
-                format!("({})[{i}]", self.expr(Ty::ListStr, d, false))
+                let l = self.expr(Ty::ListStr, d, false);
+                self.list_read(&l, "", "", Ty::Str)
             }
             10 => {
-                let i = self.small_index();
-                format!("({}).tags[{i}]", self.expr(Ty::Point, d, false))
+                let p = self.expr(Ty::Point, d, false);
+                self.list_read(&p, ".tags", "", Ty::Str)
             }
             _ => self.leaf(Ty::Str, false),
         }
@@ -1030,16 +1102,26 @@ impl Gen {
             48..=52 => {
                 if level < 6 {
                     let p = self.ensure_mut_var(Ty::Point, level, lines);
-                    let line = match self.rng.below(4) {
-                        0 => format!("{p}.x = {}", self.expr(Ty::Int, 2, false)),
-                        1 => format!("{p}.y += {}", self.expr(Ty::Int, 2, false)),
-                        2 => format!("{p}.tags.push({})", self.expr(Ty::Str, 2, false)),
+                    let (cond, line) = match self.rng.below(4) {
+                        0 => (None, format!("{p}.x = {}", self.expr(Ty::Int, 2, false))),
+                        1 => (None, format!("{p}.y += {}", self.expr(Ty::Int, 2, false))),
+                        2 => (
+                            None,
+                            format!("{p}.tags.push({})", self.expr(Ty::Str, 2, false)),
+                        ),
                         _ => {
                             let i = self.small_index();
-                            format!("{p}.tags[{i}] = {}", self.expr(Ty::Str, 2, false))
+                            let e = self.expr(Ty::Str, 2, false);
+                            (
+                                Some(format!("{i} < {p}.tags.len()")),
+                                format!("{p}.tags[{i}] = {e}"),
+                            )
                         }
                     };
-                    self.push_line(level, &line, lines);
+                    match cond {
+                        Some(c) => self.push_guarded(level, &c, &line, lines),
+                        None => self.push_line(level, &line, lines),
+                    }
                 }
             }
             53..=58 if nested_ok => {
@@ -1207,48 +1289,84 @@ impl Gen {
         name
     }
 
-    /// An index operand that deliberately reads the mutated root (emitter hazard path).
-    fn hazard_index(&mut self, root: &str) -> String {
+    /// An index operand that deliberately reads the mutated root (emitter hazard path),
+    /// with the condition under which it is in bounds.
+    fn hazard_index(&mut self, root: &str) -> (String, String) {
         if self.rng.chance(25) {
-            format!("({root}).len() - 1")
+            (format!("({root}).len() - 1"), format!("({root}).len() > 0"))
         } else {
-            self.small_index()
+            let i = self.small_index();
+            let cond = format!("{i} < ({root}).len()");
+            (i, cond)
         }
     }
 
     fn nested_mutation(&mut self, level: usize, lines: &mut Vec<String>) {
         if self.rng.chance(50) {
             let v = self.ensure_mut_var(Ty::ListPoint, level, lines);
-            let i = self.hazard_index(&v);
-            let line = match self.rng.below(6) {
-                0 => format!("{v}[{i}].x = {}", self.expr(Ty::Int, 2, false)),
-                1 => format!("{v}[{i}].y += {}", self.expr(Ty::Int, 1, false)),
-                2 => format!("{v}[{i}].tags.push({})", self.expr(Ty::Str, 2, false)),
+            let (i, ok) = self.hazard_index(&v);
+            let (cond, line) = match self.rng.below(6) {
+                0 => (ok, format!("{v}[{i}].x = {}", self.expr(Ty::Int, 2, false))),
+                1 => (
+                    ok,
+                    format!("{v}[{i}].y += {}", self.expr(Ty::Int, 1, false)),
+                ),
+                2 => (
+                    ok,
+                    format!("{v}[{i}].tags.push({})", self.expr(Ty::Str, 2, false)),
+                ),
                 3 => {
                     let j = self.small_index();
-                    format!("{v}[{i}].tags[{j}] = {}", self.expr(Ty::Str, 2, false))
+                    let e = self.expr(Ty::Str, 2, false);
+                    (
+                        format!("{ok} && {j} < {v}[{i}].tags.len()"),
+                        format!("{v}[{i}].tags[{j}] = {e}"),
+                    )
                 }
-                4 => format!("{v}.push({})", self.expr(Ty::Point, 1, false)),
-                _ => format!("let _ = {v}[{i}].tags.pop()"),
+                4 => {
+                    let e = self.expr(Ty::Point, 1, false);
+                    self.push_line(level, &format!("{v}.push({e})"), lines);
+                    return;
+                }
+                _ => (ok, format!("let _ = {v}[{i}].tags.pop()")),
             };
-            self.push_line(level, &line, lines);
+            self.push_guarded(level, &cond, &line, lines);
         } else {
             let m = self.ensure_mut_var(Ty::MapStrList, level, lines);
             let k = self.hit_key();
-            let line = match self.rng.below(5) {
-                0 => format!("{m}[{k}].push({})", self.expr(Ty::Int, 2, false)),
+            let has = format!("{m}.contains_key({k})");
+            let (cond, line) = match self.rng.below(5) {
+                0 => (
+                    has,
+                    format!("{m}[{k}].push({})", self.expr(Ty::Int, 2, false)),
+                ),
                 1 => {
                     let i = self.small_index();
-                    format!("{m}[{k}][{i}] = {}", self.expr(Ty::Int, 2, false))
+                    let e = self.expr(Ty::Int, 2, false);
+                    (
+                        format!("{has} && {i} < {m}[{k}].len()"),
+                        format!("{m}[{k}][{i}] = {e}"),
+                    )
                 }
                 2 => {
                     let i = self.small_index();
-                    format!("{m}[{k}][{i}] += {}", self.expr(Ty::Int, 1, false))
+                    let e = self.expr(Ty::Int, 1, false);
+                    (
+                        format!("{has} && {i} < {m}[{k}].len()"),
+                        format!("{m}[{k}][{i}] += {e}"),
+                    )
                 }
-                3 => format!("{m}.insert({k}, {})", self.expr(Ty::ListInt, 1, false)),
-                _ => format!("{m}[{k}] = ({m})[{k}].concat([{}])", self.int_lit()),
+                3 => {
+                    let e = self.expr(Ty::ListInt, 1, false);
+                    self.push_line(level, &format!("{m}.insert({k}, {e})"), lines);
+                    return;
+                }
+                _ => (
+                    has,
+                    format!("{m}[{k}] = ({m})[{k}].concat([{}])", self.int_lit()),
+                ),
             };
-            self.push_line(level, &line, lines);
+            self.push_guarded(level, &cond, &line, lines);
         }
     }
 
@@ -1281,48 +1399,67 @@ impl Gen {
             .rng
             .pick(&[Ty::ListInt, Ty::ListStr, Ty::MapStrInt], Ty::ListInt);
         let v = self.ensure_mut_var(ty, level, lines);
-        let line = match ty {
+        let (cond, line) = match ty {
             Ty::ListInt | Ty::ListStr => {
                 let et = if ty == Ty::ListInt { Ty::Int } else { Ty::Str };
                 match self.rng.below(7) {
-                    0 | 1 => format!("{v}.push({})", self.expr(et, 2, false)),
-                    6 if et == Ty::Int => format!("{v}.push(({v}).len())"),
-                    6 => format!("{v}[{}] = ({v})[0]", self.hazard_index(&v)),
-                    2 => format!("let _ = {v}.pop()"),
+                    0 | 1 => (None, format!("{v}.push({})", self.expr(et, 2, false))),
+                    6 if et == Ty::Int => (None, format!("{v}.push(({v}).len())")),
+                    6 => {
+                        let (i, ok) = self.hazard_index(&v);
+                        (Some(ok), format!("{v}[{i}] = ({v})[0]"))
+                    }
+                    2 => (None, format!("let _ = {v}.pop()")),
                     3 => {
                         let i = self.small_index();
-                        format!("{v}.set({i}, {})", self.expr(et, 2, false))
+                        let e = self.expr(et, 2, false);
+                        (
+                            Some(format!("{i} < {v}.len()")),
+                            format!("{v}.set({i}, {e})"),
+                        )
                     }
                     4 => {
                         let i = self.small_index();
-                        format!("{v}[{i}] = {}", self.expr(et, 2, false))
+                        let e = self.expr(et, 2, false);
+                        (Some(format!("{i} < {v}.len()")), format!("{v}[{i}] = {e}"))
                     }
                     _ => {
                         let i = self.small_index();
-                        format!("{v}[{i}] += {}", self.expr(et, 1, false))
+                        let e = self.expr(et, 1, false);
+                        (Some(format!("{i} < {v}.len()")), format!("{v}[{i}] += {e}"))
                     }
                 }
             }
             _ => match self.rng.below(5) {
                 0 | 1 => {
                     let k = self.key_lit();
-                    format!("{v}.insert({k}, {})", self.expr(Ty::Int, 2, false))
+                    (
+                        None,
+                        format!("{v}.insert({k}, {})", self.expr(Ty::Int, 2, false)),
+                    )
                 }
                 2 => {
                     let k = self.key_lit();
-                    format!("{v}[{k}] = {}", self.expr(Ty::Int, 2, false))
+                    (None, format!("{v}[{k}] = {}", self.expr(Ty::Int, 2, false)))
                 }
                 3 => {
                     let k = self.hit_key();
-                    format!("{v}[{k}] += {}", self.expr(Ty::Int, 1, false))
+                    let e = self.expr(Ty::Int, 1, false);
+                    (
+                        Some(format!("{v}.contains_key({k})")),
+                        format!("{v}[{k}] += {e}"),
+                    )
                 }
                 _ => {
                     let k = self.key_lit();
-                    format!("let _ = {v}.remove({k})")
+                    (None, format!("let _ = {v}.remove({k})"))
                 }
             },
         };
-        self.push_line(level, &line, lines);
+        match cond {
+            Some(c) => self.push_guarded(level, &c, &line, lines),
+            None => self.push_line(level, &line, lines),
+        }
     }
 
     // ----- functions and modules ----------------------------------------------------------
@@ -1352,6 +1489,19 @@ impl Gen {
     }
 }
 
+/// Every `HAZARD_EVERY`-th seed generates a hazard program with unguarded indexing.
+///
+/// Hazard programs leave list indices and map lookups unguarded (and indices may be
+/// negative), so `IndexOutOfBounds` and `KeyNotFound` trap paths stay covered. All other
+/// seeds generate safe programs that guard each index and lookup, so most of them run to
+/// completion and reach exact fault injection.
+pub const HAZARD_EVERY: u64 = 5;
+
+/// Whether [`generate_program`] produces a hazard program for `seed`.
+pub const fn is_hazard_seed(seed: u64) -> bool {
+    matches!(seed.checked_rem(HAZARD_EVERY), Some(0))
+}
+
 /// Generate the deterministic, well-typed Morrow program for `seed`.
 pub fn generate_program(seed: u64) -> String {
     let mut rng = Rng::new(seed);
@@ -1367,6 +1517,7 @@ pub fn generate_program(seed: u64) -> String {
         budget: 0,
         indent_unit,
         has_consts: false,
+        safe: !is_hazard_seed(seed),
     };
     let mut out = String::new();
     if g.rng.chance(50) {
@@ -1427,9 +1578,16 @@ pub struct Workload1Stats {
     pub oracle_agreed: u64,
     pub oracle_skipped: u64,
     pub fault_injections: u64,
+    /// Actual VM executions: every compared run calls a planned and an unplanned VM.
     pub vm_runs: u64,
     pub total_fuel: u64,
     pub max_mem_peak: u64,
+    /// Hazard programs (unguarded indexing, see [`HAZARD_EVERY`]) and how many trapped.
+    pub hazard_programs: u64,
+    pub hazard_traps: u64,
+    /// Safe (guarded) programs that still trapped with `IndexOutOfBounds` or `KeyNotFound`:
+    /// a guard the generator failed to emit. Must stay zero.
+    pub guard_escapes: u64,
     pub failures: Vec<DstFailure>,
 }
 
@@ -1438,7 +1596,8 @@ impl fmt::Display for Workload1Stats {
         write!(
             f,
             "workload1: seeds={} values={} traps={:?} oracle_agreed={} oracle_skipped={} \
-             fault_injections={} vm_runs={} total_fuel={} max_mem_peak={} failures={}",
+             fault_injections={} vm_runs={} total_fuel={} max_mem_peak={} hazard_programs={} \
+             hazard_traps={} guard_escapes={} failures={}",
             self.seeds,
             self.values,
             self.traps,
@@ -1448,19 +1607,146 @@ impl fmt::Display for Workload1Stats {
             self.vm_runs,
             self.total_fuel,
             self.max_mem_peak,
+            self.hazard_programs,
+            self.hazard_traps,
+            self.guard_escapes,
             self.failures.len()
         )
+    }
+}
+
+/// `count` as a share of `total`, in whole percent (0 when `total` is 0).
+fn percent(count: u64, total: u64) -> u64 {
+    count.saturating_mul(100).checked_div(total).unwrap_or(0)
+}
+
+fn merge_counts<K: Ord>(into: &mut BTreeMap<K, u64>, from: BTreeMap<K, u64>) {
+    for (k, v) in from {
+        let e = into.entry(k).or_insert(0);
+        *e = e.saturating_add(v);
+    }
+}
+
+impl Workload1Stats {
+    /// Add another shard's statistics (soak runs shards on threads).
+    pub fn merge(&mut self, other: Self) {
+        self.seeds = self.seeds.saturating_add(other.seeds);
+        merge(self, &other);
+        self.failures.extend(other.failures);
+    }
+
+    /// Actual VM executions performed (counted, not estimated).
+    pub const fn vm_runs(&self) -> u64 {
+        self.vm_runs
+    }
+
+    /// Programs that ran to completion and produced a value, in percent of all seeds.
+    pub fn completion_percent(&self) -> u64 {
+        percent(self.values, self.seeds)
+    }
+
+    /// Stable (key, value) counters for the soak JSON report.
+    pub fn counters(&self) -> Vec<(&'static str, u64)> {
+        let trap = |kind: &str| self.traps.get(kind).copied().unwrap_or(0);
+        vec![
+            ("seeds", self.seeds),
+            ("values", self.values),
+            (
+                "traps",
+                self.traps.values().fold(0, |a, &b| a.saturating_add(b)),
+            ),
+            ("traps_index_out_of_bounds", trap("IndexOutOfBounds")),
+            ("traps_key_not_found", trap("KeyNotFound")),
+            ("completion_percent", self.completion_percent()),
+            ("oracle_agreed", self.oracle_agreed),
+            ("oracle_skipped", self.oracle_skipped),
+            ("fault_injections", self.fault_injections),
+            ("vm_runs", self.vm_runs),
+            ("total_fuel", self.total_fuel),
+            ("max_mem_peak", self.max_mem_peak),
+            ("hazard_programs", self.hazard_programs),
+            ("hazard_traps", self.hazard_traps),
+            ("guard_escapes", self.guard_escapes),
+            (
+                "failures",
+                u64::try_from(self.failures.len()).unwrap_or(u64::MAX),
+            ),
+        ]
+    }
+
+    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    ///
+    /// At least 80% of all programs must complete (90% of safe ones from 100 safe seeds on),
+    /// every [`HAZARD_EVERY`]-th seed must be a hazard program, hazard programs must trap
+    /// (from 20 of them on, with both `IndexOutOfBounds` and `KeyNotFound` from 100 on),
+    /// no safe program may escape its guards, and fault injection and the oracle must run.
+    pub fn check_coverage(&self) -> Result<(), String> {
+        let mut problems = Vec::new();
+        let safe = self.seeds.saturating_sub(self.hazard_programs);
+        let hazard_values = self.hazard_programs.saturating_sub(self.hazard_traps);
+        let safe_values = self.values.saturating_sub(hazard_values);
+        if self.completion_percent() < 80 {
+            problems.push(format!(
+                "only {}% of programs completed (values {} of {} seeds, want >= 80%)",
+                self.completion_percent(),
+                self.values,
+                self.seeds
+            ));
+        }
+        if safe >= 100 && percent(safe_values, safe) < 90 {
+            problems.push(format!(
+                "only {safe_values} of {safe} safe programs completed (want >= 90%)"
+            ));
+        }
+        if self.hazard_programs.saturating_mul(HAZARD_EVERY)
+            < self.seeds.saturating_sub(HAZARD_EVERY)
+        {
+            problems.push(format!(
+                "only {} hazard programs in {} seeds",
+                self.hazard_programs, self.seeds
+            ));
+        }
+        if self.hazard_programs >= 20 && self.hazard_traps == 0 {
+            problems.push(String::from("no hazard program trapped"));
+        }
+        if self.hazard_programs >= 100 {
+            for kind in ["IndexOutOfBounds", "KeyNotFound"] {
+                if !self.traps.contains_key(kind) {
+                    problems.push(format!("no hazard program trapped with {kind}"));
+                }
+            }
+        }
+        if self.guard_escapes != 0 {
+            problems.push(format!(
+                "{} safe programs trapped on a guarded index or lookup",
+                self.guard_escapes
+            ));
+        }
+        if self.fault_injections == 0 {
+            problems.push(String::from("no exact fuel or memory fault injection ran"));
+        }
+        if self.oracle_agreed == 0 {
+            problems.push(String::from("the oracle never agreed with the VM"));
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("workload1 coverage: {}", problems.join("; ")))
+        }
     }
 }
 
 /// Run outcome compared across executions.
 type Run = (Result<HostValue, TrapKind>, RunStats);
 
-fn run_vm(vm: &mut Vm, program: &Program, limits: Limits) -> Result<Run, String> {
+/// Run `main` on a planned and an unplanned VM, require identical results, and add the two
+/// executions to `runs`.
+fn run_vm(vm: &mut Vm, program: &Program, limits: Limits, runs: &mut u64) -> Result<Run, String> {
     let (idx, _) = program
         .find_export("main")
         .ok_or_else(|| String::from("export `main` missing"))?;
     let plan = FastPlan::compile(program);
+    *runs = runs.saturating_add(2);
     let out = vm.call_planned(program, &plan, &mut NoopHost, idx, &[], limits);
     if vm.live_objects() != 0 || vm.live_bytes() != 0 {
         return Err(format!(
@@ -1619,9 +1905,13 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
     }
 
     let mut vm = Vm::new();
-    let base = run_vm(&mut vm, &reloaded, DST_LIMITS).map_err(&fail)?;
-    let direct = run_vm(&mut vm, &program, DST_LIMITS).map_err(&fail)?;
-    stats.vm_runs = stats.vm_runs.saturating_add(2);
+    let hazard = is_hazard_seed(seed);
+    if hazard {
+        stats.hazard_programs = stats.hazard_programs.saturating_add(1);
+    }
+    let runs = &mut stats.vm_runs;
+    let base = run_vm(&mut vm, &reloaded, DST_LIMITS, runs).map_err(&fail)?;
+    let direct = run_vm(&mut vm, &program, DST_LIMITS, runs).map_err(&fail)?;
     if base != direct {
         return Err(fail(format!(
             "decoded program differs from compiled program: {} vs {}",
@@ -1671,13 +1961,19 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
         Err(k) => {
             let entry = stats.traps.entry(k.to_string()).or_insert(0);
             *entry = entry.saturating_add(1);
+            if hazard {
+                stats.hazard_traps = stats.hazard_traps.saturating_add(1);
+            } else if matches!(k, TrapKind::IndexOutOfBounds | TrapKind::KeyNotFound) {
+                stats.guard_escapes = stats.guard_escapes.saturating_add(1);
+            }
             return Ok(());
         }
     }
 
     // Exact resource boundary fault injection on successful runs.
     let (fuel, mem) = (base.1.fuel_used, base.1.mem_peak);
-    let at_fuel = run_vm(&mut vm, &reloaded, Limits { fuel, ..DST_LIMITS }).map_err(&fail)?;
+    let runs = &mut stats.vm_runs;
+    let at_fuel = run_vm(&mut vm, &reloaded, Limits { fuel, ..DST_LIMITS }, runs).map_err(&fail)?;
     if at_fuel != base {
         return Err(fail(format!(
             "fuel=F run differs: {} vs {}",
@@ -1693,6 +1989,7 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
                 fuel: less,
                 ..DST_LIMITS
             },
+            runs,
         )
         .map_err(&fail)?;
         if short.0 != Err(TrapKind::OutOfFuel) {
@@ -1709,6 +2006,7 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
             memory_bytes: mem,
             ..DST_LIMITS
         },
+        runs,
     )
     .map_err(&fail)?;
     if at_mem != base {
@@ -1726,6 +2024,7 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
                 memory_bytes: less,
                 ..DST_LIMITS
             },
+            runs,
         )
         .map_err(&fail)?;
         if short.0 != Err(TrapKind::OutOfMemory) {
@@ -1735,7 +2034,6 @@ pub fn check_seed(seed: u64, stats: &mut Workload1Stats) -> Result<(), DstFailur
             )));
         }
     }
-    stats.vm_runs = stats.vm_runs.saturating_add(4);
     stats.fault_injections = stats.fault_injections.saturating_add(4);
     Ok(())
 }
@@ -1770,10 +2068,10 @@ pub fn run_workload1(config: DstConfig) -> Workload1Stats {
 
 fn merge(into: &mut Workload1Stats, from: &Workload1Stats) {
     into.values = into.values.saturating_add(from.values);
-    for (k, v) in &from.traps {
-        let e = into.traps.entry(k.clone()).or_insert(0);
-        *e = e.saturating_add(*v);
-    }
+    merge_counts(&mut into.traps, from.traps.clone());
+    into.hazard_programs = into.hazard_programs.saturating_add(from.hazard_programs);
+    into.hazard_traps = into.hazard_traps.saturating_add(from.hazard_traps);
+    into.guard_escapes = into.guard_escapes.saturating_add(from.guard_escapes);
     into.oracle_agreed = into.oracle_agreed.saturating_add(from.oracle_agreed);
     into.oracle_skipped = into.oracle_skipped.saturating_add(from.oracle_skipped);
     into.fault_injections = into.fault_injections.saturating_add(from.fault_injections);
