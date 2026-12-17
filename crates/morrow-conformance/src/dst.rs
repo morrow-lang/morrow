@@ -9,10 +9,15 @@
 //!   independent [`crate::oracle`], and exact fuel / memory boundary fault injection. Safe
 //!   programs guard every index and map lookup so most complete; every [`HAZARD_EVERY`]-th
 //!   seed is an unguarded hazard program that keeps trap paths covered.
-//! - **Workload 2** mutates valid encoded `.mrb` images (bit flips, truncations, header
-//!   tweaks, random instruction words, and structural program edits) and requires that
-//!   decoding and execution never panic, never hang, never exceed limits, and always leave
-//!   the arena empty.
+//! - **Workload 2** mutates valid encoded `.mrb` images, [`MUTANTS_PER_SEED`] per seed: raw
+//!   byte edits, byte edits with the framing repaired or confined to uninterpreted payload
+//!   (code words, frame fields, debug entries, constants), and structural program edits
+//!   (opcodes, operands, jump targets, frames, signatures, constant and string pools, type
+//!   references, export flags). Program edits must be accepted by `validate` exactly when
+//!   `decode(encode(p))` accepts them, decoded images must re-encode canonically, and every
+//!   export of every valid mutant runs on a planned ([`FastPlan`]) and an unplanned VM with
+//!   identical results, within limits, and with an empty arena afterwards. Outcomes are
+//!   counted per mutation kind and stage.
 //! - **Workload 3** replays every generated program plus a seeded v0.2 base program
 //!   (pipelines, lambdas, JSON, digests, patterns, host calls inside lambdas) through
 //!   `Vm::start` + `Vm::resume` with single-instruction slices and with a random seeded
@@ -37,7 +42,9 @@ use morrow::{
     Outcome, Program, RunStats, SourceId, SourceSet, Step, Trap, TrapKind, TypeRef, Vm, compile,
     compile_single, format_source,
 };
-use morrow_bytecode::{ConstValue, Op, decode, encode, encode_inst};
+use morrow_bytecode::opcode::MAX_OPERAND;
+use morrow_bytecode::{ConstValue, Op, decode, decode_inst, encode, encode_inst};
+use morrow_core::{MapKeyType, TypeId, USER_TYPE_START};
 use morrow_syntax::ast::Module;
 
 use crate::corpus::{HostMode, execute_detailed, execute_stepped};
@@ -2087,31 +2094,190 @@ fn merge(into: &mut Workload1Stats, from: &Workload1Stats) {
 /// Aggregate workload 2 statistics.
 #[derive(Debug, Default, Clone)]
 pub struct Workload2Stats {
+    /// Seeds run.
     pub iterations: u64,
+    /// Mutated images checked ([`MUTANTS_PER_SEED`] per seed).
+    pub images: u64,
+    /// Images `decode` rejected, whatever the reason (`validate_rejected` included).
     pub decode_rejected: u64,
+    /// Rejected images whose structure was known to be sound (program edits and
+    /// payload-only byte edits), so validation rejected them.
+    pub validate_rejected: u64,
+    /// Images that decoded and validated; every export of each ran.
     pub decoded: u64,
+    /// Exports run, each on a planned and an unplanned VM with identical results.
     pub exports_run: u64,
+    /// Actual VM executions (two per export).
+    pub vm_runs: u64,
     pub values: u64,
     pub traps: BTreeMap<String, u64>,
+    /// Images per mutation kind.
     pub mutations: BTreeMap<&'static str, u64>,
+    /// Images per mutation kind and stage reached, keyed `kind.stage` with stage
+    /// `parse_rejected`, `validate_rejected`, or `executed`.
+    pub stages: BTreeMap<&'static str, u64>,
     pub failures: Vec<DstFailure>,
 }
 
 impl fmt::Display for Workload2Stats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let executed: BTreeMap<&str, u64> = Mutation::ALL
+            .iter()
+            .map(|m| {
+                let n = self
+                    .stages
+                    .get(m.stage_key(Stage::Executed))
+                    .copied()
+                    .unwrap_or(0);
+                (m.name(), n)
+            })
+            .collect();
         write!(
             f,
-            "workload2: iterations={} decode_rejected={} decoded={} exports_run={} values={} \
-             traps={:?} mutations={:?} failures={}",
+            "workload2: iterations={} images={} decode_rejected={} validate_rejected={} \
+             decoded={} exports_run={} vm_runs={} values={} traps={:?} mutations={:?} \
+             executed_by_kind={executed:?} failures={}",
             self.iterations,
+            self.images,
             self.decode_rejected,
+            self.validate_rejected,
             self.decoded,
             self.exports_run,
+            self.vm_runs,
             self.values,
             self.traps,
             self.mutations,
             self.failures.len()
         )
+    }
+}
+
+impl Workload2Stats {
+    /// Add another shard's statistics (soak runs shards on threads).
+    pub fn merge(&mut self, other: Self) {
+        self.iterations = self.iterations.saturating_add(other.iterations);
+        self.images = self.images.saturating_add(other.images);
+        self.decode_rejected = self.decode_rejected.saturating_add(other.decode_rejected);
+        self.validate_rejected = self
+            .validate_rejected
+            .saturating_add(other.validate_rejected);
+        self.decoded = self.decoded.saturating_add(other.decoded);
+        self.exports_run = self.exports_run.saturating_add(other.exports_run);
+        self.vm_runs = self.vm_runs.saturating_add(other.vm_runs);
+        self.values = self.values.saturating_add(other.values);
+        merge_counts(&mut self.traps, other.traps);
+        merge_counts(&mut self.mutations, other.mutations);
+        merge_counts(&mut self.stages, other.stages);
+        self.failures.extend(other.failures);
+    }
+
+    /// Actual VM executions performed (counted, not estimated).
+    pub const fn vm_runs(&self) -> u64 {
+        self.vm_runs
+    }
+
+    /// Images that decoded, validated and ran, in percent of all images.
+    pub fn executed_percent(&self) -> u64 {
+        percent(self.decoded, self.images)
+    }
+
+    fn stage(&self, kind: Mutation, stage: Stage) -> u64 {
+        self.stages.get(kind.stage_key(stage)).copied().unwrap_or(0)
+    }
+
+    /// Stable (key, value) counters for the soak JSON report: the totals, then
+    /// `kind.parse_rejected`, `kind.validate_rejected` and `kind.executed` per mutation kind.
+    pub fn counters(&self) -> Vec<(&'static str, u64)> {
+        let mut out = vec![
+            ("iterations", self.iterations),
+            ("images", self.images),
+            ("decode_rejected", self.decode_rejected),
+            ("validate_rejected", self.validate_rejected),
+            ("decoded", self.decoded),
+            ("executed_percent", self.executed_percent()),
+            ("exports_run", self.exports_run),
+            ("vm_runs", self.vm_runs),
+            ("values", self.values),
+            (
+                "traps",
+                self.traps.values().fold(0, |a, &b| a.saturating_add(b)),
+            ),
+            (
+                "failures",
+                u64::try_from(self.failures.len()).unwrap_or(u64::MAX),
+            ),
+        ];
+        for &kind in Mutation::ALL {
+            for stage in [Stage::Parse, Stage::Validate, Stage::Executed] {
+                out.push((kind.stage_key(stage), self.stage(kind, stage)));
+            }
+        }
+        out
+    }
+
+    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    ///
+    /// At least 35% of images must reach execution, validation must reject some images,
+    /// exports must produce both values and traps, and from 200 seeds on every payload and
+    /// structural mutation kind must reach validation and at least half of them execution.
+    pub fn check_coverage(&self) -> Result<(), String> {
+        let mut problems = Vec::new();
+        if self.executed_percent() < 35 {
+            problems.push(format!(
+                "only {}% of mutated images reached execution ({} of {}, want >= 35%)",
+                self.executed_percent(),
+                self.decoded,
+                self.images
+            ));
+        }
+        if self.validate_rejected == 0 {
+            problems.push(String::from("no image reached and failed validation"));
+        }
+        if self.values == 0 || self.traps.is_empty() {
+            problems.push(format!(
+                "exports need both values and traps (values {}, traps {:?})",
+                self.values, self.traps
+            ));
+        }
+        if self.vm_runs < self.exports_run.saturating_mul(2) {
+            problems.push(String::from("an export ran without its planned twin"));
+        }
+        if self.iterations >= 200 {
+            let structured: Vec<Mutation> = Mutation::ALL
+                .iter()
+                .copied()
+                .filter(|m| m.reaches_validation())
+                .collect();
+            let unreached: Vec<&str> = structured
+                .iter()
+                .filter(|&&m| {
+                    self.stage(m, Stage::Validate)
+                        .saturating_add(self.stage(m, Stage::Executed))
+                        == 0
+                })
+                .map(|m| m.name())
+                .collect();
+            if !unreached.is_empty() {
+                problems.push(format!(
+                    "mutation kinds never reached validation: {unreached:?}"
+                ));
+            }
+            let executed = structured
+                .iter()
+                .filter(|&&m| self.stage(m, Stage::Executed) > 0)
+                .count();
+            if executed.saturating_mul(2) < structured.len() {
+                problems.push(format!(
+                    "only {executed} of {} structured mutation kinds reached execution",
+                    structured.len()
+                ));
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("workload2 coverage: {}", problems.join("; ")))
+        }
     }
 }
 
@@ -2168,60 +2334,515 @@ fn default_arg(ty: &TypeRef) -> HostValue {
     }
 }
 
-fn mutate_program(program: &Program, rng: &mut Rng) -> Program {
-    let mut p = program.clone();
-    match rng.below(5) {
-        0 => {
-            // Replace a code word with a structurally valid random instruction.
-            let byte = u8::try_from(rng.below(256)).unwrap_or(0);
-            let operand = u32::try_from(rng.below(8)).unwrap_or(0);
-            let word = Op::from_byte(byte)
-                .and_then(|op| encode_inst(op, operand))
-                .unwrap_or_else(|| u32::try_from(rng.below(u64::from(u32::MAX))).unwrap_or(0));
-            let i = rng.below_usize(p.code.len());
-            if let Some(slot) = p.code.get_mut(i) {
-                *slot = word;
-            }
+/// Mutated images checked per workload 2 seed, all from the same base program.
+pub const MUTANTS_PER_SEED: u64 = 4;
+
+/// How far a mutated image got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// `decode` rejected it before its structure was known to be sound.
+    Parse,
+    /// Its structure was sound, but validation rejected it.
+    Validate,
+    /// It decoded and validated, and every export ran.
+    Executed,
+}
+
+macro_rules! mutation_kinds {
+    ($($variant:ident => $name:literal,)*) => {
+        /// Kinds of change workload 2 applies to a valid image.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Mutation {
+            $($variant,)*
         }
-        1 => {
-            // Swap two code words.
-            let a = rng.below_usize(p.code.len());
-            let b = rng.below_usize(p.code.len());
-            if a < p.code.len() && b < p.code.len() {
-                p.code.swap(a, b);
+
+        impl Mutation {
+            const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
             }
-        }
-        2 => {
-            // Perturb frame metadata of one function.
-            let i = rng.below_usize(p.funcs.len());
-            if let Some(f) = p.funcs.get_mut(i) {
-                match rng.below(3) {
-                    0 => f.max_stack = f.max_stack.saturating_sub(1),
-                    1 => f.local_count = f.local_count.saturating_sub(1),
-                    _ => f.code_len = f.code_len.saturating_sub(1),
+
+            const fn stage_key(self, stage: Stage) -> &'static str {
+                match (self, stage) {
+                    $(
+                        (Self::$variant, Stage::Parse) => concat!($name, ".parse_rejected"),
+                        (Self::$variant, Stage::Validate) => concat!($name, ".validate_rejected"),
+                        (Self::$variant, Stage::Executed) => concat!($name, ".executed"),
+                    )*
                 }
             }
         }
-        3 => {
-            // Change a constant's kind or value.
-            let i = rng.below_usize(p.consts.len());
-            if let Some(c) = p.consts.get_mut(i) {
-                *c = match rng.below(3) {
-                    0 => ConstValue::Int(i64::MAX),
-                    1 => ConstValue::Float(f64::MAX),
-                    _ => ConstValue::String(u32::try_from(rng.below(4)).unwrap_or(0)),
-                };
-            }
-        }
-        _ => {
-            // Truncate the code stream of the last function.
-            let _ = p.code.pop();
-        }
-    }
-    p
+    };
 }
 
-fn mutate_bytes(bytes: &[u8], rng: &mut Rng) -> (&'static str, Vec<u8>) {
+mutation_kinds! {
+    // Raw byte edits without framing repair: most fail structural decoding.
+    BitFlip => "bit_flip",
+    Truncate => "truncate",
+    HeaderTweak => "header_tweak",
+    RandomWord => "random_word",
+    InsertBytes => "insert_bytes",
+    ByteSaturate => "byte_saturate",
+    // Byte edits with the header `total_len` repaired.
+    TruncateFramed => "truncate_framed",
+    InsertFramed => "insert_framed",
+    // Byte edits confined to payload the structural decoder never interprets.
+    CodeBitFlip => "code_bit_flip",
+    CodeWord => "code_word",
+    FieldWord => "field_word",
+    // Structural program edits, validated directly and then encoded.
+    OpReplace => "op_replace",
+    OpSwap => "op_swap",
+    OperandTweak => "operand_tweak",
+    OpcodeSwap => "opcode_swap",
+    JumpTarget => "jump_target",
+    Frame => "frame",
+    Signature => "signature",
+    ConstPool => "const_pool",
+    ExportFlip => "export_flip",
+    CodeTruncate => "code_truncate",
+    TypeRefs => "type_refs",
+    StringPool => "string_pool",
+}
+
+impl Mutation {
+    /// Raw byte edits, which make no attempt to keep the image decodable.
+    const fn is_raw(self) -> bool {
+        matches!(
+            self,
+            Self::BitFlip
+                | Self::Truncate
+                | Self::HeaderTweak
+                | Self::RandomWord
+                | Self::InsertBytes
+                | Self::ByteSaturate
+        )
+    }
+
+    /// Byte edits whose structure is guaranteed to parse, so a rejection is a validation one.
+    const fn keeps_structure(self) -> bool {
+        matches!(self, Self::CodeBitFlip | Self::CodeWord | Self::FieldWord)
+    }
+
+    /// Edits whose rejection is attributable to validation: payload-only byte edits and
+    /// structural program edits.
+    const fn reaches_validation(self) -> bool {
+        !self.is_raw() && !matches!(self, Self::TruncateFramed | Self::InsertFramed)
+    }
+}
+
+/// Opcodes with the same verified stack effect, so swapping one for another keeps stack
+/// heights valid while confusing operand types.
+const OP_GROUPS: [&[Op]; 8] = [
+    &[
+        Op::AddI,
+        Op::SubI,
+        Op::MulI,
+        Op::DivI,
+        Op::RemI,
+        Op::LtI,
+        Op::LeI,
+        Op::AddF,
+        Op::SubF,
+        Op::MulF,
+        Op::DivF,
+        Op::LtF,
+        Op::LeF,
+        Op::Eq,
+        Op::LtS,
+        Op::LeS,
+        Op::ListGet,
+        Op::ListPush,
+        Op::MapGet,
+    ],
+    &[
+        Op::NegI,
+        Op::NegF,
+        Op::Not,
+        Op::ToDisplay,
+        Op::ListLen,
+        Op::MapLen,
+    ],
+    &[Op::Unit, Op::True, Op::False],
+    &[Op::ListSet, Op::MapInsert],
+    &[Op::Dup, Op::ListPop],
+    &[Op::ListTake, Op::MapTake, Op::MapRemove, Op::MapEntryAt],
+    &[Op::JumpIfFalse, Op::JumpIfTrue],
+    &[Op::Load, Op::Take],
+];
+
+/// A valid image and where its uninterpreted payload lives.
+struct FuzzBase {
+    source: String,
+    program: Program,
+    image: Vec<u8>,
+    /// Byte offset and word count of the code words.
+    code: Option<(usize, usize)>,
+    /// Byte offset and word count of other fixed-width payload: function frame fields,
+    /// debug entries, and `Int` and `String` constant payloads.
+    fields: Vec<(usize, usize)>,
+}
+
+/// Offset of the first byte where `edited` encodes differently from `image`, provided the
+/// two have the same length and every difference lies within `width` bytes of it.
+fn locate(image: &[u8], edited: &Program, width: usize) -> Option<usize> {
+    let bytes = encode(edited);
+    if bytes.len() != image.len() {
+        return None;
+    }
+    let mut diffs = image
+        .iter()
+        .zip(&bytes)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i);
+    let first = diffs.next()?;
+    let end = first.saturating_add(width);
+    let contained = diffs.all(|i| i < end);
+    (contained && first >= morrow_bytecode::codec::HEADER_LEN).then_some(first)
+}
+
+impl FuzzBase {
+    /// Encode `program` and find its payload by encoding single-field edits.
+    fn new(source: String, program: Program) -> Self {
+        let image = encode(&program);
+        let code = program.code.first().and_then(|&first| {
+            let mut q = program.clone();
+            if let Some(w) = q.code.first_mut() {
+                *w = !first;
+            }
+            locate(&image, &q, 4).map(|at| (at, program.code.len()))
+        });
+        let mut fields = Vec::new();
+        for i in 0..program.funcs.len() {
+            let mut q = program.clone();
+            if let Some(f) = q.funcs.get_mut(i) {
+                f.local_count = !f.local_count;
+            }
+            if let Some(at) = locate(&image, &q, 4) {
+                // local_count, max_stack, code_start, code_len.
+                fields.push((at, 4));
+            }
+        }
+        if let Some(first) = program.debug_entries.first() {
+            let mut q = program.clone();
+            if let Some(e) = q.debug_entries.first_mut() {
+                e.func_idx = !first.func_idx;
+            }
+            if let Some(at) = locate(&image, &q, 4) {
+                let words = program.debug_entries.len().saturating_mul(7);
+                fields.push((at, words));
+            }
+        }
+        for (i, c) in program.consts.iter().enumerate() {
+            let (edited, words): (ConstValue, usize) = match *c {
+                ConstValue::Int(v) => (ConstValue::Int(!v), 2),
+                ConstValue::String(idx) => (ConstValue::String(!idx), 1),
+                // Float payloads can turn non-finite, which the structural decoder rejects.
+                ConstValue::Float(_) => continue,
+            };
+            let mut q = program.clone();
+            if let Some(slot) = q.consts.get_mut(i) {
+                *slot = edited;
+            }
+            if let Some(at) = locate(&image, &q, words.saturating_mul(4)) {
+                fields.push((at, words));
+            }
+        }
+        Self {
+            source,
+            program,
+            image,
+            code,
+            fields,
+        }
+    }
+}
+
+fn read_word(bytes: &[u8], at: usize) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(raw))
+}
+
+fn write_word(bytes: &mut [u8], at: usize, word: u32) {
+    if let Some(slot) = at.checked_add(4).and_then(|end| bytes.get_mut(at..end)) {
+        slot.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// Byte offset of a random word inside a `(start, words)` region.
+fn pick_word(rng: &mut Rng, (start, words): (usize, usize)) -> usize {
+    start.saturating_add(rng.below_usize(words).saturating_mul(4))
+}
+
+/// A nearby or boundary value for an integer field.
+fn tweak_u32(old: u32, rng: &mut Rng) -> u32 {
+    match rng.below(6) {
+        0 => old.wrapping_add(1),
+        1 => old.wrapping_sub(1),
+        2 => 0,
+        3 => old ^ 1u32.wrapping_shl(u32::try_from(rng.below(32)).unwrap_or(0)),
+        4 => u32::try_from(rng.below(64)).unwrap_or(0),
+        _ => u32::MAX,
+    }
+}
+
+/// Half the time `word` with its opcode swapped within its [`OP_GROUPS`] group, otherwise
+/// [`random_inst`].
+fn swap_or_random_inst(word: u32, rng: &mut Rng) -> u32 {
+    if rng.chance(50)
+        && let Some((op, operand)) = decode_inst(word)
+        && let Some(group) = OP_GROUPS.iter().find(|g| g.contains(&op))
+    {
+        let others: Vec<Op> = group.iter().copied().filter(|&o| o != op).collect();
+        return encode_inst(rng.pick(&others, op), operand).unwrap_or(word);
+    }
+    random_inst(rng)
+}
+
+/// A structurally valid instruction word with a small operand, or a random word.
+fn random_inst(rng: &mut Rng) -> u32 {
+    let byte = u8::try_from(rng.below(0x73)).unwrap_or(0);
+    let operand = if rng.chance(50) {
+        0
+    } else {
+        let range = if rng.chance(80) { 8 } else { 256 };
+        u32::try_from(rng.below(range)).unwrap_or(0)
+    };
+    Op::from_byte(byte)
+        .and_then(|op| encode_inst(op, operand))
+        .unwrap_or_else(|| u32::try_from(rng.below(u64::from(u32::MAX))).unwrap_or(0))
+}
+
+fn random_type(rng: &mut Rng, user_types: usize) -> TypeRef {
+    let ids = u64::try_from(user_types)
+        .unwrap_or(0)
+        .saturating_add(u64::from(USER_TYPE_START))
+        .saturating_add(1);
+    let id = TypeId(u16::try_from(rng.below(ids)).unwrap_or(0));
+    match rng.below(12) {
+        0 => TypeRef::Unit,
+        1 => TypeRef::Bool,
+        2 => TypeRef::Int,
+        3 => TypeRef::Float,
+        4 => TypeRef::String,
+        5 => TypeRef::List(Box::new(TypeRef::Int)),
+        6 => TypeRef::List(Box::new(TypeRef::String)),
+        7 => TypeRef::Map(MapKeyType::String, Box::new(TypeRef::Int)),
+        8 => TypeRef::Option(Box::new(TypeRef::Int)),
+        9 => TypeRef::Result(Box::new(TypeRef::Int), Box::new(TypeRef::String)),
+        10 => TypeRef::Record(id),
+        _ => TypeRef::Enum(id),
+    }
+}
+
+/// Code index of a random word inside function `f`, if it has code.
+fn word_in_func(p: &Program, f: usize, rng: &mut Rng) -> Option<usize> {
+    let func = p.funcs.get(f)?;
+    let start = usize::try_from(func.code_start).ok()?;
+    let len = usize::try_from(func.code_len).ok()?;
+    let i = start.checked_add(rng.below_usize(len))?;
+    (i < p.code.len()).then_some(i)
+}
+
+/// Apply one structural edit to a copy of `program`.
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one arm per edit kind
+fn mutate_program(program: &Program, rng: &mut Rng) -> (Mutation, Program) {
+    let mut p = program.clone();
+    let user_types = p.types.defs().len();
+    let f = rng.below_usize(p.funcs.len());
+    let kind = match rng.below(12) {
+        0 => {
+            if let Some(slot) = word_in_func(&p, f, rng).and_then(|i| p.code.get_mut(i)) {
+                *slot = random_inst(rng);
+            }
+            Mutation::OpReplace
+        }
+        1 => {
+            // Swap two words of one function (mostly) or anywhere in the code.
+            let a = word_in_func(&p, f, rng).unwrap_or(0);
+            let b = if rng.chance(75) {
+                word_in_func(&p, f, rng).unwrap_or(0)
+            } else {
+                rng.below_usize(p.code.len())
+            };
+            if a < p.code.len() && b < p.code.len() {
+                p.code.swap(a, b);
+            }
+            Mutation::OpSwap
+        }
+        2 => {
+            // Keep the opcode, change its operand (constant, slot, callee, field, builtin...).
+            if let Some(slot) = word_in_func(&p, f, rng).and_then(|i| p.code.get_mut(i))
+                && let Some((op, operand)) = decode_inst(*slot)
+            {
+                let new = tweak_u32(operand, rng) & MAX_OPERAND;
+                *slot = encode_inst(op, new).unwrap_or(*slot);
+            }
+            Mutation::OperandTweak
+        }
+        3 => {
+            // Swap the opcode for another one with the same stack effect.
+            let found = (0..8).find_map(|_| {
+                let i = word_in_func(&p, f, rng)?;
+                let (op, operand) = decode_inst(*p.code.get(i)?)?;
+                let group = OP_GROUPS.iter().find(|g| g.contains(&op))?;
+                Some((i, operand, *group))
+            });
+            if let Some((i, operand, group)) = found
+                && let Some(slot) = p.code.get_mut(i)
+            {
+                let current = decode_inst(*slot).map(|(op, _)| op);
+                let others: Vec<Op> = group
+                    .iter()
+                    .copied()
+                    .filter(|&o| Some(o) != current)
+                    .collect();
+                let op = rng.pick(&others, Op::Nop);
+                *slot = encode_inst(op, operand).unwrap_or(*slot);
+            }
+            Mutation::OpcodeSwap
+        }
+        4 => {
+            // Retarget a jump inside its function.
+            let jumps: Vec<usize> = p
+                .funcs
+                .iter()
+                .flat_map(|func| {
+                    let start = usize::try_from(func.code_start).unwrap_or(0);
+                    let len = usize::try_from(func.code_len).unwrap_or(0);
+                    start..start.saturating_add(len)
+                })
+                .filter(|&i| {
+                    p.code
+                        .get(i)
+                        .and_then(|&w| decode_inst(w))
+                        .is_some_and(|(op, _)| {
+                            matches!(op, Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue)
+                        })
+                })
+                .collect();
+            let i = rng.pick(&jumps, usize::MAX);
+            let owner = p.funcs.iter().find(|func| {
+                let start = usize::try_from(func.code_start).unwrap_or(0);
+                let len = usize::try_from(func.code_len).unwrap_or(0);
+                (start..start.saturating_add(len)).contains(&i)
+            });
+            let len = owner.map_or(1, |func| u64::from(func.code_len));
+            let target = u32::try_from(rng.below(len)).unwrap_or(0);
+            if let Some(slot) = p.code.get_mut(i)
+                && let Some((op, _)) = decode_inst(*slot)
+            {
+                *slot = encode_inst(op, target).unwrap_or(*slot);
+            }
+            Mutation::JumpTarget
+        }
+        5 => {
+            if let Some(func) = p.funcs.get_mut(f) {
+                let field = match rng.below(4) {
+                    0 => &mut func.max_stack,
+                    1 => &mut func.local_count,
+                    2 => &mut func.code_start,
+                    _ => &mut func.code_len,
+                };
+                *field = if rng.chance(50) {
+                    field.saturating_sub(1)
+                } else {
+                    field.saturating_add(1)
+                };
+            }
+            Mutation::Frame
+        }
+        6 => {
+            let ty = random_type(rng, user_types);
+            let sig = if rng.chance(20) && !p.externs.is_empty() {
+                let e = rng.below_usize(p.externs.len());
+                p.externs.get_mut(e).map(|ext| &mut ext.sig)
+            } else {
+                p.funcs.get_mut(f).map(|func| &mut func.sig)
+            };
+            if let Some(sig) = sig {
+                match rng.below(4) {
+                    0 => sig.ret = ty,
+                    1 => sig.params.push(ty),
+                    2 => {
+                        let _ = sig.params.pop();
+                    }
+                    _ => {
+                        let k = rng.below_usize(sig.params.len());
+                        if let Some(slot) = sig.params.get_mut(k) {
+                            *slot = ty;
+                        }
+                    }
+                }
+            }
+            Mutation::Signature
+        }
+        7 => {
+            let i = rng.below_usize(p.consts.len());
+            let j = rng.below_usize(p.consts.len());
+            let strings = u64::try_from(p.strings.len()).unwrap_or(0);
+            let other = p.consts.get(j).cloned();
+            if let Some(c) = p.consts.get_mut(i) {
+                *c = match rng.below(8) {
+                    0 => ConstValue::Int(i64::MAX),
+                    1 => ConstValue::Int(i64::MIN),
+                    2 => ConstValue::Int(-1),
+                    3 => match *c {
+                        ConstValue::Int(v) => ConstValue::Int(v.wrapping_add(1)),
+                        _ => ConstValue::Int(0),
+                    },
+                    4 => ConstValue::Float(f64::MAX),
+                    5 => ConstValue::Float(-0.0),
+                    6 => ConstValue::String(
+                        u32::try_from(rng.below(strings.saturating_add(2))).unwrap_or(0),
+                    ),
+                    _ => other.unwrap_or_else(|| c.clone()),
+                };
+            }
+            Mutation::ConstPool
+        }
+        8 => {
+            if let Some(func) = p.funcs.get_mut(f) {
+                func.is_export = !func.is_export;
+            }
+            Mutation::ExportFlip
+        }
+        9 => {
+            let _ = p.code.pop();
+            Mutation::CodeTruncate
+        }
+        10 => {
+            let ty = random_type(rng, user_types);
+            let k = rng.below_usize(p.type_refs.len());
+            match p.type_refs.get_mut(k) {
+                Some(slot) => *slot = ty,
+                None => p.type_refs.push(ty),
+            }
+            Mutation::TypeRefs
+        }
+        _ => {
+            let k = rng.below_usize(p.strings.len());
+            let other = p.strings.get(rng.below_usize(p.strings.len())).cloned();
+            if let Some(s) = p.strings.get_mut(k) {
+                match rng.below(4) {
+                    0 => s.clear(),
+                    1 => s.push('x'),
+                    2 => *s = String::from("\u{e9}\u{65e5}"),
+                    _ => *s = other.unwrap_or_default(),
+                }
+            }
+            Mutation::StringPool
+        }
+    };
+    (kind, p)
+}
+
+/// Apply one raw byte edit (no framing repair).
+fn mutate_bytes(bytes: &[u8], rng: &mut Rng) -> (Mutation, Vec<u8>) {
     let mut out = bytes.to_vec();
     let len = out.len();
     let kind = match rng.below(6) {
@@ -2234,18 +2855,18 @@ fn mutate_bytes(bytes: &[u8], rng: &mut Rng) -> (&'static str, Vec<u8>) {
                     *b ^= 1u8.wrapping_shl(bit);
                 }
             }
-            "bit_flip"
+            Mutation::BitFlip
         }
         1 => {
             out.truncate(rng.below_usize(len));
-            "truncate"
+            Mutation::Truncate
         }
         2 => {
             let i = rng.below_usize(morrow_bytecode::codec::HEADER_LEN.min(len));
             if let Some(b) = out.get_mut(i) {
                 *b = u8::try_from(rng.below(256)).unwrap_or(0);
             }
-            "header_tweak"
+            Mutation::HeaderTweak
         }
         3 => {
             let words = len.checked_div(4).unwrap_or(0);
@@ -2257,35 +2878,150 @@ fn mutate_bytes(bytes: &[u8], rng: &mut Rng) -> (&'static str, Vec<u8>) {
                     *b = *byte;
                 }
             }
-            "random_word"
+            Mutation::RandomWord
         }
         4 => {
-            let i = rng.below_usize(len);
-            let extra: Vec<u8> = (0..rng.below(16))
-                .map(|_| u8::try_from(rng.below(256)).unwrap_or(0))
-                .collect();
-            let tail = out.split_off(i.min(out.len()));
-            out.extend(extra);
-            out.extend(tail);
-            "insert_bytes"
+            insert_random_bytes(&mut out, 0, rng);
+            Mutation::InsertBytes
         }
         _ => {
             let i = rng.below_usize(len);
             if let Some(b) = out.get_mut(i) {
                 *b = if rng.chance(50) { 0x00 } else { 0xFF };
             }
-            "byte_saturate"
+            Mutation::ByteSaturate
         }
     };
     (kind, out)
 }
 
-fn fuzz_image(bytes: &[u8], stats: &mut Workload2Stats) -> Result<(), String> {
-    let Ok(program) = decode(bytes) else {
-        stats.decode_rejected = stats.decode_rejected.saturating_add(1);
-        return Ok(());
+/// Insert `0..16` random bytes at a random offset at or after `from`.
+fn insert_random_bytes(out: &mut Vec<u8>, from: usize, rng: &mut Rng) {
+    let span = out.len().saturating_sub(from);
+    let i = from.saturating_add(rng.below_usize(span.saturating_add(1)));
+    let extra: Vec<u8> = (0..rng.below(16))
+        .map(|_| u8::try_from(rng.below(256)).unwrap_or(0))
+        .collect();
+    let tail = out.split_off(i.min(out.len()));
+    out.extend(extra);
+    out.extend(tail);
+}
+
+/// Flip bits in, or replace, one code word of `out`.
+fn mutate_code_word(out: &mut [u8], code: (usize, usize), rng: &mut Rng) -> Mutation {
+    let at = pick_word(rng, code);
+    let old = read_word(out, at).unwrap_or(0);
+    let (kind, word) = if rng.chance(50) {
+        // Mostly low operand bits, which keep more words valid.
+        let mut w = old;
+        for _ in 0..rng.below(3).saturating_add(1) {
+            let bit = if rng.chance(60) {
+                rng.below(8).saturating_add(8)
+            } else {
+                rng.below(32)
+            };
+            w ^= 1u32.wrapping_shl(u32::try_from(bit).unwrap_or(0));
+        }
+        (Mutation::CodeBitFlip, w)
+    } else {
+        (Mutation::CodeWord, swap_or_random_inst(old, rng))
     };
+    write_word(out, at, word);
+    kind
+}
+
+/// Apply one byte edit that keeps the image framed: a length change with `total_len`
+/// repaired, or an in-place edit of payload the structural decoder never interprets.
+fn mutate_framed(base: &FuzzBase, rng: &mut Rng) -> (Mutation, Vec<u8>) {
+    let header = morrow_bytecode::codec::HEADER_LEN;
+    let mut out = base.image.clone();
+    let kind = match rng.below(8) {
+        0 => {
+            let span = out.len().saturating_sub(header);
+            out.truncate(header.saturating_add(rng.below_usize(span)));
+            Mutation::TruncateFramed
+        }
+        1 => {
+            insert_random_bytes(&mut out, header, rng);
+            Mutation::InsertFramed
+        }
+        2..=4 => {
+            if let Some(code) = base.code {
+                mutate_code_word(&mut out, code, rng)
+            } else {
+                out.truncate(out.len().saturating_sub(1));
+                Mutation::TruncateFramed
+            }
+        }
+        _ => {
+            let region = base
+                .fields
+                .get(rng.below_usize(base.fields.len()))
+                .copied()
+                .or(base.code);
+            if let Some(region) = region {
+                let at = pick_word(rng, region);
+                let old = read_word(&out, at).unwrap_or(0);
+                write_word(&mut out, at, tweak_u32(old, rng));
+            }
+            Mutation::FieldWord
+        }
+    };
+    let total = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    write_word(&mut out, morrow_bytecode::codec::TOTAL_LEN_OFFSET, total);
+    (kind, out)
+}
+
+/// Decode `image` and run every export on a planned and an unplanned VM.
+fn fuzz_image(image: &[u8], kind: Mutation, stats: &mut Workload2Stats) -> Result<Stage, String> {
+    let Ok(program) = decode(image) else {
+        stats.decode_rejected = stats.decode_rejected.saturating_add(1);
+        return Ok(if kind.keeps_structure() {
+            stats.validate_rejected = stats.validate_rejected.saturating_add(1);
+            Stage::Validate
+        } else {
+            Stage::Parse
+        });
+    };
+    if encode(&program) != image {
+        return Err(String::from("decode accepted a non-canonical image"));
+    }
     stats.decoded = stats.decoded.saturating_add(1);
+    run_exports(&program, stats)?;
+    Ok(Stage::Executed)
+}
+
+/// Validate a structurally edited program, require `decode(encode(p))` to agree, and run it.
+fn fuzz_program(p: &Program, stats: &mut Workload2Stats) -> Result<Stage, String> {
+    let valid = morrow_bytecode::validate(p);
+    let image = encode(p);
+    match (valid, decode(&image)) {
+        (Err(_), Err(_)) => {
+            stats.decode_rejected = stats.decode_rejected.saturating_add(1);
+            stats.validate_rejected = stats.validate_rejected.saturating_add(1);
+            Ok(Stage::Validate)
+        }
+        (Ok(()), Ok(program)) => {
+            if encode(&program) != image {
+                return Err(String::from(
+                    "decode(encode(p)) does not re-encode canonically",
+                ));
+            }
+            stats.decoded = stats.decoded.saturating_add(1);
+            run_exports(&program, stats)?;
+            Ok(Stage::Executed)
+        }
+        (Ok(()), Err(e)) => Err(format!(
+            "validate accepted, but decode(encode(p)) rejected: {e}"
+        )),
+        (Err(e), Ok(_)) => Err(format!(
+            "validate rejected ({e}), but decode(encode(p)) accepted"
+        )),
+    }
+}
+
+fn run_exports(program: &Program, stats: &mut Workload2Stats) -> Result<(), String> {
+    let plan = FastPlan::compile(program);
     let mut vm = Vm::new();
     for (idx, func) in program.funcs.iter().enumerate() {
         if !func.is_export {
@@ -2293,17 +3029,35 @@ fn fuzz_image(bytes: &[u8], stats: &mut Workload2Stats) -> Result<(), String> {
         }
         let export = u32::try_from(idx).map_err(|_| String::from("export index overflow"))?;
         let args: Vec<HostValue> = func.sig.params.iter().map(default_arg).collect();
-        let out = vm.call(&program, &mut NoopHost, export, &args, FUZZ_LIMITS);
+        stats.vm_runs = stats.vm_runs.saturating_add(2);
+        let planned = vm.call_planned(program, &plan, &mut NoopHost, export, &args, FUZZ_LIMITS);
+        let raw_leak = (vm.live_objects(), vm.live_bytes());
+        let raw = vm.call(program, &mut NoopHost, export, &args, FUZZ_LIMITS);
         stats.exports_run = stats.exports_run.saturating_add(1);
-        if vm.live_objects() != 0 || vm.live_bytes() != 0 {
+        for (which, (objects, bytes)) in [
+            ("planned", raw_leak),
+            ("unplanned", (vm.live_objects(), vm.live_bytes())),
+        ] {
+            if objects != 0 || bytes != 0 {
+                return Err(format!(
+                    "arena leak after {which} export `{}`: live_objects={objects} live_bytes={bytes}",
+                    func.name
+                ));
+            }
+        }
+        if planned != raw {
+            let show = |r: &Result<Outcome, Trap>| match r {
+                Err(t) => trap_chain(t),
+                Ok(_) => describe_full(r),
+            };
             return Err(format!(
-                "arena leak after export {}: live_objects={} live_bytes={}",
+                "FastPlan diverged from unplanned VM on export `{}`: planned {} vs unplanned {}",
                 func.name,
-                vm.live_objects(),
-                vm.live_bytes()
+                show(&planned),
+                show(&raw)
             ));
         }
-        let run_stats = match &out {
+        let run_stats = match &raw {
             Ok(o) => o.stats,
             Err(t) => t.stats,
         };
@@ -2313,7 +3067,7 @@ fn fuzz_image(bytes: &[u8], stats: &mut Workload2Stats) -> Result<(), String> {
                 run_stats.fuel_used, run_stats.mem_peak
             ));
         }
-        match out {
+        match raw {
             Ok(_) => stats.values = stats.values.saturating_add(1),
             Err(t) => {
                 let e = stats.traps.entry(t.kind.to_string()).or_insert(0);
@@ -2324,66 +3078,125 @@ fn fuzz_image(bytes: &[u8], stats: &mut Workload2Stats) -> Result<(), String> {
     Ok(())
 }
 
-/// Run workload 2 over the configured seed range.
-pub fn run_workload2(config: DstConfig) -> Workload2Stats {
-    let mut stats = Workload2Stats::default();
-    let mut bases: Vec<(String, Program)> = Vec::new();
+/// Fixed workload 2 bases: the hand-written images, v0.2 and fast-path programs (with
+/// `testhost` externs the fuzzer's `NoopHost` refuses), and the first generated programs.
+fn fuzz_bases() -> Result<Vec<FuzzBase>, String> {
+    let mut bases = Vec::new();
     for src in FUZZ_BASES {
-        if let Ok(p) = compile_single("main", src) {
-            bases.push((src.to_owned(), (*p).clone()));
-        }
+        let p = compile_single("main", src).map_err(|_| String::from("fixed fuzz base"))?;
+        bases.push(FuzzBase::new(src.to_owned(), (*p).clone()));
+    }
+    let shaped = (0..4u64)
+        .map(slice_base_program)
+        .chain((0..3u64).map(fused_base_program));
+    for src in shaped {
+        let p = compile_with_testhost(&src)?;
+        bases.push(FuzzBase::new(src, (*p).clone()));
     }
     for seed in 0..8u64 {
         let src = generate_program(seed);
         if let Ok(p) = compile_single("main", &src) {
-            bases.push((src, (*p).clone()));
+            bases.push(FuzzBase::new(src, (*p).clone()));
         }
     }
-    if bases.len() < FUZZ_BASES.len() {
-        stats.failures.push(DstFailure {
-            workload: "workload2",
-            seed: 0,
-            message: String::from("fixed fuzz base programs failed to compile"),
-            source: None,
-        });
-        return stats;
-    }
+    Ok(bases)
+}
 
-    for seed in config.range() {
-        stats.iterations = stats.iterations.saturating_add(1);
-        let mut rng = Rng::new(seed ^ 0xF0F0_5EED);
+/// Check the [`MUTANTS_PER_SEED`] mutants of one seed; odd seeds mutate that seed's
+/// generated program, even seeds a fixed base.
+fn check_mutants(
+    seed: u64,
+    bases: &[FuzzBase],
+    stats: &mut Workload2Stats,
+) -> Result<(), DstFailure> {
+    let mut rng = Rng::new(seed ^ 0xF0F0_5EED);
+    let fresh;
+    let base = if seed.checked_rem(2) == Some(1)
+        && let Ok(p) = compile_single("main", &generate_program(seed))
+    {
+        fresh = FuzzBase::new(generate_program(seed), (*p).clone());
+        &fresh
+    } else {
         let pick = rng.below_usize(bases.len());
-        let Some((src, base)) = bases.get(pick) else {
-            continue;
-        };
-        let (kind, image) = if rng.chance(30) {
-            ("program_edit", encode(&mutate_program(base, &mut rng)))
-        } else {
-            mutate_bytes(&encode(base), &mut rng)
-        };
-        let counter = stats.mutations.entry(kind).or_insert(0);
-        *counter = counter.saturating_add(1);
-        let mut local = Workload2Stats::default();
-        let result = catch_unwind(AssertUnwindSafe(|| fuzz_image(&image, &mut local)));
-        stats.decode_rejected = stats.decode_rejected.saturating_add(local.decode_rejected);
-        stats.decoded = stats.decoded.saturating_add(local.decoded);
-        stats.exports_run = stats.exports_run.saturating_add(local.exports_run);
-        stats.values = stats.values.saturating_add(local.values);
-        for (k, v) in local.traps {
-            let e = stats.traps.entry(k).or_insert(0);
-            *e = e.saturating_add(v);
-        }
-        let message = match result {
-            Ok(Ok(())) => continue,
-            Ok(Err(msg)) => msg,
-            Err(_) => String::from("panic while decoding or executing mutated image"),
-        };
-        stats.failures.push(DstFailure {
+        bases.get(pick).ok_or_else(|| DstFailure {
             workload: "workload2",
             seed,
-            message: format!("{kind} mutation: {message}"),
-            source: Some(src.clone()),
-        });
+            message: String::from("no fuzz base"),
+            source: None,
+        })?
+    };
+    for m in 0..MUTANTS_PER_SEED {
+        let roll = rng.below(100);
+        let (kind, outcome) = if roll < 45 {
+            let (kind, p) = mutate_program(&base.program, &mut rng);
+            (kind, fuzz_with_catch(|s| fuzz_program(&p, s), stats))
+        } else {
+            let (kind, image) = if roll < 75 {
+                mutate_framed(base, &mut rng)
+            } else {
+                mutate_bytes(&base.image, &mut rng)
+            };
+            (
+                kind,
+                fuzz_with_catch(|s| fuzz_image(&image, kind, s), stats),
+            )
+        };
+        stats.images = stats.images.saturating_add(1);
+        let counter = stats.mutations.entry(kind.name()).or_insert(0);
+        *counter = counter.saturating_add(1);
+        match outcome {
+            Ok(stage) => {
+                let e = stats.stages.entry(kind.stage_key(stage)).or_insert(0);
+                *e = e.saturating_add(1);
+            }
+            Err(message) => {
+                return Err(DstFailure {
+                    workload: "workload2",
+                    seed,
+                    message: format!("mutant {m} ({}): {message}", kind.name()),
+                    source: Some(base.source.clone()),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run one mutant check, turning a panic into an error and merging its counters.
+fn fuzz_with_catch(
+    check: impl FnOnce(&mut Workload2Stats) -> Result<Stage, String>,
+    stats: &mut Workload2Stats,
+) -> Result<Stage, String> {
+    let mut local = Workload2Stats::default();
+    let result = catch_unwind(AssertUnwindSafe(|| check(&mut local)));
+    stats.merge(local);
+    result.unwrap_or_else(|_| {
+        Err(String::from(
+            "panic while decoding or executing mutated image",
+        ))
+    })
+}
+
+/// Run workload 2 over the configured seed range.
+pub fn run_workload2(config: DstConfig) -> Workload2Stats {
+    let mut stats = Workload2Stats::default();
+    let bases = match fuzz_bases() {
+        Ok(bases) => bases,
+        Err(message) => {
+            stats.failures.push(DstFailure {
+                workload: "workload2",
+                seed: 0,
+                message: format!("fuzz base programs failed to compile: {message}"),
+                source: None,
+            });
+            return stats;
+        }
+    };
+    for seed in config.range() {
+        stats.iterations = stats.iterations.saturating_add(1);
+        if let Err(f) = check_mutants(seed, &bases, &mut stats) {
+            stats.failures.push(f);
+        }
     }
     stats
 }
