@@ -772,10 +772,10 @@ impl<'m> Interp<'m> {
                 Ok(())
             }
             (Some(TypeExprKind::Map(kt, vt)), Val::Map(m)) => {
-                for k in m.keys() {
+                // Entry by entry, key before value, like the compiler's generated check
+                // (check/nested.rs), so a failing value before a trapping key agrees.
+                for (k, item) in m {
                     self.conform_walk(Some(kt), &key_to_val(k), site, detail, next)?;
-                }
-                for item in m.values() {
                     self.conform_walk(Some(vt), item, site, detail, next)?;
                 }
                 Ok(())

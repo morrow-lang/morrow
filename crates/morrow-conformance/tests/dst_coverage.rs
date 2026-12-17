@@ -56,7 +56,11 @@ fn dst_workload2_mutants_reach_validation_and_execution() {
     );
     assert_eq!(stats.iterations, config.seeds);
     assert_eq!(stats.images, config.seeds.saturating_mul(MUTANTS_PER_SEED));
-    assert_eq!(stats.decode_rejected + stats.decoded, stats.images);
+    assert_eq!(
+        stats.decode_rejected + stats.decoded + stats.unchanged,
+        stats.images
+    );
+    assert!(stats.executed <= stats.decoded);
     assert_eq!(stats.vm_runs(), stats.exports_run * 2);
     if config.seeds >= 20 {
         stats.check_coverage().unwrap();

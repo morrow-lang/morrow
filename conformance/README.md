@@ -136,6 +136,14 @@ same seed always produces the same run, so every failure replays from its seed a
    points, restored into a new VM, and must finish exactly like the uninterrupted call.
    Re-snapshotting a restored run must reproduce the same bytes. Workload 4 also replays
    every corpus run case once this way.
+5. Refinements and contracts. Small generated programs use refined types, `requires`,
+   `ensures`, `Type.of`, record updates and mutations, each run on several inputs. The
+   oracle checks every refined value where it is introduced. If the compiler accepted a
+   program, no internal refinement may fail, and the VM and the oracle must agree.
+6. Checkpoint and envelope mutation. Genuine `MRCK` checkpoints are mutated structurally
+   and byte by byte. A rejected restore must leave the VM unchanged. An accepted one must
+   stay within its limits and run identically with and without `FastPlan`. Every
+   mutation of a sealed `MRSE` envelope must be rejected before the payload is decoded.
 
 All workloads are registered in `crates/morrow-conformance/src/workload.rs`. The tests
 and the soak runner both read that list, so a new workload needs one registration line.
@@ -146,7 +154,7 @@ that silently exercised nothing fails instead of passing.
 
 | Tier | Command | Seeds | Build |
 | --- | --- | --- | --- |
-| Fast loop | `mise run check` (`dst_tests`) | workload 1: 10,000, 2: 100,000, 3: 2,500, 4: 5,000 | debug, interpreter crates at `opt-level = 1` |
+| Fast loop | `mise run check` (`dst_tests`) | workload 1: 10,000, 2: 10,000, 3: 2,500, 4: 5,000, 5: 2,500, 6: 1,000 | debug, interpreter crates at `opt-level = 1` |
 | Soak | `mise run soak` | 20,000 base seeds, weighted | release |
 | Nightly | `.github/workflows/sim-soak.yml` | 100,000 base seeds from a date-derived start | release |
 | Long | `mise run soak-long` | 5,200,000 base seeds, weighted; rewrites `soak_report.json` | release |
@@ -168,24 +176,27 @@ workloads get more seeds, and workloads that replay fixed program templates get 
 | Workload | Weight | Release CPU per seed |
 | --- | ---: | ---: |
 | 1 (oracle + `FastPlan` + faults) | 100% | about 3 ms |
-| 2 (bytecode mutation fuzzer) | 1000% | about 0.06 ms |
+| 2 (bytecode mutation fuzzer) | 200% | about 0.5 ms |
 | 3 (slicing + cancel + lockstep) | 25% | about 18 ms |
 | 4 (checkpoint freeze + thaw) | 50% | about 3 ms |
+| 5 (refinements and contracts) | 200% | about 1.3 ms |
+| 6 (checkpoint and envelope mutation) | 10% | about 8 ms |
 
 Change them for one run with `--weights 3=100,4=100`, and pick workloads with
 `--only 1,3`. Workload 4 runs the corpus once per campaign, not once per thread.
 
-The report counts VM runs. Workloads 1 and 2 count each run. Workloads 3 and 4 do not
-count runs yet, so the report estimates them from their program and lockstep counters and
-marks them `"vm_runs_method": "estimated"`.
+The report counts VM runs. Workloads 1, 2, 3, 5 and 6 count each run. Workload 4 does
+not count runs yet, so the report estimates them from its program and corpus counters and
+marks them `"vm_runs_method": "estimated"`. A soak fails if a workload ran fewer seeds
+than requested or missed its coverage thresholds.
 
 ### Replaying a failure
 
-The failure report prints a replay command for every failing seed:
+The failure report prints a replay command for each of the first ten failing seeds:
 
 ```sh
 cargo run --release -p morrow-conformance --bin morrow-soak -- --only 3 --weights 3=100 --start <seed> --seeds 1
 ```
 
-For workloads 1 to 4 the debug tests replay a seed too:
+The debug tests replay a seed of every workload too:
 `MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1 cargo nextest run -p morrow-conformance --test dst_tests`.

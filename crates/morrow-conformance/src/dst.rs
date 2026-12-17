@@ -2105,6 +2105,10 @@ pub struct Workload2Stats {
     pub validate_rejected: u64,
     /// Images that decoded and validated; every export of each ran.
     pub decoded: u64,
+    /// Decoded images on which at least one export ran.
+    pub executed: u64,
+    /// Mutants equal to their base image, which are not run again.
+    pub unchanged: u64,
     /// Exports run, each on a planned and an unplanned VM with identical results.
     pub exports_run: u64,
     /// Actual VM executions (two per export).
@@ -2162,6 +2166,8 @@ impl Workload2Stats {
             .validate_rejected
             .saturating_add(other.validate_rejected);
         self.decoded = self.decoded.saturating_add(other.decoded);
+        self.executed = self.executed.saturating_add(other.executed);
+        self.unchanged = self.unchanged.saturating_add(other.unchanged);
         self.exports_run = self.exports_run.saturating_add(other.exports_run);
         self.vm_runs = self.vm_runs.saturating_add(other.vm_runs);
         self.values = self.values.saturating_add(other.values);
@@ -2178,7 +2184,7 @@ impl Workload2Stats {
 
     /// Images that decoded, validated and ran, in percent of all images.
     pub fn executed_percent(&self) -> u64 {
-        percent(self.decoded, self.images)
+        percent(self.executed, self.images)
     }
 
     fn stage(&self, kind: Mutation, stage: Stage) -> u64 {
@@ -2194,6 +2200,8 @@ impl Workload2Stats {
             ("decode_rejected", self.decode_rejected),
             ("validate_rejected", self.validate_rejected),
             ("decoded", self.decoded),
+            ("executed", self.executed),
+            ("unchanged", self.unchanged),
             ("executed_percent", self.executed_percent()),
             ("exports_run", self.exports_run),
             ("vm_runs", self.vm_runs),
@@ -2208,7 +2216,13 @@ impl Workload2Stats {
             ),
         ];
         for &kind in Mutation::ALL {
-            for stage in [Stage::Parse, Stage::Validate, Stage::Executed] {
+            for stage in [
+                Stage::Parse,
+                Stage::Validate,
+                Stage::NoExport,
+                Stage::Unchanged,
+                Stage::Executed,
+            ] {
                 out.push((kind.stage_key(stage), self.stage(kind, stage)));
             }
         }
@@ -2217,16 +2231,17 @@ impl Workload2Stats {
 
     /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
     ///
-    /// At least 35% of images must reach execution, validation must reject some images,
-    /// exports must produce both values and traps, and from 200 seeds on every payload and
-    /// structural mutation kind must reach validation and at least half of them execution.
+    /// At least 25% of images must run an export (about 33% do), validation must reject
+    /// some images, exports must produce both values and traps, and from 200 seeds on every
+    /// payload and structural mutation kind must reach validation and at least half of them
+    /// execution.
     pub fn check_coverage(&self) -> Result<(), String> {
         let mut problems = Vec::new();
-        if self.executed_percent() < 35 {
+        if self.executed_percent() < 25 {
             problems.push(format!(
-                "only {}% of mutated images reached execution ({} of {}, want >= 35%)",
+                "only {}% of mutated images reached execution ({} of {}, want >= 25%)",
                 self.executed_percent(),
-                self.decoded,
+                self.executed,
                 self.images
             ));
         }
@@ -2344,7 +2359,11 @@ enum Stage {
     Parse,
     /// Its structure was sound, but validation rejected it.
     Validate,
-    /// It decoded and validated, and every export ran.
+    /// It decoded and validated, but it has no export, so nothing ran.
+    NoExport,
+    /// The mutation left the image byte-for-byte equal to its base; it was not run.
+    Unchanged,
+    /// It decoded and validated, and every export ran (at least one).
     Executed,
 }
 
@@ -2370,6 +2389,8 @@ macro_rules! mutation_kinds {
                     $(
                         (Self::$variant, Stage::Parse) => concat!($name, ".parse_rejected"),
                         (Self::$variant, Stage::Validate) => concat!($name, ".validate_rejected"),
+                        (Self::$variant, Stage::NoExport) => concat!($name, ".no_export"),
+                        (Self::$variant, Stage::Unchanged) => concat!($name, ".unchanged"),
                         (Self::$variant, Stage::Executed) => concat!($name, ".executed"),
                     )*
                 }
@@ -2987,8 +3008,16 @@ fn fuzz_image(image: &[u8], kind: Mutation, stats: &mut Workload2Stats) -> Resul
         return Err(String::from("decode accepted a non-canonical image"));
     }
     stats.decoded = stats.decoded.saturating_add(1);
-    run_exports(&program, stats)?;
-    Ok(Stage::Executed)
+    Ok(executed_stage(run_exports(&program, stats)?, stats))
+}
+
+/// Stage of an image that decoded and validated, given how many exports ran.
+const fn executed_stage(exports: u64, stats: &mut Workload2Stats) -> Stage {
+    if exports == 0 {
+        return Stage::NoExport;
+    }
+    stats.executed = stats.executed.saturating_add(1);
+    Stage::Executed
 }
 
 /// Validate a structurally edited program, require `decode(encode(p))` to agree, and run it.
@@ -3008,8 +3037,7 @@ fn fuzz_program(p: &Program, stats: &mut Workload2Stats) -> Result<Stage, String
                 ));
             }
             stats.decoded = stats.decoded.saturating_add(1);
-            run_exports(&program, stats)?;
-            Ok(Stage::Executed)
+            Ok(executed_stage(run_exports(&program, stats)?, stats))
         }
         (Ok(()), Err(e)) => Err(format!(
             "validate accepted, but decode(encode(p)) rejected: {e}"
@@ -3020,9 +3048,11 @@ fn fuzz_program(p: &Program, stats: &mut Workload2Stats) -> Result<Stage, String
     }
 }
 
-fn run_exports(program: &Program, stats: &mut Workload2Stats) -> Result<(), String> {
+/// Run every export on a planned and an unplanned VM; returns how many exports ran.
+fn run_exports(program: &Program, stats: &mut Workload2Stats) -> Result<u64, String> {
     let plan = FastPlan::compile(program);
     let mut vm = Vm::new();
+    let mut ran = 0u64;
     for (idx, func) in program.funcs.iter().enumerate() {
         if !func.is_export {
             continue;
@@ -3034,6 +3064,7 @@ fn run_exports(program: &Program, stats: &mut Workload2Stats) -> Result<(), Stri
         let raw_leak = (vm.live_objects(), vm.live_bytes());
         let raw = vm.call(program, &mut NoopHost, export, &args, FUZZ_LIMITS);
         stats.exports_run = stats.exports_run.saturating_add(1);
+        ran = ran.saturating_add(1);
         for (which, (objects, bytes)) in [
             ("planned", raw_leak),
             ("unplanned", (vm.live_objects(), vm.live_bytes())),
@@ -3075,7 +3106,7 @@ fn run_exports(program: &Program, stats: &mut Workload2Stats) -> Result<(), Stri
             }
         }
     }
-    Ok(())
+    Ok(ran)
 }
 
 /// Fixed workload 2 bases: the hand-written images, v0.2 and fast-path programs (with
@@ -3129,18 +3160,29 @@ fn check_mutants(
         let roll = rng.below(100);
         let (kind, outcome) = if roll < 45 {
             let (kind, p) = mutate_program(&base.program, &mut rng);
-            (kind, fuzz_with_catch(|s| fuzz_program(&p, s), stats))
+            if encode(&p) == base.image {
+                (kind, Ok(Stage::Unchanged))
+            } else {
+                (kind, fuzz_with_catch(|s| fuzz_program(&p, s), stats))
+            }
         } else {
             let (kind, image) = if roll < 75 {
                 mutate_framed(base, &mut rng)
             } else {
                 mutate_bytes(&base.image, &mut rng)
             };
-            (
-                kind,
-                fuzz_with_catch(|s| fuzz_image(&image, kind, s), stats),
-            )
+            if image == base.image {
+                (kind, Ok(Stage::Unchanged))
+            } else {
+                (
+                    kind,
+                    fuzz_with_catch(|s| fuzz_image(&image, kind, s), stats),
+                )
+            }
         };
+        if matches!(outcome, Ok(Stage::Unchanged)) {
+            stats.unchanged = stats.unchanged.saturating_add(1);
+        }
         stats.images = stats.images.saturating_add(1);
         let counter = stats.mutations.entry(kind.name()).or_insert(0);
         *counter = counter.saturating_add(1);

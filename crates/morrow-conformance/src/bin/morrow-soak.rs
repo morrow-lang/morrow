@@ -418,8 +418,20 @@ fn run_campaign(args: &Args) -> Result<Vec<Ran>, String> {
             "{}: {} seeds from {} ({}% of {}) ...",
             info.id, config.seeds, config.start, weight_percent, args.seeds
         );
+        if config.start.checked_add(config.seeds).is_none() {
+            return Err(format!(
+                "{}: seed range {}..+{} overflows u64",
+                info.id, config.start, config.seeds
+            ));
+        }
         let started = Instant::now();
         let report = workload.run_sharded(config, Some(&corpus_root), args.threads)?;
+        if report.seeds != config.seeds {
+            return Err(format!(
+                "{}: ran {} seeds, expected {}",
+                info.id, report.seeds, config.seeds
+            ));
+        }
         let wall_secs = started.elapsed().as_secs_f64();
         eprintln!(
             "{}: done in {wall_secs:.1}s, {} VM runs ({}), {} failure(s)",
