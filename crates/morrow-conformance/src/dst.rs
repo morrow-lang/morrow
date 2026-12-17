@@ -3235,7 +3235,105 @@ pub struct Workload3Stats {
     pub recorded_host_calls: u64,
     /// Lockstep runs cut short by an exact or random fuel or memory limit.
     pub boundary_traps: u64,
+    /// Actual VM executions: blocking, stepped, cancelled and follow-up runs, and both VMs
+    /// of every lockstep run.
+    pub vm_runs: u64,
     pub failures: Vec<DstFailure>,
+}
+
+impl Workload3Stats {
+    /// Add another shard's statistics (soak runs shards on threads).
+    pub fn merge(&mut self, other: Self) {
+        self.seeds = self.seeds.saturating_add(other.seeds);
+        merge3(self, &other);
+        self.failures.extend(other.failures);
+    }
+
+    /// Actual VM executions performed (counted, not estimated).
+    pub const fn vm_runs(&self) -> u64 {
+        self.vm_runs
+    }
+
+    /// Stable (key, value) counters for the soak JSON report.
+    pub fn counters(&self) -> Vec<(&'static str, u64)> {
+        vec![
+            ("seeds", self.seeds),
+            ("programs", self.programs),
+            ("values", self.values),
+            (
+                "traps",
+                self.traps.values().fold(0, |a, &b| a.saturating_add(b)),
+            ),
+            ("single_step_slices", self.single_step_slices),
+            ("random_slices", self.random_slices),
+            ("provided", self.provided),
+            ("cancelled_mid_run", self.cancelled_mid_run),
+            ("cancelled_pending", self.cancelled_pending),
+            ("finished_before_cancel", self.finished_before_cancel),
+            ("lockstep_runs", self.lockstep_runs),
+            ("lockstep_slices", self.lockstep_slices),
+            ("checkpoint_parity", self.checkpoint_parity),
+            ("restores", self.restores),
+            ("recorded_host_calls", self.recorded_host_calls),
+            ("boundary_traps", self.boundary_traps),
+            ("vm_runs", self.vm_runs),
+            (
+                "failures",
+                u64::try_from(self.failures.len()).unwrap_or(u64::MAX),
+            ),
+        ]
+    }
+
+    /// Coverage thresholds; call only after merging all shards, and only when seeds >= 20.
+    pub fn check_coverage(&self) -> Result<(), String> {
+        let checks = [
+            (
+                self.programs == self.seeds.saturating_mul(3),
+                "not every seed checked its three programs",
+            ),
+            (
+                self.cancelled_mid_run > 0,
+                "no run was cancelled mid-flight",
+            ),
+            (self.provided > 0, "no host call was deferred"),
+            (
+                self.cancelled_pending > 0,
+                "no run was cancelled while awaiting a host reply",
+            ),
+            (
+                self.single_step_slices > self.random_slices,
+                "single-instruction slicing did not split runs",
+            ),
+            (self.lockstep_runs > 0, "no planned/unplanned lockstep run"),
+            (
+                self.checkpoint_parity > 0,
+                "no checkpoint parity comparison",
+            ),
+            (
+                self.restores > 0,
+                "no lockstep run continued after a restore",
+            ),
+            (
+                self.recorded_host_calls > 0,
+                "no host call sequence was compared",
+            ),
+            (
+                self.boundary_traps > 0,
+                "no lockstep run hit a fuel or memory boundary",
+            ),
+            (self.values > 0, "no program produced a value"),
+        ];
+        let problems: Vec<&str> = checks
+            .iter()
+            .filter(|(ok, _)| !ok)
+            .map(|(_, what)| *what)
+            .collect();
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("workload3 coverage: {}", problems.join("; ")))
+        }
+    }
 }
 
 impl fmt::Display for Workload3Stats {
@@ -3246,7 +3344,7 @@ impl fmt::Display for Workload3Stats {
              random_slices={} provided={} cancelled_mid_run={} cancelled_pending={} \
              finished_before_cancel={} lockstep_runs={} lockstep_slices={} \
              checkpoint_parity={} restores={} recorded_host_calls={} boundary_traps={} \
-             failures={}",
+             vm_runs={} failures={}",
             self.seeds,
             self.programs,
             self.values,
@@ -3263,6 +3361,7 @@ impl fmt::Display for Workload3Stats {
             self.restores,
             self.recorded_host_calls,
             self.boundary_traps,
+            self.vm_runs,
             self.failures.len()
         )
     }
@@ -3438,6 +3537,8 @@ fn check_slicing(
     stats: &mut Workload3Stats,
 ) -> Result<Result<Outcome, Trap>, String> {
     let mut vm = Vm::new();
+    // Blocking, two stepped, the cancelled, the follow-up, and the rerun execution.
+    stats.vm_runs = stats.vm_runs.saturating_add(6);
     let blocking = execute_detailed(program, "main", &[], DST_LIMITS, true, &mut vm)?;
     tally(stats, &blocking);
 
@@ -3628,6 +3729,7 @@ fn lockstep(
     let mut raw = Vm::new();
     let mut planned_host = RecordingHost::new(program, deferred);
     let mut raw_host = RecordingHost::new(program, deferred);
+    stats.vm_runs = stats.vm_runs.saturating_add(2);
     let started = planned.start(program, export_idx, &[], how.limits);
     if started != raw.start(program, export_idx, &[], how.limits) {
         return Err(String::from(
@@ -4036,10 +4138,8 @@ pub fn run_workload3(config: DstConfig) -> Workload3Stats {
 fn merge3(into: &mut Workload3Stats, from: &Workload3Stats) {
     into.programs = into.programs.saturating_add(from.programs);
     into.values = into.values.saturating_add(from.values);
-    for (k, v) in &from.traps {
-        let e = into.traps.entry(k.clone()).or_insert(0);
-        *e = e.saturating_add(*v);
-    }
+    merge_counts(&mut into.traps, from.traps.clone());
+    into.vm_runs = into.vm_runs.saturating_add(from.vm_runs);
     into.single_step_slices = into
         .single_step_slices
         .saturating_add(from.single_step_slices);
