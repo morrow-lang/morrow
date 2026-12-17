@@ -380,7 +380,8 @@ fn assigned_in_place(place: &HirLValue, out: &mut BTreeSet<u32>) {
     }
 }
 
-fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
+/// Insert every local slot `expr` may write (an over-approximation) into `out`.
+pub fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
     visit_expr(expr, &mut |e| match &e.kind {
         HirExprKind::MutMethod { target, .. } => {
             out.insert(target.root_slot);

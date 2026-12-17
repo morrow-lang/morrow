@@ -1,0 +1,18 @@
+//! expect: diagnostics E0410
+// The prover follows source order: `a` reads `m` after `b`'s block set it to -1, which
+// breaks `A`.
+type A = Int where self > 3
+
+record P {
+    a: A,
+    b: Int,
+}
+
+pub fn main() -> Int {
+    let mut m = 5
+    let p = P(b: {
+        m = -1
+        0
+    }, a: m)
+    p.a
+}

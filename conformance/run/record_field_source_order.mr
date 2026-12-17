@@ -1,0 +1,17 @@
+//! call: main()
+//! expect: value [-1, 0]
+// Record fields are evaluated in source order, whatever their declaration order. `a` is
+// written after `b`, so it reads `m` after `b`'s block assigned it.
+record P {
+    a: Int,
+    b: Int,
+}
+
+pub fn main() -> List<Int> {
+    let mut m = 5
+    let p = P(b: {
+        m = -1
+        0
+    }, a: m)
+    [p.a, p.b]
+}

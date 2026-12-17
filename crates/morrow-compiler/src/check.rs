@@ -4484,15 +4484,27 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
         let mut values: Vec<HirExpr> = values.into_iter().collect::<Option<Vec<_>>>()?;
 
         // Fields are stored in declaration order but evaluated in source order, before any
-        // default. Trivial operands (literals and local reads) are order-independent; if the
-        // non-trivial explicit operands appear out of declaration order, or one follows an
-        // allocating default, hoist them into fresh locals in source order so side effects
-        // and traps keep their written order. Defaults are pure, so their own order (and the
+        // default. Trivial operands (literals, and reads of locals no explicit operand
+        // writes) are order-independent; if the non-trivial explicit operands appear out of
+        // declaration order, or one follows an allocating default, hoist them into fresh
+        // locals in source order so side effects and traps keep their written order. A read
+        // of a local that another operand assigns is not trivial: `P(b: { m = -1; 0 }, a: m)`
+        // must read `m` after the block. Defaults are pure, so their own order (and the
         // hoisting inside a default) never matters.
+        let mut written = BTreeSet::new();
+        for idx in &source_order {
+            if let Some(value) = values.get(*idx) {
+                crate::prove::assigned_in_expr(value, &mut written);
+            }
+        }
+        let order_free = |e: &HirExpr| match e.kind {
+            HirExprKind::Local(slot) => !written.contains(&slot),
+            _ => is_trivial(e),
+        };
         let nontrivial: Vec<usize> = source_order
             .iter()
             .copied()
-            .filter(|idx| values.get(*idx).is_some_and(|e| !is_trivial(e)))
+            .filter(|idx| values.get(*idx).is_some_and(|e| !order_free(e)))
             .collect();
         let in_order = nontrivial.windows(2).all(|w| match w {
             [a, b] => a < b,
