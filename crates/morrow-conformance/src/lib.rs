@@ -11,6 +11,7 @@
 //! - [`testhost`] holds the standard deterministic host stubs bound by `//! host: testhost`.
 
 pub mod checkpoint;
+pub mod checkpoint_fuzz;
 pub mod corpus;
 pub mod dst;
 pub mod json;
