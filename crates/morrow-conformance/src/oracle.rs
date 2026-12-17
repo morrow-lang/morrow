@@ -9,6 +9,15 @@
 //! [`OracleResult::Unsupported`] when it exceeds its own step or depth budget, or meets a
 //! construct outside the supported single-module subset (imports, `extern fn`).
 //!
+//! Refined type aliases (`type R = B where pred`) are modelled the way the VM runs them:
+//! only the runtime-checked sites evaluate predicates (the prologue of a root `pub fn` export
+//! and `R.of(x)`), in the compiler's order. [`eval_refined`] additionally checks every
+//! internal site the static prover is responsible for (annotated `let`, internal parameters
+//! and results, record fields, record updates, enum payloads, and assignments or mutations
+//! of a binding whose declared type carries refinements) and reports a violation there as
+//! evidence that the prover accepted a program it should have rejected. Those extra checks
+//! never change the result: the VM does not run them, so the oracle records them and goes on.
+//!
 //! Evaluation order mirrors the language contract: operands left to right, record fields in
 //! source order, call arguments left to right, and place mutation as documented in
 //! `morrow-compiler`'s emitter (interior index steps are checked while walking the path, the
@@ -20,7 +29,8 @@ use std::collections::BTreeMap;
 use morrow_core::{HostValue, MapKey, SourceId, TrapKind};
 use morrow_syntax::ast::{
     AssignOp, BinOp, Block, ConstLit, ContractKind, EnumDecl, Expr, ExprKind, FnDecl, Item,
-    LValueStep, Module, Pattern, PatternKind, RecordDecl, Stmt, StmtKind, StringPart, UnaryOp,
+    LValueStep, Module, Pattern, PatternKind, RecordDecl, RecordUpdateExpr, Stmt, StmtKind,
+    StringPart, TypeAliasDecl, TypeExpr, TypeExprKind, UnaryOp,
 };
 
 /// Final result of an oracle evaluation.
@@ -46,6 +56,137 @@ impl Default for OracleConfig {
             max_depth: 48,
         }
     }
+}
+
+/// Where a refined type is introduced.
+///
+/// [`Site::ExportParam`] and [`Site::Of`] are checked at runtime by the compiled program;
+/// every other site relies on the static prover alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Site {
+    /// Annotated `let` binding (including `let _: R = ...`).
+    Let,
+    /// Argument of an internal call (`fn` parameter).
+    Param,
+    /// Value returned from a function with a refined (or refinement-carrying) result.
+    Return,
+    /// Record field at construction, including omitted fields filled from defaults.
+    RecordField,
+    /// Overridden field of a `Name(..base, f: v)` update.
+    RecordUpdate,
+    /// Payload of a user enum variant at construction.
+    EnumPayload,
+    /// Plain or compound assignment to a whole binding (`v = e`, `v += e`).
+    Assign,
+    /// Field, index, or mutating-method write through a binding (`r.f = e`, `xs.push(e)`).
+    Mutation,
+    /// Host-supplied argument of a root `pub fn` export (runtime prologue check).
+    ExportParam,
+    /// `R.of(x)` smart constructor (runtime check returning `Option<R>`).
+    Of,
+}
+
+impl Site {
+    pub const ALL: [Self; 10] = [
+        Self::Let,
+        Self::Param,
+        Self::Return,
+        Self::RecordField,
+        Self::RecordUpdate,
+        Self::EnumPayload,
+        Self::Assign,
+        Self::Mutation,
+        Self::ExportParam,
+        Self::Of,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Let => "let",
+            Self::Param => "param",
+            Self::Return => "return",
+            Self::RecordField => "record_field",
+            Self::RecordUpdate => "record_update",
+            Self::EnumPayload => "enum_payload",
+            Self::Assign => "assign",
+            Self::Mutation => "mutation",
+            Self::ExportParam => "export_param",
+            Self::Of => "of",
+        }
+    }
+
+    /// Whether the compiled program checks this site at runtime.
+    pub const fn is_runtime(self) -> bool {
+        matches!(self, Self::ExportParam | Self::Of)
+    }
+}
+
+/// A refinement predicate that failed (or trapped) at an internal, unchecked site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefineViolation {
+    pub site: Site,
+    /// The refined alias whose predicate failed.
+    pub alias: String,
+    /// Site detail, such as `let _` or `R.f`.
+    pub detail: String,
+    /// Function in which the site was reached.
+    pub func: String,
+    /// The offending value.
+    pub value: HostValue,
+    /// `Some(kind)` when evaluating the predicate itself trapped.
+    pub trap: Option<TrapKind>,
+}
+
+impl std::fmt::Display for RefineViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} site `{}` in `{}`: value {} ",
+            self.site.name(),
+            self.detail,
+            self.func,
+            self.value.format_canonical()
+        )?;
+        match self.trap {
+            None => write!(f, "violates refined type `{}`", self.alias),
+            Some(kind) => write!(f, "makes the predicate of `{}` trap {kind}", self.alias),
+        }
+    }
+}
+
+/// Predicate evaluation outcomes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PredTally {
+    pub held: u64,
+    pub failed: u64,
+    pub trapped: u64,
+}
+
+impl PredTally {
+    const fn total(self) -> u64 {
+        self.held
+            .saturating_add(self.failed)
+            .saturating_add(self.trapped)
+    }
+}
+
+/// Internal-site violations kept in a [`RefineReport`].
+pub const MAX_VIOLATIONS: usize = 16;
+
+/// Result of [`eval_refined`]: the VM-equivalent result plus the refinement observations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefineReport {
+    pub result: OracleResult,
+    /// The first [`MAX_VIOLATIONS`] internal-site violations, in evaluation order.
+    pub violations: Vec<RefineViolation>,
+    /// Number of internal-site violations, including those not kept.
+    pub violation_count: u64,
+    /// Sites reached that evaluated at least one predicate, per site kind.
+    pub obligations: BTreeMap<Site, u64>,
+    /// Predicate outcomes at internal (prover-only) sites.
+    pub internal: PredTally,
+    /// Predicate outcomes at runtime-checked sites (export prologue, `R.of`).
+    pub runtime: PredTally,
 }
 
 /// Oracle runtime value.
@@ -268,15 +409,45 @@ pub fn eval_module(
     args: &[HostValue],
     config: OracleConfig,
 ) -> OracleResult {
+    run_module(module, func, args, config, false).result
+}
+
+/// Evaluate `func(args)` like [`eval_module`], and also check every internal refinement
+/// site the static prover is responsible for.
+///
+/// The result is the same as [`eval_module`]'s; internal violations are reported next to
+/// it. A predicate that exhausts the step budget makes the whole run `Unsupported`.
+pub fn eval_refined(
+    module: &Module,
+    func: &str,
+    args: &[HostValue],
+    config: OracleConfig,
+) -> RefineReport {
+    run_module(module, func, args, config, true)
+}
+
+fn run_module(
+    module: &Module,
+    func: &str,
+    args: &[HostValue],
+    config: OracleConfig,
+    check: bool,
+) -> RefineReport {
+    let unsupported_report = |why: &str| RefineReport {
+        result: OracleResult::Unsupported(String::from(why)),
+        violations: Vec::new(),
+        violation_count: 0,
+        obligations: BTreeMap::new(),
+        internal: PredTally::default(),
+        runtime: PredTally::default(),
+    };
     let mut defs = Defs::default();
     for item in &module.items {
         match item {
-            Item::TypeAlias(_) => {
-                return OracleResult::Unsupported(String::from("type aliases are not supported"));
+            Item::TypeAlias(a) => {
+                defs.aliases.insert(a.name.as_str(), a);
             }
-            Item::Import(_) => {
-                return OracleResult::Unsupported(String::from("imports are not supported"));
-            }
+            Item::Import(_) => return unsupported_report("imports are not supported"),
             Item::Const(c) => {
                 defs.consts.insert(c.name.as_str(), &c.value);
             }
@@ -289,9 +460,7 @@ pub fn eval_module(
             Item::Fn(f) => {
                 defs.fns.insert(f.name.as_str(), f);
             }
-            Item::Impl(_) => {
-                return OracleResult::Unsupported(String::from("impl blocks are not supported"));
-            }
+            Item::Impl(_) => return unsupported_report("impl blocks are not supported"),
             Item::ExternFn(_) | Item::Test(_) | Item::ExpectFn(_) | Item::ExpectConst(_) => {}
         }
     }
@@ -301,20 +470,28 @@ pub fn eval_module(
         steps: 0,
         depth: 0,
         frames: Vec::new(),
+        check,
+        fn_names: Vec::new(),
+        report: unsupported_report(""),
     };
     let vals: Vec<Val> = args.iter().map(Val::from_host).collect();
-    match interp.call_fn(func, vals) {
+    let result = match interp.call_fn(func, vals, true) {
         Ok(v) => OracleResult::Value(v.to_host()),
         Err(Ctrl::Trap(k)) => OracleResult::Trap(k),
         Err(Ctrl::Unsupported(why)) => OracleResult::Unsupported(why),
         Err(Ctrl::Return(_) | Ctrl::Break | Ctrl::Continue) => {
             OracleResult::Unsupported(String::from("control flow escaped function"))
         }
+    };
+    RefineReport {
+        result,
+        ..interp.report
     }
 }
 
 #[derive(Default)]
 struct Defs<'m> {
+    aliases: BTreeMap<&'m str, &'m TypeAliasDecl>,
     fns: BTreeMap<&'m str, &'m FnDecl>,
     consts: BTreeMap<&'m str, &'m ConstLit>,
     records: BTreeMap<&'m str, &'m RecordDecl>,
@@ -343,16 +520,29 @@ struct Operands {
     pre: Option<std::vec::IntoIter<Val>>,
 }
 
+/// A local binding with the type it was declared with (`None` when erased to its base:
+/// unannotated `let`, loop and pattern bindings).
+struct Binding {
+    name: String,
+    val: Val,
+    decl: Option<TypeExpr>,
+}
+
 struct Interp<'m> {
     defs: Defs<'m>,
     config: OracleConfig,
     steps: u64,
     depth: u32,
     /// One local frame per active call; each frame is a scope stack of bindings.
-    frames: Vec<Vec<(String, Val)>>,
+    frames: Vec<Vec<Binding>>,
+    /// Whether internal (prover-only) refinement sites are checked too.
+    check: bool,
+    /// Names of the active functions, innermost last.
+    fn_names: Vec<&'m str>,
+    report: RefineReport,
 }
 
-impl Interp<'_> {
+impl<'m> Interp<'m> {
     fn tick(&mut self) -> R<()> {
         self.tick_n(1)
     }
@@ -366,32 +556,38 @@ impl Interp<'_> {
         Ok(())
     }
 
-    fn frame(&mut self) -> R<&mut Vec<(String, Val)>> {
+    fn frame(&mut self) -> R<&mut Vec<Binding>> {
         self.frames
             .last_mut()
             .map_or_else(|| unsupported("no active frame"), Ok)
     }
 
+    fn binding(&self, name: &str) -> Option<&Binding> {
+        self.frames.last()?.iter().rev().find(|b| b.name == name)
+    }
+
     fn lookup(&self, name: &str) -> Option<&Val> {
-        self.frames
-            .last()?
-            .iter()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v)
+        self.binding(name).map(|b| &b.val)
     }
 
     fn lookup_mut(&mut self, name: &str) -> R<&mut Val> {
         let frame = self.frame()?;
-        frame
-            .iter_mut()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map_or_else(|| unsupported(format!("unbound `{name}`")), |(_, v)| Ok(v))
+        frame.iter_mut().rev().find(|b| b.name == name).map_or_else(
+            || unsupported(format!("unbound `{name}`")),
+            |b| Ok(&mut b.val),
+        )
     }
 
     fn bind(&mut self, name: &str, v: Val) -> R<()> {
-        self.frame()?.push((name.to_owned(), v));
+        self.bind_typed(name, v, None)
+    }
+
+    fn bind_typed(&mut self, name: &str, val: Val, decl: Option<TypeExpr>) -> R<()> {
+        self.frame()?.push(Binding {
+            name: name.to_owned(),
+            val,
+            decl,
+        });
         Ok(())
     }
 
@@ -405,7 +601,9 @@ impl Interp<'_> {
         }
     }
 
-    fn call_fn(&mut self, name: &str, args: Vec<Val>) -> R<Val> {
+    /// Call `name`. `from_host` is set for the entry call, whose arguments are not an
+    /// internal obligation (the export prologue checks them at runtime instead).
+    fn call_fn(&mut self, name: &str, args: Vec<Val>, from_host: bool) -> R<Val> {
         let Some(decl) = self.defs.fns.get(name).copied() else {
             return unsupported(format!("unknown or extern function `{name}`"));
         };
@@ -415,26 +613,49 @@ impl Interp<'_> {
         if self.depth >= self.config.max_depth {
             return unsupported("oracle call depth budget exhausted");
         }
+        // Argument obligations of an internal call belong to the caller's site.
+        if !from_host {
+            for (p, v) in decl.params.iter().zip(&args) {
+                self.conform(Some(&p.ty), v, Site::Param, &p.name)?;
+            }
+        }
         self.depth = self.depth.saturating_add(1);
-        let frame: Vec<(String, Val)> = decl
+        let frame: Vec<Binding> = decl
             .params
             .iter()
             .zip(args)
-            .map(|(p, v)| (p.name.clone(), v))
+            .map(|(p, val)| Binding {
+                name: p.name.clone(),
+                val,
+                decl: Some(p.ty.clone()),
+            })
             .collect();
         self.frames.push(frame);
+        self.fn_names.push(decl.name.as_str());
         let out = self.eval_fn_body(decl);
+        self.fn_names.pop();
         self.frames.pop();
         self.depth = self.depth.saturating_sub(1);
         out
     }
 
-    /// Body of `decl` with its parameters bound: every `requires` clause in source order,
-    /// the body, then every `ensures` clause with `result` bound to the returned value.
+    /// Body of `decl` with its parameters bound: the export prologue (each refined
+    /// parameter and the refined values inside it, parameter by parameter) for a root
+    /// `pub fn`, every `requires` clause in source order, the body, then every `ensures`
+    /// clause with `result` bound to the returned value.
     ///
     /// A clause that evaluates to `false` traps with `AssertionFailed`, as the spec requires
     /// for every normal return path (tail value, `return`, and `?`).
-    fn eval_fn_body(&mut self, decl: &FnDecl) -> R<Val> {
+    fn eval_fn_body(&mut self, decl: &'m FnDecl) -> R<Val> {
+        if decl.is_pub {
+            for (i, p) in decl.params.iter().enumerate() {
+                let v = match self.frames.last().and_then(|f| f.get(i)) {
+                    Some(b) => b.val.clone(),
+                    None => return unsupported("missing parameter binding"),
+                };
+                self.conform(Some(&p.ty), &v, Site::ExportParam, &p.name)?;
+            }
+        }
         for clause in decl
             .contracts
             .iter()
@@ -446,6 +667,9 @@ impl Interp<'_> {
             Ok(v) | Err(Ctrl::Return(v)) => v,
             Err(other) => return Err(other),
         };
+        if let Some(ret) = &decl.ret_ty {
+            self.conform(Some(ret), &value, Site::Return, &decl.name)?;
+        }
         let mut ensures = decl
             .contracts
             .iter()
@@ -471,6 +695,282 @@ impl Interp<'_> {
         }
     }
 
+    // ----- refinements ---------------------------------------------------------------
+
+    /// Check that `v` belongs to declared type `ty` (`None`: erased base type) at `site`.
+    ///
+    /// Membership is deep: the alias chain's predicates (innermost alias first, as the
+    /// compiler orders them), then the values inside: record fields and user enum payloads
+    /// by their declared types, and elements, map keys and values, and `Option` / `Result`
+    /// payloads by the declared element types. At a runtime-checked site a failing predicate
+    /// traps with `AssertionFailed` and a trapping predicate propagates its trap, exactly
+    /// like the compiled check. An internal site is only checked in refinement mode; a
+    /// failure there is recorded and evaluation goes on, because the VM runs no check.
+    fn conform(&mut self, ty: Option<&TypeExpr>, v: &Val, site: Site, detail: &str) -> R<()> {
+        if !site.is_runtime() && !self.check {
+            return Ok(());
+        }
+        let total = |r: &RefineReport| r.internal.total().saturating_add(r.runtime.total());
+        let before = total(&self.report);
+        let out = self.conform_walk(ty, v, site, detail, 0);
+        if total(&self.report) > before {
+            let n = self.report.obligations.entry(site).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_lines)] // one walk over every declared type shape
+    fn conform_walk(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        v: &Val,
+        site: Site,
+        detail: &str,
+        depth: u32,
+    ) -> R<()> {
+        if depth > 64 {
+            return unsupported("refined type nesting too deep");
+        }
+        self.tick()?;
+        let next = depth.saturating_add(1);
+        // Follow the alias chain down to the base type, collecting predicates.
+        let mut preds: Vec<&'m TypeAliasDecl> = Vec::new();
+        let mut base = ty;
+        while let Some(TypeExpr {
+            kind: TypeExprKind::Named { module: None, name },
+            ..
+        }) = base
+        {
+            let Some(alias) = self.defs.aliases.get(name.as_str()).copied() else {
+                break;
+            };
+            if preds.len() > 64 {
+                return unsupported("alias chain too long");
+            }
+            if alias.refinement.is_some() {
+                preds.push(alias);
+            }
+            base = Some(&alias.ty);
+        }
+        for alias in preds.into_iter().rev() {
+            if let Some(refinement) = &alias.refinement {
+                self.check_pred(alias, &refinement.pred, v, site, detail)?;
+            }
+        }
+        match (base.map(|t| &t.kind), v) {
+            (
+                Some(TypeExprKind::Named {
+                    module: Some(_), ..
+                }),
+                _,
+            ) => unsupported("module-qualified types are not supported"),
+            (Some(TypeExprKind::List(elem)), Val::List(items)) => {
+                for item in items {
+                    self.conform_walk(Some(elem), item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (Some(TypeExprKind::Map(kt, vt)), Val::Map(m)) => {
+                for k in m.keys() {
+                    self.conform_walk(Some(kt), &key_to_val(k), site, detail, next)?;
+                }
+                for item in m.values() {
+                    self.conform_walk(Some(vt), item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (Some(TypeExprKind::Option(inner)), Val::Variant { fields, .. }) => {
+                for f in fields {
+                    self.conform_walk(Some(inner), f, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (
+                Some(TypeExprKind::Result(ok, err)),
+                Val::Variant {
+                    variant, fields, ..
+                },
+            ) => {
+                let t = if variant == "Ok" { ok } else { err };
+                for f in fields {
+                    self.conform_walk(Some(t), f, site, detail, next)?;
+                }
+                Ok(())
+            }
+            // Erased base type: only the declared types inside records and user enums apply.
+            (_, Val::List(items)) => {
+                for item in items {
+                    self.conform_walk(None, item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (_, Val::Map(m)) => {
+                for item in m.values() {
+                    self.conform_walk(None, item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (_, Val::Record { name, fields }) => {
+                let Some(decl) = self.defs.records.get(name.as_str()).copied() else {
+                    return unsupported(format!("unknown record `{name}`"));
+                };
+                for (fd, f) in decl.fields.iter().zip(fields) {
+                    self.conform_walk(Some(&fd.ty), f, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (
+                _,
+                Val::Variant {
+                    ty: enum_name,
+                    variant,
+                    fields,
+                },
+            ) => {
+                match self.defs.enums.get(enum_name.as_str()).copied() {
+                    Some(decl) => {
+                        let Some(vd) = decl.variants.iter().find(|x| x.name == *variant) else {
+                            return unsupported(format!("unknown variant `{variant}`"));
+                        };
+                        for (pt, f) in vd.payload.iter().zip(fields) {
+                            self.conform_walk(Some(pt), f, site, detail, next)?;
+                        }
+                    }
+                    None => {
+                        for f in fields {
+                            self.conform_walk(None, f, site, detail, next)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Evaluate one alias predicate for `v` at `site` and account for the outcome.
+    fn check_pred(
+        &mut self,
+        alias: &TypeAliasDecl,
+        pred: &Expr,
+        v: &Val,
+        site: Site,
+        detail: &str,
+    ) -> R<()> {
+        let outcome = self.eval_pred(pred, v)?;
+        let runtime = site.is_runtime();
+        let tally = if runtime {
+            &mut self.report.runtime
+        } else {
+            &mut self.report.internal
+        };
+        let failure = match outcome {
+            Ok(true) => {
+                tally.held = tally.held.saturating_add(1);
+                return Ok(());
+            }
+            Ok(false) => {
+                tally.failed = tally.failed.saturating_add(1);
+                None
+            }
+            Err(kind) => {
+                tally.trapped = tally.trapped.saturating_add(1);
+                Some(kind)
+            }
+        };
+        if runtime {
+            return trap(failure.unwrap_or(TrapKind::AssertionFailed));
+        }
+        self.report.violation_count = self.report.violation_count.saturating_add(1);
+        if self.report.violations.len() < MAX_VIOLATIONS {
+            self.report.violations.push(RefineViolation {
+                site,
+                alias: alias.name.clone(),
+                detail: detail.to_owned(),
+                func: self.fn_names.last().copied().unwrap_or("?").to_owned(),
+                value: v.to_host(),
+                trap: failure,
+            });
+        }
+        Ok(())
+    }
+
+    /// Evaluate predicate `pred` in a fresh frame with only `self` bound to `v`.
+    ///
+    /// `Ok(Err(kind))` when the predicate itself traps.
+    fn eval_pred(&mut self, pred: &Expr, v: &Val) -> R<Result<bool, TrapKind>> {
+        self.frames.push(vec![Binding {
+            name: String::from("self"),
+            val: v.clone(),
+            decl: None,
+        }]);
+        let out = self.eval(pred);
+        self.frames.pop();
+        match out {
+            Ok(b) => Ok(Ok(bool_of(&b)?)),
+            Err(Ctrl::Trap(kind)) => Ok(Err(kind)),
+            Err(Ctrl::Unsupported(why)) => Err(Ctrl::Unsupported(why)),
+            Err(Ctrl::Return(_) | Ctrl::Break | Ctrl::Continue) => {
+                unsupported("control flow escaped a predicate")
+            }
+        }
+    }
+
+    /// `R.of(x)`: the argument is evaluated once, then each predicate of the alias chain
+    /// (innermost first) short-circuits to `None`; a trapping predicate traps.
+    fn refined_of(&mut self, alias: &'m TypeAliasDecl, arg: &Expr) -> R<Val> {
+        let v = self.eval(arg)?;
+        let mut chain: Vec<&'m Expr> = Vec::new();
+        let mut cur = Some(alias);
+        while let Some(a) = cur {
+            if chain.len() > 64 {
+                return unsupported("alias chain too long");
+            }
+            if let Some(r) = &a.refinement {
+                chain.push(&r.pred);
+            }
+            cur = match &a.ty.kind {
+                TypeExprKind::Named { module: None, name } => {
+                    self.defs.aliases.get(name.as_str()).copied()
+                }
+                _ => None,
+            };
+        }
+        let n = self.report.obligations.entry(Site::Of).or_insert(0);
+        *n = n.saturating_add(1);
+        for pred in chain.into_iter().rev() {
+            match self.eval_pred(pred, &v)? {
+                Ok(true) => {
+                    self.report.runtime.held = self.report.runtime.held.saturating_add(1);
+                }
+                Ok(false) => {
+                    self.report.runtime.failed = self.report.runtime.failed.saturating_add(1);
+                    return Ok(Val::none());
+                }
+                Err(kind) => {
+                    self.report.runtime.trapped = self.report.runtime.trapped.saturating_add(1);
+                    return trap(kind);
+                }
+            }
+        }
+        Ok(Val::some(v))
+    }
+
+    /// After a successful assignment or mutation through `root`, re-check the binding
+    /// against its declared type (which covers the leaf, every refined record on the path,
+    /// and the binding itself).
+    fn recheck_root(&mut self, root: &str, site: Site) -> R<()> {
+        if !self.check {
+            return Ok(());
+        }
+        let Some(b) = self.binding(root) else {
+            return unsupported(format!("unbound `{root}`"));
+        };
+        let (decl, val) = (b.decl.clone(), b.val.clone());
+        self.conform(decl.as_ref(), &val, site, root)
+    }
+
     fn eval_block(&mut self, block: &Block) -> R<Val> {
         let mark = self.mark()?;
         let out = self.eval_block_inner(block);
@@ -488,16 +988,51 @@ impl Interp<'_> {
     fn exec(&mut self, stmt: &Stmt) -> R<()> {
         self.tick()?;
         match &stmt.kind {
-            StmtKind::Let { name, value, .. } => {
+            StmtKind::Let {
+                name, value, ty, ..
+            } => {
                 let v = self.eval(value)?;
+                if let Some(t) = ty {
+                    self.conform(Some(t), &v, Site::Let, &format!("let {name}"))?;
+                }
                 if name != "_" {
-                    self.bind(name, v)?;
+                    self.bind_typed(name, v, ty.clone())?;
                 }
                 Ok(())
             }
             StmtKind::LetPattern { .. } => unsupported("let-pattern"),
-            StmtKind::LetElse { .. } => unsupported("let-else"),
-            StmtKind::WhileLet(_) => unsupported("while-let"),
+            StmtKind::LetElse {
+                pattern,
+                value,
+                else_block,
+            } => {
+                let v = self.eval(value)?;
+                let mut binds = Vec::new();
+                if pattern_matches(pattern, &v, &mut binds) {
+                    for (n, bv) in binds {
+                        self.bind(&n, bv)?;
+                    }
+                    return Ok(());
+                }
+                // The `else` block must diverge (`return`, `break`, `continue`, or a trap).
+                self.eval_block(else_block)?;
+                unsupported("let-else block fell through")
+            }
+            StmtKind::WhileLet(w) => loop {
+                self.tick()?;
+                let v = self.eval(&w.value)?;
+                let mut binds = Vec::new();
+                if !pattern_matches(&w.pattern, &v, &mut binds) {
+                    return Ok(());
+                }
+                let binds: Vec<(&str, Val)> = binds
+                    .iter()
+                    .map(|(n, bv)| (n.as_str(), bv.clone()))
+                    .collect();
+                if !self.loop_body(binds, &w.body)? {
+                    return Ok(());
+                }
+            },
             StmtKind::Assign { target, op, value } => {
                 let steps: Vec<PStep<'_>> = target
                     .steps
@@ -507,8 +1042,13 @@ impl Interp<'_> {
                         LValueStep::Index { index, .. } => PStep::Index(index),
                     })
                     .collect();
-                self.mutate_place(&target.root, &steps, Fin::Assign(*op, value))
-                    .map(|_| ())
+                self.mutate_place(&target.root, &steps, Fin::Assign(*op, value))?;
+                let site = if steps.is_empty() {
+                    Site::Assign
+                } else {
+                    Site::Mutation
+                };
+                self.recheck_root(&target.root, site)
             }
             StmtKind::For {
                 var,
@@ -559,15 +1099,16 @@ impl Interp<'_> {
 
     fn exec_for(&mut self, var: &str, var2: Option<&str>, iter: &Expr, body: &Block) -> R<()> {
         if let ExprKind::Binary {
-            op: BinOp::Range,
+            op: op @ (BinOp::Range | BinOp::RangeInclusive),
             left,
             right,
         } = &iter.kind
         {
             let lo = int_of(&self.eval(left)?)?;
             let hi = int_of(&self.eval(right)?)?;
+            let inclusive = *op == BinOp::RangeInclusive;
             let mut i = lo;
-            while i < hi {
+            while i < hi || (inclusive && i == hi) {
                 self.tick()?;
                 if !self.loop_body(vec![(var, Val::Int(i))], body)? {
                     break;
@@ -605,10 +1146,30 @@ impl Interp<'_> {
         self.tick()?;
         match &expr.kind {
             ExprKind::Unit => Ok(Val::Unit),
-            ExprKind::RecordUpdate(_)
-            | ExprKind::Lambda { .. }
-            | ExprKind::Pipe { .. }
-            | ExprKind::IfLet { .. } => unsupported("v0.2 expr"),
+            ExprKind::RecordUpdate(update) => self.record_update(update),
+            ExprKind::Lambda { .. } | ExprKind::Pipe { .. } => unsupported("v0.2 expr"),
+            ExprKind::IfLet {
+                pattern,
+                value,
+                then_block,
+                else_expr,
+            } => {
+                let v = self.eval(value)?;
+                let mut binds = Vec::new();
+                if pattern_matches(pattern, &v, &mut binds) {
+                    let mark = self.mark()?;
+                    for (n, bv) in binds {
+                        self.bind(&n, bv)?;
+                    }
+                    let out = self.eval_block(then_block);
+                    self.restore(mark);
+                    out
+                } else if let Some(e) = else_expr {
+                    self.eval(e)
+                } else {
+                    Ok(Val::Unit)
+                }
+            }
             ExprKind::Bool(b) => Ok(Val::Bool(*b)),
             ExprKind::Int(n) => Ok(Val::Int(*n)),
             ExprKind::Float(f) => canon(*f),
@@ -775,6 +1336,22 @@ impl Interp<'_> {
                         for (n, bv) in binds {
                             self.bind(&n, bv)?;
                         }
+                        // A guarded arm evaluates its guard after binding and falls through
+                        // to the next arm when it is false.
+                        if let Some(guard) = &arm.guard {
+                            let holds = self.eval(guard).and_then(|g| bool_of(&g));
+                            match holds {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    self.restore(mark);
+                                    continue;
+                                }
+                                Err(e) => {
+                                    self.restore(mark);
+                                    return Err(e);
+                                }
+                            }
+                        }
                         let out = self.eval(&arm.body);
                         self.restore(mark);
                         return out;
@@ -786,8 +1363,8 @@ impl Interp<'_> {
         }
     }
 
-    fn make_variant(&self, enum_name: &str, variant: &str, fields: Vec<Val>) -> R<Val> {
-        let Some(decl) = self.defs.enums.get(enum_name) else {
+    fn make_variant(&mut self, enum_name: &str, variant: &str, fields: Vec<Val>) -> R<Val> {
+        let Some(decl) = self.defs.enums.get(enum_name).copied() else {
             return unsupported(format!("unknown enum `{enum_name}`"));
         };
         let Some(vd) = decl.variants.iter().find(|v| v.name == variant) else {
@@ -795,6 +1372,10 @@ impl Interp<'_> {
         };
         if vd.payload.len() != fields.len() {
             return unsupported("variant payload arity mismatch");
+        }
+        let detail = format!("{enum_name}::{variant}");
+        for (pt, f) in vd.payload.iter().zip(&fields) {
+            self.conform(Some(pt), f, Site::EnumPayload, &detail)?;
         }
         Ok(Val::variant(enum_name, variant, fields))
     }
@@ -856,10 +1437,53 @@ impl Interp<'_> {
             self.frames.pop();
             out.push(value?);
         }
+        for (fd, v) in decl.fields.iter().zip(&out) {
+            self.conform(
+                Some(&fd.ty),
+                v,
+                Site::RecordField,
+                &format!("{name}.{}", fd.name),
+            )?;
+        }
         Ok(Val::Record {
             name: String::from(name),
             fields: out,
         })
+    }
+
+    /// `Name(..base, f: v, ...)`: the base first, then each override in source order.
+    fn record_update(&mut self, update: &RecordUpdateExpr) -> R<Val> {
+        if update.module.is_some() {
+            return unsupported("module-qualified items are not supported");
+        }
+        let Some(decl) = self.defs.records.get(update.name.as_str()).copied() else {
+            return unsupported(format!("unknown record `{}`", update.name));
+        };
+        let base = self.eval(&update.base)?;
+        let Val::Record { name, mut fields } = base else {
+            return unsupported("record update of a non-record");
+        };
+        if name != update.name {
+            return unsupported("record update base of another type");
+        }
+        for (fname, fexpr, _) in &update.fields {
+            let v = self.eval(fexpr)?;
+            let idx = self.field_index(&name, fname)?;
+            let Some(fd) = decl.fields.get(idx) else {
+                return unsupported("field index out of range");
+            };
+            self.conform(
+                Some(&fd.ty),
+                &v,
+                Site::RecordUpdate,
+                &format!("{name}.{fname}"),
+            )?;
+            let Some(slot) = fields.get_mut(idx) else {
+                return unsupported("field index out of range");
+            };
+            *slot = v;
+        }
+        Ok(Val::Record { name, fields })
     }
 
     fn eval_call(&mut self, callee: &Expr, args: &[Expr]) -> R<Val> {
@@ -875,7 +1499,7 @@ impl Interp<'_> {
                     ("Some", [_]) => Ok(Val::variant("Option", "Some", vals)),
                     ("Ok", [_]) => Ok(Val::variant("Result", "Ok", vals)),
                     ("Err", [_]) => Ok(Val::variant("Result", "Err", vals)),
-                    _ => self.call_fn(name, vals),
+                    _ => self.call_fn(name, vals, false),
                 }
             }
             ExprKind::VariantPath {
@@ -905,7 +1529,20 @@ impl Interp<'_> {
                 ("remove", [k]) => Fin::Remove(k),
                 _ => return unsupported("bad mutating method arity"),
             };
-            return self.mutate_place(root, &steps, fin);
+            let out = self.mutate_place(root, &steps, fin)?;
+            self.recheck_root(root, Site::Mutation)?;
+            return Ok(out);
+        }
+        if method == "of"
+            && let ExprKind::Ident(type_name) = &receiver.kind
+            && self.lookup(type_name).is_none()
+            && let Some(alias) = self.defs.aliases.get(type_name.as_str()).copied()
+            && alias.refinement.is_some()
+        {
+            let [value] = args else {
+                return unsupported("bad `.of` arity");
+            };
+            return self.refined_of(alias, value);
         }
         let recv = self.eval(receiver)?;
         let vals = self.eval_args(args)?;
@@ -1236,7 +1873,11 @@ fn expr_mentions(expr: &Expr, root: &str) -> bool {
                 || else_expr.as_ref().is_some_and(|e| expr_mentions(e, root))
         }
         ExprKind::Match { scrutinee, arms } => {
-            expr_mentions(scrutinee, root) || arms.iter().any(|a| expr_mentions(&a.body, root))
+            expr_mentions(scrutinee, root)
+                || arms.iter().any(|a| {
+                    expr_mentions(&a.body, root)
+                        || a.guard.as_ref().is_some_and(|g| expr_mentions(g, root))
+                })
         }
         ExprKind::Block(b) => block_mentions(b, root),
     }
@@ -1728,6 +2369,103 @@ pub fn via_try() -> Result<Int, Int> {
             fields: vec![HostValue::Int(0)],
         };
         assert_eq!(call("via_try"), OracleResult::Value(err_zero));
+    }
+
+    fn refined(src: &str, args: &[HostValue]) -> RefineReport {
+        let mut diags = Vec::new();
+        let module = morrow_syntax::parse(
+            SourceId(0),
+            src,
+            &morrow_core::CompileLimits::default(),
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "parse diagnostics: {diags:?}");
+        eval_refined(&module, "main", args, OracleConfig::default())
+    }
+
+    const POS: &str = "type Pos = Int where self > 0\n";
+
+    #[test]
+    fn wildcard_let_is_an_internal_violation() {
+        let report = refined(
+            &format!("{POS}pub fn main() -> Int {{\n    let _: Pos = -5\n    1\n}}"),
+            &[],
+        );
+        assert_eq!(report.result, OracleResult::Value(HostValue::Int(1)));
+        assert_eq!(report.violation_count, 1);
+        let v = &report.violations[0];
+        assert_eq!((v.site, v.detail.as_str()), (Site::Let, "let _"));
+        assert_eq!(v.value, HostValue::Int(-5));
+        assert_eq!(report.internal.failed, 1);
+    }
+
+    #[test]
+    fn export_prologue_traps_before_requires() {
+        let src = format!(
+            "{POS}pub fn main(p: Pos, q: Int) -> Int\n    requires q / 0 > 0\n{{\n    p\n}}"
+        );
+        let bad = refined(&src, &[HostValue::Int(0), HostValue::Int(1)]);
+        assert_eq!(bad.result, OracleResult::Trap(TrapKind::AssertionFailed));
+        assert_eq!(bad.runtime.failed, 1);
+        assert_eq!(bad.violation_count, 0);
+        let good = refined(&src, &[HostValue::Int(3), HostValue::Int(1)]);
+        assert_eq!(good.result, OracleResult::Trap(TrapKind::DivisionByZero));
+        assert_eq!(good.obligations.get(&Site::ExportParam), Some(&1));
+    }
+
+    #[test]
+    fn of_short_circuits_the_alias_chain_and_propagates_traps() {
+        let src = "type A = Int where self > 0
+type B = A where 10 / (self - 1) > 0
+pub fn main(x: Int) -> Int {
+    match B.of(x) {
+        Some(v) => v,
+        None => -1,
+    }
+}
+";
+        let call = |x: i64| refined(src, &[HostValue::Int(x)]).result;
+        // `A` fails first, so `B`'s predicate (which would divide by zero at 1) never runs.
+        assert_eq!(call(0), OracleResult::Value(HostValue::Int(-1)));
+        assert_eq!(call(1), OracleResult::Trap(TrapKind::DivisionByZero));
+        assert_eq!(call(5), OracleResult::Value(HostValue::Int(5)));
+    }
+
+    #[test]
+    fn match_guards_fall_through() {
+        let src = "pub fn main(x: Int) -> Int {
+    match x {
+        n if n > 10 => 1,
+        n if n > 0 => 2,
+        _ => 3,
+    }
+}
+";
+        let call = |x: i64| eval_source(src, "main", &[HostValue::Int(x)]);
+        assert_eq!(call(11), OracleResult::Value(HostValue::Int(1)));
+        assert_eq!(call(5), OracleResult::Value(HostValue::Int(2)));
+        assert_eq!(call(0), OracleResult::Value(HostValue::Int(3)));
+    }
+
+    #[test]
+    fn record_updates_and_mutations_recheck_declared_types() {
+        let src = format!(
+            "{POS}record R {{\n    a: Pos,\n    n: Int = 0,\n}}
+pub fn main(x: Int) -> Int {{
+    let r = R(a: 1)
+    let mut u = R(..r, a: x)
+    u.a += 1
+    u.a
+}}
+"
+        );
+        let report = refined(&src, &[HostValue::Int(-3)]);
+        assert_eq!(report.result, OracleResult::Value(HostValue::Int(-2)));
+        let sites: Vec<Site> = report.violations.iter().map(|v| v.site).collect();
+        assert_eq!(sites, [Site::RecordUpdate, Site::Mutation]);
+        let clean = refined(&src, &[HostValue::Int(4)]);
+        assert_eq!(clean.violation_count, 0);
+        assert_eq!(clean.obligations.get(&Site::RecordField), Some(&1));
     }
 
     #[test]
