@@ -718,6 +718,80 @@ mod tests {
         assert!(find("x").is_none());
     }
 
+    /// A statistics type shaped like the workload contract, to prove the macro registers it.
+    #[derive(Debug, Default)]
+    struct ContractStats {
+        seeds: u64,
+        failures: Vec<DstFailure>,
+        runs: u64,
+    }
+
+    impl fmt::Display for ContractStats {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "contract: seeds={} runs={}", self.seeds, self.runs)
+        }
+    }
+
+    impl ContractStats {
+        fn merge(&mut self, other: Self) {
+            self.seeds = self.seeds.saturating_add(other.seeds);
+            self.runs = self.runs.saturating_add(other.runs);
+            self.failures.extend(other.failures);
+        }
+        const fn vm_runs(&self) -> u64 {
+            self.runs
+        }
+        fn counters(&self) -> Vec<(&'static str, u64)> {
+            vec![("runs", self.runs)]
+        }
+        fn check_coverage(&self) -> Result<(), String> {
+            if self.runs > 0 {
+                Ok(())
+            } else {
+                Err(String::from("no run"))
+            }
+        }
+    }
+
+    fn run_contract(config: DstConfig) -> ContractStats {
+        ContractStats {
+            seeds: config.seeds,
+            failures: Vec::new(),
+            runs: config.seeds.saturating_mul(2),
+        }
+    }
+
+    static CONTRACT: &[&dyn Workload] = &[contract_workload!(
+        WorkloadInfo {
+            number: 9,
+            id: "workload9",
+            title: "contract",
+            fast_loop_seeds: 1,
+            weight_percent: 100,
+            uses_corpus: false,
+        },
+        run_contract,
+        ContractStats
+    )];
+
+    #[test]
+    fn contract_workloads_register_with_the_macro() {
+        let report = CONTRACT[0]
+            .run_sharded(
+                DstConfig {
+                    start: 0,
+                    seeds: 40,
+                },
+                None,
+                3,
+            )
+            .unwrap();
+        assert_eq!(report.seeds, 40);
+        assert_eq!(report.vm_runs, VmRuns::Counted(80));
+        assert_eq!(report.counters, [("runs", 80)]);
+        assert_eq!(report.coverage, Coverage::Met);
+    }
+
     #[test]
     fn sharded_run_matches_single_thread() {
         let config = DstConfig {
