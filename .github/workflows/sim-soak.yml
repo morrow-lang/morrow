@@ -2,14 +2,16 @@ name: Scheduled DST Soak Campaign
 
 on:
   schedule:
-    # Nightly batch of 25,000 fresh simulation seeds (~360,000+ VM runs, ~1 simulated year per night).
+    # Nightly batch of 100,000 fresh base seeds, scaled per workload by its weight
+    # (about 2 million VM runs). Workloads 1 to 4 take about 6 minutes on 4 cores, which
+    # leaves room for later workloads inside the 30-minute timeout.
     - cron: "27 3 * * *"
   workflow_dispatch:
     inputs:
       seeds:
-        description: "Number of simulation seeds per workload"
+        description: "Base simulation seeds (each workload runs this times its weight)"
         required: false
-        default: "25000"
+        default: "100000"
         type: string
       start_seed:
         description: "Explicit starting seed (leave empty for date-derived rotating seed)"
@@ -41,15 +43,16 @@ jobs:
       - name: Compute rotating seed range
         id: range
         run: |
-          seeds="${{ inputs.seeds || '25000' }}"
+          seeds="${{ inputs.seeds || '100000' }}"
           start_seed="${{ inputs.start_seed }}"
           if [ -z "$start_seed" ]; then
+            # Space nights 10^8 seeds apart so weighted ranges (up to 10x base) never overlap.
             day=$(date -u +%Y%m%d)
-            start_seed=$(( day * 100000 ))
+            start_seed=$(( day * 100000000 ))
           fi
           echo "seeds=$seeds" >> "$GITHUB_OUTPUT"
           echo "start_seed=$start_seed" >> "$GITHUB_OUTPUT"
-          echo "Running $seeds DST seeds per workload starting at $start_seed"
+          echo "Running $seeds base DST seeds (weighted per workload) starting at $start_seed"
       - name: Run DST soak campaign
         id: run_soak
         continue-on-error: true
@@ -84,7 +87,7 @@ jobs:
             printf 'Automated failure report from the scheduled deterministic simulation soak campaign.\n\n'
             printf -- '- **Commit:** `%s`\n' "$GITHUB_SHA"
             printf -- '- **Workflow run:** %s\n' "$run_url"
-            printf -- '- **Batch:** `%s` seeds per workload starting at `%s`\n\n' "${{ steps.range.outputs.seeds }}" "${{ steps.range.outputs.start_seed }}"
+            printf -- '- **Batch:** `%s` base seeds (weighted per workload) starting at `%s`\n\n' "${{ steps.range.outputs.seeds }}" "${{ steps.range.outputs.start_seed }}"
             cat dist/soak/failure-report.md
           } > dist/soak/issue-body.md
 

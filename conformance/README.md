@@ -119,8 +119,11 @@ Runtime behavior of `assume` and mock call ordinals needs a test runner, so the 
 
 ## Deterministic simulation testing
 
-`cargo nextest run -p morrow-conformance --test dst_tests` runs four seeded workloads
-(250 seeds by default; set `MORROW_DST_SEEDS` and `MORROW_DST_SEED_START` to change it):
+Deterministic simulation testing (DST) generates programs and inputs from a numbered seed,
+runs them through the VM, and checks the results against an independent reference. The
+same seed always produces the same run, so every failure replays from its seed alone.
+
+### Workloads
 
 1. Generated programs against the independent oracle, plus exact fuel and memory
    boundary fault injection.
@@ -131,4 +134,58 @@ Runtime behavior of `assume` and mock call ordinals needs a test runner, so the 
    while a host reply is pending, must leave an empty arena and a reusable VM.
 4. Checkpoint freeze and thaw. Runs are frozen into `MRCK` bytes at random suspension
    points, restored into a new VM, and must finish exactly like the uninterrupted call.
-   Re-snapshotting a restored run must reproduce the same bytes.
+   Re-snapshotting a restored run must reproduce the same bytes. Workload 4 also replays
+   every corpus run case once this way.
+
+All workloads are registered in `crates/morrow-conformance/src/workload.rs`. The tests
+and the soak runner both read that list, so a new workload needs one registration line.
+Each workload checks coverage thresholds once it has run at least 20 seeds, so a run
+that silently exercised nothing fails instead of passing.
+
+### Tiers
+
+| Tier | Command | Seeds | Build |
+| --- | --- | --- | --- |
+| Fast loop | `mise run check` (`dst_tests`) | workload 1: 10,000, 2: 100,000, 3: 2,500, 4: 5,000 | debug, interpreter crates at `opt-level = 1` |
+| Soak | `mise run soak` | 20,000 base seeds, weighted | release |
+| Nightly | `.github/workflows/sim-soak.yml` | 100,000 base seeds from a date-derived start | release |
+| Long | `mise run soak-long` | 5,200,000 base seeds, weighted; rewrites `soak_report.json` | release |
+
+`MORROW_DST_SEEDS` and `MORROW_DST_SEED_START` override the fast-loop range for every
+workload. The soak tiers use the `morrow-soak` binary, which runs every registered
+workload across all cores and prints a JSON report:
+
+```sh
+cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 20000
+cargo run --release -p morrow-conformance --bin morrow-soak -- --help
+```
+
+### Weights
+
+Each workload in a soak runs the base seed count times its weight, rounded up. Cheap
+workloads get more seeds, and workloads that replay fixed program templates get fewer.
+
+| Workload | Weight | Release CPU per seed |
+| --- | ---: | ---: |
+| 1 (oracle + `FastPlan` + faults) | 100% | about 3 ms |
+| 2 (bytecode mutation fuzzer) | 1000% | about 0.06 ms |
+| 3 (slicing + cancel + lockstep) | 25% | about 18 ms |
+| 4 (checkpoint freeze + thaw) | 50% | about 3 ms |
+
+Change them for one run with `--weights 3=100,4=100`, and pick workloads with
+`--only 1,3`. Workload 4 runs the corpus once per campaign, not once per thread.
+
+The report counts VM runs. Workloads 1 and 2 count each run. Workloads 3 and 4 do not
+count runs yet, so the report estimates them from their program and lockstep counters and
+marks them `"vm_runs_method": "estimated"`.
+
+### Replaying a failure
+
+The failure report prints a replay command for every failing seed:
+
+```sh
+cargo run --release -p morrow-conformance --bin morrow-soak -- --only 3 --weights 3=100 --start <seed> --seeds 1
+```
+
+For workloads 1 to 4 the debug tests replay a seed too:
+`MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1 cargo nextest run -p morrow-conformance --test dst_tests`.

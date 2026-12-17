@@ -95,7 +95,7 @@ At runtime every instruction charges fuel before it works, every allocation char
 
 **Open:**
 
-- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. Adding dedicated DST workload coverage for v0.12 refinements/contracts and v0.11 Replay forks remains open for the audit phase.
+- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. The soak runner now runs every registered workload, including workload 4, with per-workload seed weights; `mise run soak-long` (5,200,000 base seeds) regenerates the report. Adding dedicated DST workload coverage for v0.12 refinements/contracts and v0.11 Replay forks remains open for the audit phase.
 - Mutation fuzzing is random, not coverage-guided.
 
 ### 3. Hostile host values and typed JSON
@@ -202,11 +202,11 @@ mise run test-ffi
 # Conformance corpus only (157 cases).
 cargo nextest run -p morrow-conformance --test corpus_tests --no-capture
 
-# 2,000-seed deterministic simulation soak (release build).
+# 20,000-base-seed deterministic simulation soak over every workload (release build).
 mise run soak
 
-# Full 520,000-seed soak; rewrites conformance/soak_report.json. Takes hours.
-mise run soak-20y
+# Long 5,200,000-base-seed soak; rewrites conformance/soak_report.json. About an hour on 16 cores.
+mise run soak-long
 
 # WASM: zero imports, five exports, every RPC operation.
 cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm
@@ -216,11 +216,11 @@ node crates/morrow-wasm/tests/verify_wasm.mjs
 mise run test-site
 ```
 
-A failing DST seed is reproducible on its own: `MORROW_DST_SEED_START=<seed> MORROW_DST_SEEDS=1 cargo nextest run -p morrow-conformance --test dst_tests`.
+A failing DST seed is reproducible on its own: `cargo run --release -p morrow-conformance --bin morrow-soak -- --only <workload> --weights <workload>=100 --start <seed> --seeds 1`. The soak failure report prints this command for every failing seed.
 
 ## Before the audit starts
 
 - Tag a release candidate and freeze `spec/`, `conformance/`, and the C ABI for the audit's duration.
-- The 520,000-seed soak report (`conformance/soak_report.json`) was refreshed on v1.0.0 (`0` failures); re-run `mise run soak-20y` on any frozen audit candidate tag after further compiler or VM changes.
+- The 520,000-seed soak report (`conformance/soak_report.json`) was refreshed on v1.0.0 (`0` failures); re-run `mise run soak-long` on any frozen audit candidate tag after further compiler or VM changes.
 - Publish the tag, the commands above, and their output to the auditor.
 - After the audit, link the auditor's report from this document. Until then, Morrow must not claim a completed third-party audit.
