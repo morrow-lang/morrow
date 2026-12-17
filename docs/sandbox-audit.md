@@ -95,7 +95,7 @@ At runtime every instruction charges fuel before it works, every allocation char
 
 **Open:**
 
-- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. The soak runner now runs every registered workload, including workload 4, with per-workload seed weights; `mise run soak-long` (5,200,000 base seeds) regenerates the report. Adding dedicated DST workload coverage for v0.12 refinements/contracts and v0.11 Replay forks remains open for the audit phase.
+- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. The soak runner now runs every registered workload, including workload 4, with per-workload seed weights; `mise run soak-long` (5,200,000 base seeds) regenerates the report. Workload 5 now covers refinements and contracts: an independent oracle checks every refined value at the site where it is introduced and compares each run with the VM. Dedicated DST coverage for v0.11 Replay forks remains open.
 - Mutation fuzzing is random, not coverage-guided.
 
 ### 3. Hostile host values and typed JSON
@@ -137,7 +137,7 @@ At runtime every instruction charges fuel before it works, every allocation char
 **Open:**
 
 - SHA-256 (`crates/morrow-core/src/sha256.rs`) and HMAC-SHA256 are written in-house, with no third-party crypto. They are tested against published vectors only. The constant-time tag comparison (`ct_eq_32`) uses `core::hint::black_box`; nobody has measured its timing on real targets.
-- There is no fuzzing of `MRCK` bytes with structure-aware mutations beyond the targeted tests.
+- Workload 6 mutates genuine `MRCK` checkpoints structurally (frames, heap edges, limits, floats, maps, lengths, digests) and every `MRSE` envelope field. A rejected restore must leave the VM unchanged; an accepted one must stay within its limits and run identically with and without `FastPlan`. It does not check that a restored state is reachable, which the format does not promise: with a patched digest, a checkpoint from one program can restore over another.
 
 ### 5. Hostile analysis, Replay, and browser inputs
 
@@ -185,7 +185,7 @@ An "invariant" below is a property that must hold for every input. Each row name
 4. Are the roughly 200 `unsafe` blocks and functions in `crates/morrow-ffi` sound, including every pointer, length, and ownership transfer documented in `morrow.h`?
 5. Is there any operation whose native work grows faster than the fuel it charges (for example deep equality, sorting, regex matching, JSON decoding, or debug formatting)?
 6. Can adversarial source make the compiler or prover use unbounded time or memory within the documented limits?
-7. Does the static prover ever claim a refinement holds when it does not? This matters for internal refined values, which have no runtime check.
+7. Does the static prover ever claim a refinement holds when it does not? This matters for internal refined values, which have no runtime check. Workload 5 tests this on generated programs and found two gaps, both fixed: `let _: R = v` skipped the obligation, and record fields read a local in declaration order after another field had reassigned it.
 8. Can any WASM RPC sequence exceed the session caps or retain memory after `debug_close`?
 
 ## Reproducing the checks
