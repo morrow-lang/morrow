@@ -200,7 +200,7 @@ The compiler generates a shared validation function for each recursive type that
 
 ### Where the compiler proves refinements
 
-A static prover runs after typechecking and only adds diagnostics. It never removes or changes the runtime checks listed below, so fuel and memory accounting are the same whatever it proves. It walks each function body once in evaluation order and tracks:
+A static prover runs after typechecking and only adds diagnostics. It never removes or changes the runtime checks listed below, so fuel and memory accounting are the same whatever it proves. It walks each function body once in evaluation order, with its `requires` clauses on entry and its `ensures` clauses at every return, and each refinement predicate once at its declaration. It tracks:
 
 - integer intervals, exact strings, string length bounds, and known string prefixes;
 - record field values, including fields filled from declared defaults (with their source location);
@@ -215,6 +215,7 @@ The compiler requires a proof (`E0410` otherwise, or `E0412` for a host policy) 
 
 - arguments to `fn` and `impl` method parameters, and returned values;
 - annotated `let` bindings, at the binding and at every later assignment or mutation of the variable;
+- annotated `let` bindings (named or `_`) and call arguments inside `requires` / `ensures` clauses and `where` predicates. A `requires` clause is proven on entry, after the parameters' refinements and the earlier `requires` clauses. An `ensures` clause is proven at each return with `result` bound to the returned value, after the earlier `ensures` clauses. The clauses of an `extern fn` are proven at each call, with its arguments and its reply. A `where` predicate is proven at its declaration for any `self` of the base type that satisfies the refined types the alias is declared over;
 - record fields at construction (including omitted fields that take a default) and in `Name(..base, f: v)` updates;
 - enum construction, collection writes (including push, set, insert and indexed assignment), and replacement of a collection or an enclosing value,
 - field assignments `r.f = v` and compound assignments `r.f += v` (and `-=`, `*=`, `/=`, `%=`): the new value must satisfy the refinement of field `f`. In addition, every record field on the path whose type is refined, such as `o.inner` in `o.inner.p = v` where `inner: Valid` and `type Valid = Raw where self.p > 0`, must still satisfy its refinement with the updated value. A path through a list or map index (`xs[i].inner.p = v`) makes the updated value unknown, so only a refinement provable without facts passes there.
