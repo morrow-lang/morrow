@@ -207,6 +207,18 @@ const GENERATED: &[&str] = &[
     "metadata_blocking",
 ];
 
+/// Whether `dir` holds an `.rlib` or `.rmeta`, so it is worth a `-L` search path.
+fn holds_rust_libraries(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "rlib" || ext == "rmeta")
+        })
+    })
+}
+
 /// Where Cargo put the `morrow` rlib and every crate it depends on.
 struct Deps {
     /// Candidate `libmorrow-*.rlib` files, newest first (one per feature set built).
@@ -233,7 +245,7 @@ fn deps() -> Deps {
             };
             for unit in units.flatten() {
                 let out = unit.path().join("out");
-                if out.is_dir() {
+                if holds_rust_libraries(&out) {
                     dirs.push(out);
                 }
             }
@@ -287,9 +299,15 @@ fn compile(driver: &OsString, src: &Path, crate_type: &str, out: &Path, flags: &
             .arg(out)
             .arg("--extern")
             .arg(format!("morrow={}", rlib.display()));
+        // One `-L` per Cargo build unit can pass Windows' 32,767-character command-line
+        // limit, so the search paths go through a rustc argument file instead.
+        let search = out.with_extension("search-paths");
+        let mut lines = String::new();
         for dir in &deps.dirs {
-            cmd.arg("-L").arg(format!("dependency={}", dir.display()));
+            let _ = writeln!(lines, "-L\ndependency={}", dir.display());
         }
+        fs::write(&search, lines).expect("write the rustc argument file");
+        cmd.arg(format!("@{}", search.display()));
         cmd.args(flags);
         let result = cmd.output().expect("spawn the Rust compiler");
         if result.status.success() && result.stderr.is_empty() {
