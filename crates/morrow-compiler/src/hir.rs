@@ -115,8 +115,8 @@ pub struct HirContracts {
     pub param_refines: Vec<Option<u32>>,
     /// Refinement (alias index) of the return type.
     pub ret_refine: Option<u32>,
-    /// `let` bindings annotated with a refined type: `(slot, alias index, annotation span)`.
-    pub let_refines: Vec<(u32, u32, Span)>,
+    /// `let` bindings annotated with a refined type: slot to `(alias index, annotation span)`.
+    pub let_refines: BTreeMap<u32, (u32, Span)>,
     /// Wildcard `let _: R = v` bindings with a refined annotation, which keep no slot:
     /// `(statement span, alias index, annotation span)`.
     pub wildcard_refines: Vec<(Span, u32, Span)>,

@@ -1617,7 +1617,7 @@ struct Fcx<'g, 'a, 'x, 'd> {
     nested_locals: BTreeMap<u32, (RefinedShape, Span)>,
     decode_slots: BTreeSet<u32>,
     checked_decodes: BTreeMap<u32, RefinedShape>,
-    let_refines: Vec<(u32, u32, Span)>,
+    let_refines: BTreeMap<u32, (u32, Span)>,
     wildcard_refines: Vec<(Span, u32, Span)>,
     /// `Type.of(x)` sites: `(call span, alias index)`.
     of_sites: Vec<(Span, u32)>,
@@ -1659,7 +1659,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             nested_locals: BTreeMap::new(),
             decode_slots: BTreeSet::new(),
             checked_decodes: BTreeMap::new(),
-            let_refines: Vec::new(),
+            let_refines: BTreeMap::new(),
             wildcard_refines: Vec::new(),
             of_sites: Vec::new(),
         }
@@ -2331,7 +2331,9 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                 };
                 if let (Some(te), Some(refine)) = (ty, refine) {
                     match slot {
-                        Some(slot) => self.let_refines.push((slot, refine, te.span)),
+                        Some(slot) => {
+                            self.let_refines.insert(slot, (refine, te.span));
+                        }
                         // A wildcard keeps no slot (its value is popped), but the prover still
                         // owes its annotation a proof: `let _: Pos = -5` must not compile.
                         None => self.wildcard_refines.push((span, refine, te.span)),
@@ -8261,6 +8263,9 @@ pub(crate) struct ContractTable {
     /// Refinement predicate of each refined alias (`self` in slot 0); `None` when it failed
     /// to check (already reported).
     pub preds: BTreeMap<u32, Option<HirExpr>>,
+    /// Prover facts (annotated `let` bindings, `Type.of` sites) of each predicate in
+    /// [`Self::preds`] that has any.
+    pub pred_facts: BTreeMap<u32, HirContracts>,
     /// Contracts of each extern that has clauses.
     pub externs: BTreeMap<u32, ExternContracts>,
     /// Whether the clauses of each `expect pub fn` (by index) checked.
@@ -8274,6 +8279,8 @@ pub(crate) struct ExternContracts {
     pub requires: Vec<HirClause>,
     pub ensures: Vec<HirClause>,
     pub ok: bool,
+    /// Prover facts (annotated `let` bindings) of the clauses, in the same slots.
+    pub facts: Option<Box<HirContracts>>,
 }
 
 /// Where a function's contracts come from.
@@ -8330,6 +8337,11 @@ fn check_contract_table(
         let hir = fcx
             .expr_against(&entry.refinement.pred, &TypeRef::Bool)
             .map(|c| c.e);
+        if hir.is_some()
+            && let Some(facts) = fcx.take_body_facts(HirContracts::default())
+        {
+            table.pred_facts.insert(*idx, *facts);
+        }
         table.preds.insert(*idx, hir);
     }
     for (i, decl) in g.extern_decls.iter().enumerate() {
@@ -8345,12 +8357,14 @@ fn check_contract_table(
         fcx.scopes.push(BTreeMap::new());
         fcx.bind_params(&decl.params, &ext.sig.params);
         let parts = fcx.contract_clauses(&decl.contracts, &ext.sig.ret);
+        let facts = fcx.take_body_facts(HirContracts::default());
         table.externs.insert(
             idx,
             ExternContracts {
                 requires: parts.requires,
                 ensures: parts.ensures,
                 ok: parts.ok,
+                facts,
             },
         );
     }
@@ -8414,8 +8428,9 @@ fn verify_pure_contracts(
     if items.is_empty() {
         return;
     }
-    // The prover interprets predicates without discharging obligations inside
-    // them. Keep new introductions in ordinary function bodies it does check.
+    // The prover proves scalar obligations inside predicates and clauses (annotated
+    // `let` bindings, call arguments) but not nested element introductions. Keep those in
+    // ordinary function bodies, where it does check them.
     for expr in items.iter().flat_map(|(_, _, exprs)| exprs) {
         crate::hir::visit_expr(expr, &mut |node| {
             let unchecked = match &node.kind {

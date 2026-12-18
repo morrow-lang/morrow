@@ -1387,6 +1387,108 @@ fn nested_refinements_are_checked_at_construction_and_mutation() {
     }
 }
 
+/// Annotated `let` bindings inside `requires` / `ensures` clauses and `where` predicates get
+/// the same proof as in a function body, whether named or `_`.
+#[test]
+fn refined_lets_in_clauses_and_predicates_are_proven() {
+    let use_q = "fn use_q(q: Q) -> Int { q }\npub fn main() -> Int { 1 }";
+    let broken = [
+        "pub fn bad(x: Int) -> Int requires { let _: Positive = 0\n true } { x }".to_owned(),
+        "pub fn bad(x: Int) -> Int requires { let y: Positive = -1\n y > 0 || true } { x }"
+            .to_owned(),
+        "pub fn bad() -> Int ensures { let r: Positive = result\n r > 0 } { 0 }".to_owned(),
+        "pub fn bad() -> Int ensures { let _: Positive = result - 1\n true } { 1 }".to_owned(),
+        format!("type Q = Int where {{ let y: Positive = 0\n self > y }}\n{use_q}"),
+        format!("type Q = Int where {{ let _: Percent = 101\n self > 0 }}\n{use_q}"),
+    ];
+    let unprovable = [
+        "pub fn bad(x: Int) -> Int requires { let y: Positive = x\n true } { x }".to_owned(),
+        "pub fn bad(x: Int) -> Int requires { let _: Positive = x\n true } { x }".to_owned(),
+        "pub fn bad(x: Int) -> Int ensures { let r: Positive = result\n true } { x }".to_owned(),
+        "pub fn bad(x: Int) -> Int ensures { let _: Positive = result\n true } { x }".to_owned(),
+        format!("type Q = Int where {{ let y: Positive = self\n true }}\n{use_q}"),
+        format!("type Q = Int where {{ let _: Positive = self\n true }}\n{use_q}"),
+        // Unused aliases are proven at their declaration too.
+        "type Q = Int where { let _: Positive = self\n true }\npub fn main() -> Int { 1 }"
+            .to_owned(),
+    ];
+    for body in broken.iter().chain(&unprovable) {
+        let diag = assert_code(body, "E0410");
+        let text = format!("{POSITIVE}\n{body}");
+        let value = cut(&text, diag.span);
+        assert!(
+            !value.is_empty() && body.contains(value),
+            "E0410 should point at the bound value in:\n{body}\ngot {diag:#?}"
+        );
+    }
+    for body in &broken {
+        let diag = assert_code(body, "E0410");
+        assert!(
+            diag.message.starts_with("value does not satisfy"),
+            "{body}: {diag:#?}"
+        );
+    }
+    for body in &unprovable {
+        let diag = assert_code(body, "E0410");
+        assert!(
+            diag.message.starts_with("cannot prove"),
+            "{body}: {diag:#?}"
+        );
+    }
+
+    let provable = "\
+type Big = Positive where { let y: Positive = self\n let _: Percent = 50\n y > 10 }
+
+type Small = Int where { let _: Positive = 1\n self < 5 }
+
+fn need_big(b: Big) -> Int { b }
+
+pub fn guarded(x: Int) -> Int
+    requires x > 0
+    requires { let y: Positive = x\n let _: Percent = 7\n y < 100 }
+    ensures { let r: Positive = result\n let _: Positive = r\n r == x }
+{
+    x
+}
+
+pub fn chained(x: Int) -> Int requires x > 0 && { let y: Positive = x\n y < 100 } { x }
+
+pub fn small(s: Small) -> Int { s }
+
+pub fn big() -> Int {
+    match Big.of(20) {
+        Some(b) => need_big(b),
+        None => 0,
+    }
+}
+";
+    assert_clean(provable);
+    let p = compile(&format!("{POSITIVE}\n{provable}"));
+    assert_eq!(run(&p, "guarded", vec![V::Int(5)]), Ok(V::Int(5)));
+    assert!(trapped(&run(&p, "guarded", vec![V::Int(0)])));
+    assert_eq!(run(&p, "chained", vec![V::Int(99)]), Ok(V::Int(99)));
+    assert!(trapped(&run(&p, "chained", vec![V::Int(100)])));
+    assert_eq!(run(&p, "small", vec![V::Int(3)]), Ok(V::Int(3)));
+    assert!(trapped(&run(&p, "small", vec![V::Int(7)])));
+    assert_eq!(run(&p, "big", vec![]), Ok(V::Int(20)));
+}
+
+/// A call inside a clause or predicate must prove its arguments' refinements like any call.
+#[test]
+fn refined_call_arguments_in_clauses_and_predicates_are_proven() {
+    for body in [
+        "pub fn bad(x: Int) -> Int requires take(0) > 0 { x }",
+        "pub fn bad(x: Int) -> Int ensures take(result) > 0 { x }",
+        "type Q = Int where take(self) > 0\nfn use_q(q: Q) -> Int { q }",
+    ] {
+        assert_code(body, "E0410");
+    }
+    assert_clean(
+        "pub fn good(x: Int) -> Int requires x > 0 && take(x) > 0 ensures take(result) > 0 { x }",
+    );
+    assert_clean("type Q = Positive where take(self) > 1\nfn use_q(q: Q) -> Int { q }");
+}
+
 #[test]
 fn nested_refinements_flow_through_aliases_patterns_loops_and_methods() {
     let source = format!(

@@ -535,8 +535,9 @@ struct Prover<'p, 'g, 'a> {
     checking: bool,
     blame: Option<Blame>,
     func_name: String,
+    /// Facts of the code being walked or evaluated: the current function's contracts, or
+    /// those of the predicate or foreign clause under evaluation (see [`Self::with_facts`]).
     contracts: Option<&'p HirContracts>,
-    let_refines: BTreeMap<u32, (u32, Span)>,
     /// Declared type of each `let` slot (assignment roots are always `let` bindings).
     slot_tys: BTreeMap<u32, TypeRef>,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
@@ -574,12 +575,12 @@ pub fn prove_program(
         blame: None,
         func_name: String::new(),
         contracts: None,
-        let_refines: BTreeMap::new(),
         slot_tys: BTreeMap::new(),
         blind: false,
         out: Vec::new(),
     };
     prover.prove_element_defaults();
+    prover.prove_predicates();
     for (idx, func) in funcs.iter().enumerate() {
         if meta.skip_funcs.contains(&idx) {
             continue;
@@ -645,45 +646,74 @@ impl<'p> Prover<'p, '_, '_> {
         }
     }
 
-    fn run_fn(&mut self, func: &'p HirFn) {
+    /// Run `walk` once, and again without narrowing if it ran out of budget.
+    fn run(&mut self, walk: &mut dyn FnMut(&mut Self)) {
         let start = self.out.len();
         self.blind = false;
-        self.walk_fn(func);
+        walk(self);
         if self.steps > self.budget {
             // The budget ran out, so later obligations may have been skipped: discard this
-            // function's diagnostics and walk it again without narrowing (linear time), so
-            // every obligation is still seen and reported conservatively.
+            // walk's diagnostics and walk again without narrowing (linear time), so every
+            // obligation is still seen and reported conservatively.
             self.out.truncate(start);
             self.blind = true;
-            self.walk_fn(func);
+            walk(self);
             self.blind = false;
         }
     }
 
-    fn walk_fn(&mut self, func: &'p HirFn) {
+    fn run_fn(&mut self, func: &'p HirFn) {
+        self.run(&mut |p| p.walk_fn(func));
+    }
+
+    /// Reset the walk state for a new function or predicate named `name`.
+    fn start_walk(&mut self, name: &str, contracts: Option<&'p HirContracts>) {
         self.env.clear();
         self.slot_tys.clear();
-        for (i, ty) in func.sig.params.iter().enumerate() {
-            if let Ok(slot) = u32::try_from(i) {
-                self.slot_tys.insert(slot, ty.clone());
-            }
-        }
         self.dead = false;
         self.steps = 0;
         self.budget = FN_STEP_BUDGET;
         self.checking = true;
         self.blame = None;
-        self.func_name.clone_from(&func.name);
-        self.contracts = func.contracts.as_deref();
-        self.let_refines = self
-            .contracts
-            .map(|c| {
-                c.let_refines
-                    .iter()
-                    .map(|(slot, refine, span)| (*slot, (*refine, *span)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        self.func_name.clear();
+        self.func_name.push_str(name);
+        self.contracts = contracts;
+    }
+
+    /// Prove the obligations inside every refinement predicate once, at its declaration:
+    /// annotated `let` bindings and call arguments must hold for every `self` of the base
+    /// type that satisfies the refinements the alias is declared over (the runtime checks
+    /// those first).
+    fn prove_predicates(&mut self) {
+        let (g, table) = (self.g, self.table);
+        for (idx, pred) in &table.preds {
+            let (Some(pred), Some(entry)) = (pred, g.refines.get(idx)) else {
+                continue;
+            };
+            let base = g.alias_type(*idx);
+            let facts = table.pred_facts.get(idx);
+            self.run(&mut |p| {
+                p.start_walk(&entry.name, facts);
+                let mut this = top();
+                if let Some(parent) = entry.parent {
+                    p.assume_refined(&mut this, parent);
+                }
+                if let Some(base) = &base {
+                    p.slot_tys.insert(0, base.clone());
+                }
+                p.env.insert(0, this);
+                let _ = p.eval(pred, false);
+            });
+        }
+    }
+
+    fn walk_fn(&mut self, func: &'p HirFn) {
+        self.start_walk(&func.name, func.contracts.as_deref());
+        for (i, ty) in func.sig.params.iter().enumerate() {
+            if let Ok(slot) = u32::try_from(i) {
+                self.slot_tys.insert(slot, ty.clone());
+            }
+        }
         let Some(contracts) = self.contracts else {
             let _ = self.block(&func.body, false);
             return;
@@ -703,7 +733,10 @@ impl<'p> Prover<'p, '_, '_> {
                 self.assume_refined(&mut v, *refine);
                 self.env.insert(slot, v);
             }
+            // Each clause runs only once the earlier ones held; obligations inside it
+            // (annotated `let` bindings, call arguments) are proven like the body's.
             for clause in &contracts.requires {
+                let _ = self.eval(&clause.cond, false);
                 self.assume(&clause.cond, true);
             }
         }
@@ -722,20 +755,44 @@ impl<'p> Prover<'p, '_, '_> {
         self.g.refine_chain(refine)
     }
 
+    /// Refinement and annotation span of the `let` binding in `slot`, if annotated.
+    fn let_refine(&self, slot: u32) -> Option<(u32, Span)> {
+        self.contracts
+            .and_then(|c| c.let_refines.get(&slot))
+            .copied()
+    }
+
+    /// Run `f` over HIR from elsewhere (a refinement predicate or another function's or
+    /// extern's clauses) with that code's own `let` facts, whose slots are numbered
+    /// independently of the current function's.
+    fn with_facts<T>(
+        &mut self,
+        facts: Option<&'p HirContracts>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved_contracts = core::mem::replace(&mut self.contracts, facts);
+        let saved_tys = core::mem::take(&mut self.slot_tys);
+        let out = f(self);
+        self.contracts = saved_contracts;
+        self.slot_tys = saved_tys;
+        out
+    }
+
     fn has_tag(&self, v: &AVal, refine: u32) -> bool {
         v.tags.iter().any(|t| self.chain(*t).contains(&refine))
     }
 
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
+        let table = self.table;
         for alias in self.chain(refine).into_iter().rev() {
-            let Some(Some(pred)) = self.table.preds.get(&alias) else {
+            let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
             };
             let saved_env = core::mem::take(&mut self.env);
             let saved_dead = core::mem::replace(&mut self.dead, false);
             self.env.insert(0, v.clone());
-            self.assume(pred, true);
+            self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
             if !self.dead
                 && let Some(narrowed) = self.env.remove(&0)
             {
@@ -803,7 +860,7 @@ impl<'p> Prover<'p, '_, '_> {
     fn havoc(&mut self, slots: &BTreeSet<u32>) {
         for slot in slots {
             let mut v = self.element_facts(self.local_shape(*slot));
-            if let Some((refine, _)) = self.let_refines.get(slot).copied() {
+            if let Some((refine, _)) = self.let_refine(*slot) {
                 add_tag(&mut v, refine);
             }
             self.env.insert(*slot, v);
@@ -821,10 +878,13 @@ impl<'p> Prover<'p, '_, '_> {
             if self.has_tag(v, alias) {
                 continue;
             }
-            let Some(Some(pred)) = self.table.preds.get(&alias) else {
+            let table = self.table;
+            let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
             };
-            let (t, blame) = self.eval_pred(pred, &[(0, v.clone())], true);
+            let (t, blame) = self.with_facts(table.pred_facts.get(&alias), |p| {
+                p.eval_pred(pred, &[(0, v.clone())], true)
+            });
             match t {
                 Tri::True => {}
                 Tri::False => {
@@ -1059,6 +1119,7 @@ impl<'p> Prover<'p, '_, '_> {
         if let Some(refine) = contracts.ret_refine {
             self.check_refine(refine, v, span, &Ctx::Return);
         }
+        self.ensures_obligations(contracts, v);
         for clause in &contracts.ensures {
             let (t, _) = self.eval_pred(&clause.cond, &[(contracts.result_slot, v.clone())], false);
             if t == Tri::False {
@@ -1076,6 +1137,28 @@ impl<'p> Prover<'p, '_, '_> {
                 );
             }
         }
+    }
+
+    /// Obligations inside the `ensures` clauses (annotated `let` bindings, call arguments)
+    /// when the function returns `v`: the epilogue runs each clause only once the earlier
+    /// ones held. Leaves the environment unchanged.
+    fn ensures_obligations(&mut self, contracts: &'p HirContracts, v: &AVal) {
+        if contracts.ensures.is_empty() {
+            return;
+        }
+        let saved_env = self.env.clone();
+        let saved_blame = self.blame.take();
+        self.env.insert(contracts.result_slot, v.clone());
+        for clause in &contracts.ensures {
+            if self.dead {
+                break;
+            }
+            let _ = self.eval(&clause.cond, false);
+            self.assume(&clause.cond, true);
+        }
+        self.env = saved_env;
+        self.dead = false;
+        self.blame = saved_blame;
     }
 
     // ----- statements -------------------------------------------------------------------
@@ -1119,7 +1202,7 @@ impl<'p> Prover<'p, '_, '_> {
                         self.check_nested(shape, &v, value.span, &Ctx::Let { ann: *ann });
                         v = self.element_facts(shape);
                     }
-                    if let Some((refine, ann)) = self.let_refines.get(slot).copied() {
+                    if let Some((refine, ann)) = self.let_refine(*slot) {
                         self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
                         add_tag(&mut v, refine);
                     }
@@ -1328,7 +1411,7 @@ impl<'p> Prover<'p, '_, '_> {
         }
         self.env.insert(root, next.clone());
         self.place_obligations(target, Some((&new_leaf, value.span)), span);
-        if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
+        if let Some((refine, ann)) = self.let_refine(root) {
             self.check_refine(refine, &next, span, &Ctx::Let { ann });
             add_tag(&mut next, refine);
         }
@@ -1593,7 +1676,7 @@ impl<'p> Prover<'p, '_, '_> {
                 let mut next = self.element_facts(self.local_shape(root));
                 self.env.insert(root, next.clone());
                 self.place_obligations(target, None, e.span);
-                if let Some((refine, ann)) = self.let_refines.get(&root).copied() {
+                if let Some((refine, ann)) = self.let_refine(root) {
                     self.check_refine(refine, &next, e.span, &Ctx::Let { ann });
                     add_tag(&mut next, refine);
                 }
@@ -1953,7 +2036,8 @@ impl<'p> Prover<'p, '_, '_> {
                 .filter_map(|(i, v)| u32::try_from(i).ok().map(|s| (s, v.clone())))
                 .collect();
             for clause in &contracts.requires {
-                let (t, _) = self.eval_pred(&clause.cond, &binds, true);
+                let (t, _) =
+                    self.with_facts(Some(contracts), |p| p.eval_pred(&clause.cond, &binds, true));
                 if t == Tri::False {
                     self.report_requires(&callee.name, clause, span);
                 }
@@ -2017,8 +2101,10 @@ impl<'p> Prover<'p, '_, '_> {
                     .enumerate()
                     .filter_map(|(s, v)| u32::try_from(s).ok().map(|s| (s, v.clone())))
                     .collect();
+                let facts = contracts.facts.as_deref();
                 for clause in &contracts.requires {
-                    let (t, _) = self.eval_pred(&clause.cond, &binds, true);
+                    let (t, _) =
+                        self.with_facts(facts, |p| p.eval_pred(&clause.cond, &binds, true));
                     if t == Tri::False {
                         self.report_requires(&name, clause, span);
                     }
