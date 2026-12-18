@@ -5,10 +5,10 @@ use super::{
     AVal, BTreeMap, Ctx, HirLValue, HirLValueStep, Prover, RefinedShape, Shape, Span, TypeRef,
     add_tag, join, of, top,
 };
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 
 pub(super) fn items(value: Option<AVal>) -> AVal {
-    of(Shape::Items(value.map(Box::new)))
+    of(Shape::Items(value.map(Rc::new)))
 }
 
 pub(super) fn item(value: &AVal) -> AVal {
@@ -19,7 +19,7 @@ pub(super) fn item(value: &AVal) -> AVal {
 }
 
 pub(super) fn map_entries(entries: Option<(AVal, AVal)>) -> AVal {
-    of(Shape::Map(entries.map(Box::new)))
+    of(Shape::Map(entries.map(Rc::new)))
 }
 
 pub(super) fn map_key(value: &AVal) -> AVal {
@@ -55,17 +55,17 @@ pub(super) fn payload(value: &AVal, branch: u8) -> AVal {
 }
 
 pub(super) fn optional(some: AVal) -> AVal {
-    of(Shape::Variant(BTreeMap::from([
+    of(Shape::Variant(Rc::new(BTreeMap::from([
         (0, Some(Vec::new())),
         (1, Some(vec![some])),
-    ])))
+    ]))))
 }
 
 pub(super) fn result(ok: AVal, err: AVal) -> AVal {
-    of(Shape::Variant(BTreeMap::from([
+    of(Shape::Variant(Rc::new(BTreeMap::from([
         (0, Some(vec![ok])),
         (1, Some(vec![err])),
-    ])))
+    ]))))
 }
 
 impl<'p> Prover<'p, '_, '_> {

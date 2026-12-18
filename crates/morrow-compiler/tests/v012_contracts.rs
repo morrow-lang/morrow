@@ -2806,3 +2806,38 @@ fn declarations_check_nested_defaults_without_a_constructor() {
         );
     }
 }
+
+/// Time to check `text`, which must be clean: the best of three runs.
+fn best_check_time(text: &str) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            assert_eq!(diags_with(text), Vec::new());
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// Every alias over a long string literal shares the literal instead of copying it into
+/// its facts, so `n` such aliases cost time and memory linear in the source. Each copied
+/// it before: four times the aliases (and four times the literal) took about sixteen
+/// times as long, and 2,048 of them over a 64 KiB literal held 265 MiB.
+#[test]
+fn aliases_share_long_string_facts() {
+    use core::fmt::Write as _;
+    let source = |n: usize| {
+        let mut text = format!("type A = String where self == \"{}\"\n", "a".repeat(32 * n));
+        for i in 0..n {
+            writeln!(text, "type B{i} = A where true").unwrap();
+        }
+        text.push_str("pub fn main() -> Int { 1 }\n");
+        text
+    };
+    let small = best_check_time(&source(512));
+    let large = best_check_time(&source(2048));
+    assert!(
+        large < small * 8,
+        "2,048 aliases took {large:?} against {small:?} for 512"
+    );
+}
