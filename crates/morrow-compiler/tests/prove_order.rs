@@ -1,11 +1,12 @@
 //! The prover's verdicts must not depend on the order of declarations.
 //!
 //! Random programs of refined aliases and functions, built from the shapes that showed
-//! order dependence before (parent chains, call edges through refined results, cycles,
-//! tautologies near and over the step budget, `self == fN()`, bounds), must get the same
+//! order dependence or unbounded cost before (parent chains, call edges through refined
+//! results, cycles short and long, tautologies near and over the step budget,
+//! `self == fN()`, bounds, long string literals, wide enums), must get the same
 //! diagnostics in every permutation of their declarations. Each declaration is one line,
-//! so a diagnostic is compared by its code, message, and the line text and columns of
-//! each span it points at.
+//! so a diagnostic is compared by everything it says, with each span it points at (its
+//! own, its labels' and its fixes' edits) taken as the line text and columns.
 //!
 //! `MORROW_ORDER_SEEDS` sets how many programs to try (default 200).
 
@@ -60,9 +61,17 @@ fn tautology(n: usize) -> String {
 /// The declarations of one random program, one per line.
 fn program(seed: u64) -> Vec<String> {
     let mut rng = Rng(seed);
-    if rng.chance(40) {
-        return chain_program(&mut rng);
+    match rng.below(100) {
+        0..30 => chain_program(&mut rng),
+        30..45 => ring_program(&mut rng),
+        45..58 => enum_program(&mut rng),
+        58..70 => string_program(&mut rng),
+        _ => int_program(&mut rng),
     }
+}
+
+/// Aliases over `Int` with random bounds, parents, calls and tautologies.
+fn int_program(rng: &mut Rng) -> Vec<String> {
     let aliases = 3 + rng.below(6);
     let funcs = 2 + rng.below(5);
     let mut lines = Vec::new();
@@ -154,6 +163,135 @@ fn chain_program(rng: &mut Rng) -> Vec<String> {
     lines
 }
 
+/// A cycle through calls (`A{i}` at least `f{i-1}()`, `A0` reached from the last), as
+/// long as twelve members, so facts take many rounds to go around. Some links add one
+/// to the bound, so the facts change in every round until the cycle's work runs out.
+fn ring_program(rng: &mut Rng) -> Vec<String> {
+    let n = 2 + rng.below(11);
+    let last = n - 1;
+    let mut lines = vec![String::from("type Pos = Int where self > 0")];
+    lines.push(format!(
+        "type A0 = Int where self >= 1 && self <= 5 && (self == 1 || self == f{last}())"
+    ));
+    for i in 1..n {
+        let base = if rng.chance(15) {
+            format!("A{}", rng.below(i))
+        } else {
+            String::from("Int")
+        };
+        let step = if rng.chance(15) { " + 1" } else { "" };
+        let mut pred = format!("self >= f{}(){step} && self <= 5", i - 1);
+        if rng.chance(15) {
+            write!(pred, " && {} == true", tautology(4 + rng.below(10))).unwrap();
+        }
+        lines.push(format!("type A{i} = {base} where {pred}"));
+    }
+    for i in 0..n {
+        // Mostly the values that make every bound provable once facts have gone around.
+        let value = match (rng.chance(75), i) {
+            (true, 0) => 1,
+            (true, _) => 5,
+            _ => rng.range(1, 5),
+        };
+        lines.push(format!("fn f{i}() -> A{i} {{ {value} }}"));
+    }
+    lines.push(format!("pub fn main(x: A{}) -> Pos {{ x }}", rng.below(n)));
+    lines.push(format!(
+        "pub fn u(x: A{}) -> A{} {{ x }}",
+        rng.below(n),
+        rng.below(n)
+    ));
+    lines
+}
+
+/// Aliases over an enum of up to 200 variants: exclusions, alternatives, `match`, calls,
+/// and tautologies over an unknown variant that exhaust the budget.
+fn enum_program(rng: &mut Rng) -> Vec<String> {
+    let count = [2, 3, 8, 64, 200].get(rng.below(5)).copied().unwrap();
+    let variant = |rng: &mut Rng| format!("V::V{}", rng.below(count));
+    let names: Vec<String> = (0..count).map(|i| format!("V{i}")).collect();
+    let mut lines = vec![format!("enum V {{ {} }}", names.join(", "))];
+    let aliases = 2 + rng.below(4);
+    let funcs = 1 + rng.below(3);
+    for i in 0..aliases {
+        let base = if i > 0 && rng.chance(35) {
+            format!("E{}", rng.below(i))
+        } else {
+            String::from("V")
+        };
+        let mut terms = Vec::new();
+        for _ in 0..=rng.below(2) {
+            let f = rng.below(funcs);
+            terms.push(match rng.below(6) {
+                0 => format!("self != {}", variant(rng)),
+                1 => format!("(self == {} || self == {})", variant(rng), variant(rng)),
+                2 => format!("self == e{f}()"),
+                3 => format!("match self {{ {} => false, _ => true }}", variant(rng)),
+                4 => {
+                    let mut e = format!("self == {}", variant(rng));
+                    for _ in 0..rng.below(17) {
+                        e = format!("(if {e} {{ true }} else {{ true }})");
+                    }
+                    e
+                }
+                _ => String::from("true"),
+            });
+        }
+        lines.push(format!("type E{i} = {base} where {}", terms.join(" && ")));
+    }
+    for f in 0..funcs {
+        lines.push(format!(
+            "fn e{f}() -> E{} {{ {} }}",
+            rng.below(aliases),
+            variant(rng)
+        ));
+    }
+    let (a, b) = (rng.below(aliases), rng.below(aliases));
+    lines.push(format!("pub fn u(x: E{a}) -> E{b} {{ x }}"));
+    lines.push(format!(
+        "pub fn w(x: V) -> Int {{ match E{b}.of(x) {{ Some(v) => 1, None => 0 }} }}"
+    ));
+    lines.push(format!("pub fn z() -> E{a} {{ e{}() }}", rng.below(funcs)));
+    lines
+}
+
+/// Aliases over long string literals and their prefixes and lengths, with many children.
+fn string_program(rng: &mut Rng) -> Vec<String> {
+    let long = "ab".repeat(1 + rng.below(1000));
+    let len = long.len();
+    let literal = |rng: &mut Rng| match rng.below(3) {
+        0 => long.clone(),
+        1 => format!("{long}c"),
+        _ => String::from("ab"),
+    };
+    let mut lines = vec![match rng.below(3) {
+        0 => format!("type S0 = String where self == \"{long}\""),
+        1 => format!("type S0 = String where self.starts_with(\"{long}\")"),
+        _ => format!("type S0 = String where self.byte_len() >= {len}"),
+    }];
+    let aliases = 2 + rng.below(30);
+    for i in 1..aliases {
+        let pred = match rng.below(3) {
+            0 => String::from("true"),
+            1 => format!("self.byte_len() <= {}", len + rng.below(2)),
+            _ => format!("self.starts_with(\"{}\")", literal(rng)),
+        };
+        lines.push(format!("type S{i} = S{} where {pred}", rng.below(i)));
+    }
+    let funcs = 1 + rng.below(3);
+    for f in 0..funcs {
+        lines.push(format!(
+            "fn s{f}() -> S{} {{ \"{}\" }}",
+            rng.below(aliases),
+            literal(rng)
+        ));
+    }
+    let (a, b) = (rng.below(aliases), rng.below(aliases));
+    lines.push(format!("pub fn u(x: S{a}) -> S{b} {{ x }}"));
+    lines.push(format!("pub fn z() -> S{a} {{ s{}() }}", rng.below(funcs)));
+    lines
+}
+
 /// Where `span` points: its line's text and its columns on that line.
 fn place(text: &str, span: Span) -> (String, usize, usize) {
     let start = usize::try_from(span.start).unwrap();
@@ -173,12 +311,25 @@ fn place(text: &str, span: Span) -> (String, usize, usize) {
     (line, start - line_start, end.saturating_sub(line_start))
 }
 
-type Key = (
-    String,
-    String,
-    (String, usize, usize),
-    Vec<(String, usize, usize)>,
-);
+/// A span as the line text and columns it points at.
+type Place = (String, usize, usize);
+
+/// Everything a diagnostic says, with its spans as places.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    code: String,
+    severity: String,
+    message: String,
+    place: Place,
+    label: Option<String>,
+    labels: Vec<(Place, String)>,
+    notes: Vec<String>,
+    hint: Option<String>,
+    fixes: Vec<FixKey>,
+}
+
+/// A fix's title, applicability and edits.
+type FixKey = (String, String, Vec<(Place, String)>);
 
 /// The diagnostics of `lines` in order, each keyed independently of where its line is.
 fn verdicts(lines: &[String]) -> Vec<Key> {
@@ -192,14 +343,35 @@ fn verdicts(lines: &[String]) -> Vec<Key> {
     let mut keys: Vec<Key> = diags
         .iter()
         .map(|d| {
-            let mut labels: Vec<_> = d.labels.iter().map(|l| place(&text, l.span)).collect();
+            let mut labels: Vec<_> = d
+                .labels
+                .iter()
+                .map(|l| (place(&text, l.span), l.message.clone()))
+                .collect();
             labels.sort();
-            (
-                d.code.to_owned(),
-                d.message.clone(),
-                place(&text, d.span),
+            let fixes = d
+                .fixes
+                .iter()
+                .map(|f| {
+                    let edits = f
+                        .edits
+                        .iter()
+                        .map(|e| (place(&text, e.span), e.new_text.clone()))
+                        .collect();
+                    (f.title.clone(), format!("{:?}", f.applicability), edits)
+                })
+                .collect();
+            Key {
+                code: d.code.to_owned(),
+                severity: format!("{:?}", d.severity),
+                message: d.message.clone(),
+                place: place(&text, d.span),
+                label: d.label.clone(),
                 labels,
-            )
+                notes: d.notes.clone(),
+                hint: d.hint.clone(),
+                fixes,
+            }
         })
         .collect();
     keys.sort();
