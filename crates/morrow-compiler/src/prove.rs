@@ -48,6 +48,12 @@ use nested::{item, items};
 const FN_STEP_BUDGET: u32 = 200_000;
 /// Abstract evaluation steps allowed per predicate evaluation.
 const PRED_STEP_BUDGET: u32 = 4_000;
+/// Predicate evaluations and assumptions that may run inside one another (through a call
+/// whose refined result is assumed, or a refinement proven inside a predicate). Each level
+/// can hold an expression at the parser's full nesting depth on the native stack, so this
+/// keeps the prover's stack use small. Past it a predicate is unknown and an assumption
+/// gives only the refinement's tag.
+const MAX_PRED_NEST: u32 = 4;
 
 /// Three-valued truth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,6 +531,21 @@ enum Verdicts {
     Deferred,
 }
 
+/// One [`Prover::assume_refined`] run for a fresh value: its result and what it depended
+/// on.
+#[derive(Debug, Clone)]
+struct Assumed {
+    value: AVal,
+    /// Aliases whose progress the run consulted.
+    consulted: BTreeSet<u32>,
+    /// Those of them that were in progress (and so gave no facts).
+    blocked: BTreeSet<u32>,
+    /// Whether a constant was being re-checked against an alias in progress.
+    reentry: bool,
+    /// Nesting depth the run started at, if [`MAX_PRED_NEST`] cut it short.
+    cut_at: Option<u32>,
+}
+
 /// A definite failure held back under [`Verdicts::Deferred`], with what to report instead
 /// when not every outcome fails it (`E0410` for a refinement, nothing for a clause).
 #[derive(Debug, Clone)]
@@ -583,13 +604,14 @@ struct Prover<'p, 'g, 'a> {
     /// One shared all-unknown field vector per record length, so materializing a record
     /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
     blank_fields: BTreeMap<usize, PVec<AVal>>,
-    /// Facts of a fresh value of each refined type, with the aliases whose progress the
-    /// run that computed them consulted (see [`Self::assume_refined`]).
-    assumed: BTreeMap<u32, (AVal, BTreeSet<u32>)>,
+    /// Facts of a fresh value of each refined type (see [`Self::assume_refined`]).
+    assumed: BTreeMap<u32, Vec<Assumed>>,
     /// Aliases whose progress the current [`Self::assume_refined`] run has consulted.
     consulted: BTreeSet<u32>,
-    /// How often a re-entry guard in [`Self::assume_refined`] skipped a predicate.
-    guard_hits: u32,
+    /// Predicate evaluations and assumptions in progress (bounded by [`MAX_PRED_NEST`]).
+    nest: u32,
+    /// How often [`MAX_PRED_NEST`] cut an evaluation or assumption short.
+    nest_cuts: u32,
     /// Span of each refined alias's predicate, which its inlined checks keep.
     pred_spans: BTreeMap<Span, u32>,
     out: Vec<Diagnostic>,
@@ -633,7 +655,8 @@ pub fn prove_program(
         blank_fields: BTreeMap::new(),
         assumed: BTreeMap::new(),
         consulted: BTreeSet::new(),
-        guard_hits: 0,
+        nest: 0,
+        nest_cuts: 0,
         pred_spans: g
             .refines
             .iter()
@@ -850,37 +873,48 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
     ///
-    /// The facts of a fresh value depend only on the refinement and on which of the aliases
-    /// the run consults are in progress, so a run that no guard or step budget cut short is
-    /// kept with those aliases and reused wherever none of them is in progress. Recomputing
-    /// it made each link of a chain whose predicates call functions returning the previous
-    /// link walk the whole rest of the chain again, exponentially.
+    /// The facts of a fresh value depend only on the refinement, on which of the aliases
+    /// the run consults are in progress, on whether a constant is being re-checked
+    /// (`reentry`), and on how deep the run starts if [`MAX_PRED_NEST`] cut it. So each run
+    /// is kept with those inputs and reused wherever they match. Recomputing it made each
+    /// link of a chain whose predicates call functions returning the previous link walk the
+    /// whole rest of the chain again, exponentially, and a ring of such aliases spend every
+    /// function's step budget on its parameters.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
         let table = self.table;
-        let chain = self.chain(refine);
         let fresh = !self.blind && !self.dead && is_unknown(v);
         if fresh
-            && let Some((known, consulted)) = self.assumed.get(&refine)
-            && self.in_progress.iter().all(|a| !consulted.contains(a))
+            && let Some(known) = self
+                .assumed
+                .get(&refine)
+                .and_then(|runs| runs.iter().find(|run| self.reusable(run)))
         {
-            v.clone_from(known);
-            self.consulted.extend(consulted.iter().copied());
+            v.clone_from(&known.value);
+            self.consulted.extend(known.consulted.iter().copied());
+            if known.cut_at.is_some() {
+                self.nest_cuts = self.nest_cuts.saturating_add(1);
+            }
             return;
         }
+        if self.nest >= MAX_PRED_NEST {
+            self.nest_cuts = self.nest_cuts.saturating_add(1);
+            add_tag(v, refine);
+            return;
+        }
+        let chain = self.chain(refine);
         let outer = core::mem::take(&mut self.consulted);
-        let hits = self.guard_hits;
+        let cuts = self.nest_cuts;
         self.consulted.extend(chain.iter().copied());
+        self.nest = self.nest.saturating_add(1);
         if self.reentry > 0 && chain.iter().any(|a| self.in_progress.contains(a)) {
             // Re-evaluating a predicate for a constant inside its own proof: a binding of
             // an alias in progress is exactly what is being proven, so it gives no facts.
-            self.guard_hits = self.guard_hits.saturating_add(1);
         } else {
             for &alias in chain.iter().rev() {
                 let Some(Some(pred)) = table.preds.get(&alias) else {
                     continue;
                 };
                 if !self.in_progress.insert(alias) {
-                    self.guard_hits = self.guard_hits.saturating_add(1);
                     continue;
                 }
                 let saved_env = core::mem::take(&mut self.env);
@@ -897,13 +931,36 @@ impl<'p> Prover<'p, '_, '_> {
                 self.dead = saved_dead;
             }
             add_tag(v, refine);
-            if fresh && self.guard_hits == hits && !self.over_budget() {
-                self.assumed
-                    .insert(refine, (v.clone(), self.consulted.clone()));
-            }
+        }
+        self.nest = self.nest.saturating_sub(1);
+        if fresh && !self.over_budget() {
+            let run = Assumed {
+                value: v.clone(),
+                blocked: self
+                    .in_progress
+                    .iter()
+                    .filter(|a| self.consulted.contains(a))
+                    .copied()
+                    .collect(),
+                consulted: self.consulted.clone(),
+                reentry: self.reentry > 0,
+                cut_at: (self.nest_cuts != cuts).then_some(self.nest),
+            };
+            self.assumed.entry(refine).or_default().push(run);
         }
         let inner = core::mem::replace(&mut self.consulted, outer);
         self.consulted.extend(inner);
+    }
+
+    /// Whether recomputing `run` here would see the same inputs, or (for a run cut short
+    /// by [`MAX_PRED_NEST`]) be cut at least as early.
+    fn reusable(&self, run: &Assumed) -> bool {
+        run.reentry == (self.reentry > 0)
+            && run.cut_at.is_none_or(|at| self.nest >= at)
+            && run
+                .consulted
+                .iter()
+                .all(|a| self.in_progress.contains(a) == run.blocked.contains(a))
     }
 
     /// Evaluate `cond` (no obligations) in a fresh environment holding only `binds`, or in
@@ -914,6 +971,11 @@ impl<'p> Prover<'p, '_, '_> {
         binds: &[(u32, AVal)],
         fresh: bool,
     ) -> (Tri, Option<Blame>) {
+        if self.nest >= MAX_PRED_NEST {
+            self.nest_cuts = self.nest_cuts.saturating_add(1);
+            return (Tri::Unknown, None);
+        }
+        self.nest = self.nest.saturating_add(1);
         let saved_env = if fresh {
             core::mem::take(&mut self.env)
         } else {
@@ -942,6 +1004,7 @@ impl<'p> Prover<'p, '_, '_> {
         self.blame = saved_blame;
         self.steps = saved_steps;
         self.budget = saved_budget;
+        self.nest = self.nest.saturating_sub(1);
         (t, blame.filter(|_| t == Tri::False))
     }
 

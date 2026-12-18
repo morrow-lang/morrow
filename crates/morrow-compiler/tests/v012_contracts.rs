@@ -1996,6 +1996,83 @@ pub fn m(x: Int) -> Int {{ match B.of(x) {{ Some(v) => v, None => 0 }} }}"
     );
 }
 
+/// Aliases linked through function results nest predicate assumptions: assuming `A0`
+/// assumes `f0()`'s `A1`, and so on. Each level can hold an expression at the parser's
+/// full nesting depth, which used to overflow the stack after about 55 links. The nesting
+/// is now bounded, and the worst shapes found check in a 2 MiB thread with 200 links.
+#[test]
+fn predicates_linked_through_results_check_in_a_small_stack() {
+    use core::fmt::Write as _;
+    let source = |wrap: &dyn Fn(String) -> String| {
+        let mut text = String::new();
+        for i in 0..200 {
+            let core = wrap(format!("f{i}()"));
+            writeln!(text, "type A{i} = Int where self > 0 && {core} > 0").unwrap();
+            writeln!(text, "fn f{i}() -> A{} {{ 1 }}", i + 1).unwrap();
+        }
+        text.push_str("type A200 = Int where self > 0\npub fn main(x: A0) -> Int { x }\n");
+        text
+    };
+    let sums = source(&|e| format!("{e}{}", "+0".repeat(62)));
+    let lists = source(&|mut e| {
+        for _ in 0..60 {
+            e = format!("[{e}].len()");
+        }
+        e
+    });
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            assert_eq!(diags_with(&sums), Vec::new());
+            // Only the first link's facts are needed; the rest is unknown, never proven.
+            let _ = diags_with(&lists);
+        })
+        .unwrap();
+    handle.join().unwrap();
+}
+
+/// Aliases in a ring whose predicates call functions returning the next alias reach an
+/// alias in progress, which used to keep their facts from being reused: every function
+/// taking one spent its whole step budget on its parameter. Facts are now kept with the
+/// in-progress aliases they depended on, so 80 such functions cost about as much as 80
+/// functions taking `Int`.
+#[test]
+fn functions_taking_an_alias_of_a_predicate_ring_check_cheaply() {
+    use core::fmt::Write as _;
+    let source = |param: &str| {
+        let mut text = String::new();
+        for i in 0..8 {
+            writeln!(
+                text,
+                "type A{i} = Int where self > 0 && (if self == 1 {{ true }} else {{ f{i}() > 0 && f{i}() > 0 }})"
+            )
+            .unwrap();
+            writeln!(text, "fn f{i}() -> A{} {{ 1 }}", (i + 1) % 8).unwrap();
+        }
+        for u in 0..80 {
+            writeln!(text, "pub fn u{u}(x: {param}) -> Int {{ 0 }}").unwrap();
+        }
+        text
+    };
+    let time = |text: &str| {
+        let start = std::time::Instant::now();
+        assert_eq!(diags_with(text), Vec::new());
+        start.elapsed()
+    };
+    let (ring, plain) = (source("A0"), source("Int"));
+    let (mut with_ring, mut without) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        with_ring = with_ring.min(time(&ring));
+        without = without.min(time(&plain));
+    }
+    // About 2x now (each function still tags its parameter); spending each function's
+    // budget took about 11x in a debug build, and proving the ring itself took 80 ms.
+    assert!(
+        with_ring < without * 4 + std::time::Duration::from_millis(20),
+        "ring parameters took {with_ring:?} against {without:?}"
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {
