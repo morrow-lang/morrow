@@ -513,15 +513,32 @@ enum Ctx {
     },
 }
 
-/// How a value that definitely breaks a refinement or a `requires` clause is reported.
+/// How a value that definitely breaks a refinement, a `requires` or an `ensures` clause
+/// is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdicts {
-    /// As a definite violation (`E0410` / `E0412` / `E0420`).
+    /// As a definite violation (`E0410` / `E0412` / `E0420` / `E0421`).
     Definite,
-    /// While proving the `ensures` bindings for one outcome of a returned `Type.of(x)`:
-    /// the prover cannot tell whether that outcome is possible, so a failing binding is
-    /// unprovable (`E0410`) and a call's `requires` is left to its runtime check.
-    Unprovable,
+    /// While proving the return obligations of one outcome of a returned `Type.of(x)`,
+    /// which the prover cannot tell is possible: each definite failure is held back in
+    /// `Prover::deferred` and reported as definite only if every outcome fails it.
+    Deferred,
+}
+
+/// A definite failure held back under [`Verdicts::Deferred`], with what to report instead
+/// when not every outcome fails it (`E0410` for a refinement, nothing for a clause).
+#[derive(Debug, Clone)]
+struct DeferredFailure {
+    definite: Diagnostic,
+    fallback: Option<Diagnostic>,
+}
+
+impl DeferredFailure {
+    fn same_failure(&self, other: &Self) -> bool {
+        self.definite.code == other.definite.code
+            && self.definite.span == other.definite.span
+            && self.definite.message == other.definite.message
+    }
 }
 
 /// Additional metadata produced during monomorphization and helper synthesis.
@@ -556,6 +573,8 @@ struct Prover<'p, 'g, 'a> {
     in_progress: BTreeSet<u32>,
     /// How a definite failure is reported (see [`Verdicts`]).
     verdicts: Verdicts,
+    /// Failures held back under [`Verdicts::Deferred`].
+    deferred: Vec<DeferredFailure>,
     /// Re-entrant predicate evaluations in progress (see `check_refine`).
     reentry: u32,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
@@ -608,6 +627,7 @@ pub fn prove_program(
         slot_tys: BTreeMap::new(),
         in_progress: BTreeSet::new(),
         verdicts: Verdicts::Definite,
+        deferred: Vec::new(),
         reentry: 0,
         blind: false,
         blank_fields: BTreeMap::new(),
@@ -1076,10 +1096,6 @@ impl<'p> Prover<'p, '_, '_> {
         ctx: &Ctx,
         blame: Option<Blame>,
     ) {
-        if self.verdicts == Verdicts::Unprovable {
-            self.report_unknown(refine, span, ctx);
-            return;
-        }
         let Some(entry) = self.g.refines.get(&alias) else {
             return;
         };
@@ -1166,13 +1182,25 @@ impl<'p> Prover<'p, '_, '_> {
                     ));
             }
         }
+        if self.verdicts == Verdicts::Deferred {
+            let fallback = self.unknown_diag(refine, span, ctx);
+            self.deferred.push(DeferredFailure {
+                definite: diag,
+                fallback,
+            });
+            return;
+        }
         self.out.push(diag);
     }
 
     fn report_unknown(&mut self, refine: u32, span: Span, ctx: &Ctx) {
-        let Some(entry) = self.g.refines.get(&refine) else {
-            return;
-        };
+        if let Some(diag) = self.unknown_diag(refine, span, ctx) {
+            self.out.push(diag);
+        }
+    }
+
+    fn unknown_diag(&self, refine: u32, span: Span, ctx: &Ctx) -> Option<Diagnostic> {
+        let entry = self.g.refines.get(&refine)?;
         let name = entry.name.clone();
         let pred = expr_text(&entry.refinement.pred);
         let mut diag = Diagnostic::error(
@@ -1192,18 +1220,28 @@ impl<'p> Prover<'p, '_, '_> {
                 self.func_name
             ));
         }
-        self.out.push(diag);
+        Some(diag)
+    }
+
+    /// Report a definite failure that has no weaker form (a `requires` or `ensures`
+    /// clause that always fails, which its runtime check also catches).
+    fn report_definite(&mut self, diag: Diagnostic) {
+        if self.verdicts == Verdicts::Deferred {
+            self.deferred.push(DeferredFailure {
+                definite: diag,
+                fallback: None,
+            });
+        } else {
+            self.out.push(diag);
+        }
     }
 
     fn report_requires(&mut self, callee: &str, clause: &HirClause, span: Span) {
-        if self.verdicts == Verdicts::Unprovable {
-            return;
-        }
         let message = clause
             .message
             .clone()
             .unwrap_or_else(|| format!("this call violates the precondition of `{callee}`"));
-        self.out.push(
+        self.report_definite(
             Diagnostic::error("E0420", span, message)
                 .with_label(format!("this call always fails `requires {}`", clause.text))
                 .with_secondary_label(clause.span, "precondition declared here")
@@ -1224,16 +1262,13 @@ impl<'p> Prover<'p, '_, '_> {
         self.ensures_verdicts(contracts, v, span);
     }
 
-    /// [`Self::ret_obligations`] for a returned `Type.of(x)` result `v` (payload tagged):
-    /// the value checks on `v`, the `ensures` bindings once per outcome, so a fact read
-    /// from `result` in the `Some` case does not mix with the `None` case.
+    /// [`Self::ret_obligations`] for a returned `Type.of(x)` result `v`, whose `Some`
+    /// payload is tagged. When both outcomes are possible, each is checked on its own, as
+    /// the runtime returns one or the other: a fact read from the `Some` payload (through
+    /// `unwrap_or`, say) must not mix with the `None` case. The prover cannot tell whether
+    /// an outcome is actually possible, so a definite failure counts only if every outcome
+    /// fails it; otherwise it is unprovable, or left to the clause's runtime check.
     fn of_ret_obligations(&mut self, v: &AVal, span: Span) {
-        if !self.checking || self.dead {
-            return;
-        }
-        let Some(contracts) = self.contracts else {
-            return;
-        };
         let outcomes: Vec<AVal> = match &v.shape {
             Shape::Variant(map) if map.len() > 1 => map
                 .iter()
@@ -1243,29 +1278,46 @@ impl<'p> Prover<'p, '_, '_> {
                     defaulted: v.defaulted.clone(),
                 })
                 .collect(),
-            _ => alloc::vec![v.clone()],
+            _ => return self.ret_obligations(v, span),
         };
-        self.ret_refine_checks(contracts, v, span);
-        let start = self.out.len();
-        let split = if outcomes.len() > 1 {
-            Verdicts::Unprovable
-        } else {
-            self.verdicts
-        };
-        let saved = core::mem::replace(&mut self.verdicts, split);
-        for outcome in &outcomes {
-            self.ensures_obligations(contracts, outcome);
+        if !self.checking || self.dead {
+            return;
         }
-        self.verdicts = saved;
-        // Both outcomes may fail the same binding: report it once.
-        let mut seen: Vec<Diagnostic> = Vec::new();
-        for diag in self.out.split_off(start) {
-            if !seen.contains(&diag) {
-                seen.push(diag);
+        let saved_verdicts = core::mem::replace(&mut self.verdicts, Verdicts::Deferred);
+        let saved_deferred = core::mem::take(&mut self.deferred);
+        let mut per_outcome: Vec<(Vec<Diagnostic>, Vec<DeferredFailure>)> = Vec::new();
+        for outcome in &outcomes {
+            let mark = self.out.len();
+            self.ret_obligations(outcome, span);
+            let reported = self.out.split_off(mark);
+            per_outcome.push((reported, core::mem::take(&mut self.deferred)));
+        }
+        self.verdicts = saved_verdicts;
+        self.deferred = saved_deferred;
+        let mut merged: Vec<Diagnostic> = Vec::new();
+        let mut keep = |diag: Diagnostic| {
+            if !merged.contains(&diag) {
+                merged.push(diag);
+            }
+        };
+        for (reported, _) in &per_outcome {
+            reported.iter().cloned().for_each(&mut keep);
+        }
+        for (_, failures) in &per_outcome {
+            for failure in failures {
+                let everywhere = per_outcome
+                    .iter()
+                    .all(|(_, other)| other.iter().any(|f| f.same_failure(failure)));
+                if everywhere {
+                    keep(failure.definite.clone());
+                } else if let Some(fallback) = &failure.fallback {
+                    keep(fallback.clone());
+                }
             }
         }
-        self.out.extend(seen);
-        self.ensures_verdicts(contracts, v, span);
+        // A returned `Type.of` is never inside another one's obligations (those evaluate
+        // their clauses as values, not returns), so nothing encloses this split.
+        self.out.extend(merged);
     }
 
     /// The return type's refinements for returned value `v`.
@@ -1287,7 +1339,7 @@ impl<'p> Prover<'p, '_, '_> {
                         self.func_name
                     )
                 });
-                self.out.push(
+                self.report_definite(
                     Diagnostic::error("E0421", span, message)
                         .with_label(format!("this value always fails `ensures {}`", clause.text))
                         .with_secondary_label(clause.span, "postcondition declared here")

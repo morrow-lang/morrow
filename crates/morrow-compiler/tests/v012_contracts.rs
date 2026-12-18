@@ -1612,6 +1612,23 @@ fn returned_of_outcomes_are_checked_without_inventing_facts_or_failures() {
         "pub fn main() -> Option<Int>\n    ensures result == None\n{\n    Positive.of(1)\n}",
         "E0421",
     );
+    // The return refinement is checked per outcome too: `Some` carries a positive
+    // payload and `None` gives `-1`, so neither is `0`.
+    let text = "type Q = Option<Int> where self.unwrap_or(-1) != 0\npub fn main(x: Int) -> Q { Positive.of(x) }";
+    assert_clean(text);
+    let p = compile(&format!("{POSITIVE}\n{text}"));
+    for n in [3, 0, -2] {
+        assert!(run(&p, "main", vec![V::Int(n)]).is_ok());
+    }
+    // A failure on every outcome stays definite: `g(0)` breaks `requires` either way.
+    assert_code(
+        "fn g(x: Int) -> Bool requires x > 0 { true }\npub fn main(x: Int) -> Option<Int>\n    ensures g(0)\n{\n    Positive.of(x)\n}",
+        "E0420",
+    );
+    assert_code(
+        "type Q = Option<Int> where self.unwrap_or(0) > 0\npub fn main(x: Int) -> Q { Positive.of(x) }",
+        "E0410",
+    );
 }
 
 /// Values entering from the host are checked inside out: a record's refined fields before
