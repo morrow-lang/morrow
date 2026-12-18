@@ -2569,8 +2569,16 @@ fn functions_past_the_step_budget_keep_earlier_facts_and_check_the_rest() {
     let diags = errors_in(&[("main", &text)]);
     assert_eq!(diags.len(), 1, "{diags:#?}");
     assert_eq!(cut(&text, diags[0].span), "0");
-    // A condition past the budget narrows nothing (`x > 5`), and the diagnostic says why.
-    let text = big("take(5) + (if x > 5 { take(x - 5) } else { 0 })");
+    // Past the budget, a condition or pattern that only reads locals, fields and literals
+    // still narrows, but one that needs evaluating (`2 + 3`) does not, and the diagnostic
+    // says why.
+    let text = big(
+        "take(0) + (if x > 5 { take(x - 5) } else { 1 }) + (match x { 6..20 => take(x - 5), _ => 1 })",
+    );
+    let diags = errors_in(&[("main", &text)]);
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert_eq!(cut(&text, diags[0].span), "0");
+    let text = big("take(5) + (if x > 2 + 3 { take(x - 5) } else { 0 })");
     let diags = errors_in(&[("main", &text)]);
     let found: Vec<&Diagnostic> = diags.iter().filter(|d| d.code == "E0410").collect();
     assert_eq!(found.len(), 1, "{found:#?}");

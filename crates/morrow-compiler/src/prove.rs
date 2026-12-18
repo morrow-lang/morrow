@@ -416,6 +416,35 @@ fn place(e: &HirExpr) -> Option<(u32, Vec<(TypeId, u32)>)> {
     }
 }
 
+/// Whether narrowing by the condition leaf `cond` reads only locals, fields, lengths and
+/// literals, so it costs time linear in the leaf whatever the budget.
+fn cheap_leaf(cond: &HirExpr) -> bool {
+    match &cond.kind {
+        HirExprKind::Binary { left, right, .. } => cheap_operand(left) && cheap_operand(right),
+        HirExprKind::CallBuiltin { args, .. } => args.iter().all(cheap_operand),
+        _ => cheap_operand(cond),
+    }
+}
+
+fn cheap_operand(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Unit
+        | HirExprKind::Bool(_)
+        | HirExprKind::Int(_)
+        | HirExprKind::Float(_)
+        | HirExprKind::String(_)
+        | HirExprKind::Local(_) => true,
+        HirExprKind::FieldGet { target: inner, .. }
+        | HirExprKind::ListLen(inner)
+        | HirExprKind::MapLen(inner) => cheap_operand(inner),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => matches!(expr.kind, HirExprKind::Int(_) | HirExprKind::Float(_)),
+        _ => false,
+    }
+}
+
 /// What an expression or block may write. The prover asks this of conditions, guards,
 /// operands and loop bodies while it walks them, so it is computed in one pass per
 /// subtree (each node once) and kept per expression (see [`Prover::writes`]).
@@ -1517,7 +1546,7 @@ impl<'p> Prover<'p, '_, '_> {
         diag = self.with_ctx(diag, ctx, &name, true);
         if self.blind {
             diag = diag.with_note(format!(
-                "`{}` is too large for the prover's step budget, so conditions after the budget ran out gave no facts; split it into smaller functions",
+                "`{}` is too large for the prover's step budget, so the prover tracked fewer facts after the budget ran out; split it into smaller functions",
                 self.func_name
             ));
         }
@@ -3339,7 +3368,7 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Narrow the environment by `cond` evaluating to `truth`.
     fn assume(&mut self, cond: &HirExpr, truth: bool) {
-        if self.dead || self.blind {
+        if self.dead {
             return;
         }
         if !self.writes(cond).slots.is_empty() {
@@ -3351,8 +3380,12 @@ impl<'p> Prover<'p, '_, '_> {
     /// [`Self::assume`] for a condition without side effects. Each leaf condition is
     /// evaluated once: `&&` / `||` / `!` are split structurally instead of re-evaluating the
     /// whole condition at every level, which made long chains exponential.
+    ///
+    /// Past the step budget (`blind`), only leaves that need no evaluation beyond reading
+    /// locals, fields and literals narrow (see [`cheap_leaf`]), as a pattern does: the
+    /// rest of the walk then evaluates each node a bounded number of times.
     fn assume_pure(&mut self, cond: &HirExpr, truth: bool) {
-        if self.dead || self.blind || self.over_budget() {
+        if self.dead || self.over_budget() {
             return;
         }
         match &cond.kind {
@@ -3390,6 +3423,9 @@ impl<'p> Prover<'p, '_, '_> {
                 return;
             }
             _ => {}
+        }
+        if self.blind && !cheap_leaf(cond) {
+            return;
         }
         let known = tri(&self.peek(cond));
         if (known == Tri::True && !truth) || (known == Tri::False && truth) {
