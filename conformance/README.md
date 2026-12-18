@@ -152,12 +152,23 @@ that silently exercised nothing fails instead of passing.
 
 ### Tiers
 
-| Tier | Command | Seeds | Build |
-| --- | --- | --- | --- |
-| Fast loop | `mise run check` (`dst_tests`) | workload 1: 10,000, 2: 10,000, 3: 2,500, 4: 5,000, 5: 2,500, 6: 1,000 | debug, interpreter crates at `opt-level = 1` |
-| Soak | `mise run soak` | 20,000 base seeds, weighted | release |
-| Nightly | `.github/workflows/sim-soak.yml` | 100,000 base seeds from a date-derived start | release |
-| Long | `mise run soak-long` | 5,200,000 base seeds, weighted; rewrites `soak_report.json` | release |
+Each tier runs more seeds than the one before it. The long tier is the full simulation,
+and it runs before every release.
+
+| Tier | Command | When it runs | Seeds | Build |
+| --- | --- | --- | --- | --- |
+| Fast loop | `mise run check` (`dst_tests`) | every check and every CI run | workload 1: 10,000, 2: 10,000, 3: 2,500, 4: 5,000, 5: 2,500, 6: 1,000 | debug, interpreter crates at `opt-level = 1` |
+| Soak | `mise run soak` | on demand, under a minute on 16 cores | 20,000 base seeds, weighted | release |
+| Nightly | `.github/workflows/sim-soak.yml` | every night in CI | 100,000 base seeds from a date-derived start | release |
+| Long | `mise run soak-long` | before every release, about two hours on 16 cores | 5,200,000 base seeds, weighted; rewrites `soak_report.json` | release |
+
+The release is gated on the long tier. Run `mise run soak-long` on the release commit
+and commit the new `soak_report.json` before tagging. The release workflow stops when the
+report's `version` differs from the tag or when it shows a failure or coverage miss.
+`mise run check` fails until the figures quoted in the root README, the homepage,
+`docs/sandbox-audit.md` and the weights table below match the new report. The steps are in
+[`docs/releasing.md`](../docs/releasing.md#run-the-long-simulation-before-tagging).
+`mise run soak-20y` remains as a deprecated alias of `soak-long`.
 
 `MORROW_DST_SEEDS` and `MORROW_DST_SEED_START` override the fast-loop range for every
 workload. The soak tiers use the `morrow-soak` binary, which runs every registered

@@ -106,7 +106,7 @@ run = [
 ]
 
 [tasks.soak]
-description = "Run the 20,000-base-seed weighted DST soak over every workload (release, about 30 s on 16 cores)"
+description = "Run the 20,000-base-seed weighted DST soak over every workload (release, under a minute on 16 cores)"
 run = "cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 20000"
 
 [tasks."soak-long"]

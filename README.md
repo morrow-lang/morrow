@@ -164,7 +164,13 @@ The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON
 
 ## How Morrow is tested
 
-The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations. The [latest long simulation](conformance/soak_report.json) ran 351,609,771 VM executions with zero reported failures. It tested generated programs, damaged bytecode and checkpoints, interruptions, and refinement contracts. An independent sandbox audit is still pending.
+The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations.
+
+Morrow also tests itself with deterministic simulation. Each numbered seed generates programs and inputs, runs them in the VM and checks the results, often against an independent interpreter. The same seed always produces the same run, so any failure replays from its seed alone. The [latest full simulation](conformance/soak_report.json) made 351,609,771 VM runs across six workloads and found no failures. At 1,000 script runs a day, that equals about 960 years of use.
+
+The six workloads attack generated programs, damaged bytecode, paused and cancelled runs, saved and restored runs, refined types and contracts, and damaged or sealed checkpoints. A short simulation runs in every `mise run check`, CI runs 100,000 new seeds each night, and the full simulation runs again before each release. The [conformance guide](conformance/README.md#deterministic-simulation-testing) describes each workload and tier.
+
+An independent sandbox audit is still pending.
 
 ## Development
 
@@ -173,13 +179,13 @@ Preview the website with `mise run site` and open [localhost:8788](http://127.0.
 Run the baseline checks with `mise run check`. The other tasks exercise specific parts of the project.
 
 ```sh
-mise run check           # vrdx, fmt, check, no_std, strict clippy, nextest, doctests
+mise run check           # vrdx, fmt, check, no_std, strict clippy, nextest (with the fast simulation loop), doctests
 mise run test-ffi        # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, Node WASM
 mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bindings
 mise run test-editors    # Tree-sitter corpus + parse check across all .mr files
 mise run test-site       # Node WASM lab tests + Headless Chrome CSP/responsive/XSS checks
-mise run soak            # 20,000-base-seed deterministic simulation soak (~45 s)
-mise run soak-long       # 5,200,000-base-seed soak; rewrites conformance/soak_report.json (~2 h)
+mise run soak            # On demand: 20,000-base-seed simulation soak (<1 min)
+mise run soak-long       # Before each release: 5,200,000 base seeds, rewrites conformance/soak_report.json (~2 h)
 ```
 
 Before publishing, use the [release checklist](docs/releasing.md) to verify the website, packages and editor extensions.
