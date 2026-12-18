@@ -546,6 +546,8 @@ struct Prover<'p, 'g, 'a> {
     /// While walking a returned `Type.of(x)`: its refinement, added to the `Some` payload of
     /// each value the expansion returns, so the `ensures` clauses see it per outcome.
     ret_of_tag: Option<u32>,
+    /// Re-entrant predicate evaluations in progress (see `check_refine`).
+    reentry: u32,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
     /// still visited, and anything not provable from tags and constants is reported.
     blind: bool,
@@ -584,6 +586,7 @@ pub fn prove_program(
         slot_tys: BTreeMap::new(),
         in_progress: BTreeSet::new(),
         ret_of_tag: None,
+        reentry: 0,
         blind: false,
         out: Vec::new(),
     };
@@ -797,6 +800,16 @@ impl<'p> Prover<'p, '_, '_> {
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
         let table = self.table;
+        if self.reentry > 0
+            && self
+                .chain(refine)
+                .iter()
+                .any(|a| self.in_progress.contains(a))
+        {
+            // Re-evaluating a predicate for a constant inside its own proof: a binding of
+            // an alias in progress is exactly what is being proven, so it gives no facts.
+            return;
+        }
         for alias in self.chain(refine).into_iter().rev() {
             let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
@@ -898,14 +911,24 @@ impl<'p> Prover<'p, '_, '_> {
             let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
             };
-            if !self.in_progress.insert(alias) {
+            // Re-entering an alias whose predicate is being proven or assumed: only for a
+            // constant, whose evaluation cannot lean on the outer, unproven entry. It runs
+            // without obligations, so it never reaches `check_refine` again (depth one),
+            // and assumes nothing about aliases in progress (`assume_refined`).
+            let entered = self.in_progress.insert(alias);
+            if !entered && !constant(v) {
                 unknown = true;
                 continue;
             }
+            let reentry = u32::from(!entered);
+            self.reentry = self.reentry.saturating_add(reentry);
             let (t, blame) = self.with_facts(table.pred_facts.get(&alias), |p| {
                 p.eval_pred(pred, &[(0, v.clone())], true)
             });
-            self.in_progress.remove(&alias);
+            self.reentry = self.reentry.saturating_sub(reentry);
+            if entered {
+                self.in_progress.remove(&alias);
+            }
             match t {
                 Tri::True => {}
                 Tri::False => {
@@ -3034,6 +3057,16 @@ fn update_path(
         cur = next;
     }
     f(cur);
+}
+
+/// Whether `v` is one known scalar value.
+fn constant(v: &AVal) -> bool {
+    match &v.shape {
+        Shape::Int(lo, hi) => lo == hi,
+        Shape::Bool(_) => true,
+        Shape::Str(facts) => facts.exact.is_some(),
+        _ => false,
+    }
 }
 
 /// Tag the `Some` payload of `Type.of` result `v` with `refine`.

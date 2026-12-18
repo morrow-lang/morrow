@@ -1497,6 +1497,25 @@ fn predicates_that_reach_their_own_alias_terminate() {
     let _ = compile(
         "type Q = Int where self > 0 && again(self)\nfn again(x: Int) -> Bool { Q.of(x) != None }\npub fn main(x: Q) -> Int { x }",
     );
+    // A constant is checked against the alias in progress by evaluating the predicate
+    // once more (no obligations, so no deeper re-entry): `1` takes the first branch.
+    let p = compile(
+        "type Q = Int where if self == 1 { true } else {\n    let _: Q = 1\n    self > 0\n}\npub fn main(x: Q) -> Int { x }",
+    );
+    assert_eq!(run(&p, "main", vec![V::Int(2)]), Ok(V::Int(2)));
+    assert_eq!(run(&p, "main", vec![V::Int(-1)]), Err(TRAP.to_owned()));
+    // ... and a constant outside the alias is a definite violation.
+    let diag = error(
+        "type Q = Int where if self == 1 { true } else {\n    let _: Q = 0\n    self > 0\n}\npub fn main(x: Q) -> Int { x }",
+        "E0410",
+    );
+    assert!(!diag.message.starts_with("cannot prove"), "{diag:#?}");
+    // A value that depends on `self` still re-enters as unknown.
+    let diag = error(
+        "type Q = Int where if self == 1 { true } else {\n    let _: Q = self - 1\n    self > 0\n}\npub fn main(x: Q) -> Int { x }",
+        "E0410",
+    );
+    assert!(diag.message.starts_with("cannot prove"), "{diag:#?}");
 }
 
 /// Every runtime check validates a value's refined fields and enum payloads before the
