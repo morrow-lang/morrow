@@ -975,7 +975,7 @@ impl Gen {
         let e = self.int_subject();
         let e = self.bind_subject(e, ind, out);
         let inner = format!("{ind}    ");
-        let kind = self.rng.below(29);
+        let kind = self.rng.below(31);
         let k = self.rng.pick(&[0_i64, 1, -1, 5, 10], 0);
         if kind >= 16 {
             return self.int_snippet_more(kind, t, &g, &e, ind, out);
@@ -1343,6 +1343,7 @@ impl Gen {
                 self.int_intro(t, &p, &inner, out);
                 out.push(format!("{ind}}}"));
             }
+            27 | 28 => self.guard_mutation_snippet(kind == 28, t, g, e, ind, out),
             _ if self.rv.is_some() => self.rv_snippet(e, ind, out),
             _ => {
                 // Element facts of a refined list: reads, iteration and derived lists.
@@ -1398,6 +1399,75 @@ impl Gen {
                 }
             }
         }
+    }
+
+    /// A `match` whose failing guard changes the scrutinee's place, then a later arm with
+    /// the same pattern. A field or nested field scrutinee is read once, so the later
+    /// pattern matches the old value while the place holds the new one; a local scrutinee
+    /// is read again for every arm.
+    fn guard_mutation_snippet(
+        &mut self,
+        local: bool,
+        t: IntAlias,
+        g: &IntPred,
+        e: &str,
+        ind: &str,
+        out: &mut Vec<String>,
+    ) {
+        let inner = format!("{ind}    ");
+        let deeper = format!("{inner}    ");
+        let m = self.fresh("m");
+        let lit_a = self.int_lit(IntAlias::A);
+        let d = self.rng.pick(&[1_i64, -1, 3, 0, 100], 1);
+        let place = if local {
+            out.push(format!("{ind}let mut {m} = {e}"));
+            m
+        } else if self.rv.is_none() && self.rng.chance(40) {
+            out.push(format!(
+                "{ind}let mut {m} = O(inner: R(a: {lit_a}, n: {e}))"
+            ));
+            format!("{m}.inner.n")
+        } else {
+            out.push(format!("{ind}let mut {m} = R(a: {lit_a}, n: {e})"));
+            format!("{m}.n")
+        };
+        let pat = match g.interval() {
+            Some((lo, hi)) if hi > lo.saturating_add(1) && self.rng.chance(70) => {
+                format!("{lo}..={}", hi.saturating_sub(1))
+            }
+            Some((lo, hi)) if hi > lo => format!("{lo}..{hi}"),
+            _ => {
+                let mut cands = BTreeSet::new();
+                g.boundaries(&mut cands);
+                let cands: Vec<i64> = cands.into_iter().collect();
+                self.rng.pick(&cands, 0).to_string()
+            }
+        };
+        let change = match self.rng.below(3) {
+            0 => format!("{place} += {d}"),
+            1 if !local && place.ends_with(".inner.n") => {
+                let root = place.trim_end_matches(".inner.n");
+                format!("{root}.inner = R(a: {lit_a}, n: {place} + {d})")
+            }
+            _ => format!("{place} = {d}"),
+        };
+        let truth = if self.rng.chance(80) {
+            String::from("false")
+        } else {
+            format!("{place} > 1000")
+        };
+        out.push(format!("{ind}match {place} {{"));
+        out.push(format!("{inner}{pat} if {{"));
+        out.push(format!("{deeper}{change}"));
+        out.push(format!("{deeper}{truth}"));
+        out.push(format!("{inner}}} => {{"));
+        out.push(format!("{deeper}acc += 1"));
+        out.push(format!("{inner}}}"));
+        out.push(format!("{inner}{pat} => {{"));
+        self.int_intro(t, &place, &deeper, out);
+        out.push(format!("{inner}}}"));
+        out.push(format!("{inner}_ => {{}}"));
+        out.push(format!("{ind}}}"));
     }
 
     /// Refined record alias `RV = R where self.n <op> k`: narrowing on a field, then
@@ -2714,6 +2784,33 @@ mod tests {
             clause && predicate && export && option && unwrapped && inside && field,
             "{clause} {predicate} {export} {option} {unwrapped} {inside} {field}"
         );
+    }
+
+    /// Failing guards that change the scrutinee's place: a field, a nested field and a
+    /// local. A prover that narrowed the field by the later pattern accepted programs
+    /// that violate `A` at runtime (70 of 5,000 seeds).
+    #[test]
+    fn generator_changes_the_scrutinee_place_in_guards() {
+        let (mut field, mut nested, mut local) = (false, false, false);
+        for seed in 0..500 {
+            let src = generate(seed, None).source;
+            for (i, line) in src.lines().enumerate() {
+                let Some(place) = line.trim().strip_prefix("match ") else {
+                    continue;
+                };
+                let place = place.trim_end_matches(" {");
+                let guard = src.lines().nth(i + 2).unwrap_or_default().trim();
+                if !guard.starts_with(place) && !guard.starts_with(place.trim_end_matches(".n")) {
+                    continue;
+                }
+                match place.split('.').count() {
+                    1 => local = true,
+                    2 => field = true,
+                    _ => nested = true,
+                }
+            }
+        }
+        assert!(field && nested && local, "{field} {nested} {local}");
     }
 
     #[test]

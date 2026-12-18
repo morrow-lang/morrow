@@ -2989,3 +2989,114 @@ fn enum_facts_cost_the_same_for_wide_enums() {
         "200 variants took {wide:?} against {narrow:?} for 3"
     );
 }
+
+/// A field scrutinee is evaluated once and every pattern tests that value, so a failed
+/// guard that changes the field leaves later patterns matching the old value while the
+/// field holds the new one. The prover narrowed the field by those patterns anyway and
+/// accepted returning `E::B` as `Good`. A local scrutinee is read again for every arm, so
+/// narrowing it stays right.
+#[test]
+fn match_patterns_narrow_a_place_only_until_a_guard_changes_it() {
+    let decls = "enum E { A, B }\ntype Good = E where self == E::A\nrecord R { e: E }\nrecord O { inner: R }";
+    let reproducer = format!(
+        "{decls}
+pub fn main() -> Good {{
+    let mut r = R(e: E::A)
+    match r.e {{
+        E::A if {{
+            r.e = E::B
+            false
+        }} => E::A,
+        E::A => r.e,
+        _ => E::A,
+    }}
+}}"
+    );
+    assert_code(&reproducer, "E0410");
+    // A nested field.
+    assert_code(
+        &format!(
+            "{decls}
+pub fn main() -> Good {{
+    let mut o = O(inner: R(e: E::A))
+    match o.inner.e {{
+        E::A if {{
+            o.inner = R(e: E::B)
+            false
+        }} => E::A,
+        E::A => o.inner.e,
+        _ => E::A,
+    }}
+}}"
+        ),
+        "E0410",
+    );
+    // A local the guard reassigns: the second arm tests `-1` and does not match.
+    let local = "pub fn main(y: Int) -> Int {
+    let mut m = y
+    match m {
+        1..41 if {
+            m = -1
+            false
+        } => 0,
+        1..41 => {
+            let p: Positive = m
+            p
+        }
+        _ => 200,
+    }
+}";
+    assert_clean(local);
+    let program = compile(&format!(
+        "{decls}
+pub fn read(y: Int) -> Int {{
+    let mut m = y
+    match m {{
+        1..41 if {{
+            m = -1
+            false
+        }} => 0,
+        1..41 => m,
+        _ => 200,
+    }}
+}}"
+    ));
+    assert_eq!(run(&program, "read", vec![V::Int(5)]), Ok(V::Int(200)));
+    assert_eq!(run(&program, "read", vec![V::Int(50)]), Ok(V::Int(200)));
+    // Without a change to the place, patterns still narrow it.
+    assert_clean(&format!(
+        "{decls}
+pub fn main(b: Bool) -> Good {{
+    let mut r = R(e: E::A)
+    if b {{
+        r.e = E::B
+    }}
+    match r.e {{
+        E::A if {{
+            let t = 1
+            t > 2
+        }} => E::A,
+        E::A => r.e,
+        _ => E::A,
+    }}
+}}"
+    ));
+}
+
+/// The other narrowing forms keep no fact about a place that the condition itself
+/// changes: `&&` / `||` with a mutating right side, a `while` condition, and `if let` on a
+/// place nothing changes (which still narrows).
+#[test]
+fn conditions_that_change_a_place_do_not_narrow_it() {
+    let decls = "type One = Int where self == 1\nrecord R { n: Int }";
+    for body in [
+        "pub fn a(y: Int) -> Int {\n    let mut x = y\n    if x == 1 && {\n        x = 2\n        true\n    } {\n        let o: One = x\n        o\n    } else {\n        0\n    }\n}",
+        "pub fn b(y: Int) -> Int {\n    let mut r = R(n: y)\n    if r.n != 1 || {\n        r.n = 2\n        false\n    } {\n        0\n    } else {\n        let o: One = r.n\n        o\n    }\n}",
+        "pub fn c(y: Int) -> Int {\n    let mut r = R(n: y)\n    while r.n == 1 && {\n        r.n += 1\n        true\n    } {\n        let o: One = r.n\n    }\n    0\n}",
+    ] {
+        assert_code(&format!("{decls}\n{body}"), "E0410");
+    }
+    assert_clean(&format!(
+        "{decls}\npub fn d(y: Int) -> Int {{\n    let r = R(n: y)\n    if let 1 = r.n {{\n        let o: One = r.n\n        o\n    }} else {{\n        0\n    }}\n}}"
+    ));
+}

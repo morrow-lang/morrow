@@ -1466,8 +1466,17 @@ impl<'m> Interp<'m> {
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let v = self.eval(scrutinee)?;
+                let mut v = self.eval(scrutinee)?;
+                // A local scrutinee is read again for every arm (as `emit_match` does), so
+                // a failed guard's change to it is seen by the later patterns.
+                let local = match &scrutinee.kind {
+                    ExprKind::Ident(name) if self.lookup(name).is_some() => Some(name),
+                    _ => None,
+                };
                 for arm in arms {
+                    if let Some(now) = local.and_then(|name| self.lookup(name)) {
+                        v = now.clone();
+                    }
                     let mut binds = Vec::new();
                     if pattern_matches(&arm.pattern, &v, &mut binds) {
                         let mark = self.mark()?;

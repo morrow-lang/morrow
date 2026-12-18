@@ -2676,12 +2676,17 @@ impl<'p> Prover<'p, '_, '_> {
         // effects are visible to the arms after it).
         let mut fall = before.clone();
         let mut outs = Vec::with_capacity(arms.len());
+        // `emit_match` reads a local scrutinee slot directly on every arm, so a failed
+        // guard's change to it is seen by the later patterns, which narrow the local.
+        // Any other scrutinee is evaluated once into a temporary that every pattern
+        // tests: its place (a field) still holds that value, so a pattern narrows the
+        // place too, but only until a guard may have changed it.
+        let local = matches!(scrutinee.kind, HirExprKind::Local(_));
+        let root = place(scrutinee).map(|(slot, _)| slot);
+        let mut place_changed = false;
         for arm in arms {
             self.env = fall.clone();
             self.dead = false;
-            // `emit_match` reads a local scrutinee slot directly on every arm rather than
-            // copying it to a temporary, so mutations inside an earlier failing guard are
-            // observed by subsequent patterns.
             let arm_scrut = if let HirExprKind::Local(slot) = scrutinee.kind {
                 self.env.get(slot).cloned().unwrap_or_else(top)
             } else {
@@ -2690,11 +2695,14 @@ impl<'p> Prover<'p, '_, '_> {
             if !self.bind_pattern(&arm.pattern, &arm_scrut) {
                 continue;
             }
-            self.narrow_by_pattern(scrutinee, &arm.pattern);
+            if local || !place_changed {
+                self.narrow_by_pattern(scrutinee, &arm.pattern);
+            }
             if let Some(guard) = &arm.guard {
                 let g = self.eval(guard, false);
                 let mut effects = BTreeSet::new();
                 assigned_in_expr(guard, &mut effects);
+                place_changed |= root.is_some_and(|r| effects.contains(&r));
                 if !effects.is_empty() && !self.dead && tri(&g) != Tri::True {
                     fall = join_env(&fall, &self.env);
                 }
