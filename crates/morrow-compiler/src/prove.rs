@@ -54,9 +54,9 @@ const PRED_STEP_BUDGET: u32 = 4_000;
 /// nest today (they prove nothing, and assumed facts are precomputed), so this only keeps
 /// the stack bounded if that changes. Past it a predicate is unknown.
 const MAX_PRED_NEST: u32 = 4;
-/// Rounds after the first that a dependency cycle of aliases may share its facts (see
-/// [`Prover::precompute_assumptions`]).
-const CYCLE_ROUNDS: usize = 3;
+/// Predicate assumptions a dependency cycle of aliases may spend sharing its facts, per
+/// member (see [`Prover::precompute_assumptions`]).
+const CYCLE_WORK: usize = 4;
 
 /// Three-valued truth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -782,6 +782,7 @@ impl<'p> Prover<'p, '_, '_> {
     /// those first). The refined fields and enum payloads inside `self` give facts too:
     /// every runtime check validates them before the predicate runs (check.rs
     /// `boundary_checks`, `record_fields_check`), and Morrow code only builds valid values.
+    /// Each walk has a predicate's step budget, past which the walk is redone blindly.
     fn prove_predicates(&mut self) {
         let (g, table) = (self.g, self.table);
         for (idx, pred) in &table.preds {
@@ -792,6 +793,7 @@ impl<'p> Prover<'p, '_, '_> {
             let facts = table.pred_facts.get(idx);
             self.run(&mut |p| {
                 p.start_walk(&entry.name, facts);
+                p.budget = PRED_STEP_BUDGET;
                 let mut this = top();
                 if let Some(parent) = entry.parent {
                     p.assume_refined(&mut this, parent);
@@ -940,25 +942,36 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Compute the facts of a fresh value of every refined alias before any walk: its
     /// parent's facts narrowed by its own predicate, with each alias after its parent and
-    /// after the aliases whose values its predicate gets from calls. Each predicate is
-    /// assumed once, with a function's step budget; if that runs out, what was learned
-    /// so far stands. Nothing here depends on declaration order.
+    /// after the aliases whose values its predicate gets from calls. Each assumption of a
+    /// predicate has a predicate's step budget; if that runs out, what was learned so far
+    /// stands. Nothing here depends on declaration order.
     ///
     /// Aliases on a dependency cycle start from knowing only each other's tags, then share
-    /// the facts of the previous round, up to [`CYCLE_ROUNDS`] times or until nothing
-    /// changes. Every round assumes only facts that already hold, so it never proves more
-    /// than is true, and reading only the previous round keeps it order-independent.
+    /// facts in rounds: each round reassumes the members whose dependencies changed in the
+    /// previous one, reading the previous round's facts, until nothing changes. Facts move
+    /// one edge per round, so the rounds stop after the cycle's length plus one, and a
+    /// round runs only if all its assumptions fit in the cycle's [`CYCLE_WORK`] per
+    /// member. The work is therefore linear in the number of aliases. Every round assumes
+    /// only facts that already hold, so it never proves more than is true, and reading
+    /// only the previous round keeps it order-independent.
     fn precompute_assumptions(&mut self) {
         let table = self.table;
         let deps = self.alias_deps();
         for cycle in dependency_order(&deps) {
             let mut members = cycle.clone();
             // Parents first; a chain's length orders them whatever the declaration order.
-            members.sort_by_key(|a| (self.chain(*a).len(), *a));
-            let cyclic = cycle.len() > 1
-                || cycle
-                    .iter()
-                    .any(|a| deps.get(a).is_some_and(|d| d.contains(a)));
+            members.sort_by_cached_key(|a| (self.chain(*a).len(), *a));
+            let in_cycle: BTreeSet<u32> = cycle.iter().copied().collect();
+            // Members whose facts are computed from each member's.
+            let mut dependents: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+            for (i, alias) in members.iter().enumerate() {
+                for dep in deps.get(alias).into_iter().flatten() {
+                    if in_cycle.contains(dep) {
+                        dependents.entry(*dep).or_default().insert(i);
+                    }
+                }
+            }
+            let cyclic = !dependents.is_empty();
             let mut view: BTreeMap<u32, AVal> = cycle
                 .iter()
                 .map(|&a| {
@@ -967,34 +980,53 @@ impl<'p> Prover<'p, '_, '_> {
                     (a, v)
                 })
                 .collect();
-            let rounds = if cyclic { CYCLE_ROUNDS } else { 0 };
-            for _ in 0..=rounds {
-                self.round_view = Some(view.clone());
-                let mut next: BTreeMap<u32, AVal> = BTreeMap::new();
-                for &alias in &members {
+            let mut stale: BTreeSet<usize> = (0..members.len()).collect();
+            let rounds = if cyclic {
+                cycle.len().saturating_add(1)
+            } else {
+                0
+            };
+            let mut work = cycle.len().saturating_mul(CYCLE_WORK);
+            for round in 0..=rounds {
+                if round > 0 && (stale.is_empty() || stale.len() > work) {
+                    break;
+                }
+                work = work.saturating_sub(stale.len());
+                self.round_view = Some(view);
+                let mut updates: BTreeMap<u32, AVal> = BTreeMap::new();
+                for &alias in stale.iter().filter_map(|&i| members.get(i)) {
                     let parent = self.g.refines.get(&alias).and_then(|e| e.parent);
+                    // A parent on the cycle has this round's facts if it was reassumed.
                     let mut v = parent
-                        .and_then(|p| next.get(&p).or_else(|| self.universal.get(&p)))
+                        .and_then(|p| {
+                            updates
+                                .get(&p)
+                                .or_else(|| self.round_view.as_ref().and_then(|r| r.get(&p)))
+                                .or_else(|| self.universal.get(&p))
+                        })
                         .cloned()
                         .unwrap_or_else(top);
                     if let Some(Some(pred)) = table.preds.get(&alias) {
                         self.steps = 0;
-                        self.budget = FN_STEP_BUDGET;
+                        self.budget = PRED_STEP_BUDGET;
                         self.assume_own(&mut v, alias, pred);
                     }
                     add_tag(&mut v, alias);
-                    next.insert(alias, v);
+                    updates.insert(alias, v);
                 }
-                let settled = next == view;
-                view = next;
-                if settled {
-                    break;
+                view = self.round_view.take().unwrap_or_default();
+                stale.clear();
+                for (alias, v) in updates {
+                    if view.get(&alias) != Some(&v) {
+                        stale.extend(dependents.get(&alias).into_iter().flatten());
+                        view.insert(alias, v);
+                    }
                 }
             }
-            self.round_view = None;
             self.universal.extend(view);
         }
         self.steps = 0;
+        self.budget = FN_STEP_BUDGET;
     }
 
     /// For each refined alias, the aliases its facts are computed from: its parent, and

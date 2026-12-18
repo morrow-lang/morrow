@@ -2809,11 +2809,18 @@ fn declarations_check_nested_defaults_without_a_constructor() {
 
 /// Time to check `text`, which must be clean: the best of three runs.
 fn best_check_time(text: &str) -> std::time::Duration {
+    best_time(text, |diags| assert_eq!(diags, Vec::new()))
+}
+
+/// Time to check `text` (the best of three runs), passing each run's diagnostics to `see`.
+fn best_time(text: &str, see: impl Fn(Vec<Diagnostic>)) -> std::time::Duration {
     (0..3)
         .map(|_| {
             let start = std::time::Instant::now();
-            assert_eq!(diags_with(text), Vec::new());
-            start.elapsed()
+            let diags = diags_with(text);
+            let time = start.elapsed();
+            see(diags);
+            time
         })
         .min()
         .unwrap()
@@ -2840,4 +2847,121 @@ fn aliases_share_long_string_facts() {
         large < small * 8,
         "2,048 aliases took {large:?} against {small:?} for 512"
     );
+}
+
+/// `n` aliases on a cycle through calls: `A0` is between 1 and 5, and each next alias is
+/// at least the previous one's function result, so `A{n-1}` is positive only once the
+/// bound has gone all the way around.
+fn bound_ring(n: usize, order: &[usize]) -> String {
+    use core::fmt::Write as _;
+    let last = n.saturating_sub(1);
+    let mut decls: Vec<String> = vec![format!(
+        "type A0 = Int where self >= 1 && self <= 5 && (self == 1 || self == f{last}())"
+    )];
+    for i in 1..n {
+        decls.push(format!(
+            "type A{i} = Int where self >= f{}() && self <= 5",
+            i.saturating_sub(1)
+        ));
+    }
+    let mut text = String::new();
+    for &i in order {
+        writeln!(text, "{}", decls[i]).unwrap();
+    }
+    writeln!(text, "fn f0() -> A0 {{ 1 }}").unwrap();
+    for i in 1..n {
+        writeln!(text, "fn f{i}() -> A{i} {{ 5 }}").unwrap();
+    }
+    text
+}
+
+/// Facts move one edge around a cycle per round, so a fixed number of rounds lost the
+/// bound of a cycle longer than that: a five-member ring rejected the valid `main`. Rounds
+/// now run until nothing changes, up to the cycle's length plus one.
+#[test]
+fn facts_go_all_the_way_around_a_cycle() {
+    for n in [5, 12] {
+        let forward: Vec<usize> = (0..n).collect();
+        let mut orders = vec![forward.clone(), forward.iter().rev().copied().collect()];
+        orders.push(forward.iter().map(|i| (i + 2) % n).collect());
+        for order in orders {
+            let ring = bound_ring(n, &order);
+            let last = n.saturating_sub(1);
+            assert_clean(&format!(
+                "{ring}pub fn main(x: A{last}) -> Positive {{ x }}"
+            ));
+            // Still only what holds: `A{last}` can be 1.
+            assert_code(
+                &format!(
+                    "type Two = Int where self >= 2\n{ring}pub fn main(x: A{last}) -> Two {{ x }}"
+                ),
+                "E0410",
+            );
+        }
+    }
+}
+
+/// A cycle whose facts change in every round stops when its work runs out, at a fixed
+/// number of assumptions per member, so a long cycle costs time linear in its length.
+#[test]
+fn cycles_whose_facts_keep_changing_check_in_linear_time() {
+    use core::fmt::Write as _;
+    let source = |n: usize| {
+        let mut text = String::new();
+        for i in 0..n {
+            let prev = (i + n).saturating_sub(1) % n;
+            writeln!(
+                text,
+                "type A{i} = Int where self >= f{prev}() + 1 && self <= 1000000"
+            )
+            .unwrap();
+            writeln!(text, "fn f{i}() -> A{i} {{ 1000000 }}").unwrap();
+        }
+        text.push_str("pub fn main() -> Int { 1 }\n");
+        text
+    };
+    // `f{i}` cannot show its result is above `f{prev}`'s, whatever the rounds learned.
+    let errors = |diags: Vec<Diagnostic>| assert!(diags.iter().all(|d| d.code == "E0410"));
+    let small = best_time(&source(100), errors);
+    let large = best_time(&source(400), errors);
+    assert!(
+        large < small * 8,
+        "400 members took {large:?} against {small:?} for 100"
+    );
+}
+
+/// The up-front assumption and the declaration walk of a predicate have a predicate's
+/// step budget, not a function's, so a predicate that exhausts it costs far less than a
+/// function body that does. Four such aliases over a 200-variant enum took 5.8 s; the
+/// alias keeps what it learned before the budget ran out (here `self != V::V0`).
+#[test]
+fn costly_predicates_have_a_predicates_budget() {
+    use core::fmt::Write as _;
+    let cond = |var: &str| {
+        let mut e = format!("{var} == V::V1");
+        for _ in 0..16 {
+            e = format!("(if {e} {{ true }} else {{ true }})");
+        }
+        format!("{var} != V::V0 && {e}")
+    };
+    let variants: Vec<String> = (0..200).map(|i| format!("V{i}")).collect();
+    let mut aliases = format!("enum V {{ {} }}\n", variants.join(", "));
+    let mut functions = aliases.clone();
+    for i in 0..4 {
+        writeln!(aliases, "type A{i} = V where {}", cond("self")).unwrap();
+        writeln!(
+            functions,
+            "pub fn g{i}(v: V) -> Positive {{ if {} {{ 1 }} else {{ 2 }} }}",
+            cond("v")
+        )
+        .unwrap();
+    }
+    aliases.push_str("pub fn main() -> Int { 1 }\n");
+    let (aliases_time, functions_time) = (best_check_time(&aliases), best_check_time(&functions));
+    assert!(
+        aliases_time * 5 < functions_time,
+        "aliases took {aliases_time:?} against {functions_time:?} for functions"
+    );
+    // What was learned stands.
+    assert_code(&format!("{aliases}pub fn bad() -> A0 {{ V::V0 }}"), "E0410");
 }
