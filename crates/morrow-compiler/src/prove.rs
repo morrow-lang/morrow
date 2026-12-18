@@ -1739,8 +1739,16 @@ impl<'p> Prover<'p, '_, '_> {
                     }
                     return value;
                 }
-                let mut v = self.block(block, ret);
+                // A returned `Type.of(x)` is tagged before its return obligations, so the
+                // `ensures` clauses see the same facts as a later use of the value.
+                let of_site = self
+                    .contracts
+                    .is_some_and(|c| c.of_sites.contains_key(&e.span));
+                let mut v = self.block(block, ret && !of_site);
                 self.tag_of_site(e.span, &mut v);
+                if ret && of_site {
+                    self.ret_obligations(&v, e.span);
+                }
                 return v;
             }
             HirExprKind::ListHof { list, kind } => {

@@ -1527,6 +1527,60 @@ fn predicate_bindings_do_not_trust_unvalidated_fields() {
     ));
 }
 
+/// `ensures` clauses see a returned `Type.of(x)` with the same facts as any later use.
+#[test]
+fn ensures_sees_the_payload_of_a_returned_of() {
+    let text = format!(
+        "{POSITIVE}
+// `%` gives no interval, so only the `Some` tag of `Even.of` proves the payload.
+type Even = Int where self % 2 == 0
+
+pub fn tail_of(x: Int) -> Option<Int>
+    ensures match result {{
+        Some(n) => {{ let _: Even = n\n true }},
+        None => true,
+    }}
+{{
+    Even.of(x)
+}}
+
+pub fn early_of(x: Int) -> Option<Int>
+    ensures match result {{
+        Some(n) => {{ let p: Even = n\n p % 2 == 0 }},
+        None => true,
+    }}
+{{
+    if x > 100 {{
+        return Even.of(x - 200)
+    }}
+    if x > 50 {{ Even.of(x) }} else {{ None }}
+}}
+
+pub fn typed(x: Int) -> Option<Even> {{
+    Even.of(x)
+}}
+"
+    );
+    let p = compile(&text);
+    assert_eq!(run(&p, "tail_of", vec![V::Int(2)]), Ok(V::some(V::Int(2))));
+    assert_eq!(run(&p, "tail_of", vec![V::Int(3)]), Ok(V::none()));
+    assert_eq!(
+        run(&p, "early_of", vec![V::Int(250)]),
+        Ok(V::some(V::Int(50)))
+    );
+    assert_eq!(
+        run(&p, "early_of", vec![V::Int(60)]),
+        Ok(V::some(V::Int(60)))
+    );
+    assert_eq!(run(&p, "early_of", vec![V::Int(61)]), Ok(V::none()));
+    assert_eq!(run(&p, "typed", vec![V::Int(1)]), Ok(V::none()));
+    // Without the `Some` narrowing the payload is still unproven.
+    assert_code(
+        "type Even = Int where self % 2 == 0\npub fn bad(x: Int) -> Option<Int>\n    ensures match result {\n        Some(n) => { let _: Even = n\n true },\n        None => true,\n    }\n{\n    Some(x)\n}",
+        "E0410",
+    );
+}
+
 /// Each wildcard binding finds its annotation by span in constant time: checking grows
 /// linearly with the number of bindings.
 #[test]
