@@ -48,12 +48,14 @@ use nested::{item, items};
 const FN_STEP_BUDGET: u32 = 200_000;
 /// Abstract evaluation steps allowed per predicate evaluation.
 const PRED_STEP_BUDGET: u32 = 4_000;
-/// Predicate evaluations and assumptions that may run inside one another (through a call
-/// whose refined result is assumed, or a refinement proven inside a predicate). Each level
-/// can hold an expression at the parser's full nesting depth on the native stack, so this
-/// keeps the prover's stack use small. Past it a predicate is unknown and an assumption
-/// gives only the refinement's tag.
+/// Predicate evaluations that may run inside one another. Each level can hold an
+/// expression at the parser's full nesting depth on the native stack. Evaluations do not
+/// nest today (they prove nothing, and assumed facts are precomputed), so this only keeps
+/// the stack bounded if that changes. Past it a predicate is unknown.
 const MAX_PRED_NEST: u32 = 4;
+/// Rounds after the first that a dependency cycle of aliases may share its facts (see
+/// [`Prover::precompute_assumptions`]).
+const CYCLE_ROUNDS: usize = 3;
 
 /// Three-valued truth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,21 +533,6 @@ enum Verdicts {
     Deferred,
 }
 
-/// One [`Prover::assume_refined`] run for a fresh value: its result and what it depended
-/// on.
-#[derive(Debug, Clone)]
-struct Assumed {
-    value: AVal,
-    /// Aliases whose progress the run consulted.
-    consulted: BTreeSet<u32>,
-    /// Those of them that were in progress (and so gave no facts).
-    blocked: BTreeSet<u32>,
-    /// Whether a constant was being re-checked against an alias in progress.
-    reentry: bool,
-    /// Nesting depth the run started at, if [`MAX_PRED_NEST`] cut it short.
-    cut_at: Option<u32>,
-}
-
 /// A definite failure held back under [`Verdicts::Deferred`], with what to report instead
 /// when not every outcome fails it (`E0410` for a refinement, nothing for a clause).
 #[derive(Debug, Clone)]
@@ -610,20 +597,14 @@ struct Prover<'p, 'g, 'a> {
     /// One shared all-unknown field vector per record length, so materializing a record
     /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
     blank_fields: BTreeMap<usize, PVec<AVal>>,
-    /// Facts of a fresh value of each refined type, computed before any walk in the order
-    /// the aliases depend on each other (see [`Self::precompute_assumptions`]).
+    /// Facts of a fresh value of each refined type, computed before any walk (see
+    /// [`Self::precompute_assumptions`]): the only source of such facts.
     universal: BTreeMap<u32, AVal>,
-    /// The aliases whose `universal` facts are being computed (one dependency cycle).
-    precomputing: BTreeSet<u32>,
-    /// Facts of a fresh value of a refined type that has no `universal` facts (see
-    /// [`Self::assume_refined`]).
-    assumed: BTreeMap<u32, Vec<Assumed>>,
-    /// Aliases whose progress the current [`Self::assume_refined`] run has consulted.
-    consulted: BTreeSet<u32>,
-    /// Predicate evaluations and assumptions in progress (bounded by [`MAX_PRED_NEST`]).
+    /// While a dependency cycle's facts are computed: the facts its members may use of
+    /// each other, from the previous round.
+    round_view: Option<BTreeMap<u32, AVal>>,
+    /// Predicate evaluations in progress (bounded by [`MAX_PRED_NEST`]).
     nest: u32,
-    /// How often [`MAX_PRED_NEST`] cut an evaluation or assumption short.
-    nest_cuts: u32,
     /// Span of each refined alias's predicate, which its inlined checks keep.
     pred_spans: BTreeMap<Span, u32>,
     out: Vec<Diagnostic>,
@@ -666,11 +647,8 @@ pub fn prove_program(
         blind: false,
         blank_fields: BTreeMap::new(),
         universal: BTreeMap::new(),
-        precomputing: BTreeSet::new(),
-        assumed: BTreeMap::new(),
-        consulted: BTreeSet::new(),
+        round_view: None,
         nest: 0,
-        nest_cuts: 0,
         pred_spans: g
             .refines
             .iter()
@@ -888,51 +866,32 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
     ///
-    /// A fresh value takes the alias's precomputed facts. Without them (a run that ran out
-    /// of steps or nesting), the facts depend only on the refinement, on which of the
-    /// aliases the run consults are in progress, on whether a constant is being re-checked
-    /// (`reentry`), and on how deep the run starts if [`MAX_PRED_NEST`] cut it. So each
-    /// such run is kept with those inputs and reused wherever they match.
+    /// A fresh value takes the alias's precomputed facts, so the result never depends on
+    /// the order aliases are declared or used in, and assuming does not nest.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
         let table = self.table;
         let chain = self.chain(refine);
         if self.reentry > 0 && chain.iter().any(|a| self.in_progress.contains(a)) {
             // Re-evaluating a predicate for a constant inside its own proof: a binding of
             // an alias in progress is exactly what is being proven, so it gives no facts.
-            self.consulted.extend(chain.iter().copied());
             return;
         }
-        let fresh = !self.blind && !self.dead && is_unknown(v);
-        if fresh
-            && !self.precomputing.contains(&refine)
-            && let Some(known) = self.universal.get(&refine)
-        {
-            v.clone_from(known);
-            return;
-        }
-        if fresh
-            && let Some(known) = self.assumed.get(&refine).and_then(|runs| {
-                let mut reusable = runs.iter().filter(|run| self.reusable(run));
-                let first = reusable.clone().next();
-                reusable.find(|run| run.cut_at.is_none()).or(first)
-            })
-        {
-            v.clone_from(&known.value);
-            self.consulted.extend(known.consulted.iter().copied());
-            if known.cut_at.is_some() {
-                self.nest_cuts = self.nest_cuts.saturating_add(1);
+        if !self.blind && !self.dead && is_unknown(v) {
+            let known = self
+                .round_view
+                .as_ref()
+                .and_then(|view| view.get(&refine))
+                .or_else(|| self.universal.get(&refine));
+            match known {
+                Some(known) => v.clone_from(known),
+                // Not computed yet: only while precomputing, for an alias that is no
+                // dependency (so this cannot happen); the tag alone is still true.
+                None => add_tag(v, refine),
             }
             return;
         }
-        if self.nest >= MAX_PRED_NEST {
-            self.nest_cuts = self.nest_cuts.saturating_add(1);
-            add_tag(v, refine);
-            return;
-        }
-        let outer = core::mem::take(&mut self.consulted);
-        let cuts = self.nest_cuts;
-        self.consulted.extend(chain.iter().copied());
-        self.nest = self.nest.saturating_add(1);
+        // A value that already has facts: narrow it link by link. The calls in the
+        // predicates find their results' facts precomputed, so this does not nest.
         for &alias in chain.iter().rev() {
             let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
@@ -940,91 +899,93 @@ impl<'p> Prover<'p, '_, '_> {
             if !self.in_progress.insert(alias) {
                 continue;
             }
-            let saved_env = core::mem::take(&mut self.env);
-            let saved_dead = core::mem::replace(&mut self.dead, false);
-            self.env.insert(0, v.clone());
-            self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
+            self.assume_own(v, alias, pred);
             self.in_progress.remove(&alias);
-            if !self.dead
-                && let Some(narrowed) = self.env.remove(0)
-            {
-                *v = narrowed;
-            }
-            self.env = saved_env;
-            self.dead = saved_dead;
         }
         add_tag(v, refine);
-        self.nest = self.nest.saturating_sub(1);
-        if fresh && self.precomputing.is_empty() && !self.over_budget() {
-            let run = Assumed {
-                value: v.clone(),
-                blocked: self
-                    .in_progress
-                    .iter()
-                    .filter(|a| self.consulted.contains(a))
-                    .copied()
-                    .collect(),
-                consulted: self.consulted.clone(),
-                reentry: self.reentry > 0,
-                cut_at: (self.nest_cuts != cuts).then_some(self.nest),
-            };
-            self.assumed.entry(refine).or_default().push(run);
-        }
-        let inner = core::mem::replace(&mut self.consulted, outer);
-        self.consulted.extend(inner);
     }
 
-    /// Compute the facts of a fresh value of every refined alias before any walk, each
-    /// after the aliases its predicates reach through refined call results, so a lookup
-    /// finds them complete whatever order the aliases are declared or used in, and the
-    /// assumption does not nest. Aliases that reach each other (a cycle) know only each
-    /// other's tags, never their facts, so the result does not depend on which is first.
-    /// An alias whose run is cut short (steps or nesting) is left to
-    /// [`Self::assume_refined`] at its use.
+    /// Narrow `v` by the predicate `pred` of `alias` alone (no parent, no tag).
+    fn assume_own(&mut self, v: &mut AVal, alias: u32, pred: &'p HirExpr) {
+        let saved_env = core::mem::take(&mut self.env);
+        let saved_dead = core::mem::replace(&mut self.dead, false);
+        self.env.insert(0, v.clone());
+        self.with_facts(self.table.pred_facts.get(&alias), |p| p.assume(pred, true));
+        if !self.dead
+            && let Some(narrowed) = self.env.remove(0)
+        {
+            *v = narrowed;
+        }
+        self.env = saved_env;
+        self.dead = saved_dead;
+    }
+
+    /// Compute the facts of a fresh value of every refined alias before any walk: its
+    /// parent's facts narrowed by its own predicate, with each alias after its parent and
+    /// after the aliases whose values its predicate gets from calls. Each predicate is
+    /// assumed once, with a function's step budget; if that runs out, what was learned
+    /// so far stands. Nothing here depends on declaration order.
+    ///
+    /// Aliases on a dependency cycle start from knowing only each other's tags, then share
+    /// the facts of the previous round, up to [`CYCLE_ROUNDS`] times or until nothing
+    /// changes. Every round assumes only facts that already hold, so it never proves more
+    /// than is true, and reading only the previous round keeps it order-independent.
     fn precompute_assumptions(&mut self) {
+        let table = self.table;
         let deps = self.alias_deps();
         for cycle in dependency_order(&deps) {
-            let members: BTreeSet<u32> = cycle.iter().copied().collect();
-            for &alias in &cycle {
-                let chain = self.chain(alias);
-                let blocked: Vec<u32> = members
+            let mut members = cycle.clone();
+            // Parents first; a chain's length orders them whatever the declaration order.
+            members.sort_by_key(|a| (self.chain(*a).len(), *a));
+            let cyclic = cycle.len() > 1
+                || cycle
                     .iter()
-                    .filter(|m| !chain.contains(m))
-                    .copied()
-                    .collect();
-                self.in_progress.extend(blocked.iter().copied());
-                self.precomputing.clone_from(&members);
-                // A predicate's own evaluation budget per link: a run that needs more is
-                // left to its uses, rather than paid for twice.
-                self.steps = 0;
-                self.budget =
-                    PRED_STEP_BUDGET.saturating_mul(u32::try_from(chain.len()).unwrap_or(u32::MAX));
-                let cuts = self.nest_cuts;
-                let mut v = top();
-                self.assume_refined(&mut v, alias);
-                self.precomputing.clear();
-                for m in &blocked {
-                    self.in_progress.remove(m);
+                    .any(|a| deps.get(a).is_some_and(|d| d.contains(a)));
+            let mut view: BTreeMap<u32, AVal> = cycle
+                .iter()
+                .map(|&a| {
+                    let mut v = top();
+                    add_tag(&mut v, a);
+                    (a, v)
+                })
+                .collect();
+            let rounds = if cyclic { CYCLE_ROUNDS } else { 0 };
+            for _ in 0..=rounds {
+                self.round_view = Some(view.clone());
+                let mut next: BTreeMap<u32, AVal> = BTreeMap::new();
+                for &alias in &members {
+                    let parent = self.g.refines.get(&alias).and_then(|e| e.parent);
+                    let mut v = parent
+                        .and_then(|p| next.get(&p).or_else(|| self.universal.get(&p)))
+                        .cloned()
+                        .unwrap_or_else(top);
+                    if let Some(Some(pred)) = table.preds.get(&alias) {
+                        self.steps = 0;
+                        self.budget = FN_STEP_BUDGET;
+                        self.assume_own(&mut v, alias, pred);
+                    }
+                    add_tag(&mut v, alias);
+                    next.insert(alias, v);
                 }
-                if !self.over_budget() && self.nest_cuts == cuts {
-                    self.universal.insert(alias, v);
+                let settled = next == view;
+                view = next;
+                if settled {
+                    break;
                 }
             }
+            self.round_view = None;
+            self.universal.extend(view);
         }
-        self.consulted.clear();
         self.steps = 0;
     }
 
-    /// For each refined alias, the aliases that assuming it may assume in turn: the refined
-    /// results of the functions and externs called in the predicates of its chain.
+    /// For each refined alias, the aliases its facts are computed from: its parent, and
+    /// the refined results of the functions and externs called in its own predicate.
     fn alias_deps(&self) -> BTreeMap<u32, BTreeSet<u32>> {
         let mut deps: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-        for &alias in self.g.refines.keys() {
-            let mut out = BTreeSet::new();
-            for link in self.chain(alias) {
-                let Some(Some(pred)) = self.table.preds.get(&link) else {
-                    continue;
-                };
+        for (&alias, entry) in &self.g.refines {
+            let mut out: BTreeSet<u32> = entry.parent.into_iter().collect();
+            if let Some(Some(pred)) = self.table.preds.get(&alias) {
                 visit_expr(pred, &mut |e| match &e.kind {
                     HirExprKind::CallFn { func_idx, .. } => {
                         if let Some(contracts) = usize::try_from(*func_idx)
@@ -1054,17 +1015,6 @@ impl<'p> Prover<'p, '_, '_> {
         deps
     }
 
-    /// Whether recomputing `run` here would see the same inputs, or (for a run cut short
-    /// by [`MAX_PRED_NEST`]) be cut at least as early.
-    fn reusable(&self, run: &Assumed) -> bool {
-        run.reentry == (self.reentry > 0)
-            && run.cut_at.is_none_or(|at| self.nest >= at)
-            && run
-                .consulted
-                .iter()
-                .all(|a| self.in_progress.contains(a) == run.blocked.contains(a))
-    }
-
     /// Evaluate `cond` (no obligations) in a fresh environment holding only `binds`, or in
     /// the current one extended by `binds`.
     fn eval_pred(
@@ -1074,7 +1024,6 @@ impl<'p> Prover<'p, '_, '_> {
         fresh: bool,
     ) -> (Tri, Option<Blame>) {
         if self.nest >= MAX_PRED_NEST {
-            self.nest_cuts = self.nest_cuts.saturating_add(1);
             return (Tri::Unknown, None);
         }
         self.nest = self.nest.saturating_add(1);

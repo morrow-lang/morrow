@@ -2115,6 +2115,98 @@ fn alias_facts_do_not_depend_on_declaration_order() {
     }
 }
 
+/// `E0 = true`, `En = (if E(n-1) { true } else { true })`: costly to assume.
+fn tautology(n: usize) -> String {
+    let mut e = String::from("true");
+    for _ in 0..n {
+        e = format!("(if {e} {{ true }} else {{ true }})");
+    }
+    e
+}
+
+/// A predicate too costly for the old up-front budget left `A6`'s facts to its first use,
+/// where the nesting bound decided by declaration order. Every alias's facts now come from
+/// the up-front computation alone, with a function's budget.
+#[test]
+fn costly_predicates_at_the_end_of_a_chain_do_not_depend_on_order() {
+    let mut types: Vec<String> = (1..6)
+        .map(|i| format!("type A{i} = Int where self == f{i}()"))
+        .collect();
+    types.push(format!(
+        "type A6 = Int where self == 1 && {} == true",
+        tautology(10)
+    ));
+    let fns = "pub fn f0() -> A1 { 1 }\nfn f1() -> A2 { 1 }\nfn f2() -> A3 { 1 }\nfn f3() -> A4 { 1 }\nfn f4() -> A5 { 1 }\nfn f5() -> A6 { 1 }";
+    for reversed in [false, true] {
+        let mut order = types.clone();
+        if reversed {
+            order.reverse();
+        }
+        assert_clean(&format!("{}\n{fns}", order.join("\n")));
+    }
+}
+
+/// Aliases on a dependency cycle first know only each other's tags, then share the facts
+/// of the previous round. Knowing only tags lost `A`'s own bounds, so `B`'s lower bound
+/// (`self >= f()` with `f() -> A`) and the `Positive` return were unprovable.
+#[test]
+fn aliases_on_a_cycle_share_their_facts() {
+    let decls = [
+        "type A = Int where self >= 1 && self <= 5 && (self == 1 || self == g())",
+        "type B = Int where self >= f()",
+    ];
+    let rest = "fn f() -> A { 1 }\nfn g() -> B { 5 }\npub fn main(x: B) -> Positive { x }";
+    for order in [[0, 1], [1, 0]] {
+        let types: Vec<&str> = order.iter().map(|&i| decls[i]).collect();
+        assert_clean(&format!("{}\n{rest}", types.join("\n")));
+    }
+    // Shared facts stay true: `B` is only known to be at least 1.
+    assert_code(
+        &format!(
+            "{}\n{}\nfn f() -> A {{ 1 }}\nfn g() -> B {{ 5 }}\npub fn main(x: B) -> Percent {{ x }}",
+            decls[0], decls[1]
+        ),
+        "E0410",
+    );
+}
+
+/// Each alias's facts start from its parent's, so a costly predicate at the root of a
+/// chain is assumed once, not again for every alias below it.
+#[test]
+fn chain_links_share_their_parents_facts() {
+    use core::fmt::Write as _;
+    let source = |children: usize| {
+        let mut text = format!(
+            "type A0 = Int where self > 0 && {} == true\n",
+            tautology(13)
+        );
+        for i in 1..=12 {
+            writeln!(text, "type A{i} = A{} where true", i - 1).unwrap();
+        }
+        for i in 0..children {
+            writeln!(text, "type B{i} = A12 where true").unwrap();
+        }
+        text.push_str("pub fn main(x: Int) -> Int { x }\n");
+        text
+    };
+    let time = |text: &str| {
+        let start = std::time::Instant::now();
+        assert_eq!(diags_with(text), Vec::new());
+        start.elapsed()
+    };
+    let (few, many) = (source(1), source(64));
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min(time(&few));
+        large = large.min(time(&many));
+    }
+    // About 1.2x now; each child re-assumed `A0` before, about 4x.
+    assert!(
+        large < small * 2,
+        "64 children took {large:?} against {small:?}"
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {
