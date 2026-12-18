@@ -513,6 +513,17 @@ enum Ctx {
     },
 }
 
+/// How a value that definitely breaks a refinement or a `requires` clause is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdicts {
+    /// As a definite violation (`E0410` / `E0412` / `E0420`).
+    Definite,
+    /// While proving the `ensures` bindings for one outcome of a returned `Type.of(x)`:
+    /// the prover cannot tell whether that outcome is possible, so a failing binding is
+    /// unprovable (`E0410`) and a call's `requires` is left to its runtime check.
+    Unprovable,
+}
+
 /// Additional metadata produced during monomorphization and helper synthesis.
 #[derive(Debug, Default)]
 pub struct ProverMeta {
@@ -543,9 +554,8 @@ struct Prover<'p, 'g, 'a> {
     /// Aliases whose predicate is being assumed or evaluated: a predicate that reaches its
     /// own alias again (through a call's refined result) learns nothing from it.
     in_progress: BTreeSet<u32>,
-    /// While walking a returned `Type.of(x)`: its refinement, added to the `Some` payload of
-    /// each value the expansion returns, so the `ensures` clauses see it per outcome.
-    ret_of_tag: Option<u32>,
+    /// How a definite failure is reported (see [`Verdicts`]).
+    verdicts: Verdicts,
     /// Re-entrant predicate evaluations in progress (see `check_refine`).
     reentry: u32,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
@@ -585,7 +595,7 @@ pub fn prove_program(
         contracts: None,
         slot_tys: BTreeMap::new(),
         in_progress: BTreeSet::new(),
-        ret_of_tag: None,
+        verdicts: Verdicts::Definite,
         reentry: 0,
         blind: false,
         out: Vec::new(),
@@ -1023,6 +1033,10 @@ impl<'p> Prover<'p, '_, '_> {
         ctx: &Ctx,
         blame: Option<Blame>,
     ) {
+        if self.verdicts == Verdicts::Unprovable {
+            self.report_unknown(refine, span, ctx);
+            return;
+        }
         let Some(entry) = self.g.refines.get(&alias) else {
             return;
         };
@@ -1139,6 +1153,9 @@ impl<'p> Prover<'p, '_, '_> {
     }
 
     fn report_requires(&mut self, callee: &str, clause: &HirClause, span: Span) {
+        if self.verdicts == Verdicts::Unprovable {
+            return;
+        }
         let message = clause
             .message
             .clone()
@@ -1159,17 +1176,65 @@ impl<'p> Prover<'p, '_, '_> {
         let Some(contracts) = self.contracts else {
             return;
         };
-        let tagged = self.ret_of_tag.map(|refine| {
-            let mut t = v.clone();
-            tag_of_payload(&mut t, refine);
-            t
-        });
-        let v = tagged.as_ref().unwrap_or(v);
+        self.ret_refine_checks(contracts, v, span);
+        self.ensures_obligations(contracts, v);
+        self.ensures_verdicts(contracts, v, span);
+    }
+
+    /// [`Self::ret_obligations`] for a returned `Type.of(x)` result `v` (payload tagged):
+    /// the value checks on `v`, the `ensures` bindings once per outcome, so a fact read
+    /// from `result` in the `Some` case does not mix with the `None` case.
+    fn of_ret_obligations(&mut self, v: &AVal, span: Span) {
+        if !self.checking || self.dead {
+            return;
+        }
+        let Some(contracts) = self.contracts else {
+            return;
+        };
+        let outcomes: Vec<AVal> = match &v.shape {
+            Shape::Variant(map) if map.len() > 1 => map
+                .iter()
+                .map(|(idx, payload)| AVal {
+                    shape: Shape::Variant(BTreeMap::from([(*idx, payload.clone())])),
+                    tags: v.tags.clone(),
+                    defaulted: v.defaulted.clone(),
+                })
+                .collect(),
+            _ => alloc::vec![v.clone()],
+        };
+        self.ret_refine_checks(contracts, v, span);
+        let start = self.out.len();
+        let split = if outcomes.len() > 1 {
+            Verdicts::Unprovable
+        } else {
+            self.verdicts
+        };
+        let saved = core::mem::replace(&mut self.verdicts, split);
+        for outcome in &outcomes {
+            self.ensures_obligations(contracts, outcome);
+        }
+        self.verdicts = saved;
+        // Both outcomes may fail the same binding: report it once.
+        let mut seen: Vec<Diagnostic> = Vec::new();
+        for diag in self.out.split_off(start) {
+            if !seen.contains(&diag) {
+                seen.push(diag);
+            }
+        }
+        self.out.extend(seen);
+        self.ensures_verdicts(contracts, v, span);
+    }
+
+    /// The return type's refinements for returned value `v`.
+    fn ret_refine_checks(&mut self, contracts: &'p HirContracts, v: &AVal, span: Span) {
         self.check_nested(&contracts.nested_return, v, span, &Ctx::Return);
         if let Some(refine) = contracts.ret_refine {
             self.check_refine(refine, v, span, &Ctx::Return);
         }
-        self.ensures_obligations(contracts, v);
+    }
+
+    /// Definite `ensures` failures (E0421) for returned value `v`.
+    fn ensures_verdicts(&mut self, contracts: &'p HirContracts, v: &AVal, span: Span) {
         for clause in &contracts.ensures {
             let (t, _) = self.eval_pred(&clause.cond, &[(contracts.result_slot, v.clone())], false);
             if t == Tri::False {
@@ -1758,17 +1823,18 @@ impl<'p> Prover<'p, '_, '_> {
                     }
                     return value;
                 }
-                // A returned `Type.of(x)` is tagged before the return obligations of each
-                // outcome (`Some` and `None` stay apart), so the `ensures` clauses see the
-                // same facts as a later use of the value.
-                let tag = self
+                // A returned `Type.of(x)` is tagged before its return obligations, so the
+                // `ensures` clauses see the same facts as a later use of the value. Only
+                // the expansion's own result is: a `return` or `?` inside the argument is
+                // checked where it happens, like any other.
+                let of_site = self
                     .contracts
-                    .and_then(|c| c.of_sites.get(&e.span))
-                    .copied();
-                let saved = core::mem::replace(&mut self.ret_of_tag, tag.filter(|_| ret));
-                let mut v = self.block(block, ret);
-                self.ret_of_tag = saved;
+                    .is_some_and(|c| c.of_sites.contains_key(&e.span));
+                let mut v = self.block(block, ret && !of_site);
                 self.tag_of_site(e.span, &mut v);
+                if ret && of_site {
+                    self.of_ret_obligations(&v, e.span);
+                }
                 return v;
             }
             HirExprKind::ListHof { list, kind } => {

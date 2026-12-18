@@ -1577,6 +1577,43 @@ pub fn main(x: Int) -> Option<Int>
     );
 }
 
+/// Only the result of a returned `Type.of(x)` gets its `Some` payload tagged: a `return`
+/// inside the argument is checked like any other. Splitting the result into its outcomes
+/// never turns an outcome the prover cannot rule out into a definite failure.
+#[test]
+fn returned_of_outcomes_are_checked_without_inventing_facts_or_failures() {
+    // `return Some(0)` from inside the argument is not a `Positive.of` result.
+    let diag = assert_code(
+        "pub fn main() -> Option<Positive> {\n    Positive.of(if true { return Some(0) } else { 1 })\n}",
+        "E0410",
+    );
+    assert!(
+        diag.message.starts_with("value does not satisfy"),
+        "{diag:#?}"
+    );
+    assert_code(
+        "pub fn main() -> Option<Int>\n    ensures match result { Some(n) => { let _: Positive = n\n true }, None => true }\n{\n    Positive.of(if true { return Some(0) } else { 1 })\n}",
+        "E0410",
+    );
+    // `positive` is opaque to the prover, so `None` is possible as far as it knows: the
+    // postcondition is unknown (checked at runtime), not definitely broken.
+    let text = "fn positive(n: Int) -> Bool { n > 0 }\ntype P = Int where positive(self)\npub fn main() -> Option<Int>\n    ensures result != None\n{\n    P.of(1)\n}";
+    assert_clean(text);
+    let p = compile(text);
+    assert_eq!(run(&p, "main", vec![]), Ok(V::some(V::Int(1))));
+    // A binding that fails only on one outcome is unprovable, not a definite violation.
+    let diag = assert_code(
+        "fn positive(n: Int) -> Bool { n > 0 }\ntype P = Int where positive(self)\npub fn main() -> Option<Int>\n    ensures {\n        let _: Positive = result.unwrap_or(0)\n        true\n    }\n{\n    P.of(1)\n}",
+        "E0410",
+    );
+    assert!(diag.message.starts_with("cannot prove"), "{diag:#?}");
+    // A result that definitely breaks the postcondition is still reported.
+    assert_code(
+        "pub fn main() -> Option<Int>\n    ensures result == None\n{\n    Positive.of(1)\n}",
+        "E0421",
+    );
+}
+
 /// Values entering from the host are checked inside out: a record's refined fields before
 /// the predicate of the alias it has, so a predicate (and every function it calls) only
 /// sees validated fields. An invalid field traps `AssertionFailed` at the field check.

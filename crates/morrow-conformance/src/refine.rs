@@ -1608,7 +1608,15 @@ impl Gen {
             // `ensures` over an `Option` result: a returned `T.of(n)` has a `T` payload,
             // and so has `Some(n)` behind the guard.
             let of = if t == IntAlias::Ap { IntAlias::A } else { t };
-            let body = if early {
+            let body = if early && self.rng.chance(50) {
+                // The early return sits inside the `T.of` argument: it is not a `T.of`
+                // result and gets no `T` payload for free.
+                format!(
+                    "    {}.of(if {} {{ return Some(n) }} else {{ n }})\n",
+                    of.name(),
+                    g.render("n")
+                )
+            } else if early {
                 format!(
                     "    if {} {{\n        return Some(n)\n    }}\n    {}.of(n)\n",
                     g.render("n"),
@@ -2691,6 +2699,7 @@ mod tests {
         let mut option = false;
         let mut field = false;
         let mut unwrapped = false;
+        let mut inside = false;
         for seed in 0..300 {
             let src = generate(seed, None).source;
             clause |= src.contains("requires {") || src.contains("ensures {");
@@ -2698,11 +2707,12 @@ mod tests {
             export |= src.contains("q: QW");
             option |= src.contains("ensures match result");
             unwrapped |= src.contains("let u = result.unwrap_or(0)");
+            inside |= src.contains(" { return Some(n) } else { n })");
             field |= src.contains("type QW = R where");
         }
         assert!(
-            clause && predicate && export && option && unwrapped && field,
-            "{clause} {predicate} {export} {option} {unwrapped} {field}"
+            clause && predicate && export && option && unwrapped && inside && field,
+            "{clause} {predicate} {export} {option} {unwrapped} {inside} {field}"
         );
     }
 
