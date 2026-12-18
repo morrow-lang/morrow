@@ -474,8 +474,9 @@ enum Extra {
     Rec,
     /// `q: QW`, where the predicate of `QW` binds a refined `let`.
     Pred,
-    /// `q: QW` with `type QW = R where ...`, whose predicate binds the refined field `a`,
-    /// which the export prologue validates only after the predicate.
+    /// `q: QW` with `type QW = R where ...`, whose predicate binds the refined field `a`
+    /// (directly or in a helper it calls). The export prologue validates `a` first, so
+    /// the binding holds even without a guard.
     PredRec,
 }
 
@@ -1883,13 +1884,28 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
     if extra == Extra::PredRec {
         let guard = g.int_guard(IntAlias::A);
         let guarded = g.rng.chance(50);
-        let bind = g.let_binding(IntAlias::A);
+        let plain = g.let_binding(IntAlias::A);
+        // Dividing by the bound field traps DivisionByZero if a predicate ever ran on an
+        // unvalidated `a == 0`; the field check traps AssertionFailed first.
+        let divide = g.rng.chance(50);
+        let bind = move |value: &str| {
+            if divide {
+                format!("{{\n        let dv: A = {value}\n        100 / dv >= 0\n    }}")
+            } else {
+                plain(value)
+            }
+        };
         let guard = if guarded {
             format!("{} && ", guard.render_in("self.a"))
         } else {
             String::new()
         };
-        let _ = writeln!(src, "type QW = R where {guard}{}", bind("self.a"));
+        if g.rng.chance(50) {
+            let _ = writeln!(src, "type QW = R where {guard}{}", bind("self.a"));
+        } else {
+            let _ = writeln!(src, "fn hq(r: R) -> Bool {}", bind("r.a"));
+            let _ = writeln!(src, "type QW = R where {guard}hq(self)");
+        }
     }
     let mut params = vec![
         format!("x: {}", x_ty.map_or("Int", IntAlias::name)),

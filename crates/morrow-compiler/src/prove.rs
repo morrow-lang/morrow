@@ -513,17 +513,6 @@ enum Ctx {
     },
 }
 
-/// Whether a value's refined record fields and enum payloads are known to be validated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fields {
-    /// Every value built in Morrow code or validated at a boundary.
-    Trusted,
-    /// While proving a `where` predicate at its declaration: an export prologue, an extern
-    /// result, or a decode evaluates the predicate before validating the value's refined
-    /// fields, so neither they nor enum payloads give facts.
-    Unvalidated,
-}
-
 /// Additional metadata produced during monomorphization and helper synthesis.
 #[derive(Debug, Default)]
 pub struct ProverMeta {
@@ -554,8 +543,6 @@ struct Prover<'p, 'g, 'a> {
     /// Aliases whose predicate is being assumed or evaluated: a predicate that reaches its
     /// own alias again (through a call's refined result) learns nothing from it.
     in_progress: BTreeSet<u32>,
-    /// Whether refined-field and enum-payload declarations give facts.
-    fields: Fields,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
     /// still visited, and anything not provable from tags and constants is reported.
     blind: bool,
@@ -593,7 +580,6 @@ pub fn prove_program(
         contracts: None,
         slot_tys: BTreeMap::new(),
         in_progress: BTreeSet::new(),
-        fields: Fields::Trusted,
         blind: false,
         out: Vec::new(),
     };
@@ -701,7 +687,9 @@ impl<'p> Prover<'p, '_, '_> {
     /// Prove the obligations inside every refinement predicate once, at its declaration:
     /// annotated `let` bindings and call arguments must hold for every `self` of the base
     /// type that satisfies the refinements the alias is declared over (the runtime checks
-    /// those first).
+    /// those first). The refined fields and enum payloads inside `self` give facts too:
+    /// every runtime check validates them before the predicate runs (check.rs
+    /// `boundary_checks`, `record_fields_check`), and Morrow code only builds valid values.
     fn prove_predicates(&mut self) {
         let (g, table) = (self.g, self.table);
         for (idx, pred) in &table.preds {
@@ -721,9 +709,7 @@ impl<'p> Prover<'p, '_, '_> {
                 }
                 p.env.insert(0, this);
                 p.in_progress.insert(*idx);
-                p.fields = Fields::Unvalidated;
                 let _ = p.eval(pred, false);
-                p.fields = Fields::Trusted;
                 p.in_progress.remove(idx);
             });
         }
@@ -2422,18 +2408,14 @@ impl<'p> Prover<'p, '_, '_> {
         let Ok(i) = usize::try_from(idx) else {
             return top();
         };
-        if self.fields == Fields::Trusted
-            && let Some(shape) = self.g.field_shapes.get(&id).and_then(|c| c.get(&i))
-        {
+        if let Some(shape) = self.g.field_shapes.get(&id).and_then(|c| c.get(&i)) {
             return self.element_facts(shape);
         }
         let mut v = match &record.shape {
             Shape::Record { fields, .. } => fields.get(i).cloned().unwrap_or_else(top),
             _ => top(),
         };
-        if self.fields == Fields::Trusted
-            && let Some(Some(refine)) = self.g.field_refines.get(&id).and_then(|r| r.get(i))
-        {
+        if let Some(Some(refine)) = self.g.field_refines.get(&id).and_then(|r| r.get(i)) {
             add_tag(&mut v, *refine);
         }
         v
@@ -2489,7 +2471,6 @@ impl<'p> Prover<'p, '_, '_> {
                         .g
                         .payload_shapes
                         .get(type_id)
-                        .filter(|_| self.fields == Fields::Trusted)
                         .and_then(|m| m.get(&(*variant_idx, i)))
                         .map_or_else(
                             || payload.get(i).cloned().unwrap_or_else(top),

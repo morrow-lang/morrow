@@ -1499,32 +1499,31 @@ fn predicates_that_reach_their_own_alias_terminate() {
     );
 }
 
-/// An export prologue (and an extern result or a decode) evaluates a record alias's
-/// predicate before the record's refined fields, so a predicate binding may not rely on
-/// them.
+/// Every runtime check validates a value's refined fields and enum payloads before the
+/// predicate of its alias, so a predicate may rely on them like a function body does.
 #[test]
-fn predicate_bindings_do_not_trust_unvalidated_fields() {
+fn predicate_bindings_trust_validated_fields() {
     let record = "record R { n: Positive, xs: List<Positive> = [] }\nenum E { P(Positive), N }\n";
-    for body in [
-        "type Q = R where {\n    let v: Positive = self.n\n    1 / v > 0\n}\npub fn main(x: Q) -> Int { x.n }",
+    let bodies = [
+        "type Q = R where {\n    let v: Positive = self.n\n    100 / v > 1\n}\npub fn main(x: Q) -> Int { x.n }",
         "type Q = R where {\n    let _: Positive = self.n\n    true\n}\npub fn main(x: Q) -> Int { x.n }",
         "type Q = R where self.xs.all(|x| take(x) > 0)\npub fn main(x: Q) -> Int { x.n }",
         "type Q = E where match self {\n    E::P(n) => take(n) > 0,\n    E::N => true,\n}\npub fn main(x: Q) -> Int { 1 }",
-    ] {
-        assert_code(&format!("{record}{body}"), "E0410");
+    ];
+    for body in bodies {
+        assert_clean(&format!("{record}{body}"));
     }
-    // A guard in the predicate itself, or a refined alias it is declared over, establishes
-    // the fact; the runtime checks the inner alias first.
-    assert_clean(&format!(
-        "{record}type Q = R where self.n > 0 && {{\n    let v: Positive = self.n\n    1 / v > 0\n}}\npub fn main(x: Q) -> Int {{ x.n }}"
-    ));
-    assert_clean(&format!(
-        "{record}type P = R where self.n > 2\ntype Q = P where {{\n    let v: Positive = self.n\n    1 / v > 0\n}}\npub fn main(x: Q) -> Int {{ x.n }}"
-    ));
-    // Function bodies still trust validated fields.
-    assert_clean(&format!(
-        "{record}pub fn main(x: R) -> Int {{\n    let v: Positive = x.n\n    take(v)\n}}"
-    ));
+    // The field check runs first: `R(0)` never reaches the division in the predicate.
+    let p = compile(&format!("{POSITIVE}\n{record}{}", bodies[0]));
+    let r = |n: i64| V::Rec(2, vec![V::Int(n), V::List(vec![])]);
+    assert_eq!(run(&p, "main", vec![r(2)]), Ok(V::Int(2)));
+    assert_eq!(run(&p, "main", vec![r(0)]), Err(TRAP.to_owned()));
+    assert_eq!(run(&p, "main", vec![r(100)]), Err(TRAP.to_owned()));
+    // Only refined declarations give facts: a plain `Int` field still needs a guard.
+    assert_code(
+        "record S { n: Int }\ntype Q = S where {\n    let v: Positive = self.n\n    true\n}\npub fn main(x: Q) -> Int { x.n }",
+        "E0410",
+    );
 }
 
 /// Values entering from the host are checked inside out: a record's refined fields before

@@ -1,0 +1,21 @@
+//! call: main(R(0))
+//! expect: trap AssertionFailed
+//! fuel: 16
+//! mem_peak: 160
+// A predicate may rely on the refined fields of `self`: an export prologue checks `R.n: Pos`
+// before the predicate of `Q`, so `R(0)` traps at that check and `1 / v` never divides by
+// zero.
+type Pos = Int where self > 0
+
+record R {
+    n: Pos,
+}
+
+type Q = R where {
+    let v: Pos = self.n
+    100 / v > 1
+}
+
+pub fn main(x: Q) -> Int {
+    x.n
+}
