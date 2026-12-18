@@ -5,8 +5,10 @@
 //! static prover in `morrow-compiler` (`prove.rs`) being sound. This workload generates small
 //! seeded programs around refined aliases over `Int` and `String`, refined record fields and
 //! record aliases, enum payloads, collections of refined elements, `R.of`, `requires` /
-//! `ensures`, and the narrowing forms the prover models (`if`, `match` guards, integer range
-//! patterns, `&&` / `||` chains, early `return`, loops). Guards and literals sit on the
+//! `ensures`, annotated `let` bindings inside `requires` / `ensures` clauses and `where`
+//! predicates (reached through `W.of` and the export prologue), and the narrowing forms the
+//! prover models (`if`, `match` guards, integer range patterns, `&&` / `||` chains, early
+//! `return`, loops). Guards and literals sit on the
 //! predicate boundaries, and every program is paired with a variant that changes exactly one
 //! of them (one constant off by one, one strictness flip, one dropped conjunct), so the prover
 //! is exercised in both directions.
@@ -57,8 +59,10 @@ pub struct KnownIssue {
 /// Prover gaps whose product fix is pending, matched on their exact symptom.
 ///
 /// Remove an entry once the fix lands; the workload then fails if the symptom ever returns.
-/// Empty: the one gap found so far (`let _: Pos = -5` compiled because a wildcard binding got
-/// no slot, so its obligation was never recorded) is fixed in check.rs.
+/// Empty: the gaps found so far are fixed. `let _: Pos = -5` compiled because a wildcard
+/// binding got no slot, so its obligation was never recorded (fixed in check.rs). Annotated
+/// `let` bindings inside contract clauses and `where` predicates were never proven (fixed in
+/// prove.rs).
 pub const KNOWN_ISSUES: &[KnownIssue] = &[];
 
 /// Name of the known issue matching `v`, if any.
@@ -468,6 +472,8 @@ enum Extra {
     OptA,
     ListA,
     Rec,
+    /// `q: QW`, where the predicate of `QW` binds a refined `let`.
+    Pred,
 }
 
 /// A generated program with its input sweep.
@@ -1565,11 +1571,127 @@ impl Gen {
     }
 
     fn snippet(&mut self, ind: &str, top: bool, out: &mut Vec<String>) {
-        if self.rng.chance(70) {
-            self.int_snippet(ind, top, out);
-        } else {
-            self.str_snippet(ind, top, out);
+        match self.rng.below(100) {
+            0..=59 => self.int_snippet(ind, top, out),
+            60..=84 => self.str_snippet(ind, top, out),
+            _ => self.clause_snippet(ind, out),
         }
+    }
+
+    /// An annotated `let` inside a contract clause or a `where` predicate, which only the
+    /// prover checks: a `requires` binding of the guarded parameter, an `ensures` binding
+    /// of `result`, or a predicate binding of `self` reached through `W.of`.
+    fn clause_snippet(&mut self, ind: &str, out: &mut Vec<String>) {
+        let kind = self.rng.below(5);
+        let e = self.int_subject();
+        let e = self.bind_subject(e, ind, out);
+        let h = self.fresh("hc");
+        if kind >= 3 {
+            let w = self.fresh("W");
+            let decl = self.pred_alias(&w);
+            self.helpers.push(decl);
+            self.of_call(&w, &h, &e, ind, out);
+            return;
+        }
+        let t = self.int_alias();
+        let g = self.int_guard(t);
+        let lit = self.int_lit(t);
+        let call_guard = self.rng.chance(50);
+        let early = self.rng.chance(50);
+        let separate = self.rng.chance(50);
+        let bind = self.let_binding(t);
+        if kind == 2 {
+            // `ensures`: `result` is the narrowed parameter or a literal.
+            let body = if early {
+                format!(
+                    "    if !({}) {{\n        return {lit}\n    }}\n    n\n",
+                    g.render("n")
+                )
+            } else {
+                format!("    if {} {{ n }} else {{ {lit} }}\n", g.render("n"))
+            };
+            self.helpers.push(format!(
+                "fn {h}(n: Int) -> Int\n    ensures {}\n{{\n{body}}}\n",
+                bind("result")
+            ));
+            out.push(format!("{ind}acc += {h}({e}) % 1000"));
+            return;
+        }
+        // `requires`: the guard narrows the parameter, in an earlier clause or as the left
+        // operand of `&&`.
+        let clauses = if separate {
+            format!("    requires {}\n    requires {}", g.render("n"), bind("n"))
+        } else {
+            format!("    requires {} && {}", g.render_in("n"), bind("n"))
+        };
+        self.helpers.push(format!(
+            "fn {h}(n: Int) -> Int\n{clauses}\n{{\n    n % 1000\n}}\n"
+        ));
+        if call_guard {
+            out.push(format!("{ind}if {} {{", g.render(&e)));
+            out.push(format!("{ind}    acc += {h}({e})"));
+            out.push(format!("{ind}}}"));
+        } else {
+            out.push(format!("{ind}acc += {h}({e})"));
+        }
+    }
+
+    /// A block binding a value as alias `t`, named or `_`, as a function of the value.
+    fn let_binding(&mut self, t: IntAlias) -> impl Fn(&str) -> String + use<> {
+        let bound = if self.rng.chance(50) {
+            self.fresh("c")
+        } else {
+            String::from("_")
+        };
+        let tail = if bound == "_" {
+            String::from("true")
+        } else {
+            format!("{bound} == {bound}")
+        };
+        let tn = t.name();
+        move |value: &str| {
+            format!("{{\n        let {bound}: {tn} = {value}\n        {tail}\n    }}")
+        }
+    }
+
+    /// Declaration of refined alias `w` whose predicate binds `self` (or a value off by
+    /// one) as a refined alias: over `Int` behind a guard on `self`, or over that alias,
+    /// whose own predicate the runtime checks first.
+    fn pred_alias(&mut self, w: &str) -> String {
+        let t = self.int_alias();
+        let g = self.int_guard(t);
+        let d = self.rng.pick(&[1_i64, -1, 2], 1);
+        let shift = self.knob(18);
+        let bind = self.let_binding(t);
+        if self.rng.chance(50) {
+            format!(
+                "type {w} = Int where {} && {}\n",
+                g.render_in("self"),
+                bind("self")
+            )
+        } else {
+            let value = if shift {
+                format!("self + {d}")
+            } else {
+                String::from("self")
+            };
+            format!("type {w} = {} where {}\n", t.name(), bind(&value))
+        }
+    }
+
+    /// `match W.of(e)`, passing a present value to a helper `h` that takes a `W`.
+    fn of_call(&mut self, w: &str, h: &str, e: &str, ind: &str, out: &mut Vec<String>) {
+        let n = self.fresh("n");
+        self.helpers
+            .push(format!("fn {h}(p: {w}) -> Int {{\n    p % 1000\n}}\n"));
+        out.push(format!("{ind}match {w}.of({e}) {{"));
+        out.push(format!("{ind}    Some({n}) => {{"));
+        out.push(format!("{ind}        acc += {h}({n})"));
+        out.push(format!("{ind}    }}"));
+        out.push(format!("{ind}    None => {{"));
+        out.push(format!("{ind}        acc += 2"));
+        out.push(format!("{ind}    }}"));
+        out.push(format!("{ind}}}"));
     }
 
     // ----- declarations -----------------------------------------------------------------
@@ -1725,8 +1847,15 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
         0 => Extra::OptA,
         1 => Extra::ListA,
         2 => Extra::Rec,
+        3 => Extra::Pred,
         _ => Extra::None,
     };
+    if extra == Extra::Pred {
+        // The export prologue evaluates this predicate on host input; the prover owes its
+        // binding a proof at the declaration.
+        let decl = g.pred_alias("QW");
+        src.push_str(&decl);
+    }
     let mut params = vec![
         format!("x: {}", x_ty.map_or("Int", IntAlias::name)),
         String::from("y: Int"),
@@ -1736,6 +1865,7 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
         Extra::OptA => params.push(String::from("q: Option<A>")),
         Extra::ListA => params.push(String::from("q: List<A>")),
         Extra::Rec => params.push(String::from("q: R")),
+        Extra::Pred => params.push(String::from("q: QW")),
         Extra::None => {}
     }
     if let Some(t) = x_ty {
@@ -1771,6 +1901,7 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
             g.known_ints.push((String::from("q.a"), IntAlias::A));
             g.known_strs.push(String::from("q.t"));
         }
+        Extra::Pred => body.push(String::from("    acc += q % 1000")),
         Extra::None => {}
     }
     let count = g.rng.below_usize(4).saturating_add(2);
@@ -1874,6 +2005,7 @@ fn gen_inputs(g: &mut Gen, extra: Extra) -> Vec<Vec<HostValue>> {
                     ],
                 });
             }
+            Extra::Pred => args.push(HostValue::Int(qa)),
             Extra::None => {}
         }
         out.push(args);
@@ -2087,6 +2219,8 @@ impl Workload5Stats {
             Site::Mutation,
             Site::ExportParam,
             Site::Of,
+            Site::ClauseLet,
+            Site::PredicateLet,
         ] {
             if self.site(site) == 0 {
                 problems.push(format!(
@@ -2118,6 +2252,8 @@ const fn site_key(site: Site) -> &'static str {
         Site::Mutation => "site_mutation",
         Site::ExportParam => "site_export_param",
         Site::Of => "site_of",
+        Site::ClauseLet => "site_clause_let",
+        Site::PredicateLet => "site_predicate_let",
     }
 }
 
@@ -2427,6 +2563,65 @@ mod tests {
         assert!(known_issue(v).is_none());
         let diags = compile_single("main", src).expect_err("`let _: Pos = -5` must not compile");
         assert!(diags.iter().any(|d| d.code == "E0410"), "{:?}", &*diags);
+    }
+
+    #[test]
+    fn clause_and_predicate_let_obligations_are_proven() {
+        let pos = "type Pos = Int where self > 0\n";
+        let cases = [
+            (
+                "fn h(n: Int) -> Int\n    requires {\n        let c: Pos = n\n        true\n    }\n{\n    n\n}\npub fn main(x: Int) -> Int {\n    h(x)\n}\n",
+                Site::ClauseLet,
+                "let c",
+            ),
+            (
+                "fn h(n: Int) -> Int\n    ensures {\n        let _: Pos = result\n        true\n    }\n{\n    n\n}\npub fn main(x: Int) -> Int {\n    h(x)\n}\n",
+                Site::ClauseLet,
+                "let _",
+            ),
+            (
+                "type W = Int where {\n    let c: Pos = self\n    true\n}\npub fn main(x: W) -> Int {\n    x\n}\n",
+                Site::PredicateLet,
+                "let c",
+            ),
+        ];
+        for (body, site, detail) in cases {
+            let src = format!("{pos}{body}");
+            let ast = parse_module(&src).expect("parses");
+            let report =
+                oracle::eval_refined(&ast, "main", &[HostValue::Int(-1)], OracleConfig::default());
+            let [v] = report.violations.as_slice() else {
+                panic!(
+                    "expected one violation in\n{src}\ngot {:?}",
+                    report.violations
+                );
+            };
+            assert_eq!((v.site, v.detail.as_str()), (site, detail), "{src}");
+            assert_eq!(report.obligations.get(&site), Some(&1), "{src}");
+            let diags = compile_single("main", &src).expect_err("the binding must not compile");
+            assert!(diags.iter().any(|d| d.code == "E0410"), "{:?}", &*diags);
+            // A value that satisfies `Pos` is accepted by the oracle at the same site.
+            let held =
+                oracle::eval_refined(&ast, "main", &[HostValue::Int(3)], OracleConfig::default());
+            assert!(held.violations.is_empty(), "{:?}", held.violations);
+        }
+    }
+
+    #[test]
+    fn generator_places_lets_in_clauses_and_predicates() {
+        let mut clause = false;
+        let mut predicate = false;
+        let mut export = false;
+        for seed in 0..200 {
+            let src = generate(seed, None).source;
+            clause |= src.contains("requires {") || src.contains("ensures {");
+            predicate |= src.contains(" where {") || src.contains("&& {\n        let ");
+            export |= src.contains("q: QW");
+        }
+        assert!(
+            clause && predicate && export,
+            "{clause} {predicate} {export}"
+        );
     }
 
     #[test]

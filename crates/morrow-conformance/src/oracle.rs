@@ -84,10 +84,14 @@ pub enum Site {
     ExportParam,
     /// `R.of(x)` smart constructor (runtime check returning `Option<R>`).
     Of,
+    /// Annotated `let` binding inside a `requires` / `ensures` clause.
+    ClauseLet,
+    /// Annotated `let` binding inside a refinement (`where`) predicate.
+    PredicateLet,
 }
 
 impl Site {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Let,
         Self::Param,
         Self::Return,
@@ -98,6 +102,8 @@ impl Site {
         Self::Mutation,
         Self::ExportParam,
         Self::Of,
+        Self::ClauseLet,
+        Self::PredicateLet,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -112,6 +118,8 @@ impl Site {
             Self::Mutation => "mutation",
             Self::ExportParam => "export_param",
             Self::Of => "of",
+            Self::ClauseLet => "clause_let",
+            Self::PredicateLet => "predicate_let",
         }
     }
 
@@ -472,6 +480,7 @@ fn run_module(
         frames: Vec::new(),
         check,
         fn_names: Vec::new(),
+        scope: Scope::Body,
         report: unsupported_report(""),
     };
     let vals: Vec<Val> = args.iter().map(Val::from_host).collect();
@@ -520,6 +529,17 @@ struct Operands {
     pre: Option<std::vec::IntoIter<Val>>,
 }
 
+/// What the oracle is evaluating, which decides the [`Site`] of an annotated `let`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// A function body (also a function called from a clause or predicate).
+    Body,
+    /// A `requires` / `ensures` clause.
+    Clause,
+    /// A refinement predicate.
+    Predicate,
+}
+
 /// A local binding with the type it was declared with (`None` when erased to its base:
 /// unannotated `let`, loop and pattern bindings).
 struct Binding {
@@ -539,6 +559,8 @@ struct Interp<'m> {
     check: bool,
     /// Names of the active functions, innermost last.
     fn_names: Vec<&'m str>,
+    /// What is being evaluated right now.
+    scope: Scope,
     report: RefineReport,
 }
 
@@ -632,7 +654,9 @@ impl<'m> Interp<'m> {
             .collect();
         self.frames.push(frame);
         self.fn_names.push(decl.name.as_str());
+        let scope = core::mem::replace(&mut self.scope, Scope::Body);
         let out = self.eval_fn_body(decl);
+        self.scope = scope;
         self.fn_names.pop();
         self.frames.pop();
         self.depth = self.depth.saturating_sub(1);
@@ -687,8 +711,10 @@ impl<'m> Interp<'m> {
 
     /// Evaluate a contract predicate; `false` traps with `AssertionFailed`.
     fn check_clause(&mut self, pred: &Expr) -> R<()> {
-        let holds = self.eval(pred)?;
-        if bool_of(&holds)? {
+        let scope = core::mem::replace(&mut self.scope, Scope::Clause);
+        let holds = self.eval(pred);
+        self.scope = scope;
+        if bool_of(&holds?)? {
             Ok(())
         } else {
             trap(TrapKind::AssertionFailed)
@@ -905,7 +931,9 @@ impl<'m> Interp<'m> {
             val: v.clone(),
             decl: None,
         }]);
+        let scope = core::mem::replace(&mut self.scope, Scope::Predicate);
         let out = self.eval(pred);
+        self.scope = scope;
         self.frames.pop();
         match out {
             Ok(b) => Ok(Ok(bool_of(&b)?)),
@@ -993,7 +1021,12 @@ impl<'m> Interp<'m> {
             } => {
                 let v = self.eval(value)?;
                 if let Some(t) = ty {
-                    self.conform(Some(t), &v, Site::Let, &format!("let {name}"))?;
+                    let site = match self.scope {
+                        Scope::Body => Site::Let,
+                        Scope::Clause => Site::ClauseLet,
+                        Scope::Predicate => Site::PredicateLet,
+                    };
+                    self.conform(Some(t), &v, site, &format!("let {name}"))?;
                 }
                 if name != "_" {
                     self.bind_typed(name, v, ty.clone())?;
