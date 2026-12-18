@@ -3106,6 +3106,64 @@ fn conditions_that_change_a_place_do_not_narrow_it() {
     ));
 }
 
+/// Each construct nested as deep as the parser allows, inside `&&` chains that do and do
+/// not short-circuit. Scanning a subtree for what it assigns once per enclosing node
+/// visited loop conditions twice, so `while` nesting doubled the work per level (2.5 s at
+/// 27 levels) outside the step budget. Doubling the depth must cost at most a bounded
+/// factor more, plus at most one spent step budget: a condition nested inside conditions
+/// is evaluated again to narrow by it, which the budget caps.
+#[test]
+fn nested_constructs_check_in_bounded_time_per_level() {
+    type Wrap = fn(&str) -> String;
+    let constructs: [(&str, usize, Wrap); 10] = [
+        ("while", 25, |e| format!("{{ while {e} {{ }}\nfalse }}")),
+        ("for", 16, |e| format!("{{ for i in 0..1 {{ let _ = {e} }}\nfalse }}")),
+        ("if", 16, |e| format!("(if {e} {{ true }} else {{ false }})")),
+        ("match", 16, |e| format!("(match {e} {{ true => true, false => false }})")),
+        ("block", 25, |e| format!("{{ let b = {e}\nb }}")),
+        ("and", 50, |e| format!("({e} && true)")),
+        ("or", 50, |e| format!("({e} || false)")),
+        ("closure", 12, |e| format!("[1].any(|v| {e})")),
+        ("update", 10, |e| format!("(R(..r, n: if {e} {{ 1 }} else {{ 0 }}).n > 0)")),
+        ("field", 12, |e| format!("{{ r.n = if {e} {{ 1 }} else {{ 0 }}\nr.n > 0 }}")),
+    ];
+    let program = |wrap: Wrap, depth: usize, seed: &str| {
+        let mut e = seed.to_string();
+        for _ in 0..depth {
+            e = wrap(&e);
+        }
+        format!(
+            "record R {{ n: Int }}
+pub fn main(x: Int) -> Positive {{
+    let mut a = x
+    let mut r = R(n: x)
+    let k = false && true && {e}
+    let j = true && true && {e}
+    if a > 0 {{ a }} else {{ 1 }}
+}}"
+        )
+    };
+    let parses = |diags: Vec<Diagnostic>| assert!(diags.iter().all(|d| d.code != "E0020"), "{diags:#?}");
+    // One function walk that spends its whole step budget.
+    let (_, _, nested_if) = constructs[2];
+    let budget = best_time(&program(nested_if, 16, "x > 0"), parses);
+    for (name, depth, wrap) in constructs {
+        for seed in ["x > 0", "{ a += 1\na > 0 }"] {
+            if name == "closure" && seed.contains('a') {
+                continue; // a lambda cannot assign an outer local
+            }
+            let base = best_time(&program(wrap, 1, seed), parses);
+            let half = best_time(&program(wrap, depth / 2, seed), parses);
+            let full = best_time(&program(wrap, depth, seed), parses);
+            assert!(
+                full < half * 8 + base * 4 + budget * 2,
+                "{name} with `{seed}`: depth {depth} took {full:?}, depth {} took {half:?}",
+                depth / 2
+            );
+        }
+    }
+}
+
 /// Joining or comparing recursive facts visits each pair of shared facts once, and at
 /// most a fixed number of fact nodes in all. Two trees of eight-way enum values built
 /// from copies of one value, six levels deep, took 181 MiB to join; comparing an

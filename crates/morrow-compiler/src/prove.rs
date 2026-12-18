@@ -37,7 +37,7 @@ use crate::check::ContractTable;
 use crate::hir::{
     HirBlock, HirClause, HirContracts, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep,
     HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
-    HirResultHofKind, HirStmt, HirStmtKind, visit_expr,
+    HirResultHofKind, HirStmt, HirStmtKind, visit_block, visit_expr,
 };
 use crate::resolve::{Diags, Globals, RefinedShape};
 mod env;
@@ -378,8 +378,8 @@ fn may_have_obligations(pred: &HirExpr) -> bool {
 }
 
 /// The operands of `left op right` when it is a chain `a op b op c ...` of at least three
-/// operands that assign nothing.
-fn pure_chain<'e>(op: BinOp, left: &'e HirExpr, right: &'e HirExpr) -> Option<Vec<&'e HirExpr>> {
+/// operands. Whether they assign anything is the caller's to check.
+fn chain_operands<'e>(op: BinOp, left: &'e HirExpr, right: &'e HirExpr) -> Option<Vec<&'e HirExpr>> {
     let mut operands = alloc::vec![right];
     let mut rest = left;
     while let HirExprKind::Binary {
@@ -394,13 +394,6 @@ fn pure_chain<'e>(op: BinOp, left: &'e HirExpr, right: &'e HirExpr) -> Option<Ve
     }
     operands.push(rest);
     if operands.len() < 3 {
-        return None;
-    }
-    let mut changed = BTreeSet::new();
-    for operand in &operands {
-        assigned_in_expr(operand, &mut changed);
-    }
-    if !changed.is_empty() {
         return None;
     }
     operands.reverse();
@@ -423,205 +416,158 @@ fn place(e: &HirExpr) -> Option<(u32, Vec<(TypeId, u32)>)> {
     }
 }
 
-/// Slots that `block` may assign, mutate, or bind.
-fn assigned_in_block(block: &HirBlock, out: &mut BTreeSet<u32>) {
-    for stmt in &block.stmts {
-        assigned_in_stmt(stmt, out);
-    }
-    if let Some(tail) = &block.tail {
-        assigned_in_expr(tail, out);
-    }
+/// What an expression or block may write. The prover asks this of conditions, guards,
+/// operands and loop bodies while it walks them, so it is computed in one pass per
+/// subtree (each node once) and kept per expression (see [`Prover::writes`]).
+#[derive(Default)]
+struct Writes {
+    /// Slots it may assign, mutate in place, or bind.
+    slots: BTreeSet<u32>,
 }
 
-fn assigned_in_stmt(stmt: &HirStmt, out: &mut BTreeSet<u32>) {
-    match &stmt.kind {
-        HirStmtKind::Let { slot, value } => {
-            if let Some(slot) = slot {
-                out.insert(*slot);
-            }
-            assigned_in_expr(value, out);
-        }
-        HirStmtKind::Assign { target, value, .. } => {
-            out.insert(target.root_slot);
-            assigned_in_place(target, out);
-            assigned_in_expr(value, out);
-        }
-        HirStmtKind::ForList {
-            item_slot,
-            list,
-            body,
-        } => {
-            out.insert(*item_slot);
-            assigned_in_expr(list, out);
-            assigned_in_block(body, out);
-        }
-        HirStmtKind::ForListIndexed {
-            index_slot,
-            item_slot,
-            list,
-            body,
-        } => {
-            out.insert(*index_slot);
-            out.insert(*item_slot);
-            assigned_in_expr(list, out);
-            assigned_in_block(body, out);
-        }
-        HirStmtKind::ForMap {
-            key_slot,
-            val_slot,
-            map,
-            body,
-        } => {
-            out.insert(*key_slot);
-            out.insert(*val_slot);
-            assigned_in_expr(map, out);
-            assigned_in_block(body, out);
-        }
-        HirStmtKind::ForRange {
-            var_slot,
-            start,
-            end,
-            body,
-        }
-        | HirStmtKind::ForRangeInclusive {
-            var_slot,
-            start,
-            end,
-            body,
-        } => {
-            out.insert(*var_slot);
-            assigned_in_expr(start, out);
-            assigned_in_expr(end, out);
-            assigned_in_block(body, out);
-        }
-        HirStmtKind::While { cond, body } => {
-            assigned_in_expr(cond, out);
-            assigned_in_block(body, out);
-        }
-        HirStmtKind::Assert { cond: e }
-        | HirStmtKind::Expr(e)
-        | HirStmtKind::Fail { message: e }
-        | HirStmtKind::Return(Some(e)) => assigned_in_expr(e, out),
-        HirStmtKind::AssertEq { left, right } => {
-            assigned_in_expr(left, out);
-            assigned_in_expr(right, out);
-        }
-        HirStmtKind::Break | HirStmtKind::Continue | HirStmtKind::Return(None) => {}
+impl Writes {
+    fn of_expr(expr: &HirExpr) -> Self {
+        let mut w = Self::default();
+        visit_expr(expr, &mut |e| w.node(e));
+        w
     }
-}
 
-fn assigned_in_place(place: &HirLValue, out: &mut BTreeSet<u32>) {
-    for step in &place.steps {
-        match step {
-            HirLValueStep::Field { .. } => {}
-            HirLValueStep::ListIndex { index: e, .. } | HirLValueStep::MapIndex { key: e, .. } => {
-                assigned_in_expr(e, out);
+    fn of_block(block: &HirBlock) -> Self {
+        let mut w = Self::default();
+        w.stmts(block);
+        visit_block(block, &mut |e| w.node(e));
+        w
+    }
+
+    fn bind(&mut self, slot: u32) {
+        self.slots.insert(slot);
+    }
+
+    fn write(&mut self, target: &HirLValue) {
+        self.slots.insert(target.root_slot);
+    }
+
+    /// The effects of one expression node that [`visit_expr`] does not reach on its own:
+    /// the statements of the blocks it holds, its bindings, and in-place mutations. Its
+    /// nested expressions are visited by the caller's [`visit_expr`].
+    fn node(&mut self, e: &HirExpr) {
+        match &e.kind {
+            HirExprKind::MutMethod { target, .. } => self.write(target),
+            HirExprKind::Block(block)
+            | HirExprKind::If {
+                then_block: block, ..
+            } => self.stmts(block),
+            HirExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.pattern(&arm.pattern);
+                }
             }
+            HirExprKind::ListHof { kind, .. } => match kind {
+                HirListHofKind::Fold {
+                    acc_slot,
+                    item_slot,
+                    ..
+                } => {
+                    self.bind(*acc_slot);
+                    self.bind(*item_slot);
+                }
+                HirListHofKind::Map { item_slot, .. }
+                | HirListHofKind::Filter { item_slot, .. }
+                | HirListHofKind::Any { item_slot, .. }
+                | HirListHofKind::All { item_slot, .. }
+                | HirListHofKind::Find { item_slot, .. }
+                | HirListHofKind::FlatMap { item_slot, .. }
+                | HirListHofKind::SortByKey { item_slot, .. }
+                | HirListHofKind::GroupBy { item_slot, .. } => self.bind(*item_slot),
+            },
+            HirExprKind::OptionHof { kind, .. } => match kind {
+                HirOptionHofKind::Map { val_slot, .. }
+                | HirOptionHofKind::AndThen { val_slot, .. } => self.bind(*val_slot),
+                HirOptionHofKind::OkOr { .. } => {}
+            },
+            HirExprKind::ResultHof { kind, .. } => match kind {
+                HirResultHofKind::Map { val_slot, .. }
+                | HirResultHofKind::AndThen { val_slot, .. } => self.bind(*val_slot),
+                HirResultHofKind::MapErr { err_slot, .. } => self.bind(*err_slot),
+            },
+            _ => {}
         }
     }
-}
 
-fn assigned_in_expr(expr: &HirExpr, out: &mut BTreeSet<u32>) {
-    visit_expr(expr, &mut |e| match &e.kind {
-        HirExprKind::MutMethod { target, .. } => {
-            out.insert(target.root_slot);
-        }
-        HirExprKind::Block(block) => {
-            for stmt in &block.stmts {
-                assigned_shallow(stmt, out);
+    /// Bindings and assignment targets of `block`'s statements and, recursively, of the
+    /// loop bodies among them (statements only: the caller visits their expressions).
+    fn stmts(&mut self, block: &HirBlock) {
+        for stmt in &block.stmts {
+            match &stmt.kind {
+                HirStmtKind::Let { slot, .. } => {
+                    if let Some(slot) = slot {
+                        self.bind(*slot);
+                    }
+                }
+                HirStmtKind::Assign { target, .. } => self.write(target),
+                HirStmtKind::ForList {
+                    item_slot, body, ..
+                } => {
+                    self.bind(*item_slot);
+                    self.stmts(body);
+                }
+                HirStmtKind::ForListIndexed {
+                    index_slot,
+                    item_slot,
+                    body,
+                    ..
+                } => {
+                    self.bind(*index_slot);
+                    self.bind(*item_slot);
+                    self.stmts(body);
+                }
+                HirStmtKind::ForMap {
+                    key_slot,
+                    val_slot,
+                    body,
+                    ..
+                } => {
+                    self.bind(*key_slot);
+                    self.bind(*val_slot);
+                    self.stmts(body);
+                }
+                HirStmtKind::ForRange { var_slot, body, .. }
+                | HirStmtKind::ForRangeInclusive { var_slot, body, .. } => {
+                    self.bind(*var_slot);
+                    self.stmts(body);
+                }
+                HirStmtKind::While { body, .. } => self.stmts(body),
+                HirStmtKind::Assert { .. }
+                | HirStmtKind::AssertEq { .. }
+                | HirStmtKind::Expr(_)
+                | HirStmtKind::Fail { .. }
+                | HirStmtKind::Return(_)
+                | HirStmtKind::Break
+                | HirStmtKind::Continue => {}
             }
         }
-        HirExprKind::If { then_block, .. } => {
-            for stmt in &then_block.stmts {
-                assigned_shallow(stmt, out);
-            }
-        }
-        HirExprKind::Match { arms, .. } => {
-            for arm in arms {
-                pattern_slots(&arm.pattern, out);
-            }
-        }
-        HirExprKind::ListHof { kind, .. } => match kind {
-            HirListHofKind::Fold {
-                acc_slot,
-                item_slot,
-                ..
-            } => {
-                out.insert(*acc_slot);
-                out.insert(*item_slot);
-            }
-            HirListHofKind::Map { item_slot, .. }
-            | HirListHofKind::Filter { item_slot, .. }
-            | HirListHofKind::Any { item_slot, .. }
-            | HirListHofKind::All { item_slot, .. }
-            | HirListHofKind::Find { item_slot, .. }
-            | HirListHofKind::FlatMap { item_slot, .. }
-            | HirListHofKind::SortByKey { item_slot, .. }
-            | HirListHofKind::GroupBy { item_slot, .. } => {
-                out.insert(*item_slot);
-            }
-        },
-        HirExprKind::OptionHof { kind, .. } => match kind {
-            HirOptionHofKind::Map { val_slot, .. } | HirOptionHofKind::AndThen { val_slot, .. } => {
-                out.insert(*val_slot);
-            }
-            HirOptionHofKind::OkOr { .. } => {}
-        },
-        HirExprKind::ResultHof { kind, .. } => match kind {
-            HirResultHofKind::Map { val_slot, .. } | HirResultHofKind::AndThen { val_slot, .. } => {
-                out.insert(*val_slot);
-            }
-            HirResultHofKind::MapErr { err_slot, .. } => {
-                out.insert(*err_slot);
-            }
-        },
-        _ => {}
-    });
-}
-
-/// Statement effects that [`visit_expr`] does not expose (assignment roots, bindings, and
-/// loop bodies); nested expressions are visited by the caller.
-fn assigned_shallow(stmt: &HirStmt, out: &mut BTreeSet<u32>) {
-    match &stmt.kind {
-        HirStmtKind::Let {
-            slot: Some(slot), ..
-        } => {
-            out.insert(*slot);
-        }
-        HirStmtKind::Assign { target, .. } => {
-            out.insert(target.root_slot);
-        }
-        HirStmtKind::ForList { .. }
-        | HirStmtKind::ForListIndexed { .. }
-        | HirStmtKind::ForMap { .. }
-        | HirStmtKind::ForRange { .. }
-        | HirStmtKind::ForRangeInclusive { .. }
-        | HirStmtKind::While { .. } => assigned_in_stmt(stmt, out),
-        _ => {}
     }
-}
 
-fn pattern_slots(pattern: &HirPattern, out: &mut BTreeSet<u32>) {
-    match &pattern.kind {
-        HirPatternKind::Binding(slot) => {
-            out.insert(*slot);
-        }
-        HirPatternKind::Variant { args, .. } => {
-            for arg in args {
-                pattern_slots(arg, out);
+    fn pattern(&mut self, pattern: &HirPattern) {
+        match &pattern.kind {
+            HirPatternKind::Binding(slot) => self.bind(*slot),
+            HirPatternKind::Variant { args, .. } => {
+                for arg in args {
+                    self.pattern(arg);
+                }
             }
-        }
-        HirPatternKind::Record { fields, .. } => {
-            for (_, p) in fields {
-                pattern_slots(p, out);
+            HirPatternKind::Record { fields, .. } => {
+                for (_, p) in fields {
+                    self.pattern(p);
+                }
             }
-        }
-        HirPatternKind::Or(alts) => {
-            for alt in alts {
-                pattern_slots(alt, out);
+            HirPatternKind::Or(alts) => {
+                for alt in alts {
+                    self.pattern(alt);
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -743,6 +689,15 @@ struct Prover<'p, 'g, 'a> {
     nest: u32,
     /// Span of each refined alias's predicate, which its inlined checks keep.
     pred_spans: BTreeMap<Span, u32>,
+    /// [`Writes`] of each expression and block asked about, by address. Everything the
+    /// prover walks is borrowed for its whole run (field defaults aside: see
+    /// [`Self::prove_element_defaults`]), so an address names one node, and each subtree
+    /// is scanned once however often its node is evaluated.
+    expr_writes: BTreeMap<usize, Rc<Writes>>,
+    block_writes: BTreeMap<usize, Rc<Writes>>,
+    /// Slots of each inlined predicate check that [`Self::tag_checked_self`] tags, by the
+    /// check's address and its contracts' address.
+    checked_selves: BTreeMap<(usize, usize), Rc<BTreeMap<u32, u32>>>,
     out: Vec<Diagnostic>,
 }
 
@@ -791,6 +746,9 @@ pub fn prove_program(
             .iter()
             .map(|(idx, entry)| (entry.refinement.pred.span, *idx))
             .collect(),
+        expr_writes: BTreeMap::new(),
+        block_writes: BTreeMap::new(),
+        checked_selves: BTreeMap::new(),
         out: Vec::new(),
     };
     prover.precompute_assumptions();
@@ -844,7 +802,11 @@ impl<'p> Prover<'p, '_, '_> {
                 self.steps = 0;
                 self.dead = false;
                 self.env.clear();
+                // `expr` is a copy that lives only for this evaluation: its nodes' addresses
+                // may be reused later, so nothing learned about them by address is kept.
+                self.forget_nodes();
                 let value = self.eval(&expr, false);
+                self.forget_nodes();
                 if let Some(shape) = g.field_shapes.get(&id).and_then(|m| m.get(&field))
                     && let Ok(idx) = u32::try_from(field)
                 {
@@ -1242,6 +1204,33 @@ impl<'p> Prover<'p, '_, '_> {
         self.checking = saved_checking;
         self.blame = saved_blame;
         v
+    }
+
+    /// Drop what is kept per node address (see [`Self::expr_writes`]).
+    fn forget_nodes(&mut self) {
+        self.expr_writes.clear();
+        self.block_writes.clear();
+        self.checked_selves.clear();
+    }
+
+    /// What `expr` may write (computed once per expression, see [`Self::expr_writes`]).
+    fn writes(&mut self, expr: &HirExpr) -> Rc<Writes> {
+        let key = core::ptr::from_ref(expr).addr();
+        Rc::clone(
+            self.expr_writes
+                .entry(key)
+                .or_insert_with(|| Rc::new(Writes::of_expr(expr))),
+        )
+    }
+
+    /// What `block` may write (computed once per block).
+    fn block_writes(&mut self, block: &HirBlock) -> Rc<Writes> {
+        let key = core::ptr::from_ref(block).addr();
+        Rc::clone(
+            self.block_writes
+                .entry(key)
+                .or_insert_with(|| Rc::new(Writes::of_block(block))),
+        )
     }
 
     fn havoc(&mut self, slots: &BTreeSet<u32>) {
@@ -1771,10 +1760,9 @@ impl<'p> Prover<'p, '_, '_> {
                 self.loop_body(body, None, &[(*var_slot, var)]);
             }
             HirStmtKind::While { cond, body } => {
-                let mut slots = BTreeSet::new();
-                assigned_in_block(body, &mut slots);
-                assigned_in_expr(cond, &mut slots);
-                self.havoc(&slots);
+                let (body_writes, cond_writes) = (self.block_writes(body), self.writes(cond));
+                self.havoc(&body_writes.slots);
+                self.havoc(&cond_writes.slots);
                 let _ = self.eval(cond, false);
                 self.loop_body(body, Some(cond), &[]);
             }
@@ -1968,12 +1956,12 @@ impl<'p> Prover<'p, '_, '_> {
         if self.dead {
             return;
         }
-        let mut slots = BTreeSet::new();
-        assigned_in_block(body, &mut slots);
+        let body_writes = self.block_writes(body);
+        self.havoc(&body_writes.slots);
         if let Some(cond) = cond {
-            assigned_in_expr(cond, &mut slots);
+            let cond_writes = self.writes(cond);
+            self.havoc(&cond_writes.slots);
         }
-        self.havoc(&slots);
         let before = self.env.clone();
         for (slot, v) in vars {
             self.env.insert(*slot, v.clone());
@@ -2249,9 +2237,8 @@ impl<'p> Prover<'p, '_, '_> {
                 };
                 self.env = saved;
                 self.dead = false;
-                let mut changed = BTreeSet::new();
-                assigned_in_expr(e, &mut changed);
-                self.havoc(&changed);
+                let changed = self.writes(e);
+                self.havoc(&changed.slots);
                 result
             }
             HirExprKind::ResultHof { res, kind } => {
@@ -2283,9 +2270,8 @@ impl<'p> Prover<'p, '_, '_> {
                 };
                 self.env = saved;
                 self.dead = false;
-                let mut changed = BTreeSet::new();
-                assigned_in_expr(e, &mut changed);
-                self.havoc(&changed);
+                let changed = self.writes(e);
+                self.havoc(&changed.slots);
                 result
             }
             HirExprKind::JsonDecode { input: inner, .. }
@@ -2317,8 +2303,7 @@ impl<'p> Prover<'p, '_, '_> {
         }
         // The body runs any number of times: whatever it may change is unknown in it and
         // after it.
-        let mut changed = BTreeSet::new();
-        match kind {
+        let changed = match kind {
             HirListHofKind::Fold { body, .. }
             | HirListHofKind::Map { body, .. }
             | HirListHofKind::Filter { body, .. }
@@ -2327,9 +2312,9 @@ impl<'p> Prover<'p, '_, '_> {
             | HirListHofKind::Find { body, .. }
             | HirListHofKind::FlatMap { body, .. }
             | HirListHofKind::SortByKey { body, .. }
-            | HirListHofKind::GroupBy { body, .. } => assigned_in_expr(body, &mut changed),
-        }
-        self.havoc(&changed);
+            | HirListHofKind::GroupBy { body, .. } => self.writes(body),
+        };
+        self.havoc(&changed.slots);
         let saved = self.env.clone();
         match kind {
             HirListHofKind::Fold {
@@ -2886,10 +2871,9 @@ impl<'p> Prover<'p, '_, '_> {
             }
             if let Some(guard) = &arm.guard {
                 let g = self.eval(guard, false);
-                let mut effects = BTreeSet::new();
-                assigned_in_expr(guard, &mut effects);
-                place_changed |= root.is_some_and(|r| effects.contains(&r));
-                if !effects.is_empty() && !self.dead && tri(&g) != Tri::True {
+                let effects = self.writes(guard);
+                place_changed |= root.is_some_and(|r| effects.slots.contains(&r));
+                if !effects.slots.is_empty() && !self.dead && tri(&g) != Tri::True {
                     fall = self.join_envs(&fall, &self.env.clone());
                 }
                 if tri(&g) == Tri::False || self.dead {
@@ -3079,7 +3063,9 @@ impl<'p> Prover<'p, '_, '_> {
 
     fn binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) -> AVal {
         if matches!(op, BinOp::And | BinOp::Or)
-            && let Some(operands) = pure_chain(op, left, right)
+            && let Some(operands) = chain_operands(op, left, right)
+            && self.writes(left).slots.is_empty()
+            && self.writes(right).slots.is_empty()
         {
             return self.logic_chain(op, &operands);
         }
@@ -3110,9 +3096,8 @@ impl<'p> Prover<'p, '_, '_> {
                 };
                 self.env = saved_env;
                 self.dead = saved_dead;
-                let mut changed = BTreeSet::new();
-                assigned_in_expr(right, &mut changed);
-                self.havoc(&changed);
+                let changed = self.writes(right);
+                self.havoc(&changed.slots);
                 let result = match (op, lt, rt) {
                     (BinOp::And, Tri::True, x) | (BinOp::Or, Tri::False, x) => x,
                     (BinOp::And, _, Tri::False) => Tri::False,
@@ -3183,18 +3168,25 @@ impl<'p> Prover<'p, '_, '_> {
         else {
             return;
         };
-        let mut selves = BTreeMap::new();
-        visit_expr(right, &mut |e| {
-            if let HirExprKind::Local(slot) = e.kind
-                && let Some(&inner) = contracts
-                    .chain_checks
-                    .get(&slot)
-                    .and_then(|checks| checks.get(&alias))
-            {
-                selves.insert(slot, inner);
-            }
-        });
-        for (slot, inner) in selves {
+        let key = (
+            core::ptr::from_ref(right).addr(),
+            core::ptr::from_ref(contracts).addr(),
+        );
+        let selves = Rc::clone(self.checked_selves.entry(key).or_insert_with(|| {
+            let mut selves = BTreeMap::new();
+            visit_expr(right, &mut |e| {
+                if let HirExprKind::Local(slot) = e.kind
+                    && let Some(&inner) = contracts
+                        .chain_checks
+                        .get(&slot)
+                        .and_then(|checks| checks.get(&alias))
+                {
+                    selves.insert(slot, inner);
+                }
+            });
+            Rc::new(selves)
+        }));
+        for (&slot, &inner) in selves.iter() {
             if let Some(v) = self.env.get(slot) {
                 let mut v = v.clone();
                 add_tag(&mut v, inner);
@@ -3317,9 +3309,7 @@ impl<'p> Prover<'p, '_, '_> {
         if self.dead || self.blind {
             return;
         }
-        let mut changed = BTreeSet::new();
-        assigned_in_expr(cond, &mut changed);
-        if !changed.is_empty() {
+        if !self.writes(cond).slots.is_empty() {
             return;
         }
         self.assume_pure(cond, truth);
