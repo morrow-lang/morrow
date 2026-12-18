@@ -21,8 +21,49 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Every release ships with a long simulation run on its own version. Run
+  # `mise run soak-long` on the release commit and commit the report before tagging.
+  soak-report:
+    name: Check the simulation report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a passing soak report for this version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          WANT="${TAG#v}"
+          python3 - "$WANT" <<'PY'
+          import json, sys, tomllib
+          want = sys.argv[1]
+          report = json.load(open("conformance/soak_report.json"))
+          workspace = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          errors = []
+          if workspace != want:
+              errors.append(f"Workspace version {workspace} does not match tag v{want}.")
+          if report.get("version") != want:
+              errors.append(
+                  f"conformance/soak_report.json comes from {report.get('version')}, not {want}. "
+                  "Run `mise run soak-long` on the release commit and commit the report."
+              )
+          for key in ("total_failures", "coverage_misses"):
+              if report.get(key) != 0:
+                  errors.append(f"conformance/soak_report.json reports {key} = {report.get(key)}.")
+          for error in errors:
+              print(f"::error::{error}")
+          if errors:
+              sys.exit(1)
+          print(f"Soak report for {want}: {report['total_distinct_vm_runs']:,} VM runs, 0 failures.")
+          PY
+
   build:
     name: Build (${{ matrix.target }})
+    needs: [soak-report]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -136,6 +177,7 @@ jobs:
 
   vscode:
     name: Package VS Code (.vsix)
+    needs: [soak-report]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
