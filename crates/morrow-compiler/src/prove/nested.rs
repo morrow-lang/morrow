@@ -2,7 +2,7 @@
 //! Mutation discards inferred facts and retains declared ones only after the
 //! proof obligation on the new value has been checked.
 use super::{
-    AVal, BTreeMap, Ctx, HirLValue, HirLValueStep, Prover, RefinedShape, Shape, Span, TypeRef,
+    AVal, Ctx, HirLValue, HirLValueStep, Prover, RefinedShape, Shape, Span, TypeRef, Variants,
     add_tag, join, of, top,
 };
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
@@ -45,7 +45,7 @@ pub(super) fn collect(acc: &mut Option<AVal>, next: AVal) {
 
 pub(super) fn payload(value: &AVal, branch: u8) -> AVal {
     if let Shape::Variant(map) = &value.shape
-        && let Some(Some(fields)) = map.get(&branch)
+        && let Some(Some(fields)) = map.get(branch)
         && let Some(v) = fields.first()
     {
         v.clone()
@@ -55,17 +55,17 @@ pub(super) fn payload(value: &AVal, branch: u8) -> AVal {
 }
 
 pub(super) fn optional(some: AVal) -> AVal {
-    of(Shape::Variant(Rc::new(BTreeMap::from([
+    of(Shape::Variant(Variants::from_pairs([
         (0, Some(Vec::new())),
         (1, Some(vec![some])),
-    ]))))
+    ])))
 }
 
 pub(super) fn result(ok: AVal, err: AVal) -> AVal {
-    of(Shape::Variant(Rc::new(BTreeMap::from([
+    of(Shape::Variant(Variants::from_pairs([
         (0, Some(vec![ok])),
         (1, Some(vec![err])),
-    ]))))
+    ])))
 }
 
 impl<'p> Prover<'p, '_, '_> {
@@ -135,8 +135,8 @@ impl<'p> Prover<'p, '_, '_> {
                         continue;
                     }
                     let payload = if let Shape::Variant(map) = &v.shape {
-                        let Some(p) = map.get(&branch) else { continue };
-                        p.as_ref().and_then(|a| a.first())
+                        let Some(p) = map.get(branch) else { continue };
+                        p.and_then(|a| a.first())
                     } else {
                         None
                     };
@@ -217,10 +217,10 @@ pub(super) fn unwrap_or(vals: &[AVal], success: u8) -> AVal {
         return top();
     };
 
-    let Some(payload) = map.get(&success) else {
+    let Some(payload) = map.get(success) else {
         return fallback.clone();
     };
-    let Some(inner) = payload.as_ref().and_then(|fields| fields.first()) else {
+    let Some(inner) = payload.and_then(|fields| fields.first()) else {
         return top();
     };
     if map.len() == 1 {

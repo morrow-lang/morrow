@@ -42,8 +42,10 @@ use crate::hir::{
 use crate::resolve::{Diags, Globals, RefinedShape};
 mod env;
 mod nested;
+mod variants;
 use env::{Env, PVec};
 use nested::{item, items};
+use variants::Variants;
 
 /// Abstract evaluation steps allowed per function body.
 const FN_STEP_BUDGET: u32 = 200_000;
@@ -76,10 +78,6 @@ struct StrFacts {
     prefix: Rc<str>,
 }
 
-/// Possible variants of an enum value (see [`Shape::Variant`]), shared so that copying a
-/// value does not copy the set.
-type Variants = Rc<BTreeMap<u8, Option<Vec<AVal>>>>;
-
 /// A record construction site, for fix-its that add an omitted field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Site {
@@ -110,10 +108,7 @@ enum Shape {
         fields: PVec<AVal>,
         site: Option<Site>,
     },
-    /// Possible variants (by index) with facts about their payloads: `Some(facts)` (one per
-    /// payload value; empty for a payload-free variant) or `None` when nothing is known about
-    /// the payload (a variant narrowed from an unknown value). An unknown payload never
-    /// compares equal to anything.
+    /// Possible variants of an enum value, with facts about their payloads.
     Variant(Variants),
 }
 
@@ -155,10 +150,6 @@ fn str_exact(s: &str) -> AVal {
         max_len: Some(len),
         prefix: s,
     }))
-}
-
-fn variants(map: BTreeMap<u8, Option<Vec<AVal>>>) -> Shape {
-    Shape::Variant(Rc::new(map))
 }
 
 const fn tri(v: &AVal) -> Tri {
@@ -262,23 +253,7 @@ fn join(a: &AVal, b: &AVal) -> AVal {
             (Some(a), Some(b)) => Shape::Map(Some(Rc::new((join(&a.0, &b.0), join(&a.1, &b.1))))),
             _ => Shape::Map(a.clone().or_else(|| b.clone())),
         },
-        (Shape::Variant(m1), Shape::Variant(m2)) if Rc::ptr_eq(m1, m2) => {
-            Shape::Variant(Rc::clone(m1))
-        }
-        (Shape::Variant(m1), Shape::Variant(m2)) => {
-            let mut out = (**m1).clone();
-            for (idx, payload) in m2.iter() {
-                let merged = match (out.get(idx), payload) {
-                    (Some(Some(prev)), Some(next)) if prev.len() == next.len() => {
-                        Some(prev.iter().zip(next).map(|(x, y)| join(x, y)).collect())
-                    }
-                    (Some(_), _) => None,
-                    (None, _) => payload.clone(),
-                };
-                out.insert(*idx, merged);
-            }
-            variants(out)
-        }
+        (Shape::Variant(m1), Shape::Variant(m2)) => Shape::Variant(Variants::join(m1, m2)),
         _ => Shape::Top,
     };
     AVal {
@@ -1437,7 +1412,7 @@ impl<'p> Prover<'p, '_, '_> {
             Shape::Variant(map) if map.len() > 1 => map
                 .iter()
                 .map(|(idx, payload)| AVal {
-                    shape: variants(BTreeMap::from([(*idx, payload.clone())])),
+                    shape: Shape::Variant(Variants::one(idx, payload.map(<[AVal]>::to_vec))),
                     tags: v.tags.clone(),
                     defaulted: v.defaulted.clone(),
                 })
@@ -1958,9 +1933,7 @@ impl<'p> Prover<'p, '_, '_> {
                         }
                     }
                 }
-                let mut map = BTreeMap::new();
-                map.insert(*variant_idx, Some(vals));
-                of(variants(map))
+                of(Shape::Variant(Variants::one(*variant_idx, Some(vals))))
             }
             HirExprKind::Unary { op, expr } => {
                 let v = self.eval(expr, false);
@@ -2590,30 +2563,21 @@ impl<'p> Prover<'p, '_, '_> {
         let v = self.eval(inner, false);
         let (fail_possible, payload) = match &v.shape {
             Shape::Variant(map) => (
-                map.contains_key(&fail),
-                map.get(&success).map(|p| {
-                    p.as_ref()
-                        .and_then(|p| p.first().cloned())
-                        .unwrap_or_else(top)
-                }),
+                map.contains(fail),
+                map.get(success)
+                    .map(|p| p.and_then(|p| p.first().cloned()).unwrap_or_else(top)),
             ),
             _ => (true, Some(top())),
         };
         if fail_possible {
             let failure = match &v.shape {
-                Shape::Variant(map) => {
-                    let mut only = BTreeMap::new();
-                    if let Some(p) = map.get(&fail) {
-                        only.insert(fail, p.clone());
-                    }
-                    of(variants(only))
-                }
+                Shape::Variant(map) => of(Shape::Variant(map.only(fail))),
                 // Only the failure variant propagates. An unknown Err payload
                 // still has to meet any obligation on the error branch.
-                _ => of(variants(BTreeMap::from([(
+                _ => of(Shape::Variant(Variants::one(
                     fail,
                     (fail == 0).then(Vec::new),
-                )]))),
+                ))),
             };
             self.ret_obligations(&failure, span);
         }
@@ -2806,9 +2770,9 @@ impl<'p> Prover<'p, '_, '_> {
                 args,
             } => {
                 let payload = match &v.shape {
-                    Shape::Variant(map) => match map.get(variant_idx) {
+                    Shape::Variant(map) => match map.get(*variant_idx) {
                         None => return false,
-                        Some(p) => p.clone().unwrap_or_default(),
+                        Some(p) => p.map(<[AVal]>::to_vec).unwrap_or_default(),
                     },
                     _ => Vec::new(),
                 };
@@ -2856,19 +2820,14 @@ impl<'p> Prover<'p, '_, '_> {
                 let idx = *variant_idx;
                 self.update_place(scrutinee, &mut |v| {
                     let map = match &v.shape {
-                        Shape::Variant(map) if map.len() == 1 && map.contains_key(&idx) => {
+                        Shape::Variant(map) if map.len() == 1 && map.contains(idx) => {
                             return;
                         }
-                        Shape::Variant(map) => map
-                            .get(&idx)
-                            .cloned()
-                            .map(|p| (idx, p))
-                            .into_iter()
-                            .collect(),
-                        _ if count.is_some() => BTreeMap::from([(idx, None)]),
+                        Shape::Variant(map) => map.only(idx),
+                        _ if count.is_some() => Variants::one(idx, None),
                         _ => return,
                     };
-                    v.shape = variants(map);
+                    v.shape = Shape::Variant(map);
                 });
             }
             HirPatternKind::Int(n) => {
@@ -3079,16 +3038,16 @@ impl<'p> Prover<'p, '_, '_> {
             Shape::Int(lo, hi) if lo == hi => Some(lo.to_string()),
             Shape::Bool(b) => Some(b.to_string()),
             Shape::Str(StrFacts { exact: Some(s), .. }) => Some(quote(s)),
-            Shape::Variant(map) if map.len() == 1 => {
-                let (idx, payload) = map.iter().next()?;
-                if !payload.as_ref().is_some_and(Vec::is_empty) {
+            Shape::Variant(map) => {
+                let (idx, payload) = map.single()?;
+                if !payload.is_some_and(<[AVal]>::is_empty) {
                     return None;
                 }
                 match ty {
-                    TypeRef::Option(_) if *idx == 0 => Some(String::from("None")),
+                    TypeRef::Option(_) if idx == 0 => Some(String::from("None")),
                     TypeRef::Enum(id) => match self.g.table.get(*id) {
                         Some(TypeDef::Enum { name, variants }) => {
-                            let variant = variants.get(usize::from(*idx))?;
+                            let variant = variants.get(usize::from(idx))?;
                             Some(if full {
                                 format!("{name}::{}", variant.name)
                             } else {
@@ -3256,28 +3215,23 @@ impl<'p> Prover<'p, '_, '_> {
                     let Shape::Variant(m) = &other.shape else {
                         continue;
                     };
-                    let Some((idx, payload)) = m.iter().next().filter(|_| m.len() == 1) else {
+                    let Some((idx, payload)) = m.single() else {
                         continue;
                     };
                     // Only a payload-free variant (`None`, `Visibility::Public`) is a single
                     // value whose inequality rules the variant out; `Some(_)` with an unknown
                     // payload is not.
-                    if !payload.as_ref().is_some_and(Vec::is_empty) {
+                    if !payload.is_some_and(<[AVal]>::is_empty) {
                         continue;
                     }
-                    let idx = *idx;
                     let count = self.variant_count(&place_expr.ty);
                     self.update_place(place_expr, &mut |v| match &mut v.shape {
-                        Shape::Variant(map) => {
-                            if map.contains_key(&idx) {
-                                Rc::make_mut(map).remove(&idx);
-                            }
-                        }
+                        Shape::Variant(map) => map.remove(idx),
                         _ => {
                             if let Some(n) = count {
-                                v.shape = variants(
-                                    (0..n).filter(|i| *i != idx).map(|i| (i, None)).collect(),
-                                );
+                                let mut map = Variants::any(n);
+                                map.remove(idx);
+                                v.shape = Shape::Variant(map);
                             }
                         }
                     });
@@ -3541,14 +3495,15 @@ fn constant(v: &AVal) -> bool {
 /// Tag the `Some` payload of `Type.of` result `v` with `refine`.
 fn tag_of_payload(v: &mut AVal, refine: u32) {
     if !matches!(v.shape, Shape::Variant(_)) {
-        let mut map = BTreeMap::new();
-        map.insert(0, Some(Vec::new()));
-        map.insert(1, Some(alloc::vec![top()]));
-        v.shape = variants(map);
+        v.shape = Shape::Variant(Variants::from_pairs([
+            (0, Some(Vec::new())),
+            (1, Some(alloc::vec![top()])),
+        ]));
     }
     if let Shape::Variant(map) = &mut v.shape
-        && let Some(entry) = Rc::make_mut(map).get_mut(&1)
-        && let Some(payload) = entry.get_or_insert_with(|| alloc::vec![top()]).get_mut(0)
+        && let Some(payload) = map
+            .payload_mut(1, || alloc::vec![top()])
+            .and_then(|p| p.get_mut(0))
     {
         add_tag(payload, refine);
     }
@@ -3606,9 +3561,9 @@ fn is_constant(v: &AVal) -> bool {
         Shape::Bool(_) => true,
         Shape::Int(lo, hi) => lo == hi,
         Shape::Str(f) => f.exact.is_some(),
-        Shape::Variant(m) => {
-            m.len() == 1 && m.values().all(|p| p.as_ref().is_some_and(Vec::is_empty))
-        }
+        Shape::Variant(m) => m
+            .single()
+            .is_some_and(|(_, p)| p.is_some_and(<[AVal]>::is_empty)),
         _ => false,
     }
 }
@@ -3666,22 +3621,10 @@ fn equal(l: &AVal, r: &AVal) -> Tri {
             _ => Tri::Unknown,
         },
         (Shape::Variant(m1), Shape::Variant(m2)) => {
-            let (small, large) = if m1.len() <= m2.len() {
-                (m1, m2)
-            } else {
-                (m2, m1)
-            };
-            if small.keys().all(|k| !large.contains_key(k)) {
+            if m1.disjoint(m2) {
                 return Tri::False;
             }
-            let single = |m: &BTreeMap<u8, Option<Vec<AVal>>>| {
-                if m.len() == 1 {
-                    m.iter().next().map(|(k, p)| (*k, p.clone()))
-                } else {
-                    None
-                }
-            };
-            let (Some((lv, lp)), Some((rv, rp))) = (single(m1), single(m2)) else {
+            let (Some((lv, lp)), Some((rv, rp))) = (m1.single(), m2.single()) else {
                 return Tri::Unknown;
             };
             if lv != rv {
@@ -3692,7 +3635,7 @@ fn equal(l: &AVal, r: &AVal) -> Tri {
             match (lp, rp) {
                 (Some(lp), Some(rp)) if lp.len() == rp.len() => {
                     let mut out = Tri::True;
-                    for (lx, rx) in lp.iter().zip(&rp) {
+                    for (lx, rx) in lp.iter().zip(rp) {
                         match equal(lx, rx) {
                             Tri::False => return Tri::False,
                             Tri::Unknown => out = Tri::Unknown,

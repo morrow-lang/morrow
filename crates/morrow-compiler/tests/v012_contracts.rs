@@ -2965,3 +2965,27 @@ fn costly_predicates_have_a_predicates_budget() {
     // What was learned stands.
     assert_code(&format!("{aliases}pub fn bad() -> A0 {{ V::V0 }}"), "E0410");
 }
+
+/// Copying, narrowing and joining an enum value cost the same whatever the size of its
+/// enum. Each step of a walk copied or rebuilt the set of possible variants before, so a
+/// function over a 200-variant enum took about thirteen times as long as over three.
+#[test]
+fn enum_facts_cost_the_same_for_wide_enums() {
+    let source = |count: usize| {
+        let variants: Vec<String> = (0..count).map(|i| format!("V{i}")).collect();
+        let mut cond = String::from("v == V::V1");
+        for _ in 0..12 {
+            cond = format!("(if {cond} {{ true }} else {{ true }})");
+        }
+        format!(
+            "enum V {{ {} }}\npub fn g(v: V) -> Positive {{ if v != V::V0 && {cond} {{ 1 }} else {{ 2 }} }}\n",
+            variants.join(", ")
+        )
+    };
+    let narrow = best_check_time(&source(3));
+    let wide = best_check_time(&source(200));
+    assert!(
+        wide < narrow * 2,
+        "200 variants took {wide:?} against {narrow:?} for 3"
+    );
+}
