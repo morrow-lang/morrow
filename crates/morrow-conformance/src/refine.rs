@@ -1443,12 +1443,18 @@ impl Gen {
                 self.rng.pick(&cands, 0).to_string()
             }
         };
-        let change = match self.rng.below(3) {
+        // The place itself, a record holding it, the whole local, or a sibling field
+        // (which leaves the place as it was).
+        let nested = place.ends_with(".inner.n");
+        let root = place.split('.').next().unwrap_or_default().to_string();
+        let change = match self.rng.below(6) {
             0 => format!("{place} += {d}"),
-            1 if !local && place.ends_with(".inner.n") => {
-                let root = place.trim_end_matches(".inner.n");
-                format!("{root}.inner = R(a: {lit_a}, n: {place} + {d})")
-            }
+            1 if nested => format!("{root}.inner = R(a: {lit_a}, n: {place} + {d})"),
+            2 if nested => format!("{root} = O(inner: R(a: {lit_a}, n: {d}))"),
+            2 if !local => format!("{root} = R(a: {lit_a}, n: {d})"),
+            3 if nested && self.rng.chance(50) => format!("{root}.k += {d}"),
+            3 if nested => format!("{root}.inner.a = {}", self.int_lit(IntAlias::A)),
+            3 if !local => format!("{root}.a = {}", self.int_lit(IntAlias::A)),
             _ => format!("{place} = {d}"),
         };
         let truth = if self.rng.chance(80) {
@@ -2791,7 +2797,7 @@ mod tests {
     /// that violate `A` at runtime (70 of 5,000 seeds).
     #[test]
     fn generator_changes_the_scrutinee_place_in_guards() {
-        let (mut field, mut nested, mut local) = (false, false, false);
+        let (mut field, mut nested, mut local, mut sibling) = (false, false, false, false);
         for seed in 0..500 {
             let src = generate(seed, None).source;
             for (i, line) in src.lines().enumerate() {
@@ -2800,9 +2806,11 @@ mod tests {
                 };
                 let place = place.trim_end_matches(" {");
                 let guard = src.lines().nth(i + 2).unwrap_or_default().trim();
-                if !guard.starts_with(place) && !guard.starts_with(place.trim_end_matches(".n")) {
+                let root = place.split('.').next().unwrap_or_default();
+                if !guard.starts_with(root) || !src.lines().nth(i + 1).unwrap_or_default().contains(" if {") {
                     continue;
                 }
+                sibling |= guard.contains(".a = ") || guard.contains(".k += ");
                 match place.split('.').count() {
                     1 => local = true,
                     2 => field = true,
@@ -2810,7 +2818,10 @@ mod tests {
                 }
             }
         }
-        assert!(field && nested && local, "{field} {nested} {local}");
+        assert!(
+            field && nested && local && sibling,
+            "{field} {nested} {local} {sibling}"
+        );
     }
 
     #[test]

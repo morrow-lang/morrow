@@ -3000,6 +3000,62 @@ fn enum_facts_cost_the_same_for_wide_enums() {
 /// field holds the new one. The prover narrowed the field by those patterns anyway and
 /// accepted returning `E::B` as `Good`. A local scrutinee is read again for every arm, so
 /// narrowing it stays right.
+/// A guard that writes another field of the scrutinee's record leaves the scrutinee
+/// field as it was, so later patterns still narrow it. A write to the field itself, to a
+/// record containing it, or to the whole local may change it.
+#[test]
+fn guards_that_write_a_sibling_field_keep_the_scrutinee_narrowed() {
+    let job = |write: &str| {
+        format!(
+            "record Job {{ priority: Int, attempts: Int }}
+pub fn priority(n: Int, tries: Int) -> Positive {{
+    let mut j = Job(priority: n, attempts: tries)
+    match j.priority {{
+        1..10 if {{
+            {write}
+            j.attempts > 2
+        }} => 10,
+        1..10 => j.priority,
+        _ => 1,
+    }}
+}}"
+        )
+    };
+    assert_clean(&job("j.attempts += 1"));
+    let program = compile(&format!("{POSITIVE}\n{}", job("j.attempts += 1")));
+    let call = |n: i64, tries: i64| run(&program, "priority", vec![V::Int(n), V::Int(tries)]);
+    assert_eq!(call(5, 0), Ok(V::Int(5)));
+    assert_eq!(call(5, 3), Ok(V::Int(10)));
+    assert_eq!(call(0, 0), Ok(V::Int(1)));
+    // The field itself, and the whole record.
+    assert_code(&job("j.priority -= 10"), "E0410");
+    assert_code(&job("j = Job(priority: 0, attempts: j.attempts + 1)"), "E0410");
+    // A nested field: a sibling keeps the narrowing; the field, its record and the root
+    // do not.
+    let nested = |write: &str| {
+        format!(
+            "record Job {{ priority: Int, attempts: Int }}
+record Queue {{ head: Job, size: Int }}
+pub fn main(n: Int) -> Positive {{
+    let mut q = Queue(head: Job(priority: n, attempts: 0), size: 1)
+    match q.head.priority {{
+        1..10 if {{
+            {write}
+            false
+        }} => 10,
+        1..10 => q.head.priority,
+        _ => 1,
+    }}
+}}"
+        )
+    };
+    assert_clean(&nested("q.head.attempts += 1"));
+    assert_clean(&nested("q.size += 1"));
+    assert_code(&nested("q.head.priority = 0"), "E0410");
+    assert_code(&nested("q.head = Job(priority: 0, attempts: 0)"), "E0410");
+    assert_code(&nested("q = Queue(head: Job(priority: 0, attempts: 0), size: 0)"), "E0410");
+}
+
 #[test]
 fn match_patterns_narrow_a_place_only_until_a_guard_changes_it() {
     let decls = "enum E { A, B }\ntype Good = E where self == E::A\nrecord R { e: E }\nrecord O { inner: R }";

@@ -423,6 +423,10 @@ fn place(e: &HirExpr) -> Option<(u32, Vec<(TypeId, u32)>)> {
 struct Writes {
     /// Slots it may assign, mutate in place, or bind.
     slots: BTreeSet<u32>,
+    /// `(root slot, field indices)` of each place it may write: an assignment or in-place
+    /// mutation writes that place or something inside it (an index step ends the path),
+    /// and a binding writes its whole slot.
+    places: BTreeSet<(u32, Vec<u32>)>,
 }
 
 impl Writes {
@@ -439,12 +443,35 @@ impl Writes {
         w
     }
 
+    /// Whether a write may overlap the place `(slot, path)`: the same place, one inside
+    /// it, or one containing it.
+    fn overlaps(&self, slot: u32, path: &[u32]) -> bool {
+        self.places.iter().any(|(root, written)| {
+            let (short, long) = if written.len() <= path.len() {
+                (written.as_slice(), path)
+            } else {
+                (path, written.as_slice())
+            };
+            *root == slot && long.starts_with(short)
+        })
+    }
+
     fn bind(&mut self, slot: u32) {
         self.slots.insert(slot);
+        self.places.insert((slot, Vec::new()));
     }
 
     fn write(&mut self, target: &HirLValue) {
         self.slots.insert(target.root_slot);
+        let path = target
+            .steps
+            .iter()
+            .map_while(|step| match step {
+                HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
+                HirLValueStep::ListIndex { .. } | HirLValueStep::MapIndex { .. } => None,
+            })
+            .collect();
+        self.places.insert((target.root_slot, path));
     }
 
     /// The effects of one expression node that [`visit_expr`] does not reach on its own:
@@ -2851,9 +2878,13 @@ impl<'p> Prover<'p, '_, '_> {
         // guard's change to it is seen by the later patterns, which narrow the local.
         // Any other scrutinee is evaluated once into a temporary that every pattern
         // tests: its place (a field) still holds that value, so a pattern narrows the
-        // place too, but only until a guard may have changed it.
+        // place too, but only until a guard may have written that place, a place inside
+        // it, or one containing it.
         let local = matches!(scrutinee.kind, HirExprKind::Local(_));
-        let root = place(scrutinee).map(|(slot, _)| slot);
+        let scrutinee_place = place(scrutinee).map(|(slot, path)| {
+            let fields: Vec<u32> = path.iter().map(|&(_, field)| field).collect();
+            (slot, fields)
+        });
         let mut place_changed = false;
         for arm in arms {
             self.env = fall.clone();
@@ -2872,7 +2903,9 @@ impl<'p> Prover<'p, '_, '_> {
             if let Some(guard) = &arm.guard {
                 let g = self.eval(guard, false);
                 let effects = self.writes(guard);
-                place_changed |= root.is_some_and(|r| effects.slots.contains(&r));
+                place_changed |= scrutinee_place
+                    .as_ref()
+                    .is_some_and(|(slot, path)| effects.overlaps(*slot, path));
                 if !effects.slots.is_empty() && !self.dead && tri(&g) != Tri::True {
                     fall = self.join_envs(&fall, &self.env.clone());
                 }
