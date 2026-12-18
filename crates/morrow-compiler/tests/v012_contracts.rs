@@ -1654,6 +1654,62 @@ fn many_wildcard_bindings_check_in_linear_time() {
     );
 }
 
+/// An alias chain longer than 64 links is rejected with `E0111` in any declaration order.
+/// Before, aliases resolved earlier were memoized past the depth limit, and the 65th
+/// predicate of a chain was dropped without a diagnostic.
+#[test]
+fn alias_chains_beyond_the_limit_are_rejected_in_any_order() {
+    use core::fmt::Write as _;
+    // `P0 = Int where self > 0`, then each `P(n) = P(n-1) where true` (or a plain alias).
+    let chain = |links: usize, refined: bool, reversed: bool| {
+        let mut decls = vec![String::from("type P0 = Int where self > 0")];
+        for n in 1..=links {
+            let tail = if refined { " where true" } else { "" };
+            decls.push(format!("type P{n} = P{}{tail}", n - 1));
+        }
+        if reversed {
+            decls.reverse();
+        }
+        let mut text = decls.join("\n");
+        writeln!(
+            text,
+            "\nrecord R {{ n: P{links} }}\npub fn host(x: R) -> Int {{ x.n }}"
+        )
+        .unwrap();
+        if refined {
+            writeln!(
+                text,
+                "pub fn of(x: Int) -> Int {{ match P{links}.of(x) {{ Some(n) => n, None => -1 }} }}"
+            )
+            .unwrap();
+        }
+        text
+    };
+    for refined in [true, false] {
+        for reversed in [false, true] {
+            let text = chain(64, refined, reversed);
+            let diags = errors_in(&[("main", &text)]);
+            assert!(
+                diags.iter().any(|d| d.code == "E0111"),
+                "refined {refined}, reversed {reversed}: {diags:#?}"
+            );
+            // At the limit every predicate is kept, the innermost one included.
+            let p = compile(&chain(63, refined, reversed));
+            assert_eq!(
+                run(&p, "host", vec![V::Rec(2, vec![V::Int(0)])]),
+                Err(TRAP.to_owned())
+            );
+            assert_eq!(
+                run(&p, "host", vec![V::Rec(2, vec![V::Int(3)])]),
+                Ok(V::Int(3))
+            );
+            if refined {
+                assert_eq!(run(&p, "of", vec![V::Int(0)]), Ok(V::Int(-1)));
+            }
+        }
+    }
+}
+
 /// Saving and joining the prover's state at each branch costs time for what the branch
 /// changed, not for every local in scope: many branching statements check in near-linear
 /// time.

@@ -1,0 +1,140 @@
+//! expect: diagnostics E0111
+// An alias chain may be at most 64 aliases long, whatever order the aliases are declared in.
+// `P64` is the 65th link; accepting it once dropped the predicate of `P0` without a diagnostic.
+type P0 = Int where self > 0
+
+type P1 = P0 where true
+
+type P2 = P1 where true
+
+type P3 = P2 where true
+
+type P4 = P3 where true
+
+type P5 = P4 where true
+
+type P6 = P5 where true
+
+type P7 = P6 where true
+
+type P8 = P7 where true
+
+type P9 = P8 where true
+
+type P10 = P9 where true
+
+type P11 = P10 where true
+
+type P12 = P11 where true
+
+type P13 = P12 where true
+
+type P14 = P13 where true
+
+type P15 = P14 where true
+
+type P16 = P15 where true
+
+type P17 = P16 where true
+
+type P18 = P17 where true
+
+type P19 = P18 where true
+
+type P20 = P19 where true
+
+type P21 = P20 where true
+
+type P22 = P21 where true
+
+type P23 = P22 where true
+
+type P24 = P23 where true
+
+type P25 = P24 where true
+
+type P26 = P25 where true
+
+type P27 = P26 where true
+
+type P28 = P27 where true
+
+type P29 = P28 where true
+
+type P30 = P29 where true
+
+type P31 = P30 where true
+
+type P32 = P31 where true
+
+type P33 = P32 where true
+
+type P34 = P33 where true
+
+type P35 = P34 where true
+
+type P36 = P35 where true
+
+type P37 = P36 where true
+
+type P38 = P37 where true
+
+type P39 = P38 where true
+
+type P40 = P39 where true
+
+type P41 = P40 where true
+
+type P42 = P41 where true
+
+type P43 = P42 where true
+
+type P44 = P43 where true
+
+type P45 = P44 where true
+
+type P46 = P45 where true
+
+type P47 = P46 where true
+
+type P48 = P47 where true
+
+type P49 = P48 where true
+
+type P50 = P49 where true
+
+type P51 = P50 where true
+
+type P52 = P51 where true
+
+type P53 = P52 where true
+
+type P54 = P53 where true
+
+type P55 = P54 where true
+
+type P56 = P55 where true
+
+type P57 = P56 where true
+
+type P58 = P57 where true
+
+type P59 = P58 where true
+
+type P60 = P59 where true
+
+type P61 = P60 where true
+
+type P62 = P61 where true
+
+type P63 = P62 where true
+
+type P64 = P63 where true
+
+record R {
+    n: P64,
+}
+
+pub fn main(x: R) -> Bool {
+    true
+}

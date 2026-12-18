@@ -715,6 +715,11 @@ pub struct AliasTable<'a> {
     expanded: core::cell::Cell<usize>,
     state: RefCell<Vec<AliasState>>,
     depth: core::cell::Cell<usize>,
+    /// Per alias: the longest chain of aliases its expansion passes through, itself
+    /// included. Memoized, so the chain limit holds whatever order aliases resolve in.
+    levels: RefCell<Vec<usize>>,
+    /// Longest alias chain referenced so far by the expansion being resolved.
+    seen: core::cell::Cell<usize>,
 }
 
 impl<'a> AliasTable<'a> {
@@ -725,8 +730,10 @@ impl<'a> AliasTable<'a> {
             checks: RefCell::default(),
             nested_sizes: RefCell::default(),
             expanded: core::cell::Cell::new(0),
+            levels: RefCell::new(alloc::vec![0; state.len()]),
             state: RefCell::new(state),
             depth: core::cell::Cell::new(0),
+            seen: core::cell::Cell::new(0),
         }
     }
 
@@ -758,6 +765,25 @@ fn expanded_nodes(ty: &TypeRef) -> usize {
     }
 }
 
+/// Report alias `i` as expanding through more than [`MAX_ALIAS_CHAIN`] aliases.
+fn chain_too_long(
+    aliases: &AliasTable<'_>,
+    i: usize,
+    decl: &TypeAliasDecl,
+    diags: &mut Diags<'_>,
+) -> Option<TypeRef> {
+    diags.error(
+        "E0111",
+        decl.span,
+        format!(
+            "type alias `{}` expands through more than {MAX_ALIAS_CHAIN} aliases",
+            decl.name
+        ),
+    );
+    aliases.set(i, AliasState::Done(None));
+    None
+}
+
 /// Resolve (and memoize) the target of type alias `idx`.
 fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Option<TypeRef> {
     let aliases = scope.aliases();
@@ -776,7 +802,11 @@ fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Opti
     }
     let current = aliases.state.borrow().get(i).cloned()?;
     match current {
-        AliasState::Done(target) => return target,
+        AliasState::Done(target) => {
+            let level = aliases.levels.borrow().get(i).copied().unwrap_or(0);
+            aliases.seen.set(aliases.seen.get().max(level));
+            return target;
+        }
         AliasState::Resolving => {
             diags.error_hint(
                 "E0110",
@@ -790,21 +820,24 @@ fn alias_target(scope: &impl TypeScope, idx: u32, diags: &mut Diags<'_>) -> Opti
         AliasState::Unresolved => {}
     }
     if aliases.depth.get() >= MAX_ALIAS_CHAIN {
-        diags.error(
-            "E0111",
-            decl.span,
-            format!(
-                "type alias `{}` expands through more than {MAX_ALIAS_CHAIN} aliases",
-                decl.name
-            ),
-        );
-        aliases.set(i, AliasState::Done(None));
-        return None;
+        return chain_too_long(aliases, i, decl, diags);
     }
     aliases.set(i, AliasState::Resolving);
     aliases.depth.set(aliases.depth.get().saturating_add(1));
+    let outer = aliases.seen.replace(0);
     let target = resolve_type_in(scope, module, &decl.ty, diags);
+    let level = aliases.seen.get().saturating_add(1);
+    aliases.seen.set(outer.max(level));
     aliases.depth.set(aliases.depth.get().saturating_sub(1));
+    if let Some(slot) = aliases.levels.borrow_mut().get_mut(i) {
+        *slot = level;
+    }
+    // Aliases resolved earlier are memoized, so the recursion depth above can stay small
+    // for a long chain; the chain length itself must respect the limit, or a consumer
+    // that walks at most MAX_ALIAS_CHAIN links (`refine_chain`) would drop predicates.
+    if level > MAX_ALIAS_CHAIN && target.is_some() {
+        return chain_too_long(aliases, i, decl, diags);
+    }
     // A cycle detected below marked this alias `Done(None)` already; keep that verdict.
     let final_target = match aliases.state.borrow().get(i) {
         Some(AliasState::Done(None)) => None,

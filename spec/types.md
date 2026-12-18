@@ -23,6 +23,7 @@
 - Nominal types have declaration identity (`(module, name)`).
 - Recursive records and enums must admit a finite value. Start with scalars, empty lists and maps, and `None`. A record or variant becomes possible when all its fields are possible. An enum needs one possible variant and a `Result` needs either branch. Repeat until no type changes. This test considers shapes after erasing refinements. Reject each cyclic declaration still missing a finite value (`E0110`). An empty enum supplies no base case. Acyclic empty enums remain legal.
 - For example, `record Section { children: List<Section> }` can end in `[]`. Mutual recursion through `Option` can end in `None`. Both `record Loop { next: Loop }` and `enum Loop { More(Loop) }` would require infinitely many values. Alias expansion cycles and cycles in omitted field defaults also fail with `E0110`. Values are immutable snapshots with no back edges.
+- **Max alias chain:** 64 aliases (`E0111`). An alias counts itself plus the longest chain of aliases its definition refers to, so `type P1 = P0 where ...` over `type P0 = Int where ...` has a chain of 2. The limit holds in any declaration order, and every refinement on an accepted chain is checked.
 - **Max type nesting depth:** 32 levels (`E0111`). Count a reference to a cyclic nominal type as one level and check each declaration separately. Expand acyclic dependencies as before.
 - No implicit numeric conversions (`1 + 2.0` is a type error; use `.to_float()` / `.to_int()`).
 
