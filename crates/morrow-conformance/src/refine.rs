@@ -474,6 +474,9 @@ enum Extra {
     Rec,
     /// `q: QW`, where the predicate of `QW` binds a refined `let`.
     Pred,
+    /// `q: QW` with `type QW = R where ...`, whose predicate binds the refined field `a`,
+    /// which the export prologue validates only after the predicate.
+    PredRec,
 }
 
 /// A generated program with its input sweep.
@@ -1600,6 +1603,26 @@ impl Gen {
         let early = self.rng.chance(50);
         let separate = self.rng.chance(50);
         let bind = self.let_binding(t);
+        if kind == 2 && separate {
+            // `ensures` over an `Option` result: a returned `T.of(n)` has a `T` payload,
+            // and so has `Some(n)` behind the guard.
+            let of = if t == IntAlias::Ap { IntAlias::A } else { t };
+            let body = if early {
+                format!(
+                    "    if {} {{\n        return Some(n)\n    }}\n    {}.of(n)\n",
+                    g.render("n"),
+                    of.name()
+                )
+            } else {
+                format!("    {}.of(n)\n", of.name())
+            };
+            self.helpers.push(format!(
+                "fn {h}(n: Int) -> Option<Int>\n    ensures match result {{\n        Some(m) => {},\n        None => true,\n    }}\n{{\n{body}}}\n",
+                bind("m")
+            ));
+            out.push(format!("{ind}acc += {h}({e}).unwrap_or(0) % 1000"));
+            return;
+        }
         if kind == 2 {
             // `ensures`: `result` is the narrowed parameter or a literal.
             let body = if early {
@@ -1847,14 +1870,26 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
         0 => Extra::OptA,
         1 => Extra::ListA,
         2 => Extra::Rec,
+        3 if g.rng.chance(40) => Extra::PredRec,
         3 => Extra::Pred,
         _ => Extra::None,
     };
+    // The export prologue evaluates this predicate on host input; the prover owes its
+    // binding a proof at the declaration.
     if extra == Extra::Pred {
-        // The export prologue evaluates this predicate on host input; the prover owes its
-        // binding a proof at the declaration.
         let decl = g.pred_alias("QW");
         src.push_str(&decl);
+    }
+    if extra == Extra::PredRec {
+        let guard = g.int_guard(IntAlias::A);
+        let guarded = g.rng.chance(50);
+        let bind = g.let_binding(IntAlias::A);
+        let guard = if guarded {
+            format!("{} && ", guard.render_in("self.a"))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(src, "type QW = R where {guard}{}", bind("self.a"));
     }
     let mut params = vec![
         format!("x: {}", x_ty.map_or("Int", IntAlias::name)),
@@ -1865,7 +1900,7 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
         Extra::OptA => params.push(String::from("q: Option<A>")),
         Extra::ListA => params.push(String::from("q: List<A>")),
         Extra::Rec => params.push(String::from("q: R")),
-        Extra::Pred => params.push(String::from("q: QW")),
+        Extra::Pred | Extra::PredRec => params.push(String::from("q: QW")),
         Extra::None => {}
     }
     if let Some(t) = x_ty {
@@ -1902,6 +1937,7 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
             g.known_strs.push(String::from("q.t"));
         }
         Extra::Pred => body.push(String::from("    acc += q % 1000")),
+        Extra::PredRec => body.push(String::from("    acc += q.a % 1000")),
         Extra::None => {}
     }
     let count = g.rng.below_usize(4).saturating_add(2);
@@ -1993,7 +2029,7 @@ fn gen_inputs(g: &mut Gen, extra: Extra) -> Vec<Vec<HostValue>> {
                 let items = (0..n).map(|_| HostValue::Int(pick_int(rng))).collect();
                 args.push(HostValue::List(items));
             }
-            Extra::Rec => {
+            Extra::Rec | Extra::PredRec => {
                 let ti = rng.below_usize(strs.len());
                 let n = pick_int(rng);
                 args.push(HostValue::Record {
@@ -2612,15 +2648,19 @@ mod tests {
         let mut clause = false;
         let mut predicate = false;
         let mut export = false;
-        for seed in 0..200 {
+        let mut option = false;
+        let mut field = false;
+        for seed in 0..300 {
             let src = generate(seed, None).source;
             clause |= src.contains("requires {") || src.contains("ensures {");
             predicate |= src.contains(" where {") || src.contains("&& {\n        let ");
             export |= src.contains("q: QW");
+            option |= src.contains("ensures match result");
+            field |= src.contains("type QW = R where");
         }
         assert!(
-            clause && predicate && export,
-            "{clause} {predicate} {export}"
+            clause && predicate && export && option && field,
+            "{clause} {predicate} {export} {option} {field}"
         );
     }
 
