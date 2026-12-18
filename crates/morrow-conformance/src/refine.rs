@@ -1821,8 +1821,20 @@ pub fn generate(seed: u64, flip: Option<u32>) -> RefineProgram {
 
     let mut src = String::new();
     let _ = writeln!(src, "type A = Int where {}", g.a.render("self"));
-    if let Some(b) = &g.b {
-        let _ = writeln!(src, "type B = A where {}", b.render("self"));
+    if let Some(b) = g.b.clone() {
+        // Sometimes `B` sits on a chain of trivially refined links, up to the 64-alias
+        // limit (B, AK62 .. AK1, A), and every predicate on it must still be checked.
+        let links = if g.rng.chance(20) {
+            g.rng.pick(&[1_usize, 8, 62], 1)
+        } else {
+            0
+        };
+        let mut parent = String::from("A");
+        for k in 1..=links {
+            let _ = writeln!(src, "type AK{k} = {parent} where true");
+            parent = format!("AK{k}");
+        }
+        let _ = writeln!(src, "type B = {parent} where {}", b.render("self"));
     }
     if g.ap {
         let _ = writeln!(src, "type AP = A");
@@ -2692,6 +2704,15 @@ mod tests {
             clause && predicate && export && option && unwrapped && field,
             "{clause} {predicate} {export} {option} {unwrapped} {field}"
         );
+    }
+
+    #[test]
+    fn generator_builds_alias_chains_up_to_the_limit() {
+        let deepest = (0..500)
+            .find(|seed| generate(*seed, None).source.contains("type B = AK62 where"))
+            .expect("a seed with a 64-alias chain");
+        let src = generate(deepest, None).source;
+        assert!(src.contains("type AK1 = A where true"), "{src}");
     }
 
     #[test]
