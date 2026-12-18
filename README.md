@@ -164,7 +164,7 @@ The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON
 
 ## How Morrow is tested
 
-The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations. The [1.0 simulation](conformance/soak_report.json) ran 10,112,513 VM executions with zero reported failures. It tested generated programs, damaged bytecode and interruptions. An independent sandbox audit is still pending.
+The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations. The [latest long simulation](conformance/soak_report.json) ran 351,609,771 VM executions with zero reported failures. It tested generated programs, damaged bytecode and checkpoints, interruptions, and refinement contracts. An independent sandbox audit is still pending.
 
 ## Development
 
@@ -178,8 +178,8 @@ mise run test-ffi        # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, 
 mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bindings
 mise run test-editors    # Tree-sitter corpus + parse check across all .mr files
 mise run test-site       # Node WASM lab tests + Headless Chrome CSP/responsive/XSS checks
-mise run soak            # fast 2,000-seed deterministic simulation soak (~4 s)
-mise run soak-20y        # full 520,000-seed (27.7 simulated years) multi-threaded soak (~13 min)
+mise run soak            # 20,000-base-seed deterministic simulation soak (~45 s)
+mise run soak-long       # 5,200,000-base-seed soak; rewrites conformance/soak_report.json (~2 h)
 ```
 
 Before publishing, use the [release checklist](docs/releasing.md) to verify the website, packages and editor extensions.

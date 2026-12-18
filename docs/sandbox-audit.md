@@ -91,11 +91,11 @@ At runtime every instruction charges fuel before it works, every allocation char
 
 **Bypassing source-level checks:** Refined types, host policies, and `requires` / `ensures` contracts compile to ordinary instructions inside the image ([spec/types.md](../spec/types.md) Section 8). The verifier does not know about them. A hand-crafted or modified `.mrb` can remove a host-policy check and still pass verification. The `morrow-contract` digest does not help either: refinements erase to base types, so a `Percent` parameter appears as `Int`, and contract clauses are not recorded. **A host that loads bytecode it did not compile itself must re-validate every privileged input inside its own `extern fn` callback.** Capability reachability (`morrow reach`, `morrow_program_export_reaches_json`) is computed from the image itself and is not affected by this.
 
-**Evidence (verified):** DST workload 2 mutates valid images (bit flips, truncations, header edits, random instruction words, structural edits) and requires no panic, no hang, no limit escape, and an empty arena afterwards. The committed 520,000-seed soak (`conformance/soak_report.json`) decoded 110,999 mutated images and ran 119,509 exports without a failure. `crates/morrow-bytecode/tests/reject.rs` and `mutation.rs` cover specific rejections.
+**Evidence (verified):** DST workload 2 mutates valid images (bit flips, truncations, header edits, random instruction words, structural edits) and requires no panic, no hang, no limit escape, and an empty arena afterwards. The committed 5,200,000-base-seed soak (`conformance/soak_report.json`) built 41,600,000 mutated images, decoded 15,149,091 of them and ran 14,295,774 exports without a failure. `crates/morrow-bytecode/tests/reject.rs` and `mutation.rs` cover specific rejections.
 
 **Open:**
 
-- The committed 520,000-seed soak report was refreshed on v1.0.0 (`0` failures across 10,112,513 VM runs in 780.0 s), covering workloads 1 through 3. The soak runner now runs every registered workload, including workload 4, with per-workload seed weights; `mise run soak-long` (5,200,000 base seeds) regenerates the report. Workload 5 now covers refinements and contracts: an independent oracle checks every refined value at the site where it is introduced and compares each run with the VM. Dedicated DST coverage for v0.11 Replay forks remains open.
+- The committed soak report was regenerated on v1.4.1 with `mise run soak-long` (5,200,000 base seeds, weighted per workload): `0` failures and `0` coverage misses across 351,609,771 VM runs of all six workloads, in 7,321 s on 16 threads. Workload 5 now covers refinements and contracts: an independent oracle checks every refined value at the site where it is introduced and compares each run with the VM. Dedicated DST coverage for v0.11 Replay forks remains open.
 - Mutation fuzzing is random, not coverage-guided.
 
 ### 3. Hostile host values and typed JSON
@@ -199,13 +199,13 @@ mise run check
 # C99, C++20, Zig, Go, Python, C#, Java, and JS/WASM bindings against the C ABI.
 mise run test-ffi
 
-# Conformance corpus only (157 cases).
+# Conformance corpus only.
 cargo nextest run -p morrow-conformance --test corpus_tests --no-capture
 
 # 20,000-base-seed deterministic simulation soak over every workload (release build).
 mise run soak
 
-# Long 5,200,000-base-seed soak; rewrites conformance/soak_report.json. About an hour on 16 cores.
+# Long 5,200,000-base-seed soak; rewrites conformance/soak_report.json. About two hours on 16 cores.
 mise run soak-long
 
 # WASM: zero imports, five exports, every RPC operation.
@@ -221,6 +221,6 @@ A failing DST seed is reproducible on its own: `cargo run --release -p morrow-co
 ## Before the audit starts
 
 - Tag a release candidate and freeze `spec/`, `conformance/`, and the C ABI for the audit's duration.
-- The 520,000-seed soak report (`conformance/soak_report.json`) was refreshed on v1.0.0 (`0` failures); re-run `mise run soak-long` on any frozen audit candidate tag after further compiler or VM changes.
+- The 5,200,000-base-seed soak report (`conformance/soak_report.json`) was regenerated on v1.4.1 (`0` failures); re-run `mise run soak-long` on any frozen audit candidate tag after further compiler or VM changes.
 - Publish the tag, the commands above, and their output to the auditor.
 - After the audit, link the auditor's report from this document. Until then, Morrow must not claim a completed third-party audit.

@@ -173,14 +173,16 @@ cargo run --release -p morrow-conformance --bin morrow-soak -- --help
 Each workload in a soak runs the base seed count times its weight, rounded up. Cheap
 workloads get more seeds, and workloads that replay fixed program templates get fewer.
 
-| Workload | Weight | Release CPU per seed |
+| Workload | Weight | Wall time in the 5,200,000-seed run |
 | --- | ---: | ---: |
-| 1 (oracle + `FastPlan` + faults) | 100% | about 3 ms |
-| 2 (bytecode mutation fuzzer) | 200% | about 0.5 ms |
-| 3 (slicing + cancel + lockstep) | 25% | about 18 ms |
-| 4 (checkpoint freeze + thaw) | 50% | about 3 ms |
-| 5 (refinements and contracts) | 200% | about 1.3 ms |
-| 6 (checkpoint and envelope mutation) | 10% | about 8 ms |
+| 1 (oracle + `FastPlan` + faults) | 100% | 27 min |
+| 2 (bytecode mutation fuzzer) | 200% | 15 min |
+| 3 (slicing + cancel + lockstep) | 25% | 36 min |
+| 4 (checkpoint freeze + thaw) | 50% | 11 min |
+| 5 (refinements and contracts) | 200% | 22 min |
+| 6 (checkpoint and envelope mutation) | 10% | 11 min |
+
+The times come from the committed `soak_report.json` run on 16 threads (122 minutes in all).
 
 Change them for one run with `--weights 3=100,4=100`, and pick workloads with
 `--only 1,3`. Workload 4 runs the corpus once per campaign, not once per thread.

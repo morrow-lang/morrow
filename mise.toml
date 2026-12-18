@@ -110,7 +110,7 @@ description = "Run the 20,000-base-seed weighted DST soak over every workload (r
 run = "cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 20000"
 
 [tasks."soak-long"]
-description = "Run the 5,200,000-base-seed weighted DST campaign (about an hour on 16 cores); rewrites conformance/soak_report.json"
+description = "Run the 5,200,000-base-seed weighted DST campaign (about two hours on 16 cores); rewrites conformance/soak_report.json"
 run = "cargo run --release -p morrow-conformance --bin morrow-soak -- --seeds 5200000 --out conformance/soak_report.json"
 
 [tasks."soak-20y"]
