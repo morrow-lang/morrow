@@ -1840,12 +1840,27 @@ fn many_branching_statements_check_in_near_linear_time() {
 /// branch, so a record with many fields and a branch per field checks in near-linear time.
 #[test]
 fn narrowing_many_record_fields_checks_in_near_linear_time() {
+    // Linear is 8x; copying the whole record at each branch took about 50x.
+    assert_record_narrowing_near_linear("", "");
+}
+
+/// A guard `r.b && ...` narrows nothing on its false branch, so the join after each branch
+/// forgets the record's shape. Rebuilding that shape shares one all-unknown field vector
+/// instead of building one per branch, which took about 70x for 8x the fields.
+#[test]
+fn guarded_narrowing_of_many_record_fields_checks_in_near_linear_time() {
+    assert_record_narrowing_near_linear("    b: Bool,\n", "r.b && ");
+}
+
+/// Check that a record with 8x the fields, each narrowed by `if {guard}r.fN > 0`, takes
+/// under 32x as long (best of five interleaved runs).
+fn assert_record_narrowing_near_linear(extra_field: &str, guard: &str) {
     use core::fmt::Write as _;
     let source = |n: usize| {
-        let (mut fields, mut body) = (String::new(), String::new());
+        let (mut fields, mut body) = (String::from(extra_field), String::new());
         for i in 0..n {
             writeln!(fields, "    f{i}: Int,").unwrap();
-            writeln!(body, "    if r.f{i} > 0 {{ acc += take(r.f{i}) }}").unwrap();
+            writeln!(body, "    if {guard}r.f{i} > 0 {{ acc += take(r.f{i}) }}").unwrap();
         }
         format!(
             "record R {{\n{fields}}}\npub fn main(r: R) -> Int {{\n    let mut acc = 0\n{body}    acc\n}}\n"
@@ -1862,9 +1877,8 @@ fn narrowing_many_record_fields_checks_in_near_linear_time() {
         small = small.min(time(&small_text));
         large = large.min(time(&large_text));
     }
-    // Linear is 8x; copying the whole record at each branch took about 50x.
     assert!(
-        large < small * 32,
+        large < small.saturating_mul(32),
         "8x the fields took {large:?} against {small:?}"
     );
 }

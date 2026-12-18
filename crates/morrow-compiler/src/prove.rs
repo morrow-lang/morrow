@@ -561,6 +561,9 @@ struct Prover<'p, 'g, 'a> {
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
     /// still visited, and anything not provable from tags and constants is reported.
     blind: bool,
+    /// One shared all-unknown field vector per record length, so materializing a record
+    /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
+    blank_fields: BTreeMap<usize, PVec<AVal>>,
     out: Vec<Diagnostic>,
 }
 
@@ -598,6 +601,7 @@ pub fn prove_program(
         verdicts: Verdicts::Definite,
         reentry: 0,
         blind: false,
+        blank_fields: BTreeMap::new(),
         out: Vec::new(),
     };
     prover.prove_element_defaults();
@@ -2647,6 +2651,17 @@ impl<'p> Prover<'p, '_, '_> {
         }
     }
 
+    /// The shared all-unknown field vector of record type `id`.
+    fn blank_record(&mut self, id: TypeId) -> Option<PVec<AVal>> {
+        let len = self.record_len(id)?;
+        Some(
+            self.blank_fields
+                .entry(len)
+                .or_insert_with(|| PVec::from_vec(alloc::vec![top(); len]))
+                .clone(),
+        )
+    }
+
     // ----- operators --------------------------------------------------------------------
 
     fn binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) -> AVal {
@@ -3089,18 +3104,20 @@ impl<'p> Prover<'p, '_, '_> {
         let Some((slot, path)) = place(target) else {
             return;
         };
-        let lens: Vec<Option<usize>> = path.iter().map(|(id, _)| self.record_len(*id)).collect();
+        let blanks: Vec<Option<PVec<AVal>>> =
+            path.iter().map(|(id, _)| self.blank_record(*id)).collect();
         let mut root = self.env.get(slot).cloned().unwrap_or_else(top);
-        update_path(&mut root, &path, &lens, f);
+        update_path(&mut root, &path, &blanks, f);
         self.env.insert(slot, root);
     }
 }
 
-/// Apply `f` at field path `path` of `cur`, materializing record shapes of lengths `lens`.
+/// Apply `f` at field path `path` of `cur`, materializing missing record shapes from the
+/// all-unknown field vectors `blanks`.
 fn update_path(
     cur: &mut AVal,
     path: &[(TypeId, u32)],
-    lens: &[Option<usize>],
+    blanks: &[Option<PVec<AVal>>],
     f: &mut dyn FnMut(&mut AVal),
 ) {
     let Some(((_, idx), rest)) = path.split_first() else {
@@ -3108,11 +3125,11 @@ fn update_path(
         return;
     };
     if !matches!(cur.shape, Shape::Record { .. }) {
-        let Some(len) = lens.first().copied().flatten() else {
+        let Some(blank) = blanks.first().cloned().flatten() else {
             return;
         };
         cur.shape = Shape::Record {
-            fields: PVec::from_vec(alloc::vec![top(); len]),
+            fields: blank,
             site: None,
         };
     }
@@ -3122,8 +3139,8 @@ fn update_path(
     let Ok(i) = usize::try_from(*idx) else {
         return;
     };
-    let rest_lens = lens.get(1..).unwrap_or_default();
-    let _ = fields.update(i, |next| update_path(next, rest, rest_lens, f));
+    let rest_blanks = blanks.get(1..).unwrap_or_default();
+    let _ = fields.update(i, |next| update_path(next, rest, rest_blanks, f));
 }
 
 /// Whether `v` is one known scalar value.
