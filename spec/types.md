@@ -227,11 +227,11 @@ Every check is ordinary bytecode: evaluate the predicate, `JumpIfTrue` past a `T
 
 | Site | When the check runs |
 | --- | --- |
-| Refined parameter of a root `pub fn` export | Prologue of the export, after the refined fields and elements inside the argument and before `requires` clauses. Hosts can pass any value of the base type. |
-| Refined `extern fn` parameter (host policy) | Right before `CallHost`, after the arguments are evaluated and after the refined fields inside the argument. |
+| Refined parameter of a root `pub fn` export | Prologue of the export, parameter by parameter: after the refined fields and elements inside that argument, and before the next parameter's checks and the `requires` clauses. Hosts can pass any value of the base type. |
+| Refined `extern fn` parameter (host policy) | Right after that argument is evaluated and the refined fields inside it are checked, before the next argument is evaluated. All argument checks run before the `requires` clauses and `CallHost`. |
 | Refined `extern fn` result | Right after the host replies, after the refined fields inside the result. |
 | Refined record fields inside a root `pub fn` export argument | Prologue of the export, before the parameter's own refinement. Every refined field is checked at any depth: nested records, enum and `Option` / `Result` payloads, list elements, and map values. |
-| Refined record fields inside an `extern fn` argument or result | Arguments right before `CallHost` (before the parameter refinements), results right after the host replies (before the result refinement). |
+| Refined record fields inside an `extern fn` argument or result | Each argument right after it is evaluated (before its parameter refinement and its refined elements), results right after the host replies (before the result refinement and its refined elements). |
 | Refined record fields inside a `parse_json()` result | Right after decoding. A violation does not trap: the result is ``Err("JSON value does not satisfy the refined fields of `T`")``. |
 | Refined record fields inside a generated property test input | At the start of the test. A failing input is discarded like a failed `assume(...)`. |
 | `requires` clause | On entry (after export refinement checks). On an `extern fn`, before `CallHost`. |
