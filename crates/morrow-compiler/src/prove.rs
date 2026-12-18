@@ -555,10 +555,16 @@ struct DeferredFailure {
 }
 
 impl DeferredFailure {
+    /// The same check failing at the same place: same code, site and message, and the same
+    /// declaration behind it (the clause, or the refined type), which the secondary labels
+    /// point at. Two clauses of one callee failing on different outcomes are not one
+    /// failure on every outcome.
     fn same_failure(&self, other: &Self) -> bool {
+        let declared = |d: &Diagnostic| d.labels.iter().map(|l| l.span).collect::<Vec<_>>();
         self.definite.code == other.definite.code
             && self.definite.span == other.definite.span
             && self.definite.message == other.definite.message
+            && declared(&self.definite) == declared(&other.definite)
     }
 }
 

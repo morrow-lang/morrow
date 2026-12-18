@@ -1629,6 +1629,10 @@ fn returned_of_outcomes_are_checked_without_inventing_facts_or_failures() {
         "type Q = Option<Int> where self.unwrap_or(0) > 0\npub fn main(x: Int) -> Q { Positive.of(x) }",
         "E0410",
     );
+    // `Some` breaks the second clause and `None` the first: no clause fails everywhere.
+    assert_clean(
+        "fn g(x: Int) -> Bool\n    requires x >= 0\n    requires x <= 0\n{ true }\npub fn main(x: Int) -> Option<Int>\n    ensures g(result.unwrap_or(-1))\n{ Positive.of(x) }",
+    );
 }
 
 /// Values entering from the host are checked inside out: a record's refined fields before
