@@ -129,6 +129,35 @@ fn has_figure(haystack: &str, needle: &str) -> bool {
     })
 }
 
+/// Every grouped figure of a million or more (`351,609,771`) in `text`.
+fn million_figures(text: &str) -> Vec<String> {
+    let mut figures = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars().chain(core::iter::once(' ')) {
+        if ch.is_ascii_digit() || (ch == ',' && !current.is_empty()) {
+            current.push(ch);
+            continue;
+        }
+        let figure = current.trim_end_matches(',');
+        if figure.matches(',').count() >= 2 {
+            figures.push(figure.to_owned());
+        }
+        current.clear();
+    }
+    figures
+}
+
+/// A page may quote only the current figures: an old run count left next to a new one fails.
+fn check_no_stale(file: &str, text: &str, allowed: &[&str], missing: &mut Vec<String>) {
+    for figure in million_figures(text) {
+        if !allowed.contains(&figure.as_str()) {
+            missing.push(format!(
+                "{file}: `{figure}` is not a figure of the current report (expected one of {allowed:?})"
+            ));
+        }
+    }
+}
+
 struct Figures {
     runs: String,
     years: String,
@@ -234,10 +263,19 @@ fn quoted_simulation_figures_match_the_soak_report() {
         &headline_needles,
         &mut missing,
     );
+    let homepage = html_text(&read("site/index.html"));
     check(
         "site/index.html",
-        &html_text(&read("site/index.html")),
+        &homepage,
         &headline_needles,
+        &mut missing,
+    );
+    let seeds = grouped_u64(top_u64(&report, "seeds_per_workload"));
+    check_no_stale("site/index.html", &homepage, &[&runs], &mut missing);
+    check_no_stale(
+        "README.md",
+        &read("README.md"),
+        &[&runs, &seeds],
         &mut missing,
     );
 
@@ -278,6 +316,10 @@ fn quoted_simulation_figures_match_the_soak_report() {
 
 #[test]
 fn figure_helpers() {
+    assert_eq!(
+        million_figures("ran 351,609,771 runs, 1,000 a day, then 10,112,513."),
+        ["351,609,771", "10,112,513"]
+    );
     assert_eq!(grouped("351609771"), "351,609,771");
     assert_eq!(grouped("960"), "960");
     assert_eq!(grouped("1000"), "1,000");
