@@ -37,7 +37,7 @@ use crate::check::ContractTable;
 use crate::hir::{
     HirBlock, HirClause, HirContracts, HirExpr, HirExprKind, HirFn, HirLValue, HirLValueStep,
     HirListHofKind, HirMatchArm, HirMutOp, HirOptionHofKind, HirPattern, HirPatternKind,
-    HirResultHofKind, HirStmt, HirStmtKind, visit_block, visit_expr,
+    HirResultHofKind, HirStmt, HirStmtKind, visit_expr,
 };
 use crate::resolve::{Diags, Globals, RefinedShape};
 mod env;
@@ -450,167 +450,68 @@ fn cheap_operand(e: &HirExpr) -> bool {
 }
 
 /// What an expression or block may write. The prover asks this of conditions, guards,
-/// operands and loop bodies while it walks them, so it is computed in one pass per
-/// subtree (each node once) and kept per expression (see [`Prover::writes`]).
+/// operands and loop bodies while it walks them. Each node's summary holds only its own
+/// writes and links to its children's summaries (a node with nothing of its own and one
+/// writing child is that child's summary), so a walk keeps one small summary per writing
+/// node, not a copy of every descendant's writes per ancestor (see [`Prover::writes`]).
 #[derive(Default)]
 struct Writes {
-    /// Slots it may assign, mutate in place, or bind.
-    slots: BTreeSet<u32>,
-    /// `(root slot, field indices)` of each place it may write: an assignment or in-place
-    /// mutation writes that place or something inside it (an index step ends the path),
-    /// and a binding writes its whole slot.
-    places: BTreeSet<(u32, Vec<u32>)>,
+    /// Slots this node binds (`let`, patterns, loop and lambda variables).
+    binds: Vec<u32>,
+    /// `(root slot, field indices)` of each place this node assigns or mutates in place:
+    /// that place or something inside it (an index step ends the path).
+    places: Vec<(u32, Vec<u32>)>,
+    /// Summaries of the children that write anything.
+    children: Vec<Rc<Self>>,
 }
 
 impl Writes {
-    fn of_expr(expr: &HirExpr) -> Self {
-        let mut w = Self::default();
-        visit_expr(expr, &mut |e| w.node(e));
-        w
+    /// A node's summary from its own writes and its children's summaries.
+    fn make(own: Self, children: Vec<Rc<Self>>, none: &Rc<Self>) -> Rc<Self> {
+        let mut children: Vec<Rc<Self>> = children.into_iter().filter(|c| !c.is_empty()).collect();
+        if own.binds.is_empty() && own.places.is_empty() && children.len() <= 1 {
+            return children.pop().unwrap_or_else(|| Rc::clone(none));
+        }
+        Rc::new(Self { children, ..own })
     }
 
-    fn of_block(block: &HirBlock) -> Self {
-        let mut w = Self::default();
-        w.stmts(block);
-        visit_block(block, &mut |e| w.node(e));
-        w
+    const fn is_empty(&self) -> bool {
+        self.binds.is_empty() && self.places.is_empty() && self.children.is_empty()
+    }
+
+    /// Every slot written anywhere below.
+    fn slots(&self) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        self.collect(&mut out);
+        out
+    }
+
+    fn collect(&self, out: &mut BTreeSet<u32>) {
+        out.extend(self.binds.iter().copied());
+        out.extend(self.places.iter().map(|(root, _)| *root));
+        for child in &self.children {
+            child.collect(out);
+        }
     }
 
     /// Whether a write may overlap the place `(slot, path)`: the same place, one inside
-    /// it, or one containing it.
+    /// it, one containing it, or a new binding of the slot.
     fn overlaps(&self, slot: u32, path: &[u32]) -> bool {
-        self.places.iter().any(|(root, written)| {
-            let (short, long) = if written.len() <= path.len() {
-                (written.as_slice(), path)
-            } else {
-                (path, written.as_slice())
-            };
-            *root == slot && long.starts_with(short)
-        })
-    }
-
-    fn bind(&mut self, slot: u32) {
-        self.slots.insert(slot);
-        self.places.insert((slot, Vec::new()));
-    }
-
-    fn write(&mut self, target: &HirLValue) {
-        self.slots.insert(target.root_slot);
-        let path = target
-            .steps
-            .iter()
-            .map_while(|step| match step {
-                HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
-                HirLValueStep::ListIndex { .. } | HirLValueStep::MapIndex { .. } => None,
+        self.binds.contains(&slot)
+            || self.places.iter().any(|(root, written)| {
+                let (short, long) = if written.len() <= path.len() {
+                    (written.as_slice(), path)
+                } else {
+                    (path, written.as_slice())
+                };
+                *root == slot && long.starts_with(short)
             })
-            .collect();
-        self.places.insert((target.root_slot, path));
-    }
-
-    /// The effects of one expression node that [`visit_expr`] does not reach on its own:
-    /// the statements of the blocks it holds, its bindings, and in-place mutations. Its
-    /// nested expressions are visited by the caller's [`visit_expr`].
-    fn node(&mut self, e: &HirExpr) {
-        match &e.kind {
-            HirExprKind::MutMethod { target, .. } => self.write(target),
-            HirExprKind::Block(block)
-            | HirExprKind::If {
-                then_block: block, ..
-            } => self.stmts(block),
-            HirExprKind::Match { arms, .. } => {
-                for arm in arms {
-                    self.pattern(&arm.pattern);
-                }
-            }
-            HirExprKind::ListHof { kind, .. } => match kind {
-                HirListHofKind::Fold {
-                    acc_slot,
-                    item_slot,
-                    ..
-                } => {
-                    self.bind(*acc_slot);
-                    self.bind(*item_slot);
-                }
-                HirListHofKind::Map { item_slot, .. }
-                | HirListHofKind::Filter { item_slot, .. }
-                | HirListHofKind::Any { item_slot, .. }
-                | HirListHofKind::All { item_slot, .. }
-                | HirListHofKind::Find { item_slot, .. }
-                | HirListHofKind::FlatMap { item_slot, .. }
-                | HirListHofKind::SortByKey { item_slot, .. }
-                | HirListHofKind::GroupBy { item_slot, .. } => self.bind(*item_slot),
-            },
-            HirExprKind::OptionHof { kind, .. } => match kind {
-                HirOptionHofKind::Map { val_slot, .. }
-                | HirOptionHofKind::AndThen { val_slot, .. } => self.bind(*val_slot),
-                HirOptionHofKind::OkOr { .. } => {}
-            },
-            HirExprKind::ResultHof { kind, .. } => match kind {
-                HirResultHofKind::Map { val_slot, .. }
-                | HirResultHofKind::AndThen { val_slot, .. } => self.bind(*val_slot),
-                HirResultHofKind::MapErr { err_slot, .. } => self.bind(*err_slot),
-            },
-            _ => {}
-        }
-    }
-
-    /// Bindings and assignment targets of `block`'s statements and, recursively, of the
-    /// loop bodies among them (statements only: the caller visits their expressions).
-    fn stmts(&mut self, block: &HirBlock) {
-        for stmt in &block.stmts {
-            match &stmt.kind {
-                HirStmtKind::Let { slot, .. } => {
-                    if let Some(slot) = slot {
-                        self.bind(*slot);
-                    }
-                }
-                HirStmtKind::Assign { target, .. } => self.write(target),
-                HirStmtKind::ForList {
-                    item_slot, body, ..
-                } => {
-                    self.bind(*item_slot);
-                    self.stmts(body);
-                }
-                HirStmtKind::ForListIndexed {
-                    index_slot,
-                    item_slot,
-                    body,
-                    ..
-                } => {
-                    self.bind(*index_slot);
-                    self.bind(*item_slot);
-                    self.stmts(body);
-                }
-                HirStmtKind::ForMap {
-                    key_slot,
-                    val_slot,
-                    body,
-                    ..
-                } => {
-                    self.bind(*key_slot);
-                    self.bind(*val_slot);
-                    self.stmts(body);
-                }
-                HirStmtKind::ForRange { var_slot, body, .. }
-                | HirStmtKind::ForRangeInclusive { var_slot, body, .. } => {
-                    self.bind(*var_slot);
-                    self.stmts(body);
-                }
-                HirStmtKind::While { body, .. } => self.stmts(body),
-                HirStmtKind::Assert { .. }
-                | HirStmtKind::AssertEq { .. }
-                | HirStmtKind::Expr(_)
-                | HirStmtKind::Fail { .. }
-                | HirStmtKind::Return(_)
-                | HirStmtKind::Break
-                | HirStmtKind::Continue => {}
-            }
-        }
+            || self.children.iter().any(|c| c.overlaps(slot, path))
     }
 
     fn pattern(&mut self, pattern: &HirPattern) {
         match &pattern.kind {
-            HirPatternKind::Binding(slot) => self.bind(*slot),
+            HirPatternKind::Binding(slot) => self.binds.push(*slot),
             HirPatternKind::Variant { args, .. } => {
                 for arg in args {
                     self.pattern(arg);
@@ -629,6 +530,28 @@ impl Writes {
             _ => {}
         }
     }
+}
+
+/// The field indices of `target` up to its first index step.
+fn lvalue_fields(target: &HirLValue) -> Vec<u32> {
+    target
+        .steps
+        .iter()
+        .map_while(|step| match step {
+            HirLValueStep::Field { field_idx, .. } => Some(*field_idx),
+            HirLValueStep::ListIndex { .. } | HirLValueStep::MapIndex { .. } => None,
+        })
+        .collect()
+}
+
+/// The index and key expressions inside `target`.
+fn lvalue_exprs(target: &HirLValue) -> impl Iterator<Item = &HirExpr> {
+    target.steps.iter().filter_map(|step| match step {
+        HirLValueStep::Field { .. } => None,
+        HirLValueStep::ListIndex { index: e, .. } | HirLValueStep::MapIndex { key: e, .. } => {
+            Some(e)
+        }
+    })
 }
 
 /// Why a predicate evaluated to `false`: an omitted field's default compared against a value.
@@ -749,12 +672,15 @@ struct Prover<'p, 'g, 'a> {
     nest: u32,
     /// Span of each refined alias's predicate, which its inlined checks keep.
     pred_spans: BTreeMap<Span, u32>,
-    /// [`Writes`] of each expression and block asked about, by address. Everything the
-    /// prover walks is borrowed for its whole run (field defaults aside: see
-    /// [`Self::prove_element_defaults`]), so an address names one node, and each subtree
-    /// is scanned once however often its node is evaluated.
+    /// [`Writes`] of each expression and block of the current walk, by address, so each
+    /// subtree is scanned once however often its nodes are evaluated. Every table keyed by
+    /// a node's address (these two and `checked_selves`) is cleared when a walk starts and
+    /// around field defaults, which are evaluated from copies (see [`Self::forget_nodes`]):
+    /// no entry outlives the nodes it describes, and memory is bounded by one walk.
     expr_writes: BTreeMap<usize, Rc<Writes>>,
     block_writes: BTreeMap<usize, Rc<Writes>>,
+    /// The summary of a node that writes nothing, shared.
+    no_writes: Rc<Writes>,
     /// Slots of each inlined predicate check that [`Self::tag_checked_self`] tags, by the
     /// check's address and its contracts' address.
     checked_selves: BTreeMap<(usize, usize), Rc<BTreeMap<u32, u32>>>,
@@ -808,6 +734,7 @@ pub fn prove_program(
             .collect(),
         expr_writes: BTreeMap::new(),
         block_writes: BTreeMap::new(),
+        no_writes: Rc::new(Writes::default()),
         checked_selves: BTreeMap::new(),
         out: Vec::new(),
     };
@@ -901,6 +828,7 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Reset the walk state for a new function or predicate named `name`.
     fn start_walk(&mut self, name: &str, contracts: Option<&'p HirContracts>) {
+        self.forget_nodes();
         self.env.clear();
         self.slot_tys.clear();
         self.dead = false;
@@ -1273,24 +1201,247 @@ impl<'p> Prover<'p, '_, '_> {
         self.checked_selves.clear();
     }
 
-    /// What `expr` may write (computed once per expression, see [`Self::expr_writes`]).
+    /// What `expr` may write. Computed bottom-up once per node of the current walk: the
+    /// summaries of its descendants are kept too, so a nested node asked about later costs
+    /// a lookup (see [`Self::expr_writes`]).
+    #[allow(clippy::too_many_lines)]
     fn writes(&mut self, expr: &HirExpr) -> Rc<Writes> {
         let key = core::ptr::from_ref(expr).addr();
-        Rc::clone(
-            self.expr_writes
-                .entry(key)
-                .or_insert_with(|| Rc::new(Writes::of_expr(expr))),
-        )
+        if let Some(w) = self.expr_writes.get(&key) {
+            return Rc::clone(w);
+        }
+        let mut own = Writes::default();
+        let mut children = Vec::new();
+        match &expr.kind {
+            HirExprKind::Unit
+            | HirExprKind::Bool(_)
+            | HirExprKind::Int(_)
+            | HirExprKind::Float(_)
+            | HirExprKind::String(_)
+            | HirExprKind::Local(_) => {}
+            HirExprKind::FString(items)
+            | HirExprKind::List(items)
+            | HirExprKind::RecordInit { fields: items, .. }
+            | HirExprKind::VariantInit { args: items, .. }
+            | HirExprKind::CallFn { args: items, .. }
+            | HirExprKind::CallExtern { args: items, .. }
+            | HirExprKind::CallBuiltin { args: items, .. } => {
+                children.extend(items.iter().map(|e| self.writes(e)));
+            }
+            HirExprKind::Map(entries) => {
+                for (k, v) in entries {
+                    children.push(self.writes(k));
+                    children.push(self.writes(v));
+                }
+            }
+            HirExprKind::Unary { expr: inner, .. }
+            | HirExprKind::FieldGet { target: inner, .. }
+            | HirExprKind::ListLen(inner)
+            | HirExprKind::MapLen(inner)
+            | HirExprKind::TryOption(inner)
+            | HirExprKind::TryResult(inner)
+            | HirExprKind::JsonDecode { input: inner, .. }
+            | HirExprKind::JsonEncode { value: inner, .. }
+            | HirExprKind::Digest { value: inner, .. } => children.push(self.writes(inner)),
+            HirExprKind::Binary { left, right, .. }
+            | HirExprKind::ListGet {
+                target: left,
+                index: right,
+            }
+            | HirExprKind::MapGet {
+                target: left,
+                key: right,
+            } => {
+                children.push(self.writes(left));
+                children.push(self.writes(right));
+            }
+            HirExprKind::RecordUpdate {
+                base, overrides, ..
+            } => {
+                children.push(self.writes(base));
+                children.extend(overrides.iter().map(|(_, v)| self.writes(v)));
+            }
+            HirExprKind::MutMethod { target, op } => {
+                own.places.push((target.root_slot, lvalue_fields(target)));
+                children.extend(lvalue_exprs(target).map(|e| self.writes(e)));
+                match &**op {
+                    HirMutOp::ListPush(v) | HirMutOp::MapRemove { key: v } => {
+                        children.push(self.writes(v));
+                    }
+                    HirMutOp::ListPop => {}
+                    HirMutOp::ListSet { index: a, value: b }
+                    | HirMutOp::MapInsert { key: a, value: b } => {
+                        children.push(self.writes(a));
+                        children.push(self.writes(b));
+                    }
+                }
+            }
+            HirExprKind::If {
+                cond,
+                then_block,
+                else_expr,
+            } => {
+                children.push(self.writes(cond));
+                children.push(self.block_writes(then_block));
+                if let Some(e) = else_expr {
+                    children.push(self.writes(e));
+                }
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                children.push(self.writes(scrutinee));
+                for arm in arms {
+                    own.pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        children.push(self.writes(guard));
+                    }
+                    children.push(self.writes(&arm.body));
+                }
+            }
+            HirExprKind::Block(block) => children.push(self.block_writes(block)),
+            HirExprKind::ListHof { list, kind } => {
+                children.push(self.writes(list));
+                let body = match kind {
+                    HirListHofKind::Fold {
+                        acc_slot,
+                        item_slot,
+                        init,
+                        body,
+                    } => {
+                        own.binds.extend([*acc_slot, *item_slot]);
+                        children.push(self.writes(init));
+                        body
+                    }
+                    HirListHofKind::Map { item_slot, body }
+                    | HirListHofKind::Filter { item_slot, body }
+                    | HirListHofKind::Any { item_slot, body }
+                    | HirListHofKind::All { item_slot, body }
+                    | HirListHofKind::Find { item_slot, body }
+                    | HirListHofKind::FlatMap { item_slot, body }
+                    | HirListHofKind::SortByKey { item_slot, body }
+                    | HirListHofKind::GroupBy { item_slot, body } => {
+                        own.binds.push(*item_slot);
+                        body
+                    }
+                };
+                children.push(self.writes(body));
+            }
+            HirExprKind::OptionHof { opt, kind } => {
+                children.push(self.writes(opt));
+                match kind {
+                    HirOptionHofKind::Map { val_slot, body }
+                    | HirOptionHofKind::AndThen { val_slot, body } => {
+                        own.binds.push(*val_slot);
+                        children.push(self.writes(body));
+                    }
+                    HirOptionHofKind::OkOr { err } => children.push(self.writes(err)),
+                }
+            }
+            HirExprKind::ResultHof { res, kind } => {
+                children.push(self.writes(res));
+                match kind {
+                    HirResultHofKind::Map { val_slot, body }
+                    | HirResultHofKind::AndThen { val_slot, body } => {
+                        own.binds.push(*val_slot);
+                        children.push(self.writes(body));
+                    }
+                    HirResultHofKind::MapErr { err_slot, body } => {
+                        own.binds.push(*err_slot);
+                        children.push(self.writes(body));
+                    }
+                }
+            }
+        }
+        let w = Writes::make(own, children, &self.no_writes);
+        self.expr_writes.insert(key, Rc::clone(&w));
+        w
     }
 
-    /// What `block` may write (computed once per block).
+    /// What `block` may write (see [`Self::writes`]).
     fn block_writes(&mut self, block: &HirBlock) -> Rc<Writes> {
         let key = core::ptr::from_ref(block).addr();
-        Rc::clone(
-            self.block_writes
-                .entry(key)
-                .or_insert_with(|| Rc::new(Writes::of_block(block))),
-        )
+        if let Some(w) = self.block_writes.get(&key) {
+            return Rc::clone(w);
+        }
+        let mut own = Writes::default();
+        let mut children = Vec::new();
+        for stmt in &block.stmts {
+            match &stmt.kind {
+                HirStmtKind::Let { slot, value } => {
+                    own.binds.extend(*slot);
+                    children.push(self.writes(value));
+                }
+                HirStmtKind::Assign { target, value, .. } => {
+                    own.places.push((target.root_slot, lvalue_fields(target)));
+                    children.extend(lvalue_exprs(target).map(|e| self.writes(e)));
+                    children.push(self.writes(value));
+                }
+                HirStmtKind::ForList {
+                    item_slot,
+                    list,
+                    body,
+                } => {
+                    own.binds.push(*item_slot);
+                    children.push(self.writes(list));
+                    children.push(self.block_writes(body));
+                }
+                HirStmtKind::ForListIndexed {
+                    index_slot,
+                    item_slot,
+                    list,
+                    body,
+                } => {
+                    own.binds.extend([*index_slot, *item_slot]);
+                    children.push(self.writes(list));
+                    children.push(self.block_writes(body));
+                }
+                HirStmtKind::ForMap {
+                    key_slot,
+                    val_slot,
+                    map,
+                    body,
+                } => {
+                    own.binds.extend([*key_slot, *val_slot]);
+                    children.push(self.writes(map));
+                    children.push(self.block_writes(body));
+                }
+                HirStmtKind::ForRange {
+                    var_slot,
+                    start,
+                    end,
+                    body,
+                }
+                | HirStmtKind::ForRangeInclusive {
+                    var_slot,
+                    start,
+                    end,
+                    body,
+                } => {
+                    own.binds.push(*var_slot);
+                    children.push(self.writes(start));
+                    children.push(self.writes(end));
+                    children.push(self.block_writes(body));
+                }
+                HirStmtKind::While { cond, body } => {
+                    children.push(self.writes(cond));
+                    children.push(self.block_writes(body));
+                }
+                HirStmtKind::Assert { cond: e }
+                | HirStmtKind::Expr(e)
+                | HirStmtKind::Fail { message: e }
+                | HirStmtKind::Return(Some(e)) => children.push(self.writes(e)),
+                HirStmtKind::AssertEq { left, right } => {
+                    children.push(self.writes(left));
+                    children.push(self.writes(right));
+                }
+                HirStmtKind::Break | HirStmtKind::Continue | HirStmtKind::Return(None) => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            children.push(self.writes(tail));
+        }
+        let w = Writes::make(own, children, &self.no_writes);
+        self.block_writes.insert(key, Rc::clone(&w));
+        w
     }
 
     fn havoc(&mut self, slots: &BTreeSet<u32>) {
@@ -1821,8 +1972,8 @@ impl<'p> Prover<'p, '_, '_> {
             }
             HirStmtKind::While { cond, body } => {
                 let (body_writes, cond_writes) = (self.block_writes(body), self.writes(cond));
-                self.havoc(&body_writes.slots);
-                self.havoc(&cond_writes.slots);
+                self.havoc(&body_writes.slots());
+                self.havoc(&cond_writes.slots());
                 let _ = self.eval(cond, false);
                 self.loop_body(body, Some(cond), &[]);
             }
@@ -2017,10 +2168,10 @@ impl<'p> Prover<'p, '_, '_> {
             return;
         }
         let body_writes = self.block_writes(body);
-        self.havoc(&body_writes.slots);
+        self.havoc(&body_writes.slots());
         if let Some(cond) = cond {
             let cond_writes = self.writes(cond);
-            self.havoc(&cond_writes.slots);
+            self.havoc(&cond_writes.slots());
         }
         let before = self.env.clone();
         for (slot, v) in vars {
@@ -2298,7 +2449,7 @@ impl<'p> Prover<'p, '_, '_> {
                 self.env = saved;
                 self.dead = false;
                 let changed = self.writes(e);
-                self.havoc(&changed.slots);
+                self.havoc(&changed.slots());
                 result
             }
             HirExprKind::ResultHof { res, kind } => {
@@ -2331,7 +2482,7 @@ impl<'p> Prover<'p, '_, '_> {
                 self.env = saved;
                 self.dead = false;
                 let changed = self.writes(e);
-                self.havoc(&changed.slots);
+                self.havoc(&changed.slots());
                 result
             }
             HirExprKind::JsonDecode { input: inner, .. }
@@ -2374,7 +2525,7 @@ impl<'p> Prover<'p, '_, '_> {
             | HirListHofKind::SortByKey { body, .. }
             | HirListHofKind::GroupBy { body, .. } => self.writes(body),
         };
-        self.havoc(&changed.slots);
+        self.havoc(&changed.slots());
         let saved = self.env.clone();
         match kind {
             HirListHofKind::Fold {
@@ -2939,7 +3090,7 @@ impl<'p> Prover<'p, '_, '_> {
                 place_changed |= scrutinee_place
                     .as_ref()
                     .is_some_and(|(slot, path)| effects.overlaps(*slot, path));
-                if !effects.slots.is_empty() && !self.dead && tri(&g) != Tri::True {
+                if !effects.is_empty() && !self.dead && tri(&g) != Tri::True {
                     fall = self.join_envs(&fall, &self.env.clone());
                 }
                 if tri(&g) == Tri::False || self.dead {
@@ -3130,8 +3281,8 @@ impl<'p> Prover<'p, '_, '_> {
     fn binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) -> AVal {
         if matches!(op, BinOp::And | BinOp::Or)
             && let Some(operands) = chain_operands(op, left, right)
-            && self.writes(left).slots.is_empty()
-            && self.writes(right).slots.is_empty()
+            && self.writes(left).is_empty()
+            && self.writes(right).is_empty()
         {
             return self.logic_chain(op, &operands);
         }
@@ -3163,7 +3314,7 @@ impl<'p> Prover<'p, '_, '_> {
                 self.env = saved_env;
                 self.dead = saved_dead;
                 let changed = self.writes(right);
-                self.havoc(&changed.slots);
+                self.havoc(&changed.slots());
                 let result = match (op, lt, rt) {
                     (BinOp::And, Tri::True, x) | (BinOp::Or, Tri::False, x) => x,
                     (BinOp::And, _, Tri::False) => Tri::False,
@@ -3375,7 +3526,7 @@ impl<'p> Prover<'p, '_, '_> {
         if self.dead {
             return;
         }
-        if !self.writes(cond).slots.is_empty() {
+        if !self.writes(cond).is_empty() {
             return;
         }
         self.assume_pure(cond, truth);
