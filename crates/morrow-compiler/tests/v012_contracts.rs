@@ -2077,6 +2077,44 @@ fn functions_taking_an_alias_of_a_predicate_ring_check_cheaply() {
     );
 }
 
+/// The facts of each alias are computed before any walk, after the aliases its predicate
+/// reaches through refined call results, so they do not depend on declaration order. With
+/// facts computed at first use instead, the nesting bound cut `f0`'s chain short when the
+/// aliases were declared outermost first, and its return was rejected.
+#[test]
+fn alias_facts_do_not_depend_on_declaration_order() {
+    use core::fmt::Write as _;
+    let source = |links: usize, last: i64, reversed: bool| {
+        let mut types: Vec<String> = (0..links)
+            .map(|i| format!("type A{i} = Int where self == f{i}()"))
+            .collect();
+        types.push(format!("type A{links} = Int where self == {last}"));
+        if reversed {
+            types.reverse();
+        }
+        let mut text = types.join("\n");
+        for i in 0..links {
+            let vis = if i == 0 { "pub " } else { "" };
+            write!(text, "\n{vis}fn f{i}() -> A{} {{ 1 }}", i + 1).unwrap();
+        }
+        text
+    };
+    for links in [5, 6, 20] {
+        for reversed in [false, true] {
+            assert_clean(&source(links, 1, reversed));
+            // Every function returns 1, which breaks the last link and so every one.
+            let diags = diags_with(&source(links, 2, reversed));
+            assert_eq!(diags.len(), links, "{diags:#?}");
+            assert!(
+                diags
+                    .iter()
+                    .all(|d| d.code == "E0410" && d.message.starts_with("value does not")),
+                "{diags:#?}"
+            );
+        }
+    }
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {

@@ -610,7 +610,13 @@ struct Prover<'p, 'g, 'a> {
     /// One shared all-unknown field vector per record length, so materializing a record
     /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
     blank_fields: BTreeMap<usize, PVec<AVal>>,
-    /// Facts of a fresh value of each refined type (see [`Self::assume_refined`]).
+    /// Facts of a fresh value of each refined type, computed before any walk in the order
+    /// the aliases depend on each other (see [`Self::precompute_assumptions`]).
+    universal: BTreeMap<u32, AVal>,
+    /// The aliases whose `universal` facts are being computed (one dependency cycle).
+    precomputing: BTreeSet<u32>,
+    /// Facts of a fresh value of a refined type that has no `universal` facts (see
+    /// [`Self::assume_refined`]).
     assumed: BTreeMap<u32, Vec<Assumed>>,
     /// Aliases whose progress the current [`Self::assume_refined`] run has consulted.
     consulted: BTreeSet<u32>,
@@ -659,6 +665,8 @@ pub fn prove_program(
         reentry: 0,
         blind: false,
         blank_fields: BTreeMap::new(),
+        universal: BTreeMap::new(),
+        precomputing: BTreeSet::new(),
         assumed: BTreeMap::new(),
         consulted: BTreeSet::new(),
         nest: 0,
@@ -670,6 +678,7 @@ pub fn prove_program(
             .collect(),
         out: Vec::new(),
     };
+    prover.precompute_assumptions();
     prover.prove_element_defaults();
     prover.prove_predicates();
     for (idx, func) in funcs.iter().enumerate() {
@@ -879,21 +888,34 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
     ///
-    /// The facts of a fresh value depend only on the refinement, on which of the aliases
-    /// the run consults are in progress, on whether a constant is being re-checked
-    /// (`reentry`), and on how deep the run starts if [`MAX_PRED_NEST`] cut it. So each run
-    /// is kept with those inputs and reused wherever they match. Recomputing it made each
-    /// link of a chain whose predicates call functions returning the previous link walk the
-    /// whole rest of the chain again, exponentially, and a ring of such aliases spend every
-    /// function's step budget on its parameters.
+    /// A fresh value takes the alias's precomputed facts. Without them (a run that ran out
+    /// of steps or nesting), the facts depend only on the refinement, on which of the
+    /// aliases the run consults are in progress, on whether a constant is being re-checked
+    /// (`reentry`), and on how deep the run starts if [`MAX_PRED_NEST`] cut it. So each
+    /// such run is kept with those inputs and reused wherever they match.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
         let table = self.table;
+        let chain = self.chain(refine);
+        if self.reentry > 0 && chain.iter().any(|a| self.in_progress.contains(a)) {
+            // Re-evaluating a predicate for a constant inside its own proof: a binding of
+            // an alias in progress is exactly what is being proven, so it gives no facts.
+            self.consulted.extend(chain.iter().copied());
+            return;
+        }
         let fresh = !self.blind && !self.dead && is_unknown(v);
         if fresh
-            && let Some(known) = self
-                .assumed
-                .get(&refine)
-                .and_then(|runs| runs.iter().find(|run| self.reusable(run)))
+            && !self.precomputing.contains(&refine)
+            && let Some(known) = self.universal.get(&refine)
+        {
+            v.clone_from(known);
+            return;
+        }
+        if fresh
+            && let Some(known) = self.assumed.get(&refine).and_then(|runs| {
+                let mut reusable = runs.iter().filter(|run| self.reusable(run));
+                let first = reusable.clone().next();
+                reusable.find(|run| run.cut_at.is_none()).or(first)
+            })
         {
             v.clone_from(&known.value);
             self.consulted.extend(known.consulted.iter().copied());
@@ -907,39 +929,33 @@ impl<'p> Prover<'p, '_, '_> {
             add_tag(v, refine);
             return;
         }
-        let chain = self.chain(refine);
         let outer = core::mem::take(&mut self.consulted);
         let cuts = self.nest_cuts;
         self.consulted.extend(chain.iter().copied());
         self.nest = self.nest.saturating_add(1);
-        if self.reentry > 0 && chain.iter().any(|a| self.in_progress.contains(a)) {
-            // Re-evaluating a predicate for a constant inside its own proof: a binding of
-            // an alias in progress is exactly what is being proven, so it gives no facts.
-        } else {
-            for &alias in chain.iter().rev() {
-                let Some(Some(pred)) = table.preds.get(&alias) else {
-                    continue;
-                };
-                if !self.in_progress.insert(alias) {
-                    continue;
-                }
-                let saved_env = core::mem::take(&mut self.env);
-                let saved_dead = core::mem::replace(&mut self.dead, false);
-                self.env.insert(0, v.clone());
-                self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
-                self.in_progress.remove(&alias);
-                if !self.dead
-                    && let Some(narrowed) = self.env.remove(0)
-                {
-                    *v = narrowed;
-                }
-                self.env = saved_env;
-                self.dead = saved_dead;
+        for &alias in chain.iter().rev() {
+            let Some(Some(pred)) = table.preds.get(&alias) else {
+                continue;
+            };
+            if !self.in_progress.insert(alias) {
+                continue;
             }
-            add_tag(v, refine);
+            let saved_env = core::mem::take(&mut self.env);
+            let saved_dead = core::mem::replace(&mut self.dead, false);
+            self.env.insert(0, v.clone());
+            self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
+            self.in_progress.remove(&alias);
+            if !self.dead
+                && let Some(narrowed) = self.env.remove(0)
+            {
+                *v = narrowed;
+            }
+            self.env = saved_env;
+            self.dead = saved_dead;
         }
+        add_tag(v, refine);
         self.nest = self.nest.saturating_sub(1);
-        if fresh && !self.over_budget() {
+        if fresh && self.precomputing.is_empty() && !self.over_budget() {
             let run = Assumed {
                 value: v.clone(),
                 blocked: self
@@ -956,6 +972,86 @@ impl<'p> Prover<'p, '_, '_> {
         }
         let inner = core::mem::replace(&mut self.consulted, outer);
         self.consulted.extend(inner);
+    }
+
+    /// Compute the facts of a fresh value of every refined alias before any walk, each
+    /// after the aliases its predicates reach through refined call results, so a lookup
+    /// finds them complete whatever order the aliases are declared or used in, and the
+    /// assumption does not nest. Aliases that reach each other (a cycle) know only each
+    /// other's tags, never their facts, so the result does not depend on which is first.
+    /// An alias whose run is cut short (steps or nesting) is left to
+    /// [`Self::assume_refined`] at its use.
+    fn precompute_assumptions(&mut self) {
+        let deps = self.alias_deps();
+        for cycle in dependency_order(&deps) {
+            let members: BTreeSet<u32> = cycle.iter().copied().collect();
+            for &alias in &cycle {
+                let chain = self.chain(alias);
+                let blocked: Vec<u32> = members
+                    .iter()
+                    .filter(|m| !chain.contains(m))
+                    .copied()
+                    .collect();
+                self.in_progress.extend(blocked.iter().copied());
+                self.precomputing.clone_from(&members);
+                // A predicate's own evaluation budget per link: a run that needs more is
+                // left to its uses, rather than paid for twice.
+                self.steps = 0;
+                self.budget =
+                    PRED_STEP_BUDGET.saturating_mul(u32::try_from(chain.len()).unwrap_or(u32::MAX));
+                let cuts = self.nest_cuts;
+                let mut v = top();
+                self.assume_refined(&mut v, alias);
+                self.precomputing.clear();
+                for m in &blocked {
+                    self.in_progress.remove(m);
+                }
+                if !self.over_budget() && self.nest_cuts == cuts {
+                    self.universal.insert(alias, v);
+                }
+            }
+        }
+        self.consulted.clear();
+        self.steps = 0;
+    }
+
+    /// For each refined alias, the aliases that assuming it may assume in turn: the refined
+    /// results of the functions and externs called in the predicates of its chain.
+    fn alias_deps(&self) -> BTreeMap<u32, BTreeSet<u32>> {
+        let mut deps: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for &alias in self.g.refines.keys() {
+            let mut out = BTreeSet::new();
+            for link in self.chain(alias) {
+                let Some(Some(pred)) = self.table.preds.get(&link) else {
+                    continue;
+                };
+                visit_expr(pred, &mut |e| match &e.kind {
+                    HirExprKind::CallFn { func_idx, .. } => {
+                        if let Some(contracts) = usize::try_from(*func_idx)
+                            .ok()
+                            .and_then(|i| self.funcs.get(i))
+                            .and_then(Option::as_ref)
+                            .and_then(|f| f.contracts.as_deref())
+                        {
+                            out.extend(contracts.ret_refine);
+                            shape_aliases(&contracts.nested_return, &mut out);
+                        }
+                    }
+                    HirExprKind::CallExtern { extern_idx, .. } => {
+                        if let Some(refine) = usize::try_from(*extern_idx)
+                            .ok()
+                            .and_then(|i| self.g.extern_refines.get(i))
+                        {
+                            out.extend(refine.ret);
+                            shape_aliases(&refine.returned, &mut out);
+                        }
+                    }
+                    _ => {}
+                });
+            }
+            deps.insert(alias, out);
+        }
+        deps
     }
 
     /// Whether recomputing `run` here would see the same inputs, or (for a run cut short
@@ -3332,6 +3428,92 @@ fn update_path(
     };
     let rest_blanks = blanks.get(1..).unwrap_or_default();
     let _ = fields.update(i, |next| update_path(next, rest, rest_blanks, f));
+}
+
+/// Every alias named in `shape`.
+fn shape_aliases(shape: &RefinedShape, out: &mut BTreeSet<u32>) {
+    match shape {
+        RefinedShape::Empty => {}
+        RefinedShape::Alias(alias) => {
+            out.insert(*alias);
+        }
+        RefinedShape::List(child) | RefinedShape::Some(child) => shape_aliases(child, out),
+        RefinedShape::Map(pair) | RefinedShape::Result(pair) => {
+            shape_aliases(&pair.0, out);
+            shape_aliases(&pair.1, out);
+        }
+    }
+}
+
+/// State of [`dependency_order`]: Tarjan's algorithm, without recursion.
+#[derive(Default)]
+struct Tarjan {
+    index: BTreeMap<u32, usize>,
+    low: BTreeMap<u32, usize>,
+    stack: Vec<u32>,
+    on_stack: BTreeSet<u32>,
+    /// `(node, its edges not yet visited)`, innermost last.
+    calls: Vec<(u32, Vec<u32>)>,
+}
+
+impl Tarjan {
+    fn enter(&mut self, n: u32, edges: &BTreeSet<u32>) {
+        let i = self.index.len();
+        self.index.insert(n, i);
+        self.low.insert(n, i);
+        self.stack.push(n);
+        self.on_stack.insert(n);
+        self.calls.push((n, edges.iter().rev().copied().collect()));
+    }
+
+    fn lower(&mut self, n: u32, to: usize) {
+        if let Some(l) = self.low.get_mut(&n) {
+            *l = (*l).min(to);
+        }
+    }
+}
+
+/// The strongly connected components of `deps`, each after every component it depends on.
+fn dependency_order(deps: &BTreeMap<u32, BTreeSet<u32>>) -> Vec<Vec<u32>> {
+    let no_deps = BTreeSet::new();
+    let edges = |n: u32| deps.get(&n).unwrap_or(&no_deps);
+    let mut t = Tarjan::default();
+    let mut out: Vec<Vec<u32>> = Vec::new();
+    for &root in deps.keys() {
+        if t.index.contains_key(&root) {
+            continue;
+        }
+        t.enter(root, edges(root));
+        while let Some((node, pending)) = t.calls.last_mut() {
+            let node = *node;
+            if let Some(next) = pending.pop() {
+                match t.index.get(&next).copied() {
+                    None => t.enter(next, edges(next)),
+                    Some(i) if t.on_stack.contains(&next) => t.lower(node, i),
+                    Some(_) => {}
+                }
+                continue;
+            }
+            t.calls.pop();
+            let node_low = t.low.get(&node).copied().unwrap_or(usize::MAX);
+            if let Some(&(parent, _)) = t.calls.last() {
+                t.lower(parent, node_low);
+            }
+            if t.index.get(&node) == Some(&node_low) {
+                let mut cycle = Vec::new();
+                while let Some(m) = t.stack.pop() {
+                    t.on_stack.remove(&m);
+                    cycle.push(m);
+                    if m == node {
+                        break;
+                    }
+                }
+                cycle.sort_unstable();
+                out.push(cycle);
+            }
+        }
+    }
+    out
 }
 
 /// Whether `v` carries no facts at all.
