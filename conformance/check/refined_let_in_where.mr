@@ -1,0 +1,18 @@
+//! expect: diagnostics E0410
+// Annotated `let` bindings inside a `where` predicate are proven once, at the declaration,
+// for every `self` of the base type. `self` is any `Int` here, so it is not known to be a
+// `Pos`.
+type Pos = Int where self > 0
+
+type Even = Int where {
+    let half: Pos = self
+    half % 2 == 0
+}
+
+fn twice(e: Even) -> Int {
+    e * 2
+}
+
+pub fn main() -> Int {
+    1
+}

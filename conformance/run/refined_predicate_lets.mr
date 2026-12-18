@@ -1,0 +1,41 @@
+//! call: main(12)
+//! expect: value [12, 1, 24, 0]
+//! fuel: 91
+//! mem_peak: 352
+// Annotated `let` bindings inside `where` predicates and contract clauses are proven like
+// any other binding. Here every one holds: a predicate over `Pos` may bind `self` as a
+// `Pos`, and a clause may bind a parameter or `result` once an earlier clause narrowed it.
+type Pos = Int where self > 0
+
+type Dozen = Pos where {
+    let n: Pos = self
+    let _: Pos = 12
+    n % 12 == 0
+}
+
+fn doubled(d: Dozen) -> Int
+    requires d < 1000
+    ensures {
+        let r: Pos = result
+        r == d * 2
+    }
+{
+    d * 2
+}
+
+fn dozens(x: Int) -> Int
+    requires x > 0
+    requires {
+        let n: Pos = x
+        n < 1000
+    }
+{
+    x / 12
+}
+
+pub fn main(x: Int) -> List<Int> {
+    match Dozen.of(x) {
+        Some(d) => [d, dozens(d), doubled(d), x % 12],
+        None => [],
+    }
+}

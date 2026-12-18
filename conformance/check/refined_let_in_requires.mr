@@ -1,0 +1,13 @@
+//! expect: diagnostics E0410
+// An annotated `let` inside a `requires` clause is proven like one in a function body.
+// `-1` is not a `Pos`, so the clause can never bind `floor`.
+type Pos = Int where self > 0
+
+pub fn main(x: Int) -> Int
+    requires {
+        let floor: Pos = -1
+        x > floor
+    }
+{
+    x
+}

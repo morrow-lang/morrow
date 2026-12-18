@@ -1,0 +1,13 @@
+//! expect: diagnostics E0410
+// An annotated `let` inside an `ensures` clause is proven for each returned value. `x` can be
+// any `Int`, so `result` is not known to be a `Pos`, even through a wildcard binding.
+type Pos = Int where self > 0
+
+pub fn main(x: Int) -> Int
+    ensures {
+        let _: Pos = result
+        true
+    }
+{
+    x
+}

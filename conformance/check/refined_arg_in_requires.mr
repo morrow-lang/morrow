@@ -1,0 +1,13 @@
+//! expect: diagnostics E0410
+// A call inside a contract clause must prove its refined arguments like any other call.
+type Pos = Int where self > 0
+
+fn above(floor: Pos, x: Int) -> Bool {
+    x > floor
+}
+
+pub fn main(x: Int) -> Int
+    requires above(0, x)
+{
+    x
+}
