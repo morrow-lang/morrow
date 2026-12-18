@@ -540,6 +540,9 @@ struct Prover<'p, 'g, 'a> {
     contracts: Option<&'p HirContracts>,
     /// Declared type of each `let` slot (assignment roots are always `let` bindings).
     slot_tys: BTreeMap<u32, TypeRef>,
+    /// Aliases whose predicate is being assumed or evaluated: a predicate that reaches its
+    /// own alias again (through a call's refined result) learns nothing from it.
+    in_progress: BTreeSet<u32>,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
     /// still visited, and anything not provable from tags and constants is reported.
     blind: bool,
@@ -576,6 +579,7 @@ pub fn prove_program(
         func_name: String::new(),
         contracts: None,
         slot_tys: BTreeMap::new(),
+        in_progress: BTreeSet::new(),
         blind: false,
         out: Vec::new(),
     };
@@ -702,7 +706,9 @@ impl<'p> Prover<'p, '_, '_> {
                     p.slot_tys.insert(0, base.clone());
                 }
                 p.env.insert(0, this);
+                p.in_progress.insert(*idx);
                 let _ = p.eval(pred, false);
+                p.in_progress.remove(idx);
             });
         }
     }
@@ -789,10 +795,14 @@ impl<'p> Prover<'p, '_, '_> {
             let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
             };
+            if !self.in_progress.insert(alias) {
+                continue;
+            }
             let saved_env = core::mem::take(&mut self.env);
             let saved_dead = core::mem::replace(&mut self.dead, false);
             self.env.insert(0, v.clone());
             self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
+            self.in_progress.remove(&alias);
             if !self.dead
                 && let Some(narrowed) = self.env.remove(&0)
             {
@@ -882,9 +892,14 @@ impl<'p> Prover<'p, '_, '_> {
             let Some(Some(pred)) = table.preds.get(&alias) else {
                 continue;
             };
+            if !self.in_progress.insert(alias) {
+                unknown = true;
+                continue;
+            }
             let (t, blame) = self.with_facts(table.pred_facts.get(&alias), |p| {
                 p.eval_pred(pred, &[(0, v.clone())], true)
             });
+            self.in_progress.remove(&alias);
             match t {
                 Tri::True => {}
                 Tri::False => {

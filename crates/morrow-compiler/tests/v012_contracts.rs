@@ -1473,6 +1473,32 @@ pub fn big() -> Int {
     assert_eq!(run(&p, "big", vec![]), Ok(V::Int(20)));
 }
 
+/// A predicate that reaches its own alias again through a call's refined result terminates
+/// in the prover (it learns nothing from the re-entry) and, at runtime, hits the call-depth
+/// limit instead of looping.
+#[test]
+fn predicates_that_reach_their_own_alias_terminate() {
+    let p = compile(
+        "type Q = Int where if self == 1 { true } else { f() > 0 }\nfn f() -> Q { 1 }\npub fn main() -> Int { 1 }",
+    );
+    assert_eq!(run(&p, "main", vec![]), Ok(V::Int(1)));
+    // `mk`'s result needs `mk(1) > 0`, which only `mk`'s own result type could tell.
+    let diag = error(
+        "type Q = Int where mk(self) > 0\nfn mk(x: Int) -> Q { 1 }\npub fn main() -> Int { 3 }",
+        "E0410",
+    );
+    assert!(diag.message.starts_with("cannot prove"), "{diag:#?}");
+    // Re-entry inside a `let` obligation of the predicate itself is unknown, not proven.
+    let diag = error(
+        "type Q = Int where { let _: Q = self\n true }\npub fn main() -> Int { 3 }",
+        "E0410",
+    );
+    assert!(diag.message.starts_with("cannot prove"), "{diag:#?}");
+    let _ = compile(
+        "type Q = Int where self > 0 && again(self)\nfn again(x: Int) -> Bool { Q.of(x) != None }\npub fn main(x: Q) -> Int { x }",
+    );
+}
+
 /// Each wildcard binding finds its annotation by span in constant time: checking grows
 /// linearly with the number of bindings.
 #[test]
