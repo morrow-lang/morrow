@@ -2544,7 +2544,7 @@ pub fn load(text: String) -> Result<Int, String> {
 }
 
 #[test]
-fn functions_past_the_step_budget_are_rechecked_without_narrowing() {
+fn functions_past_the_step_budget_keep_earlier_facts_and_check_the_rest() {
     // About 234,000 abstract steps: past the 200,000-step function budget. (Only
     // diagnostics are checked: emitting a 13,000-statement function is slow in debug builds.)
     let filler: String = (0..13_000)
@@ -2563,13 +2563,18 @@ fn functions_past_the_step_budget_are_rechecked_without_narrowing() {
         violation.message,
         "value does not satisfy refined type `Positive`"
     );
-    // A literal still proves, but a fact that needs narrowing (`x > 0`) is not used past
-    // the budget, and the diagnostic says why.
-    let text = big("take(5) + take(x)");
+    // Facts established before the budget ran out (`x > 0`) still hold, and a literal
+    // still proves: only the definite violation is reported.
+    let text = big("take(5) + take(x) + take(0)");
+    let diags = errors_in(&[("main", &text)]);
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert_eq!(cut(&text, diags[0].span), "0");
+    // A condition past the budget narrows nothing (`x > 5`), and the diagnostic says why.
+    let text = big("take(5) + (if x > 5 { take(x - 5) } else { 0 })");
     let diags = errors_in(&[("main", &text)]);
     let found: Vec<&Diagnostic> = diags.iter().filter(|d| d.code == "E0410").collect();
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(cut(&text, found[0].span), "x");
+    assert_eq!(cut(&text, found[0].span), "x - 5");
     assert!(
         found[0].notes.iter().any(|n| n.contains("step budget")),
         "{:#?}",
@@ -3135,6 +3140,49 @@ fn recursive_facts_join_and_compare_in_bounded_time() {
             "if x == x && z != y { 1 } else { 2 }",
             "if z != y { 1 } else { 0 }",
         ),
+        "E0410",
+    );
+}
+
+/// A range check followed by a call and a list of exclusions: the call's argument is
+/// proven from the bounds before it. Each `&&` level assumed its whole left side again,
+/// so the walk was quadratic in the chain's length, ran out of the step budget at 38
+/// exclusions, and its blind re-walk lost the bounds. Chains now cost linear time, and a
+/// walk past its budget keeps the facts it has and goes on blindly.
+#[test]
+fn range_checks_with_many_exclusions_keep_their_bounds() {
+    let ports = |n: usize| {
+        let exclusions: Vec<String> = (0..n).map(|i| format!("self != {}", 1000 + i)).collect();
+        format!(
+            "type Port = Int where self > 0 && self <= 65535
+fn allowed(p: Port) -> Bool {{ p != 25 }}
+type PublicPort = Int where self > 0 && self <= 65535 && allowed(self) && {}
+pub fn main(x: PublicPort) -> Int {{ x }}",
+            exclusions.join(" && ")
+        )
+    };
+    // 60 is as long as the parser's nesting limit allows.
+    for n in [37, 38, 60] {
+        assert_clean(&ports(n));
+    }
+    // A costly condition before the call exhausts the walk's budget; the bounds checked
+    // before it still hold.
+    let mut costly = String::from("self == 3");
+    for _ in 0..10 {
+        costly = format!("(if {costly} {{ true }} else {{ true }})");
+    }
+    assert_clean(&format!(
+        "type Port = Int where self > 0 && self <= 65535
+fn allowed(p: Port) -> Bool {{ p != 25 }}
+type T = Int where self > 0 && self <= 65535 && {costly} && allowed(self)
+pub fn main(x: T) -> Int {{ x }}"
+    ));
+    // The chain still narrows only what holds.
+    assert_code(
+        "type Port = Int where self > 0 && self <= 65535
+fn allowed(p: Port) -> Bool { p != 25 }
+type T = Int where self >= 0 && self != 1 && self != 2 && allowed(self)
+pub fn main(x: T) -> Int { x }",
         "E0410",
     );
 }

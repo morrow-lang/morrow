@@ -218,8 +218,18 @@ fn join_str(a: &StrFacts, b: &StrFacts) -> StrFacts {
 /// result is unknown, so recursive facts (an enum value holding copies of itself) cost a
 /// bounded time and space whatever their depth. A walk also counts these nodes as steps.
 const FACT_WORK: u32 = 256;
-/// [`FACT_WORK`] in a blind re-walk, which has no step budget and needs no deep facts.
+/// [`FACT_WORK`] once a walk goes on blindly: it has no step budget left and needs no
+/// deep facts.
 const BLIND_FACT_WORK: u32 = 16;
+
+/// What evaluation does when the step budget runs out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overrun {
+    /// Stop: the result is unknown (a predicate evaluation).
+    Stop,
+    /// Go on blindly (a function or declaration walk, see `Prover::run`).
+    GoBlind,
+}
 
 /// The address of a shared fact, as a key for [`Work`]'s memo.
 fn addr<T: ?Sized>(rc: &Rc<T>) -> usize {
@@ -332,6 +342,69 @@ fn join_in(a: &AVal, b: &AVal, work: &Work) -> AVal {
         tags,
         defaulted,
     }
+}
+
+/// Whether evaluating `pred` may meet an obligation (a refined call argument, an
+/// annotated `let`, a checked payload or field, a lambda): only then does its walk at the
+/// declaration have anything to prove. The other expressions only compute and compare.
+fn may_have_obligations(pred: &HirExpr) -> bool {
+    let mut found = false;
+    visit_expr(pred, &mut |e| {
+        found |= !matches!(
+            &e.kind,
+            HirExprKind::Unit
+                | HirExprKind::Bool(_)
+                | HirExprKind::Int(_)
+                | HirExprKind::Float(_)
+                | HirExprKind::String(_)
+                | HirExprKind::FString(_)
+                | HirExprKind::Local(_)
+                | HirExprKind::List(_)
+                | HirExprKind::Map(_)
+                | HirExprKind::Unary { .. }
+                | HirExprKind::Binary { .. }
+                | HirExprKind::FieldGet { .. }
+                | HirExprKind::ListLen(_)
+                | HirExprKind::MapLen(_)
+                | HirExprKind::ListGet { .. }
+                | HirExprKind::MapGet { .. }
+                | HirExprKind::CallBuiltin { .. }
+                | HirExprKind::If { .. }
+                | HirExprKind::Match { .. }
+        ) && !matches!(&e.kind, HirExprKind::Block(b) if b.stmts.is_empty())
+            && !matches!(&e.kind, HirExprKind::VariantInit { args, .. } if args.is_empty());
+    });
+    found
+}
+
+/// The operands of `left op right` when it is a chain `a op b op c ...` of at least three
+/// operands that assign nothing.
+fn pure_chain<'e>(op: BinOp, left: &'e HirExpr, right: &'e HirExpr) -> Option<Vec<&'e HirExpr>> {
+    let mut operands = alloc::vec![right];
+    let mut rest = left;
+    while let HirExprKind::Binary {
+        op: inner,
+        left: l,
+        right: r,
+    } = &rest.kind
+        && *inner == op
+    {
+        operands.push(r);
+        rest = l;
+    }
+    operands.push(rest);
+    if operands.len() < 3 {
+        return None;
+    }
+    let mut changed = BTreeSet::new();
+    for operand in &operands {
+        assigned_in_expr(operand, &mut changed);
+    }
+    if !changed.is_empty() {
+        return None;
+    }
+    operands.reverse();
+    Some(operands)
 }
 
 /// `(slot, [(record type, field index)])` of a local or a field path on a local.
@@ -651,9 +724,12 @@ struct Prover<'p, 'g, 'a> {
     deferred: Vec<DeferredFailure>,
     /// Re-entrant predicate evaluations in progress (see `check_refine`).
     reentry: u32,
-    /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
-    /// still visited, and anything not provable from tags and constants is reported.
+    /// The rest of a walk whose step budget ran out: no new narrowing, every obligation is
+    /// still visited, and anything not provable from the facts already established, tags
+    /// and constants is reported.
     blind: bool,
+    /// What evaluation does when the step budget runs out.
+    on_overrun: Overrun,
     /// One shared all-unknown field vector per record length, so materializing a record
     /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
     blank_fields: BTreeMap<usize, PVec<AVal>>,
@@ -705,6 +781,7 @@ pub fn prove_program(
         deferred: Vec::new(),
         reentry: 0,
         blind: false,
+        on_overrun: Overrun::Stop,
         blank_fields: BTreeMap::new(),
         universal: BTreeMap::new(),
         round_view: None,
@@ -784,20 +861,16 @@ impl<'p> Prover<'p, '_, '_> {
         }
     }
 
-    /// Run `walk` once, and again without narrowing if it ran out of budget.
+    /// Run `walk`. If its step budget runs out, the walk goes on blindly from there: it
+    /// keeps the facts established so far, narrows no further (linear time), and still
+    /// visits and checks every obligation. Facts established before the budget ran out are
+    /// sound, so keeping them reports nothing a full walk would not.
     fn run(&mut self, walk: &mut dyn FnMut(&mut Self)) {
-        let start = self.out.len();
         self.blind = false;
+        self.on_overrun = Overrun::GoBlind;
         walk(self);
-        if self.steps > self.budget {
-            // The budget ran out, so later obligations may have been skipped: discard this
-            // walk's diagnostics and walk again without narrowing (linear time), so every
-            // obligation is still seen and reported conservatively.
-            self.out.truncate(start);
-            self.blind = true;
-            walk(self);
-            self.blind = false;
-        }
+        self.on_overrun = Overrun::Stop;
+        self.blind = false;
     }
 
     fn run_fn(&mut self, func: &'p HirFn) {
@@ -824,13 +897,19 @@ impl<'p> Prover<'p, '_, '_> {
     /// those first). The refined fields and enum payloads inside `self` give facts too:
     /// every runtime check validates them before the predicate runs (check.rs
     /// `boundary_checks`, `record_fields_check`), and Morrow code only builds valid values.
-    /// Each walk has a predicate's step budget, past which the walk is redone blindly.
+    /// Each walk has a predicate's step budget; past it, the walk keeps the facts it has
+    /// and goes on blindly (see [`Self::run`]), so a costly operand late in a predicate
+    /// does not lose the bounds checked before it. A predicate with nothing to prove (see
+    /// [`may_have_obligations`]) is not walked at all.
     fn prove_predicates(&mut self) {
         let (g, table) = (self.g, self.table);
         for (idx, pred) in &table.preds {
             let (Some(pred), Some(entry)) = (pred, g.refines.get(idx)) else {
                 continue;
             };
+            if !may_have_obligations(pred) {
+                continue;
+            }
             let base = g.alias_type(*idx);
             let facts = table.pred_facts.get(idx);
             self.run(&mut |p| {
@@ -1422,7 +1501,7 @@ impl<'p> Prover<'p, '_, '_> {
         diag = self.with_ctx(diag, ctx, &name, true);
         if self.blind {
             diag = diag.with_note(format!(
-                "`{}` is too large for the prover's step budget, so facts from earlier conditions were not used; split it into smaller functions",
+                "`{}` is too large for the prover's step budget, so conditions after the budget ran out gave no facts; split it into smaller functions",
                 self.func_name
             ));
         }
@@ -1918,9 +1997,14 @@ impl<'p> Prover<'p, '_, '_> {
         }
         self.steps = self.steps.saturating_add(1);
         if self.over_budget() {
-            // Out of steps: stop recursing. `run_fn` re-walks a checked function blindly,
-            // and a predicate evaluation reports `Unknown`, so nothing is claimed.
-            return top();
+            if self.on_overrun == Overrun::GoBlind && self.nest == 0 {
+                // A function or declaration walk goes on blindly (see `run`).
+                self.blind = true;
+            } else {
+                // Out of steps: stop recursing. A predicate evaluation reports `Unknown`,
+                // so nothing is claimed.
+                return top();
+            }
         }
         let v = match &e.kind {
             HirExprKind::Unit | HirExprKind::Float(_) => top(),
@@ -2994,6 +3078,11 @@ impl<'p> Prover<'p, '_, '_> {
     // ----- operators --------------------------------------------------------------------
 
     fn binary(&mut self, op: BinOp, left: &HirExpr, right: &HirExpr) -> AVal {
+        if matches!(op, BinOp::And | BinOp::Or)
+            && let Some(operands) = pure_chain(op, left, right)
+        {
+            return self.logic_chain(op, &operands);
+        }
         match op {
             BinOp::And | BinOp::Or => {
                 let l = self.eval(left, false);
@@ -3038,6 +3127,52 @@ impl<'p> Prover<'p, '_, '_> {
                 self.binary_values(op, &l, &r, left, right)
             }
         }
+    }
+
+    /// `a op b op c ...` (`&&` or `||`, left to right), assigning nothing: each operand
+    /// is evaluated once and assumed once for the operands after it, so a long chain costs
+    /// time linear in its length. Nesting it (`(a op b) op c`) assumed the whole left side
+    /// again at every level, which was quadratic.
+    fn logic_chain(&mut self, op: BinOp, operands: &[&HirExpr]) -> AVal {
+        let and = op == BinOp::And;
+        let short = if and { Tri::False } else { Tri::True };
+        let Some((first, rest)) = operands.split_first() else {
+            return top();
+        };
+        let mut acc = tri(&self.eval(first, false));
+        if acc == short || self.dead {
+            return from_tri(short);
+        }
+        let saved_env = self.env.clone();
+        let saved_dead = self.dead;
+        let mut prev = *first;
+        for operand in rest {
+            // The previous operands held (`&&`) or failed (`||`) for this one to run.
+            self.assume(prev, and);
+            let narrowed = self.env.clone();
+            if and {
+                self.tag_checked_self(operand);
+            }
+            let rt = if self.dead {
+                short
+            } else {
+                tri(&self.eval(operand, false))
+            };
+            self.env = narrowed;
+            acc = match (op, acc, rt) {
+                (BinOp::And, Tri::True, x) | (BinOp::Or, Tri::False, x) => x,
+                (BinOp::And, _, Tri::False) => Tri::False,
+                (BinOp::Or, _, Tri::True) => Tri::True,
+                _ => Tri::Unknown,
+            };
+            if acc == short {
+                break;
+            }
+            prev = operand;
+        }
+        self.env = saved_env;
+        self.dead = saved_dead;
+        from_tri(acc)
     }
 
     /// When `right` is an inlined check of an alias's predicate that runs only once the
@@ -3194,7 +3329,7 @@ impl<'p> Prover<'p, '_, '_> {
     /// evaluated once: `&&` / `||` / `!` are split structurally instead of re-evaluating the
     /// whole condition at every level, which made long chains exponential.
     fn assume_pure(&mut self, cond: &HirExpr, truth: bool) {
-        if self.dead || self.over_budget() {
+        if self.dead || self.blind || self.over_budget() {
             return;
         }
         match &cond.kind {
