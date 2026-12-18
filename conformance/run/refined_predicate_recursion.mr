@@ -1,0 +1,15 @@
+//! call: main(5)
+//! expect: trap CallDepthExceeded
+//! fuel: 831
+//! mem_peak: 6128
+// A predicate may call a function that checks the same refined type again. The compiler
+// terminates on it, and at runtime the recursion ends at the call-depth limit.
+type Q = Int where self > 0 && again(self)
+
+fn again(x: Int) -> Bool {
+    Q.of(x) != None
+}
+
+pub fn main(x: Q) -> Int {
+    x
+}

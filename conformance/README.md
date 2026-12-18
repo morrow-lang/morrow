@@ -55,7 +55,7 @@ Other ports should run the same stepped and deferred replays if they expose a st
 
 The [optional configuration fixture](config/README.md) tests source-based hosts separately from the VM corpus.
 
-The 177 cases include 62 in `check/`, 89 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
+The 180 cases include 63 in `check/`, 91 in `run/`, 13 in `limits/` and 13 in `host/`. The Rust
 runner fails if any directory has fewer cases than that.
 
 - `check/`: syntax, resolution, type, exhaustiveness, mutability, `?`, capability contract, generic, byte-literal, refinement, host policy, and function contract diagnostics.

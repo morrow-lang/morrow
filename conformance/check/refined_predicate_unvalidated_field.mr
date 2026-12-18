@@ -1,0 +1,18 @@
+//! expect: diagnostics E0410
+// An export prologue checks a parameter's own refinement before the refined fields inside it,
+// so the predicate of `Q` can see `n == 0` here. A binding in the predicate may not rely on
+// `R.n: Pos`; check the field in the predicate first (`self.n > 0 && { ... }`).
+type Pos = Int where self > 0
+
+record R {
+    n: Pos,
+}
+
+type Q = R where {
+    let v: Pos = self.n
+    1 / v > 0
+}
+
+pub fn main(x: Q) -> Int {
+    x.n
+}

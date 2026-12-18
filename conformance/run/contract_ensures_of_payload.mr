@@ -1,0 +1,26 @@
+//! call: main([2, 3, 250, 61])
+//! expect: value [2, -1, 50, -1]
+//! fuel: 256
+//! mem_peak: 496
+// An `ensures` clause sees a returned `Even.of(x)` like any later use: its `Some` payload is
+// an `Even`, so the clause may bind it as one.
+type Even = Int where self % 2 == 0
+
+fn even(x: Int) -> Option<Int>
+    ensures match result {
+        Some(n) => {
+            let e: Even = n
+            e % 2 == 0
+        },
+        None => true,
+    }
+{
+    if x > 100 {
+        return Even.of(x - 200)
+    }
+    Even.of(x)
+}
+
+pub fn main(xs: List<Int>) -> List<Int> {
+    xs.map(|x| even(x).unwrap_or(-1))
+}
