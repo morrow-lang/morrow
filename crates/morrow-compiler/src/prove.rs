@@ -31,7 +31,7 @@ use core::fmt::Write as _;
 
 use morrow_bytecode::BuiltinId;
 use morrow_core::{Applicability, Diagnostic, Fix, Span, TypeDef, TypeId, TypeRef};
-use morrow_syntax::{BinOp, Expr, ExprKind, UnaryOp};
+use morrow_syntax::{AssignOp, BinOp, Expr, ExprKind, UnaryOp};
 
 use crate::check::ContractTable;
 use crate::hir::{
@@ -507,6 +507,29 @@ impl Writes {
                 *root == slot && long.starts_with(short)
             })
             || self.children.iter().any(|c| c.overlaps(slot, path))
+    }
+
+    /// An assignment to `target`. `j = J(..j, f: v)` writes only `j.f`: the other fields
+    /// keep the values `j` already had.
+    fn assign(&mut self, target: &HirLValue, op: AssignOp, value: &HirExpr) {
+        let path = lvalue_fields(target);
+        if op == AssignOp::Assign
+            && path.len() == target.steps.len()
+            && let HirExprKind::RecordUpdate {
+                base, overrides, ..
+            } = &value.kind
+            && place(base).is_some_and(|(slot, fields)| {
+                slot == target.root_slot && fields.iter().map(|&(_, f)| f).eq(path.iter().copied())
+            })
+        {
+            for (field, _) in overrides {
+                let mut written = path.clone();
+                written.push(*field);
+                self.places.push((target.root_slot, written));
+            }
+            return;
+        }
+        self.places.push((target.root_slot, path));
     }
 
     fn pattern(&mut self, pattern: &HirPattern) {
@@ -1370,8 +1393,8 @@ impl<'p> Prover<'p, '_, '_> {
                     own.binds.extend(*slot);
                     children.push(self.writes(value));
                 }
-                HirStmtKind::Assign { target, value, .. } => {
-                    own.places.push((target.root_slot, lvalue_fields(target)));
+                HirStmtKind::Assign { target, op, value } => {
+                    own.assign(target, *op, value);
                     children.extend(lvalue_exprs(target).map(|e| self.writes(e)));
                     children.push(self.writes(value));
                 }

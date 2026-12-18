@@ -3037,10 +3037,25 @@ pub fn priority(n: Int, tries: Int) -> Positive {{
     assert_eq!(call(5, 0), Ok(V::Int(5)));
     assert_eq!(call(5, 3), Ok(V::Int(10)));
     assert_eq!(call(0, 0), Ok(V::Int(1)));
-    // The field itself, and the whole record.
+    // Rebuilding the record from itself writes only the fields it sets.
+    let rebuild = job("j = Job(..j, attempts: j.attempts + 1)");
+    assert_clean(&rebuild);
+    let program = compile(&format!("{POSITIVE}\n{rebuild}"));
+    let call = |n: i64, tries: i64| run(&program, "priority", vec![V::Int(n), V::Int(tries)]);
+    assert_eq!(call(5, 0), Ok(V::Int(5)));
+    assert_eq!(call(5, 3), Ok(V::Int(10)));
+    assert_eq!(call(0, 0), Ok(V::Int(1)));
+    // The field itself, the whole record, and a rebuild from another record.
     assert_code(&job("j.priority -= 10"), "E0410");
     assert_code(
         &job("j = Job(priority: 0, attempts: j.attempts + 1)"),
+        "E0410",
+    );
+    assert_code(&job("j = Job(..j, priority: 0)"), "E0410");
+    assert_code(
+        &job(
+            "let other = Job(priority: 0, attempts: 0)\n            j = Job(..other, attempts: 1)",
+        ),
         "E0410",
     );
     // A nested field: a sibling keeps the narrowing; the field, its record and the root
@@ -3064,6 +3079,13 @@ pub fn main(n: Int) -> Positive {{
     };
     assert_clean(&nested("q.head.attempts += 1"));
     assert_clean(&nested("q.size += 1"));
+    assert_clean(&nested("q.head = Job(..q.head, attempts: 1)"));
+    assert_clean(&nested("q = Queue(..q, size: 2)"));
+    assert_code(
+        &nested("q = Queue(..q, head: Job(priority: 0, attempts: 0))"),
+        "E0410",
+    );
+    assert_code(&nested("q.head = Job(..q.head, priority: 0)"), "E0410");
     assert_code(&nested("q.head.priority = 0"), "E0410");
     assert_code(&nested("q.head = Job(priority: 0, attempts: 0)"), "E0410");
     assert_code(

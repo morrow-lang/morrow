@@ -1447,7 +1447,7 @@ impl Gen {
         // (which leaves the place as it was).
         let nested = place.ends_with(".inner.n");
         let root = place.split('.').next().unwrap_or_default().to_string();
-        let change = match self.rng.below(6) {
+        let change = match self.rng.below(8) {
             0 => format!("{place} += {d}"),
             1 if nested => format!("{root}.inner = R(a: {lit_a}, n: {place} + {d})"),
             2 if nested => format!("{root} = O(inner: R(a: {lit_a}, n: {d}))"),
@@ -1455,6 +1455,15 @@ impl Gen {
             3 if nested && self.rng.chance(50) => format!("{root}.k += {d}"),
             3 if nested => format!("{root}.inner.a = {}", self.int_lit(IntAlias::A)),
             3 if !local => format!("{root}.a = {}", self.int_lit(IntAlias::A)),
+            // Rebuilding a record from itself: around the place, or the place itself.
+            4 if nested && self.rng.chance(50) => format!(
+                "{root}.inner = R(..{root}.inner, a: {})",
+                self.int_lit(IntAlias::A)
+            ),
+            4 if nested => format!("{root} = O(..{root}, k: {d})"),
+            4 if !local => format!("{root} = R(..{root}, a: {})", self.int_lit(IntAlias::A)),
+            5 if nested => format!("{root}.inner = R(..{root}.inner, n: {d})"),
+            5 if !local => format!("{root} = R(..{root}, n: {d})"),
             _ => format!("{place} = {d}"),
         };
         let truth = if self.rng.chance(80) {
