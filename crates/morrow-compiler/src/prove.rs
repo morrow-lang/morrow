@@ -564,6 +564,13 @@ struct Prover<'p, 'g, 'a> {
     /// One shared all-unknown field vector per record length, so materializing a record
     /// shape on a value that lost it costs `O(1)` instead of `O(fields)`.
     blank_fields: BTreeMap<usize, PVec<AVal>>,
+    /// Facts of a fresh value of each refined type, with the aliases whose progress the
+    /// run that computed them consulted (see [`Self::assume_refined`]).
+    assumed: BTreeMap<u32, (AVal, BTreeSet<u32>)>,
+    /// Aliases whose progress the current [`Self::assume_refined`] run has consulted.
+    consulted: BTreeSet<u32>,
+    /// How often a re-entry guard in [`Self::assume_refined`] skipped a predicate.
+    guard_hits: u32,
     out: Vec<Diagnostic>,
 }
 
@@ -602,6 +609,9 @@ pub fn prove_program(
         reentry: 0,
         blind: false,
         blank_fields: BTreeMap::new(),
+        assumed: BTreeMap::new(),
+        consulted: BTreeSet::new(),
+        guard_hits: 0,
         out: Vec::new(),
     };
     prover.prove_element_defaults();
@@ -812,39 +822,61 @@ impl<'p> Prover<'p, '_, '_> {
     }
 
     /// Mark `v` as satisfying `refine` and narrow it by the refinement's predicates.
+    ///
+    /// The facts of a fresh value depend only on the refinement and on which of the aliases
+    /// the run consults are in progress, so a run that no guard or step budget cut short is
+    /// kept with those aliases and reused wherever none of them is in progress. Recomputing
+    /// it made each link of a chain whose predicates call functions returning the previous
+    /// link walk the whole rest of the chain again, exponentially.
     fn assume_refined(&mut self, v: &mut AVal, refine: u32) {
         let table = self.table;
-        if self.reentry > 0
-            && self
-                .chain(refine)
-                .iter()
-                .any(|a| self.in_progress.contains(a))
+        let chain = self.chain(refine);
+        let fresh = !self.blind && !self.dead && is_unknown(v);
+        if fresh
+            && let Some((known, consulted)) = self.assumed.get(&refine)
+            && self.in_progress.iter().all(|a| !consulted.contains(a))
         {
-            // Re-evaluating a predicate for a constant inside its own proof: a binding of
-            // an alias in progress is exactly what is being proven, so it gives no facts.
+            v.clone_from(known);
+            self.consulted.extend(consulted.iter().copied());
             return;
         }
-        for alias in self.chain(refine).into_iter().rev() {
-            let Some(Some(pred)) = table.preds.get(&alias) else {
-                continue;
-            };
-            if !self.in_progress.insert(alias) {
-                continue;
+        let outer = core::mem::take(&mut self.consulted);
+        let hits = self.guard_hits;
+        self.consulted.extend(chain.iter().copied());
+        if self.reentry > 0 && chain.iter().any(|a| self.in_progress.contains(a)) {
+            // Re-evaluating a predicate for a constant inside its own proof: a binding of
+            // an alias in progress is exactly what is being proven, so it gives no facts.
+            self.guard_hits = self.guard_hits.saturating_add(1);
+        } else {
+            for &alias in chain.iter().rev() {
+                let Some(Some(pred)) = table.preds.get(&alias) else {
+                    continue;
+                };
+                if !self.in_progress.insert(alias) {
+                    self.guard_hits = self.guard_hits.saturating_add(1);
+                    continue;
+                }
+                let saved_env = core::mem::take(&mut self.env);
+                let saved_dead = core::mem::replace(&mut self.dead, false);
+                self.env.insert(0, v.clone());
+                self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
+                self.in_progress.remove(&alias);
+                if !self.dead
+                    && let Some(narrowed) = self.env.remove(0)
+                {
+                    *v = narrowed;
+                }
+                self.env = saved_env;
+                self.dead = saved_dead;
             }
-            let saved_env = core::mem::take(&mut self.env);
-            let saved_dead = core::mem::replace(&mut self.dead, false);
-            self.env.insert(0, v.clone());
-            self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
-            self.in_progress.remove(&alias);
-            if !self.dead
-                && let Some(narrowed) = self.env.remove(0)
-            {
-                *v = narrowed;
+            add_tag(v, refine);
+            if fresh && self.guard_hits == hits && !self.over_budget() {
+                self.assumed
+                    .insert(refine, (v.clone(), self.consulted.clone()));
             }
-            self.env = saved_env;
-            self.dead = saved_dead;
         }
-        add_tag(v, refine);
+        let inner = core::mem::replace(&mut self.consulted, outer);
+        self.consulted.extend(inner);
     }
 
     /// Evaluate `cond` (no obligations) in a fresh environment holding only `binds`, or in
@@ -3141,6 +3173,11 @@ fn update_path(
     };
     let rest_blanks = blanks.get(1..).unwrap_or_default();
     let _ = fields.update(i, |next| update_path(next, rest, rest_blanks, f));
+}
+
+/// Whether `v` carries no facts at all.
+const fn is_unknown(v: &AVal) -> bool {
+    matches!(v.shape, Shape::Top) && v.tags.is_empty() && v.defaulted.is_none()
 }
 
 /// Whether `v` is one known scalar value.

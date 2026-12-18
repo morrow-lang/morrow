@@ -1883,6 +1883,36 @@ fn assert_record_narrowing_near_linear(extra_field: &str, guard: &str) {
     );
 }
 
+/// Each link of this chain calls a function returning the previous link twice, so
+/// assuming the outer alias afresh reaches every link exponentially often. It used to run
+/// out of steps in every function taking the outer alias and then report what only
+/// narrowing proves. The facts of a fresh value are now computed once per alias.
+#[test]
+fn facts_of_alias_chains_with_calls_are_assumed_once() {
+    use core::fmt::Write as _;
+    let mut chain =
+        String::from("type C0 = Int where self > 0\ntype AtLeast1 = Int where self >= 1\n");
+    for k in 1..=12 {
+        let prev = k - 1;
+        writeln!(chain, "fn m{k}(x: C{prev}) -> C{prev} {{ x }}").unwrap();
+        writeln!(
+            chain,
+            "type C{k} = C{prev} where m{k}(self) > 0 && m{k}(self) < 1000000"
+        )
+        .unwrap();
+    }
+    let mut users = chain.clone();
+    for i in 0..40 {
+        writeln!(users, "pub fn use{i}(x: C12) -> AtLeast1 {{ x }}").unwrap();
+    }
+    assert_clean(&users);
+    // Shared facts stay exact: nothing about C12 bounds it above 1.
+    assert_code(
+        &format!("{chain}type Over5 = Int where self > 5\npub fn bad(x: C12) -> Over5 {{ x }}"),
+        "E0410",
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {
