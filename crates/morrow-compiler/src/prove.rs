@@ -379,7 +379,11 @@ fn may_have_obligations(pred: &HirExpr) -> bool {
 
 /// The operands of `left op right` when it is a chain `a op b op c ...` of at least three
 /// operands. Whether they assign anything is the caller's to check.
-fn chain_operands<'e>(op: BinOp, left: &'e HirExpr, right: &'e HirExpr) -> Option<Vec<&'e HirExpr>> {
+fn chain_operands<'e>(
+    op: BinOp,
+    left: &'e HirExpr,
+    right: &'e HirExpr,
+) -> Option<Vec<&'e HirExpr>> {
     let mut operands = alloc::vec![right];
     let mut rest = left;
     while let HirExprKind::Binary {

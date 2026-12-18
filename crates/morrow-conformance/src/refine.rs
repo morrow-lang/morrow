@@ -2807,7 +2807,9 @@ mod tests {
                 let place = place.trim_end_matches(" {");
                 let guard = src.lines().nth(i + 2).unwrap_or_default().trim();
                 let root = place.split('.').next().unwrap_or_default();
-                if !guard.starts_with(root) || !src.lines().nth(i + 1).unwrap_or_default().contains(" if {") {
+                if !guard.starts_with(root)
+                    || !src.lines().nth(i + 1).unwrap_or_default().contains(" if {")
+                {
                     continue;
                 }
                 sibling |= guard.contains(".a = ") || guard.contains(".k += ");

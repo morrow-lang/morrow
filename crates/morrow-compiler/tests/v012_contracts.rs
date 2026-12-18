@@ -3039,7 +3039,10 @@ pub fn priority(n: Int, tries: Int) -> Positive {{
     assert_eq!(call(0, 0), Ok(V::Int(1)));
     // The field itself, and the whole record.
     assert_code(&job("j.priority -= 10"), "E0410");
-    assert_code(&job("j = Job(priority: 0, attempts: j.attempts + 1)"), "E0410");
+    assert_code(
+        &job("j = Job(priority: 0, attempts: j.attempts + 1)"),
+        "E0410",
+    );
     // A nested field: a sibling keeps the narrowing; the field, its record and the root
     // do not.
     let nested = |write: &str| {
@@ -3063,7 +3066,10 @@ pub fn main(n: Int) -> Positive {{
     assert_clean(&nested("q.size += 1"));
     assert_code(&nested("q.head.priority = 0"), "E0410");
     assert_code(&nested("q.head = Job(priority: 0, attempts: 0)"), "E0410");
-    assert_code(&nested("q = Queue(head: Job(priority: 0, attempts: 0), size: 0)"), "E0410");
+    assert_code(
+        &nested("q = Queue(head: Job(priority: 0, attempts: 0), size: 0)"),
+        "E0410",
+    );
 }
 
 #[test]
@@ -3183,15 +3189,25 @@ fn nested_constructs_check_in_bounded_time_per_level() {
     type Wrap = fn(&str) -> String;
     let constructs: [(&str, usize, Wrap); 10] = [
         ("while", 25, |e| format!("{{ while {e} {{ }}\nfalse }}")),
-        ("for", 16, |e| format!("{{ for i in 0..1 {{ let _ = {e} }}\nfalse }}")),
-        ("if", 16, |e| format!("(if {e} {{ true }} else {{ false }})")),
-        ("match", 16, |e| format!("(match {e} {{ true => true, false => false }})")),
+        ("for", 16, |e| {
+            format!("{{ for i in 0..1 {{ let _ = {e} }}\nfalse }}")
+        }),
+        ("if", 16, |e| {
+            format!("(if {e} {{ true }} else {{ false }})")
+        }),
+        ("match", 16, |e| {
+            format!("(match {e} {{ true => true, false => false }})")
+        }),
         ("block", 25, |e| format!("{{ let b = {e}\nb }}")),
         ("and", 50, |e| format!("({e} && true)")),
         ("or", 50, |e| format!("({e} || false)")),
         ("closure", 12, |e| format!("[1].any(|v| {e})")),
-        ("update", 10, |e| format!("(R(..r, n: if {e} {{ 1 }} else {{ 0 }}).n > 0)")),
-        ("field", 12, |e| format!("{{ r.n = if {e} {{ 1 }} else {{ 0 }}\nr.n > 0 }}")),
+        ("update", 10, |e| {
+            format!("(R(..r, n: if {e} {{ 1 }} else {{ 0 }}).n > 0)")
+        }),
+        ("field", 12, |e| {
+            format!("{{ r.n = if {e} {{ 1 }} else {{ 0 }}\nr.n > 0 }}")
+        }),
     ];
     let program = |wrap: Wrap, depth: usize, seed: &str| {
         let mut e = seed.to_string();
@@ -3209,7 +3225,8 @@ pub fn main(x: Int) -> Positive {{
 }}"
         )
     };
-    let parses = |diags: Vec<Diagnostic>| assert!(diags.iter().all(|d| d.code != "E0020"), "{diags:#?}");
+    let parses =
+        |diags: Vec<Diagnostic>| assert!(diags.iter().all(|d| d.code != "E0020"), "{diags:#?}");
     // One function walk that spends its whole step budget.
     let (_, _, nested_if) = constructs[2];
     let budget = best_time(&program(nested_if, 16, "x > 0"), parses);
