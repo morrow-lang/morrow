@@ -226,16 +226,18 @@ Every check is ordinary bytecode: evaluate the predicate, `JumpIfTrue` past a `T
 
 | Site | When the check runs |
 | --- | --- |
-| Refined parameter of a root `pub fn` export | Prologue of the export, before `requires` clauses. Hosts can pass any value of the base type. |
-| Refined `extern fn` parameter (host policy) | Right before `CallHost`, after the arguments are evaluated. |
-| Refined `extern fn` result | Right after the host replies. |
-| Refined record fields inside a root `pub fn` export argument | Prologue of the export, after the parameter's own refinement. Every refined field is checked at any depth: nested records, enum and `Option` / `Result` payloads, list elements, and map values. |
-| Refined record fields inside an `extern fn` argument or result | Arguments right before `CallHost` (after the parameter refinements), results right after the host replies (after the result refinement). |
+| Refined parameter of a root `pub fn` export | Prologue of the export, after the refined fields and elements inside the argument and before `requires` clauses. Hosts can pass any value of the base type. |
+| Refined `extern fn` parameter (host policy) | Right before `CallHost`, after the arguments are evaluated and after the refined fields inside the argument. |
+| Refined `extern fn` result | Right after the host replies, after the refined fields inside the result. |
+| Refined record fields inside a root `pub fn` export argument | Prologue of the export, before the parameter's own refinement. Every refined field is checked at any depth: nested records, enum and `Option` / `Result` payloads, list elements, and map values. |
+| Refined record fields inside an `extern fn` argument or result | Arguments right before `CallHost` (before the parameter refinements), results right after the host replies (before the result refinement). |
 | Refined record fields inside a `parse_json()` result | Right after decoding. A violation does not trap: the result is ``Err("JSON value does not satisfy the refined fields of `T`")``. |
 | Refined record fields inside a generated property test input | At the start of the test. A failing input is discarded like a failed `assume(...)`. |
 | `requires` clause | On entry (after export refinement checks). On an `extern fn`, before `CallHost`. |
 | `ensures` clause | On every normal return: tail value, `return`, and `?`. On an `extern fn`, after the host replies. |
 | `R.of(x)` | At the call; produces `Some(x)` or `None` instead of trapping. |
+
+Checks of one value run inside out. The refined fields and enum payloads inside it come first, each field's own inner fields and elements before the field's refinement. Its refined elements come next, and its own refinement chain comes last, innermost alias first. A `where` predicate therefore only runs on a value whose inner refinements hold. When a host passes `{"n": 0}` for `type Q = R where g(self)` with `record R { n: Positive }`, the export traps `AssertionFailed` at the check of `n`, before `g` runs.
 
 The same boundary rules apply to refined elements and enum payloads. Validate each present payload, list member and map value before use. For direct container types a typed `parse_json()` binding or function result provides the target, including `let xs: List<Port> = text.parse_json()?`. Invalid elements return `Err`. If a use lacks a checked target and the compiler cannot prove the elements, it rejects the program. These loops and branches consume ordinary fuel. [Strict input decoding](configuration.md) also reports paths for representable integer bounds. The VM assertion itself does not include an element path.
 

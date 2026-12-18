@@ -1527,6 +1527,54 @@ fn predicate_bindings_do_not_trust_unvalidated_fields() {
     ));
 }
 
+/// Values entering from the host are checked inside out: a record's refined fields before
+/// the predicate of the alias it has, so a predicate (and every function it calls) only
+/// sees validated fields. An invalid field traps `AssertionFailed` at the field check.
+#[test]
+fn boundaries_check_refined_fields_before_the_predicate() {
+    let text = format!(
+        "{POSITIVE}
+record R {{ n: Positive }}
+
+fn g(r: R) -> Bool {{
+    let v: Positive = r.n
+    100 / v > 1
+}}
+
+type Q = R where g(self)
+
+extern fn fetch() -> Q
+
+pub fn main(x: Q) -> Int {{
+    x.n * 10
+}}
+
+pub fn fetched() -> Int {{
+    fetch().n
+}}
+
+pub fn listed(xs: List<Q>) -> Int {{
+    xs.len()
+}}
+"
+    );
+    let p = compile(&text);
+    let r = |n: i64| V::Rec(2, vec![V::Int(n)]);
+    assert_eq!(run(&p, "main", vec![r(2)]), Ok(V::Int(20)));
+    // The field check runs first: the predicate never divides by zero.
+    assert_eq!(run(&p, "main", vec![r(0)]), Err(TRAP.to_owned()));
+    // Valid field, failing predicate.
+    assert_eq!(run(&p, "main", vec![r(100)]), Err(TRAP.to_owned()));
+    assert_eq!(
+        run(&p, "listed", vec![V::List(vec![r(2), r(0)])]),
+        Err(TRAP.to_owned())
+    );
+    for (n, expected) in [(2, Ok(V::Int(2))), (0, Err(TRAP.to_owned()))] {
+        let mut host = |_: &str, _: Vec<V>| -> Result<V, String> { Ok(r(n)) };
+        assert_eq!(run_with(&p, "fetched", vec![], &mut host), expected);
+    }
+}
+
 /// `ensures` clauses see a returned `Type.of(x)` with the same facts as any later use.
 #[test]
 fn ensures_sees_the_payload_of_a_returned_of() {

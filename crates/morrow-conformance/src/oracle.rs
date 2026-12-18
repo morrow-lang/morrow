@@ -725,10 +725,11 @@ impl<'m> Interp<'m> {
 
     /// Check that `v` belongs to declared type `ty` (`None`: erased base type) at `site`.
     ///
-    /// Membership is deep: the alias chain's predicates (innermost alias first, as the
-    /// compiler orders them), then the values inside: record fields and user enum payloads
-    /// by their declared types, and elements, map keys and values, and `Option` / `Result`
-    /// payloads by the declared element types. At a runtime-checked site a failing predicate
+    /// Membership is deep and inside out, in the compiler's order: the refined record fields
+    /// and user enum payloads inside the value (each by its declared type, recursively),
+    /// then its declared elements, map keys and values, and `Option` / `Result` payloads,
+    /// then the value's own alias chain (innermost alias first). At a runtime-checked site
+    /// a failing predicate
     /// traps with `AssertionFailed` and a trapping predicate propagates its trap, exactly
     /// like the compiled check. An internal site is only checked in refinement mode; a
     /// failure there is recorded and evaluation goes on, because the VM runs no check.
@@ -746,21 +747,14 @@ impl<'m> Interp<'m> {
         out
     }
 
-    #[allow(clippy::too_many_lines)] // one walk over every declared type shape
-    fn conform_walk(
-        &mut self,
-        ty: Option<&TypeExpr>,
-        v: &Val,
-        site: Site,
-        detail: &str,
-        depth: u32,
-    ) -> R<()> {
-        if depth > 64 {
-            return unsupported("refined type nesting too deep");
-        }
-        self.tick()?;
-        let next = depth.saturating_add(1);
-        // Follow the alias chain down to the base type, collecting predicates.
+    /// The refined aliases `ty` passes through (outermost first) and its base type.
+    fn alias_chain<'t>(
+        &self,
+        ty: Option<&'t TypeExpr>,
+    ) -> R<(Vec<&'m TypeAliasDecl>, Option<&'t TypeExpr>)>
+    where
+        'm: 't,
+    {
         let mut preds: Vec<&'m TypeAliasDecl> = Vec::new();
         let mut base = ty;
         while let Some(TypeExpr {
@@ -779,36 +773,83 @@ impl<'m> Interp<'m> {
             }
             base = Some(&alias.ty);
         }
+        if let Some(TypeExpr {
+            kind: TypeExprKind::Named {
+                module: Some(_), ..
+            },
+            ..
+        }) = base
+        {
+            return unsupported("module-qualified types are not supported");
+        }
+        Ok((preds, base))
+    }
+
+    /// Full membership of `v` in `ty`, inside out like the compiler's checks
+    /// (check.rs `record_fields_check`, export prologue, `boundary_checks`): the refined
+    /// fields inside the value, then its refined elements, then its own alias chain
+    /// (innermost alias first). A predicate only runs on a value whose inner refinements
+    /// held.
+    fn conform_walk(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        v: &Val,
+        site: Site,
+        detail: &str,
+        depth: u32,
+    ) -> R<()> {
+        if depth > 64 {
+            return unsupported("refined type nesting too deep");
+        }
+        self.tick()?;
+        let next = depth.saturating_add(1);
+        let (preds, base) = self.alias_chain(ty)?;
+        self.fields_walk(base, v, site, detail, next)?;
+        self.elements_walk(base, v, site, detail, next)?;
         for alias in preds.into_iter().rev() {
             if let Some(refinement) = &alias.refinement {
                 self.check_pred(alias, &refinement.pred, v, site, detail)?;
             }
         }
+        Ok(())
+    }
+
+    /// The refined record fields and enum payloads anywhere inside `v` (of base type
+    /// `base`), each by [`Self::conform_walk`] on its declared type. Element aliases are
+    /// left to [`Self::elements_walk`], as the compiler's `refined_fields_check` leaves them
+    /// to `nested_condition`.
+    fn fields_walk(
+        &mut self,
+        base: Option<&TypeExpr>,
+        v: &Val,
+        site: Site,
+        detail: &str,
+        depth: u32,
+    ) -> R<()> {
+        if depth > 64 {
+            return unsupported("refined type nesting too deep");
+        }
+        self.tick()?;
+        let next = depth.saturating_add(1);
         match (base.map(|t| &t.kind), v) {
-            (
-                Some(TypeExprKind::Named {
-                    module: Some(_), ..
-                }),
-                _,
-            ) => unsupported("module-qualified types are not supported"),
-            (Some(TypeExprKind::List(elem)), Val::List(items)) => {
+            (Some(TypeExprKind::List(t)), Val::List(items)) => {
+                let b = self.alias_chain(Some(t))?.1;
                 for item in items {
-                    self.conform_walk(Some(elem), item, site, detail, next)?;
+                    self.fields_walk(b, item, site, detail, next)?;
                 }
                 Ok(())
             }
-            (Some(TypeExprKind::Map(kt, vt)), Val::Map(m)) => {
-                // Entry by entry, key before value, like the compiler's generated check
-                // (check/nested.rs), so a failing value before a trapping key agrees.
-                for (k, item) in m {
-                    self.conform_walk(Some(kt), &key_to_val(k), site, detail, next)?;
-                    self.conform_walk(Some(vt), item, site, detail, next)?;
+            (Some(TypeExprKind::Map(_, t)), Val::Map(m)) => {
+                let b = self.alias_chain(Some(t))?.1;
+                for item in m.values() {
+                    self.fields_walk(b, item, site, detail, next)?;
                 }
                 Ok(())
             }
-            (Some(TypeExprKind::Option(inner)), Val::Variant { fields, .. }) => {
+            (Some(TypeExprKind::Option(t)), Val::Variant { fields, .. }) => {
+                let b = self.alias_chain(Some(t))?.1;
                 for f in fields {
-                    self.conform_walk(Some(inner), f, site, detail, next)?;
+                    self.fields_walk(b, f, site, detail, next)?;
                 }
                 Ok(())
             }
@@ -818,22 +859,23 @@ impl<'m> Interp<'m> {
                     variant, fields, ..
                 },
             ) => {
-                let t = if variant == "Ok" { ok } else { err };
+                let b = self
+                    .alias_chain(Some(if variant == "Ok" { ok } else { err }))?
+                    .1;
                 for f in fields {
-                    self.conform_walk(Some(t), f, site, detail, next)?;
+                    self.fields_walk(b, f, site, detail, next)?;
                 }
                 Ok(())
             }
-            // Erased base type: only the declared types inside records and user enums apply.
             (_, Val::List(items)) => {
                 for item in items {
-                    self.conform_walk(None, item, site, detail, next)?;
+                    self.fields_walk(None, item, site, detail, next)?;
                 }
                 Ok(())
             }
             (_, Val::Map(m)) => {
                 for item in m.values() {
-                    self.conform_walk(None, item, site, detail, next)?;
+                    self.fields_walk(None, item, site, detail, next)?;
                 }
                 Ok(())
             }
@@ -865,7 +907,7 @@ impl<'m> Interp<'m> {
                     }
                     None => {
                         for f in fields {
-                            self.conform_walk(None, f, site, detail, next)?;
+                            self.fields_walk(None, f, site, detail, next)?;
                         }
                     }
                 }
@@ -873,6 +915,69 @@ impl<'m> Interp<'m> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The refined aliases among the declared elements of `v` (of base type `base`): list
+    /// items, map keys and values (entry by entry, key first), and `Option` / `Result`
+    /// payloads, like the compiler's `nested_condition`.
+    fn elements_walk(
+        &mut self,
+        base: Option<&TypeExpr>,
+        v: &Val,
+        site: Site,
+        detail: &str,
+        depth: u32,
+    ) -> R<()> {
+        if depth > 64 {
+            return unsupported("refined type nesting too deep");
+        }
+        let next = depth.saturating_add(1);
+        match (base.map(|t| &t.kind), v) {
+            (Some(TypeExprKind::List(t)), Val::List(items)) => {
+                for item in items {
+                    self.element(t, item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (Some(TypeExprKind::Map(kt, vt)), Val::Map(m)) => {
+                for (k, item) in m {
+                    self.element(kt, &key_to_val(k), site, detail, next)?;
+                    self.element(vt, item, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (Some(TypeExprKind::Option(t)), Val::Variant { fields, .. }) => {
+                for f in fields {
+                    self.element(t, f, site, detail, next)?;
+                }
+                Ok(())
+            }
+            (
+                Some(TypeExprKind::Result(ok, err)),
+                Val::Variant {
+                    variant, fields, ..
+                },
+            ) => {
+                let t = if variant == "Ok" { ok } else { err };
+                for f in fields {
+                    self.element(t, f, site, detail, next)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// One declared element: its alias chain, then the elements nested inside it.
+    fn element(&mut self, ty: &TypeExpr, v: &Val, site: Site, detail: &str, depth: u32) -> R<()> {
+        self.tick()?;
+        let (preds, base) = self.alias_chain(Some(ty))?;
+        for alias in preds.into_iter().rev() {
+            if let Some(refinement) = &alias.refinement {
+                self.check_pred(alias, &refinement.pred, v, site, detail)?;
+            }
+        }
+        self.elements_walk(base, v, site, detail, depth)
     }
 
     /// Evaluate one alias predicate for `v` at `site` and account for the outcome.

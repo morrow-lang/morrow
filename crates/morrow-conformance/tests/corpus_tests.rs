@@ -4,10 +4,10 @@ use morrow_conformance::corpus::{OracleCheck, default_corpus_root, run_corpus};
 
 /// Minimum number of cases per category to guard against silent deletions.
 const MIN_CASES: [(&str, usize); 4] =
-    [("check/", 63), ("run/", 91), ("limits/", 13), ("host/", 13)];
+    [("check/", 63), ("run/", 94), ("limits/", 13), ("host/", 13)];
 
 /// Minimum total number of cases.
-const MIN_TOTAL: usize = 180;
+const MIN_TOTAL: usize = 183;
 
 #[test]
 fn conformance_corpus_passes() {

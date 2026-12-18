@@ -1,0 +1,22 @@
+//! call: main(R(2))
+//! expect: value 20
+//! fuel: 36
+//! mem_peak: 240
+// A valid host value passes the inside-out checks: the refined field `n`, then the
+// predicate of `Q`, whose helper relies on `n` being positive.
+type Positive = Int where self > 0
+
+record R {
+    n: Positive,
+}
+
+fn g(r: R) -> Bool {
+    let v: Positive = r.n
+    100 / v > 1
+}
+
+type Q = R where g(self)
+
+pub fn main(x: Q) -> Int {
+    x.n * 10
+}

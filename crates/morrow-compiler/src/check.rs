@@ -8679,8 +8679,9 @@ impl Fcx<'_, '_, '_, '_> {
         }
     }
 
-    /// [`Self::refined_fields_check`] for a record value: each refined field's predicate,
-    /// then the refined fields nested inside each field.
+    /// [`Self::refined_fields_check`] for a record value, inside out: for each field, the
+    /// refined fields nested inside it, then its refined elements, then its own refinement.
+    /// A predicate therefore only ever sees a value whose inner refinements hold.
     fn record_fields_check(&mut self, value: HirExpr, id: TypeId, next: u32) -> Option<HirExpr> {
         let g = self.g;
         let span = value.span;
@@ -8727,22 +8728,22 @@ impl Fcx<'_, '_, '_, '_> {
                 },
                 span,
             });
-            if let Some(refine) = refine {
-                conds.extend(
-                    self.refine_checks(refine, field_slot, &field.ty)
-                        .into_iter()
-                        .map(|c| c.cond),
-                );
+            if let Some(nested) =
+                self.refined_fields_check(local(field_slot, field.ty.clone()), next)
+            {
+                conds.push(nested);
             }
             if let Some(shape) = shape
                 && let Some(cond) = self.nested_condition(shape, field_slot, &field.ty, span)
             {
                 conds.push(cond);
             }
-            if let Some(nested) =
-                self.refined_fields_check(local(field_slot, field.ty.clone()), next)
-            {
-                conds.push(nested);
+            if let Some(refine) = refine {
+                conds.extend(
+                    self.refine_checks(refine, field_slot, &field.ty)
+                        .into_iter()
+                        .map(|c| c.cond),
+                );
             }
         }
         let cond = and_all(conds, span)?;
@@ -8783,7 +8784,8 @@ impl Fcx<'_, '_, '_, '_> {
         })
     }
 
-    /// `match value { Variant(p, ...) => <refined fields of p hold>, ..., _ => true }`.
+    /// `match value { Variant(p, ...) => <refined fields of p hold>, ..., _ => true }`. Each
+    /// payload's inner refined fields are checked before its own refinement.
     fn variant_fields_check(
         &mut self,
         value: HirExpr,
@@ -8818,11 +8820,6 @@ impl Fcx<'_, '_, '_, '_> {
                     ty: pty.clone(),
                     span,
                 });
-                if let Some(shape) = shape
-                    && let Some(cond) = self.nested_condition(shape, slot, pty, span)
-                {
-                    conds.push(cond);
-                }
                 if let Some(cond) = self.refined_fields_check(
                     HirExpr {
                         kind: HirExprKind::Local(slot),
@@ -8831,6 +8828,11 @@ impl Fcx<'_, '_, '_, '_> {
                     },
                     depth,
                 ) {
+                    conds.push(cond);
+                }
+                if let Some(shape) = shape
+                    && let Some(cond) = self.nested_condition(shape, slot, pty, span)
+                {
                     conds.push(cond);
                 }
             }
@@ -8897,8 +8899,8 @@ impl Fcx<'_, '_, '_, '_> {
         })
     }
 
-    /// Assertions for a value crossing the host boundary in `slot`: its own refinement (if
-    /// any), then the refined record fields inside it.
+    /// Assertions for a value crossing the host boundary in `slot`, inside out: the refined
+    /// record fields inside it, then its own refinement (if any).
     fn boundary_checks(
         &mut self,
         refine: Option<u32>,
@@ -8906,13 +8908,18 @@ impl Fcx<'_, '_, '_, '_> {
         ty: &TypeRef,
         span: Span,
     ) -> Vec<HirStmt> {
-        let mut out: Vec<HirStmt> = refine
-            .map(|r| self.refine_checks(r, slot, ty))
-            .unwrap_or_default()
-            .into_iter()
+        let mut out: Vec<HirStmt> = self
+            .refined_fields_clause(slot, ty, span)
             .map(assert_stmt)
+            .into_iter()
             .collect();
-        out.extend(self.refined_fields_clause(slot, ty, span).map(assert_stmt));
+        out.extend(
+            refine
+                .map(|r| self.refine_checks(r, slot, ty))
+                .unwrap_or_default()
+                .into_iter()
+                .map(assert_stmt),
+        );
         out
     }
 
@@ -8985,24 +8992,25 @@ impl Fcx<'_, '_, '_, '_> {
         }
         let param_slot = |i: usize| u32::try_from(i).ok().map(|i| first_slot.saturating_add(i));
         if is_export {
-            // Host-supplied arguments: each refined parameter, then every refined record
-            // field inside each argument.
+            // Host-supplied arguments, each inside out: every refined record field inside
+            // it, its refined elements, then the parameter's own refinement. A predicate
+            // never sees a value whose inner refinements were not checked.
             for (i, ty) in sig.params.iter().enumerate() {
                 let Some(slot) = param_slot(i) else {
                     continue;
                 };
-                if let Some(Some(refine)) = out.param_refines.get(i).copied() {
-                    let checks = self.refine_checks(refine, slot, ty);
-                    out.prologue.extend(checks);
-                }
                 let at = param_spans.get(i).copied().unwrap_or(fn_span);
+                if let Some(clause) = self.refined_fields_clause(slot, ty, at) {
+                    out.prologue.push(clause);
+                }
                 if let Some(shape) = out.nested_params.get(&i)
                     && let Some(clause) = self.nested_clause(shape, slot, ty, at)
                 {
                     out.prologue.push(clause);
                 }
-                if let Some(clause) = self.refined_fields_clause(slot, ty, at) {
-                    out.prologue.push(clause);
+                if let Some(Some(refine)) = out.param_refines.get(i).copied() {
+                    let checks = self.refine_checks(refine, slot, ty);
+                    out.prologue.extend(checks);
                 }
             }
         }

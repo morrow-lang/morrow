@@ -1,0 +1,23 @@
+//! call: main(R(0))
+//! expect: trap AssertionFailed
+//! fuel: 16
+//! mem_peak: 144
+// A host value is checked inside out: the refined field `n` before the predicate of `Q`.
+// The predicate's helper may then rely on `n`, and `R(0)` traps at the check of `n`
+// instead of dividing by zero inside `g`.
+type Positive = Int where self > 0
+
+record R {
+    n: Positive,
+}
+
+fn g(r: R) -> Bool {
+    let v: Positive = r.n
+    100 / v > 1
+}
+
+type Q = R where g(self)
+
+pub fn main(x: Q) -> Int {
+    x.n * 10
+}
