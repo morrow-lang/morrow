@@ -199,6 +199,18 @@
 .start-project .code-window { min-width: 0; }
 .start-project select { color: #eef4ff; background: var(--bg-card); border: 1px solid #ffffff30; border-radius: 6px; padding: 5px 9px; margin-left: 8px; }
 #starter-code { font-size: .84rem; }
+.sim-metrics.band { margin: 0 0 44px; }
+.sim-metrics .metric-val { color: #fff; font-variant-numeric: tabular-nums; }
+.sim-metrics .metric-val span { color: #ffc081; }
+.sim-heading { margin: 0 0 18px; font-size: 1.05rem; font-weight: 600; letter-spacing: -.02em; color: #fff; }
+.sim-workloads { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px 5%; counter-reset: workload; }
+.sim-workloads li { counter-increment: workload; padding-top: 14px; border-top: 1px solid var(--border); }
+.sim-workloads li::before { content: "0" counter(workload); display: block; font: .72rem var(--font-mono); letter-spacing: .08em; color: var(--amber); }
+.sim-workloads strong { display: block; margin-top: 6px; font-size: 1.02rem; font-weight: 600; color: #fff; }
+.sim-workloads p { margin: 6px 0 0; color: var(--text-muted); line-height: 1.6; font-size: .92rem; }
+.sim-workloads code { font-family: var(--font-mono); font-size: .9em; }
+.sim-links { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 30px 0 56px; }
+.sim-links a { color: #ffc081; font-weight: 550; font-size: .94rem; }
 .directory { display: grid; grid-template-columns: repeat(3,1fr); gap: 12px; }
 .directory h2 { grid-column: 1 / -1; margin: 0 0 10px; }
 @media (max-width: 960px) {
@@ -209,6 +221,7 @@
   .apps-tab { padding-inline: 9px; }
   .principles, .reading { gap: 22px; }
   .start-project { grid-template-columns: minmax(0,1fr); gap: 24px; }
+  .sim-workloads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
   .opening { grid-template-columns: minmax(0, 1fr); gap: 120px; max-width: 548px; padding-block: 44px 25px; }
@@ -231,6 +244,8 @@
   .intro .hero-actions { gap: 9px; }
   .intro .btn { font-size: .83rem; }
   .principles, .reading, .directory { grid-template-columns: 1fr; gap: 30px; }
+  .sim-workloads { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .sim-links { margin-bottom: 40px; }
   .lab-wrap, .directory, .home section.section, .principles { padding-block: 42px; }
   /* Wrap long code lines with a hanging indent instead of scrolling sideways. */
   .apps-code { font-size: .72rem; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -452,14 +452,42 @@
     <section class="section" id="testing">
       <div class="container">
         <div class="section-header">
-          <span class="overline">Reliability</span>
+          <span class="overline">Reliability · Deterministic simulation testing</span>
           <h2>What can you rely on?</h2>
+          <p>Morrow tests itself with a simulator. Each numbered seed generates programs and inputs, runs them in the VM and checks the results, often against an independent interpreter. The same seed always gives the same run, so any failure can be replayed exactly.</p>
         </div>
+        <div class="hero-metrics band sim-metrics">
+          <div class="metric-box">
+            <div class="metric-val"><span>351,609,771</span></div>
+            <div class="metric-label">VM runs in the latest full simulation, across six workloads</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val"><span>0</span> failures</div>
+            <div class="metric-label">No crash, hang, leak, broken limit or wrong result. Every workload met its coverage targets.</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val">≈ <span>960</span> years</div>
+            <div class="metric-label">of use at 1,000 script runs a day (351,609,771 runs ÷ 1,000 per day ÷ 365.25 days)</div>
+          </div>
+        </div>
+        <h3 class="sim-heading">What the six workloads try to break</h3>
+        <ol class="sim-workloads">
+          <li><strong>Generated programs</strong><p>The VM and an independent interpreter run each program. They must agree on the result, instruction count and memory use. Runs must stop exactly at their instruction and memory budgets.</p></li>
+          <li><strong>Damaged bytecode</strong><p>Compiled programs get flipped bits, cut ends and random instructions. Morrow must reject each one or run it safely, without a crash, hang or leak.</p></li>
+          <li><strong>Paused and cancelled runs</strong><p>Programs run one instruction at a time and in random slices. The result must match one uninterrupted call. A cancelled run must leave the VM clean for the next call.</p></li>
+          <li><strong>Saved and restored runs</strong><p>Runs are frozen into a checkpoint at random points and restored in a new VM. They must finish exactly like a run that never stopped.</p></li>
+          <li><strong>Refined types and contracts</strong><p>Programs use refined types and <code>requires</code> and <code>ensures</code> checks. If the compiler accepts a program, no value may break its declared rule at run time.</p></li>
+          <li><strong>Damaged checkpoints</strong><p>Saved checkpoints are altered byte by byte. Morrow must reject each one without changing the VM, or restore it and stay within its limits. A sealed checkpoint rejects any change before it is read.</p></li>
+        </ol>
+        <p class="sim-links">
+          <a href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json">Read the run data →</a>
+          <a href="https://github.com/morrow-lang/morrow/blob/main/conformance/README.md#deterministic-simulation-testing">How the simulation works →</a>
+        </p>
         <div class="reading">
           <article>
-            <h3>10,112,513 simulated runs</h3>
-            <p>The 1.0 simulation tested generated programs, corrupted bytecode and interrupted runs. It reported zero failures across those cases.</p>
-            <a href="https://github.com/morrow-lang/morrow/blob/main/conformance/soak_report.json">Read the run data →</a>
+            <h3>Simulated again for each release</h3>
+            <p>Every code check runs a short simulation, and CI tries 100,000 new seeds each night. The full run repeats before each release. The release build stops if the report comes from an older version or shows a failure.</p>
+            <a href="https://github.com/morrow-lang/morrow/blob/main/conformance/README.md#tiers">See the test tiers →</a>
           </article>
           <article>
             <h3>The 1.x promise</h3>

@@ -2809,7 +2809,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
         <p>Read the file itself for the exact rules.</p>
 
         <h3 id="sandbox-audit">Sandbox audit preparation</h3>
-        <p><a href="https://github.com/morrow-lang/morrow/blob/main/docs/sandbox-audit.md"><code>docs/sandbox-audit.md</code></a> is the package for an independent security review of the sandbox. It describes the threat model, the properties Morrow claims (no ambient I/O, exact fuel and memory limits, safe handling of corrupted bytecode, deterministic replay), and the tests, fuzzers, and simulation soak runs behind each claim.</p>
+        <p><a href="https://github.com/morrow-lang/morrow/blob/main/docs/sandbox-audit.md"><code>docs/sandbox-audit.md</code></a> is the package for an independent security review of the sandbox. It describes the threat model, the properties Morrow claims (no ambient I/O, exact fuel and memory limits, safe handling of corrupted bytecode, deterministic replay), and the tests, fuzzers, and simulation soak runs behind each claim. The <a class="card-link" href="/#testing">homepage</a> shows the latest full simulation, and the <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/conformance/README.md#deterministic-simulation-testing">conformance guide</a> explains each workload and when it runs.</p>
         <p>No third-party audit has been completed yet, and Morrow does not claim one. Until it has, treat the document as a map of what has been tested internally and what an external reviewer should verify. <a class="card-link" href="/sandbox.html">Try to break the sandbox in your browser &rarr;</a></p>
       </section>
     </main>
