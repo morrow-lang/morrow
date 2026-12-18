@@ -1799,6 +1799,39 @@ fn many_branching_statements_check_in_near_linear_time() {
     );
 }
 
+/// Narrowing one field of a record shares the other fields with the state before the
+/// branch, so a record with many fields and a branch per field checks in near-linear time.
+#[test]
+fn narrowing_many_record_fields_checks_in_near_linear_time() {
+    use core::fmt::Write as _;
+    let source = |n: usize| {
+        let (mut fields, mut body) = (String::new(), String::new());
+        for i in 0..n {
+            writeln!(fields, "    f{i}: Int,").unwrap();
+            writeln!(body, "    if r.f{i} > 0 {{ acc += take(r.f{i}) }}").unwrap();
+        }
+        format!(
+            "record R {{\n{fields}}}\npub fn main(r: R) -> Int {{\n    let mut acc = 0\n{body}    acc\n}}\n"
+        )
+    };
+    let time = |text: &str| {
+        let start = std::time::Instant::now();
+        assert_eq!(diags_with(text), Vec::new());
+        start.elapsed()
+    };
+    let (small_text, large_text) = (source(256), source(2_048));
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(time(&small_text));
+        large = large.min(time(&large_text));
+    }
+    // Linear is 8x; copying the whole record at each branch took about 50x.
+    assert!(
+        large < small * 32,
+        "8x the fields took {large:?} against {small:?}"
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {

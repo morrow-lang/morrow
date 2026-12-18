@@ -41,7 +41,7 @@ use crate::hir::{
 use crate::resolve::{Diags, Globals, RefinedShape};
 mod env;
 mod nested;
-use env::Env;
+use env::{Env, PVec};
 use nested::{item, items};
 
 /// Abstract evaluation steps allowed per function body.
@@ -93,7 +93,7 @@ enum Shape {
     Int(i64, i64),
     Str(StrFacts),
     Record {
-        fields: Vec<AVal>,
+        fields: PVec<AVal>,
         site: Option<Site>,
     },
     /// Possible variants (by index) with facts about their payloads: `Some(facts)` (one per
@@ -225,7 +225,7 @@ fn join(a: &AVal, b: &AVal) -> AVal {
                 site: s2,
             },
         ) if f1.len() == f2.len() => Shape::Record {
-            fields: f1.iter().zip(f2).map(|(x, y)| join(x, y)).collect(),
+            fields: PVec::join(f1, f2, &join),
             site: if s1 == s2 { s1.clone() } else { None },
         },
         (Shape::Items(a), Shape::Items(b)) => match (a, b) {
@@ -2004,7 +2004,7 @@ impl<'p> Prover<'p, '_, '_> {
             }
         }
         of(Shape::Record {
-            fields: vals,
+            fields: PVec::from_vec(vals),
             site: Some(site),
         })
     }
@@ -3025,38 +3025,39 @@ impl<'p> Prover<'p, '_, '_> {
         };
         let lens: Vec<Option<usize>> = path.iter().map(|(id, _)| self.record_len(*id)).collect();
         let mut root = self.env.get(slot).cloned().unwrap_or_else(top);
-        update_path(&mut root, &path, lens, f);
+        update_path(&mut root, &path, &lens, f);
         self.env.insert(slot, root);
     }
 }
 
-/// Apply `f` at field path `path` of `root`, materializing record shapes of lengths `lens`.
+/// Apply `f` at field path `path` of `cur`, materializing record shapes of lengths `lens`.
 fn update_path(
-    root: &mut AVal,
+    cur: &mut AVal,
     path: &[(TypeId, u32)],
-    lens: Vec<Option<usize>>,
+    lens: &[Option<usize>],
     f: &mut dyn FnMut(&mut AVal),
 ) {
-    let mut cur = root;
-    for ((_, idx), len) in path.iter().zip(lens) {
-        if !matches!(cur.shape, Shape::Record { .. }) {
-            let Some(len) = len else {
-                return;
-            };
-            cur.shape = Shape::Record {
-                fields: alloc::vec![top(); len],
-                site: None,
-            };
-        }
-        let Shape::Record { fields, .. } = &mut cur.shape else {
+    let Some(((_, idx), rest)) = path.split_first() else {
+        f(cur);
+        return;
+    };
+    if !matches!(cur.shape, Shape::Record { .. }) {
+        let Some(len) = lens.first().copied().flatten() else {
             return;
         };
-        let Some(next) = usize::try_from(*idx).ok().and_then(|i| fields.get_mut(i)) else {
-            return;
+        cur.shape = Shape::Record {
+            fields: PVec::from_vec(alloc::vec![top(); len]),
+            site: None,
         };
-        cur = next;
     }
-    f(cur);
+    let Shape::Record { fields, .. } = &mut cur.shape else {
+        return;
+    };
+    let Ok(i) = usize::try_from(*idx) else {
+        return;
+    };
+    let rest_lens = lens.get(1..).unwrap_or_default();
+    let _ = fields.update(i, |next| update_path(next, rest, rest_lens, f));
 }
 
 /// Whether `v` is one known scalar value.
@@ -3095,11 +3096,15 @@ fn set_path(v: &mut AVal, path: &[u32], value: AVal) -> bool {
     let Shape::Record { fields, .. } = &mut v.shape else {
         return false;
     };
-    let Some(field) = usize::try_from(*first).ok().and_then(|i| fields.get_mut(i)) else {
+    let Ok(i) = usize::try_from(*first) else {
         return false;
     };
-    field.tags.clear();
-    set_path(field, rest, value)
+    fields
+        .update(i, |field| {
+            field.tags.clear();
+            set_path(field, rest, value)
+        })
+        .unwrap_or(false)
 }
 
 /// The value at field path `path` of `v` (unknown past anything that is not a known record).

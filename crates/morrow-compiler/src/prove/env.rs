@@ -217,6 +217,109 @@ impl<V: Clone> Env<V> {
     }
 }
 
+/// Whether two treaps hold the same keys with equal values. Treaps with the same key set
+/// have the same shape, so the walk is node by node, skipping shared subtrees.
+fn equal<V>(
+    ours: Option<&Rc<Node<V>>>,
+    theirs: Option<&Rc<Node<V>>>,
+    eq: &dyn Fn(&V, &V) -> bool,
+) -> bool {
+    match (ours, theirs) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            Rc::ptr_eq(x, y)
+                || (x.key == y.key
+                    && (Rc::ptr_eq(&x.val, &y.val) || eq(&x.val, &y.val))
+                    && equal(x.left.as_ref(), y.left.as_ref(), eq)
+                    && equal(x.right.as_ref(), y.right.as_ref(), eq))
+        }
+        _ => false,
+    }
+}
+
+fn values<'v, V>(link: Option<&'v Rc<Node<V>>>, out: &mut alloc::vec::Vec<&'v V>) {
+    if let Some(n) = link {
+        values(n.left.as_ref(), out);
+        out.push(&n.val);
+        values(n.right.as_ref(), out);
+    }
+}
+
+/// Persistent vector of a fixed length (the fields of a record value): `O(1)` copies,
+/// `O(log n)` updates, and a pointwise [`PVec::join`] that skips what both sides share.
+pub(super) struct PVec<V> {
+    map: Env<V>,
+    len: usize,
+}
+
+impl<V> Clone for PVec<V> {
+    fn clone(&self) -> Self {
+        Self {
+            map: self.map.clone(),
+            len: self.len,
+        }
+    }
+}
+
+impl<V: Clone> PVec<V> {
+    pub(super) fn from_vec(items: alloc::vec::Vec<V>) -> Self {
+        let mut map = Env::default();
+        let len = items.len();
+        for (i, v) in items.into_iter().enumerate() {
+            if let Ok(key) = u32::try_from(i) {
+                map.insert(key, v);
+            }
+        }
+        Self { map, len }
+    }
+
+    pub(super) const fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn get(&self, i: usize) -> Option<&V> {
+        self.map.get(u32::try_from(i).ok()?)
+    }
+
+    /// Apply `f` to item `i`; `None` (nothing changes) when `i` is out of range.
+    pub(super) fn update<T>(&mut self, i: usize, f: impl FnOnce(&mut V) -> T) -> Option<T> {
+        let key = u32::try_from(i).ok()?;
+        let mut v = self.map.get(key)?.clone();
+        let out = f(&mut v);
+        self.map.insert(key, v);
+        Some(out)
+    }
+
+    /// Pointwise `merge` of two vectors of the same length.
+    pub(super) fn join(ours: &Self, theirs: &Self, merge: &dyn Fn(&V, &V) -> V) -> Self {
+        Self {
+            map: Env::join(&ours.map, &theirs.map, merge),
+            len: ours.len,
+        }
+    }
+
+    pub(super) fn to_vec(&self) -> alloc::vec::Vec<&V> {
+        let mut out = alloc::vec::Vec::with_capacity(self.len);
+        values(self.map.root.as_ref(), &mut out);
+        out
+    }
+}
+
+impl<V: Clone + PartialEq> PartialEq for PVec<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && equal(self.map.root.as_ref(), other.map.root.as_ref(), &|a, b| {
+                a == b
+            })
+    }
+}
+
+impl<V: Clone + core::fmt::Debug> core::fmt::Debug for PVec<V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.to_vec()).finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -225,7 +328,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use super::{Env, Node, same};
+    use super::{Env, Node, PVec, same};
     use alloc::collections::BTreeMap;
     use alloc::rc::Rc;
     use alloc::vec::Vec;
@@ -294,6 +397,23 @@ mod tests {
         for (snap, snap_model) in &snapshots {
             assert_eq!(entries(snap), model_entries(snap_model));
         }
+    }
+
+    #[test]
+    fn persistent_vectors_update_join_and_compare() {
+        let a = PVec::from_vec((0..1_000_u64).collect());
+        let mut b = a.clone();
+        assert_eq!(b.update(7, |v| *v = 70), Some(()));
+        assert_eq!(b.update(1_000, |v| *v = 0), None);
+        assert_eq!(
+            (a.get(7), b.get(7), b.get(8), b.len()),
+            (Some(&7), Some(&70), Some(&8), 1_000)
+        );
+        assert!(a != b && a == a.clone());
+        let joined = PVec::join(&a, &b, &|x: &u64, y: &u64| *x.max(y));
+        assert_eq!(joined.get(7), Some(&70));
+        assert_eq!(joined.to_vec().len(), 1_000);
+        assert_eq!(joined, b);
     }
 
     #[test]
