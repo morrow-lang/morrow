@@ -1185,12 +1185,10 @@ impl<'p> Prover<'p, '_, '_> {
             HirStmtKind::Let { slot, value } => {
                 let mut v = self.eval(value, false);
                 if slot.is_none()
-                    && let Some((_, refine, ann)) = self.contracts.and_then(|c| {
-                        c.wildcard_refines
-                            .iter()
-                            .find(|(at, _, _)| *at == stmt.span)
-                            .copied()
-                    })
+                    && let Some((refine, ann)) = self
+                        .contracts
+                        .and_then(|c| c.wildcard_refines.get(&stmt.span))
+                        .copied()
                 {
                     self.check_refine(refine, &v, value.span, &Ctx::Let { ann });
                 }
@@ -1871,11 +1869,7 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// The `Some` payload of a `Type.of(x)` result satisfies the refinement.
     fn tag_of_site(&self, span: Span, v: &mut AVal) {
-        let Some(refine) = self
-            .contracts
-            .and_then(|c| c.of_sites.iter().find(|(s, _)| *s == span))
-            .map(|(_, r)| *r)
-        else {
+        let Some(refine) = self.contracts.and_then(|c| c.of_sites.get(&span)).copied() else {
             return;
         };
         if !matches!(v.shape, Shape::Variant(_)) {

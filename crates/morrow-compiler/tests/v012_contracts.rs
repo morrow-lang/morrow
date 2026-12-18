@@ -1473,6 +1473,32 @@ pub fn big() -> Int {
     assert_eq!(run(&p, "big", vec![]), Ok(V::Int(20)));
 }
 
+/// Each wildcard binding finds its annotation by span in constant time: checking grows
+/// linearly with the number of bindings.
+#[test]
+fn many_wildcard_bindings_check_in_linear_time() {
+    let time = |n: usize| {
+        let lets = "    let _: Positive = 1\n".repeat(n);
+        let text = format!(
+            "{POSITIVE}\ntype Q = Int where {{\n{lets}    true\n}}\npub fn main() -> Int {{ 1 }}\n"
+        );
+        (0..2)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = compile(&text);
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = time(2_000);
+    let large = time(32_000);
+    assert!(
+        large < small * 40,
+        "16x the bindings took {large:?} against {small:?}"
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {

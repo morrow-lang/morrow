@@ -1618,9 +1618,9 @@ struct Fcx<'g, 'a, 'x, 'd> {
     decode_slots: BTreeSet<u32>,
     checked_decodes: BTreeMap<u32, RefinedShape>,
     let_refines: BTreeMap<u32, (u32, Span)>,
-    wildcard_refines: Vec<(Span, u32, Span)>,
-    /// `Type.of(x)` sites: `(call span, alias index)`.
-    of_sites: Vec<(Span, u32)>,
+    wildcard_refines: BTreeMap<Span, (u32, Span)>,
+    /// `Type.of(x)` sites: call span to alias index.
+    of_sites: BTreeMap<Span, u32>,
 }
 
 /// Debug-local collection state of one function body.
@@ -1660,8 +1660,8 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             decode_slots: BTreeSet::new(),
             checked_decodes: BTreeMap::new(),
             let_refines: BTreeMap::new(),
-            wildcard_refines: Vec::new(),
-            of_sites: Vec::new(),
+            wildcard_refines: BTreeMap::new(),
+            of_sites: BTreeMap::new(),
         }
     }
 
@@ -2336,7 +2336,11 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
                         }
                         // A wildcard keeps no slot (its value is popped), but the prover still
                         // owes its annotation a proof: `let _: Pos = -5` must not compile.
-                        None => self.wildcard_refines.push((span, refine, te.span)),
+                        None => {
+                            self.wildcard_refines
+                                .entry(span)
+                                .or_insert((refine, te.span));
+                        }
                     }
                 }
                 let mut checked = checked;
@@ -9489,7 +9493,7 @@ impl Fcx<'_, '_, '_, '_> {
             ty: opt_ty.clone(),
             span,
         };
-        self.of_sites.push((span, refine));
+        self.of_sites.entry(span).or_insert(refine);
         Some(Ck::new(HirExprKind::Block(block), opt_ty, span, value.div))
     }
 }

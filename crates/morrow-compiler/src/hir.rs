@@ -118,10 +118,10 @@ pub struct HirContracts {
     /// `let` bindings annotated with a refined type: slot to `(alias index, annotation span)`.
     pub let_refines: BTreeMap<u32, (u32, Span)>,
     /// Wildcard `let _: R = v` bindings with a refined annotation, which keep no slot:
-    /// `(statement span, alias index, annotation span)`.
-    pub wildcard_refines: Vec<(Span, u32, Span)>,
-    /// `Type.of(x)` sites: `(span of the call, alias index)`.
-    pub of_sites: Vec<(Span, u32)>,
+    /// statement span to `(alias index, annotation span)`.
+    pub wildcard_refines: BTreeMap<Span, (u32, Span)>,
+    /// `Type.of(x)` sites: span of the call to alias index.
+    pub of_sites: BTreeMap<Span, u32>,
 }
 
 impl HirContracts {
