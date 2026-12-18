@@ -39,7 +39,9 @@ use crate::hir::{
     HirResultHofKind, HirStmt, HirStmtKind, visit_expr,
 };
 use crate::resolve::{Diags, Globals, RefinedShape};
+mod env;
 mod nested;
+use env::Env;
 use nested::{item, items};
 
 /// Abstract evaluation steps allowed per function body.
@@ -260,10 +262,8 @@ fn join(a: &AVal, b: &AVal) -> AVal {
     }
 }
 
-fn join_env(a: &BTreeMap<u32, AVal>, b: &BTreeMap<u32, AVal>) -> BTreeMap<u32, AVal> {
-    a.iter()
-        .filter_map(|(slot, x)| b.get(slot).map(|y| (*slot, join(x, y))))
-        .collect()
+fn join_env(a: &Env<AVal>, b: &Env<AVal>) -> Env<AVal> {
+    Env::join(a, b, &join)
 }
 
 /// `(slot, [(record type, field index)])` of a local or a field path on a local.
@@ -538,7 +538,7 @@ struct Prover<'p, 'g, 'a> {
     table: &'p ContractTable,
     funcs: &'p [Option<HirFn>],
     meta: &'p ProverMeta,
-    env: BTreeMap<u32, AVal>,
+    env: Env<AVal>,
     dead: bool,
     steps: u32,
     budget: u32,
@@ -583,7 +583,7 @@ pub fn prove_program(
         table,
         funcs,
         meta,
-        env: BTreeMap::new(),
+        env: Env::default(),
         dead: false,
         steps: 0,
         budget: FN_STEP_BUDGET,
@@ -820,7 +820,7 @@ impl<'p> Prover<'p, '_, '_> {
             self.with_facts(table.pred_facts.get(&alias), |p| p.assume(pred, true));
             self.in_progress.remove(&alias);
             if !self.dead
-                && let Some(narrowed) = self.env.remove(&0)
+                && let Some(narrowed) = self.env.remove(0)
             {
                 *v = narrowed;
             }
@@ -1376,7 +1376,7 @@ impl<'p> Prover<'p, '_, '_> {
         }
         let root = target.root_slot;
         let pre_bare_root = if target.steps.is_empty() && compound_op(op).is_some() {
-            Some(self.env.get(&root).cloned().unwrap_or_else(top))
+            Some(self.env.get(root).cloned().unwrap_or_else(top))
         } else {
             None
         };
@@ -1397,7 +1397,7 @@ impl<'p> Prover<'p, '_, '_> {
                 // unknown.
                 let cur = pre_bare_root.unwrap_or_else(|| {
                     fields.as_ref().map_or_else(top, |path| {
-                        let root_val = self.env.get(&root).cloned().unwrap_or_else(top);
+                        let root_val = self.env.get(root).cloned().unwrap_or_else(top);
                         get_path(&root_val, path)
                     })
                 });
@@ -1412,7 +1412,7 @@ impl<'p> Prover<'p, '_, '_> {
         let mut next = match &fields {
             Some(path) if path.is_empty() => new_leaf.clone(),
             Some(path) => {
-                let mut cur = self.env.get(&root).cloned().unwrap_or_else(top);
+                let mut cur = self.env.get(root).cloned().unwrap_or_else(top);
                 cur.tags.clear();
                 if set_path(&mut cur, path, new_leaf.clone()) {
                     cur
@@ -1455,7 +1455,7 @@ impl<'p> Prover<'p, '_, '_> {
         let Some(mut ty) = self.slot_tys.get(&target.root_slot).cloned() else {
             return;
         };
-        let root = self.env.get(&target.root_slot).cloned().unwrap_or_else(top);
+        let root = self.env.get(target.root_slot).cloned().unwrap_or_else(top);
         let mut path: Option<Vec<u32>> = Some(Vec::new());
         let last = target.steps.len().saturating_sub(1);
         for (k, step) in target.steps.iter().enumerate() {
@@ -1548,7 +1548,7 @@ impl<'p> Prover<'p, '_, '_> {
                 }
                 of(Shape::Str(StrFacts::default()))
             }
-            HirExprKind::Local(slot) => self.env.get(slot).cloned().unwrap_or_else(top),
+            HirExprKind::Local(slot) => self.env.get(*slot).cloned().unwrap_or_else(top),
             HirExprKind::List(values) => {
                 let mut acc = None;
                 for value in values {
@@ -2290,12 +2290,8 @@ impl<'p> Prover<'p, '_, '_> {
         })
     }
 
-    fn merge(
-        &mut self,
-        outs: Vec<(BTreeMap<u32, AVal>, bool, AVal)>,
-        before: BTreeMap<u32, AVal>,
-    ) -> AVal {
-        let mut acc: Option<(BTreeMap<u32, AVal>, AVal)> = None;
+    fn merge(&mut self, outs: Vec<(Env<AVal>, bool, AVal)>, before: Env<AVal>) -> AVal {
+        let mut acc: Option<(Env<AVal>, AVal)> = None;
         for (env, dead, v) in outs {
             if dead {
                 continue;
@@ -2390,7 +2386,7 @@ impl<'p> Prover<'p, '_, '_> {
             // copying it to a temporary, so mutations inside an earlier failing guard are
             // observed by subsequent patterns.
             let arm_scrut = if let HirExprKind::Local(slot) = scrutinee.kind {
-                self.env.get(&slot).cloned().unwrap_or_else(top)
+                self.env.get(slot).cloned().unwrap_or_else(top)
             } else {
                 s.clone()
             };
@@ -3025,27 +3021,39 @@ impl<'p> Prover<'p, '_, '_> {
             return;
         };
         let lens: Vec<Option<usize>> = path.iter().map(|(id, _)| self.record_len(*id)).collect();
-        let mut cur = self.env.entry(slot).or_insert_with(top);
-        for ((_, idx), len) in path.iter().zip(lens) {
-            if !matches!(cur.shape, Shape::Record { .. }) {
-                let Some(len) = len else {
-                    return;
-                };
-                cur.shape = Shape::Record {
-                    fields: alloc::vec![top(); len],
-                    site: None,
-                };
-            }
-            let Shape::Record { fields, .. } = &mut cur.shape else {
-                return;
-            };
-            let Some(next) = usize::try_from(*idx).ok().and_then(|i| fields.get_mut(i)) else {
-                return;
-            };
-            cur = next;
-        }
-        f(cur);
+        let mut root = self.env.get(slot).cloned().unwrap_or_else(top);
+        update_path(&mut root, &path, lens, f);
+        self.env.insert(slot, root);
     }
+}
+
+/// Apply `f` at field path `path` of `root`, materializing record shapes of lengths `lens`.
+fn update_path(
+    root: &mut AVal,
+    path: &[(TypeId, u32)],
+    lens: Vec<Option<usize>>,
+    f: &mut dyn FnMut(&mut AVal),
+) {
+    let mut cur = root;
+    for ((_, idx), len) in path.iter().zip(lens) {
+        if !matches!(cur.shape, Shape::Record { .. }) {
+            let Some(len) = len else {
+                return;
+            };
+            cur.shape = Shape::Record {
+                fields: alloc::vec![top(); len],
+                site: None,
+            };
+        }
+        let Shape::Record { fields, .. } = &mut cur.shape else {
+            return;
+        };
+        let Some(next) = usize::try_from(*idx).ok().and_then(|i| fields.get_mut(i)) else {
+            return;
+        };
+        cur = next;
+    }
+    f(cur);
 }
 
 /// Set field path `path` of record value `v` to `value`; `false` when `v` is not a known

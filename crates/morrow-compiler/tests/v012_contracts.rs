@@ -1607,6 +1607,42 @@ fn many_wildcard_bindings_check_in_linear_time() {
     );
 }
 
+/// Saving and joining the prover's state at each branch costs time for what the branch
+/// changed, not for every local in scope: many branching statements check in near-linear
+/// time.
+#[test]
+fn many_branching_statements_check_in_near_linear_time() {
+    use core::fmt::Write as _;
+    let time = |n: usize| {
+        let mut body = String::new();
+        for i in 0..n {
+            let stmt = match i % 3 {
+                0 => "if x > 0 { Some(x) } else { None }",
+                1 => "match o { Some(v) => v, None => 0 }",
+                _ => "Positive.of(x)",
+            };
+            writeln!(body, "    let a{i} = {stmt}").unwrap();
+        }
+        let text =
+            format!("pub fn main(x: Int) -> Int {{\n    let o = Positive.of(x)\n{body}    1\n}}\n");
+        (0..2)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert_eq!(diags_with(&text), Vec::new());
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = time(1_000);
+    let large = time(8_000);
+    // Linear is 8x; the quadratic state copies this replaced took about 64x.
+    assert!(
+        large < small * 24,
+        "8x the statements took {large:?} against {small:?}"
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {
