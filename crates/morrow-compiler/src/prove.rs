@@ -543,6 +543,9 @@ struct Prover<'p, 'g, 'a> {
     /// Aliases whose predicate is being assumed or evaluated: a predicate that reaches its
     /// own alias again (through a call's refined result) learns nothing from it.
     in_progress: BTreeSet<u32>,
+    /// While walking a returned `Type.of(x)`: its refinement, added to the `Some` payload of
+    /// each value the expansion returns, so the `ensures` clauses see it per outcome.
+    ret_of_tag: Option<u32>,
     /// Re-walk of a function whose step budget ran out: no narrowing, every obligation is
     /// still visited, and anything not provable from tags and constants is reported.
     blind: bool,
@@ -580,6 +583,7 @@ pub fn prove_program(
         contracts: None,
         slot_tys: BTreeMap::new(),
         in_progress: BTreeSet::new(),
+        ret_of_tag: None,
         blind: false,
         out: Vec::new(),
     };
@@ -1132,6 +1136,12 @@ impl<'p> Prover<'p, '_, '_> {
         let Some(contracts) = self.contracts else {
             return;
         };
+        let tagged = self.ret_of_tag.map(|refine| {
+            let mut t = v.clone();
+            tag_of_payload(&mut t, refine);
+            t
+        });
+        let v = tagged.as_ref().unwrap_or(v);
         self.check_nested(&contracts.nested_return, v, span, &Ctx::Return);
         if let Some(refine) = contracts.ret_refine {
             self.check_refine(refine, v, span, &Ctx::Return);
@@ -1725,16 +1735,17 @@ impl<'p> Prover<'p, '_, '_> {
                     }
                     return value;
                 }
-                // A returned `Type.of(x)` is tagged before its return obligations, so the
-                // `ensures` clauses see the same facts as a later use of the value.
-                let of_site = self
+                // A returned `Type.of(x)` is tagged before the return obligations of each
+                // outcome (`Some` and `None` stay apart), so the `ensures` clauses see the
+                // same facts as a later use of the value.
+                let tag = self
                     .contracts
-                    .is_some_and(|c| c.of_sites.contains_key(&e.span));
-                let mut v = self.block(block, ret && !of_site);
+                    .and_then(|c| c.of_sites.get(&e.span))
+                    .copied();
+                let saved = core::mem::replace(&mut self.ret_of_tag, tag.filter(|_| ret));
+                let mut v = self.block(block, ret);
+                self.ret_of_tag = saved;
                 self.tag_of_site(e.span, &mut v);
-                if ret && of_site {
-                    self.ret_obligations(&v, e.span);
-                }
                 return v;
             }
             HirExprKind::ListHof { list, kind } => {
@@ -1894,20 +1905,8 @@ impl<'p> Prover<'p, '_, '_> {
 
     /// The `Some` payload of a `Type.of(x)` result satisfies the refinement.
     fn tag_of_site(&self, span: Span, v: &mut AVal) {
-        let Some(refine) = self.contracts.and_then(|c| c.of_sites.get(&span)).copied() else {
-            return;
-        };
-        if !matches!(v.shape, Shape::Variant(_)) {
-            let mut map = BTreeMap::new();
-            map.insert(0, Some(Vec::new()));
-            map.insert(1, Some(alloc::vec![top()]));
-            v.shape = Shape::Variant(map);
-        }
-        if let Shape::Variant(map) = &mut v.shape
-            && let Some(entry) = map.get_mut(&1)
-            && let Some(payload) = entry.get_or_insert_with(|| alloc::vec![top()]).get_mut(0)
-        {
-            add_tag(payload, refine);
+        if let Some(refine) = self.contracts.and_then(|c| c.of_sites.get(&span)).copied() {
+            tag_of_payload(v, refine);
         }
     }
 
@@ -3035,6 +3034,22 @@ fn update_path(
         cur = next;
     }
     f(cur);
+}
+
+/// Tag the `Some` payload of `Type.of` result `v` with `refine`.
+fn tag_of_payload(v: &mut AVal, refine: u32) {
+    if !matches!(v.shape, Shape::Variant(_)) {
+        let mut map = BTreeMap::new();
+        map.insert(0, Some(Vec::new()));
+        map.insert(1, Some(alloc::vec![top()]));
+        v.shape = Shape::Variant(map);
+    }
+    if let Shape::Variant(map) = &mut v.shape
+        && let Some(entry) = map.get_mut(&1)
+        && let Some(payload) = entry.get_or_insert_with(|| alloc::vec![top()]).get_mut(0)
+    {
+        add_tag(payload, refine);
+    }
 }
 
 /// Set field path `path` of record value `v` to `value`; `false` when `v` is not a known

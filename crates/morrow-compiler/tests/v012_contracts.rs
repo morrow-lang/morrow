@@ -1526,6 +1526,38 @@ fn predicate_bindings_trust_validated_fields() {
     );
 }
 
+/// The `ensures` clauses of a returned `Type.of(x)` are checked per outcome: a fact drawn
+/// from `result` in the `Some` case does not mix with the `None` case.
+#[test]
+fn ensures_of_a_returned_of_keep_the_some_and_none_outcomes_apart() {
+    let text = format!(
+        "{POSITIVE}
+pub fn main(x: Int) -> Option<Int>
+    ensures {{
+        let v = result.unwrap_or(0)
+        match result {{
+            Some(_) => {{
+                let _: Positive = v
+                true
+            }},
+            None => true,
+        }}
+    }}
+{{
+    Positive.of(x)
+}}
+"
+    );
+    let p = compile(&text);
+    assert_eq!(run(&p, "main", vec![V::Int(2)]), Ok(V::some(V::Int(2))));
+    assert_eq!(run(&p, "main", vec![V::Int(0)]), Ok(V::none()));
+    // Without the `Some` guard the `None` outcome binds 0 and is still rejected.
+    assert_code(
+        "pub fn main(x: Int) -> Option<Int>\n    ensures {\n        let _: Positive = result.unwrap_or(0)\n        true\n    }\n{\n    Positive.of(x)\n}",
+        "E0410",
+    );
+}
+
 /// Values entering from the host are checked inside out: a record's refined fields before
 /// the predicate of the alias it has, so a predicate (and every function it calls) only
 /// sees validated fields. An invalid field traps `AssertionFailed` at the field check.

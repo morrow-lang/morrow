@@ -1617,9 +1617,21 @@ impl Gen {
             } else {
                 format!("    {}.of(n)\n", of.name())
             };
+            // Or the payload is read before the match: the `Some` and `None` outcomes of a
+            // returned `T.of(n)` must stay apart.
+            let ensures = if self.rng.chance(50) {
+                format!(
+                    "match result {{\n        Some(m) => {},\n        None => true,\n    }}",
+                    bind("m")
+                )
+            } else {
+                format!(
+                    "{{\n        let u = result.unwrap_or(0)\n        match result {{\n            Some(_) => {},\n            None => true,\n        }}\n    }}",
+                    bind("u")
+                )
+            };
             self.helpers.push(format!(
-                "fn {h}(n: Int) -> Option<Int>\n    ensures match result {{\n        Some(m) => {},\n        None => true,\n    }}\n{{\n{body}}}\n",
-                bind("m")
+                "fn {h}(n: Int) -> Option<Int>\n    ensures {ensures}\n{{\n{body}}}\n"
             ));
             out.push(format!("{ind}acc += {h}({e}).unwrap_or(0) % 1000"));
             return;
@@ -2666,17 +2678,19 @@ mod tests {
         let mut export = false;
         let mut option = false;
         let mut field = false;
+        let mut unwrapped = false;
         for seed in 0..300 {
             let src = generate(seed, None).source;
             clause |= src.contains("requires {") || src.contains("ensures {");
             predicate |= src.contains(" where {") || src.contains("&& {\n        let ");
             export |= src.contains("q: QW");
             option |= src.contains("ensures match result");
+            unwrapped |= src.contains("let u = result.unwrap_or(0)");
             field |= src.contains("type QW = R where");
         }
         assert!(
-            clause && predicate && export && option && field,
-            "{clause} {predicate} {export} {option} {field}"
+            clause && predicate && export && option && unwrapped && field,
+            "{clause} {predicate} {export} {option} {unwrapped} {field}"
         );
     }
 
