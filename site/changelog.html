@@ -148,8 +148,7 @@
                     <li>Each tier runs about ten times as many seeds, and each seed tests more. Workload 1 runs 88% of its programs to completion, up from 59%. Workload 2 now executes about a third of its damaged bytecode images.</li>
                     <li>Every workload has coverage floors, so a run that stops reaching its target paths fails.</li>
                     <li>Every check runs a short simulation, <code>mise run soak</code> runs 20,000 seeds, nightly CI runs 100,000 and <code>mise run soak-long</code> runs before each release.</li>
-                    <!-- TODO(v1.5.0 soak-long): replace SOAK_VM_RUNS with total VM runs from conformance/soak_report.json -->
-                    <li>The release simulation made SOAK_VM_RUNS VM runs and found no failures. The release build refuses a report from another version or one that shows a failure.</li>
+                    <li>The release simulation made 349,539,447 VM runs and found no failures. The release build refuses a report from another version or one that shows a failure.</li>
                   </ul>
                 </div>
                 <div class="cl-group">
