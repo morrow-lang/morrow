@@ -96,7 +96,7 @@ struct DefaultMark {
     site: Site,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 enum Shape {
     Top,
     Items(Option<Rc<AVal>>),
@@ -113,7 +113,7 @@ enum Shape {
 }
 
 /// Abstract value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct AVal {
     shape: Shape,
     /// Refinements (alias indices) the value is known to satisfy.
@@ -214,7 +214,72 @@ fn join_str(a: &StrFacts, b: &StrFacts) -> StrFacts {
     }
 }
 
+/// Fact nodes that one join or comparison of facts may visit. Past that, the rest of its
+/// result is unknown, so recursive facts (an enum value holding copies of itself) cost a
+/// bounded time and space whatever their depth. A walk also counts these nodes as steps.
+const FACT_WORK: u32 = 256;
+/// [`FACT_WORK`] in a blind re-walk, which has no step budget and needs no deep facts.
+const BLIND_FACT_WORK: u32 = 16;
+
+/// The address of a shared fact, as a key for [`Work`]'s memo.
+fn addr<T: ?Sized>(rc: &Rc<T>) -> usize {
+    Rc::as_ptr(rc).cast::<u8>().addr()
+}
+
+/// State of one join or comparison of facts: the nodes it may still visit, and its results
+/// for pairs of shared facts already visited, so structure that repeats inside the facts
+/// (as in a tree built from copies of one value) is visited once. Keys are addresses of
+/// facts the operation borrows, so they stay unique while it runs.
+/// A memo of [`Work`] from pairs of shared facts.
+type Memo<K, V> = core::cell::RefCell<BTreeMap<K, V>>;
+
+#[derive(Default)]
+struct Work {
+    /// Nodes the operation may visit ([`FACT_WORK`] when not set).
+    cap: Option<u32>,
+    used: core::cell::Cell<u32>,
+    variants: Memo<variants::PairKey, variants::Payloads>,
+    records: Memo<(usize, usize), PVec<AVal>>,
+    items: Memo<(usize, usize), Rc<AVal>>,
+    maps: Memo<(usize, usize), Rc<(AVal, AVal)>>,
+    equal: Memo<variants::PairKey, Tri>,
+}
+
+impl Work {
+    /// Take one node of work; `false` when none is left.
+    fn spend(&self) -> bool {
+        let used = self.used.get();
+        self.used.set(used.saturating_add(1));
+        used < self.cap.unwrap_or(FACT_WORK)
+    }
+
+    fn with_cap(cap: u32) -> Self {
+        Self {
+            cap: Some(cap),
+            ..Self::default()
+        }
+    }
+}
+
+/// Look `key` up in `memo`, or compute and remember it (no borrow is held while computing).
+fn memo<K: Ord, V: Clone>(memo: &Memo<K, V>, key: K, compute: impl FnOnce() -> V) -> V {
+    if let Some(v) = memo.borrow().get(&key) {
+        return v.clone();
+    }
+    let v = compute();
+    memo.borrow_mut().insert(key, v.clone());
+    v
+}
+
+/// Facts that hold for a value with facts `a` or `b`.
 fn join(a: &AVal, b: &AVal) -> AVal {
+    join_in(a, b, &Work::default())
+}
+
+fn join_in(a: &AVal, b: &AVal, work: &Work) -> AVal {
+    if !work.spend() {
+        return top();
+    }
     let tags = a
         .tags
         .iter()
@@ -240,20 +305,26 @@ fn join(a: &AVal, b: &AVal) -> AVal {
                 site: s2,
             },
         ) if f1.len() == f2.len() => Shape::Record {
-            fields: PVec::join(f1, f2, &join),
+            fields: memo(&work.records, (f1.id(), f2.id()), || {
+                PVec::join(f1, f2, &|x, y| join_in(x, y, work))
+            }),
             site: if s1 == s2 { s1.clone() } else { None },
         },
         (Shape::Items(a), Shape::Items(b)) => match (a, b) {
             (Some(a), Some(b)) if Rc::ptr_eq(a, b) => Shape::Items(Some(Rc::clone(a))),
-            (Some(a), Some(b)) => Shape::Items(Some(Rc::new(join(a, b)))),
+            (Some(a), Some(b)) => Shape::Items(Some(memo(&work.items, (addr(a), addr(b)), || {
+                Rc::new(join_in(a, b, work))
+            }))),
             _ => Shape::Items(a.clone().or_else(|| b.clone())),
         },
         (Shape::Map(a), Shape::Map(b)) => match (a, b) {
             (Some(a), Some(b)) if Rc::ptr_eq(a, b) => Shape::Map(Some(Rc::clone(a))),
-            (Some(a), Some(b)) => Shape::Map(Some(Rc::new((join(&a.0, &b.0), join(&a.1, &b.1))))),
+            (Some(a), Some(b)) => Shape::Map(Some(memo(&work.maps, (addr(a), addr(b)), || {
+                Rc::new((join_in(&a.0, &b.0, work), join_in(&a.1, &b.1, work)))
+            }))),
             _ => Shape::Map(a.clone().or_else(|| b.clone())),
         },
-        (Shape::Variant(m1), Shape::Variant(m2)) => Shape::Variant(Variants::join(m1, m2)),
+        (Shape::Variant(m1), Shape::Variant(m2)) => Shape::Variant(Variants::join(m1, m2, work)),
         _ => Shape::Top,
     };
     AVal {
@@ -261,10 +332,6 @@ fn join(a: &AVal, b: &AVal) -> AVal {
         tags,
         defaulted,
     }
-}
-
-fn join_env(a: &Env<AVal>, b: &Env<AVal>) -> Env<AVal> {
-    Env::join(a, b, &join)
 }
 
 /// `(slot, [(record type, field index)])` of a local or a field path on a local.
@@ -992,7 +1059,7 @@ impl<'p> Prover<'p, '_, '_> {
                 view = self.round_view.take().unwrap_or_default();
                 stale.clear();
                 for (alias, v) in updates {
-                    if view.get(&alias) != Some(&v) {
+                    if !view.get(&alias).is_some_and(|old| same(old, &v)) {
                         stale.extend(dependents.get(&alias).into_iter().flatten());
                         view.insert(alias, v);
                     }
@@ -2587,6 +2654,41 @@ impl<'p> Prover<'p, '_, '_> {
         })
     }
 
+    /// Nodes one fact operation of this walk may visit.
+    const fn fact_cap(&self) -> u32 {
+        if self.blind {
+            BLIND_FACT_WORK
+        } else {
+            FACT_WORK
+        }
+    }
+
+    /// Count the nodes `work` visited as steps.
+    const fn charge(&mut self, work: &Work) {
+        self.steps = self.steps.saturating_add(work.used.get());
+    }
+
+    fn join_vals(&mut self, a: &AVal, b: &AVal) -> AVal {
+        let work = Work::with_cap(self.fact_cap());
+        let out = join_in(a, b, &work);
+        self.charge(&work);
+        out
+    }
+
+    /// Join two states, each slot with its own [`FACT_WORK`], counting the work as steps.
+    fn join_envs(&mut self, a: &Env<AVal>, b: &Env<AVal>) -> Env<AVal> {
+        let cap = self.fact_cap();
+        let used = core::cell::Cell::new(0_u32);
+        let out = Env::join(a, b, &|x, y| {
+            let work = Work::with_cap(cap);
+            let v = join_in(x, y, &work);
+            used.set(used.get().saturating_add(work.used.get()));
+            v
+        });
+        self.steps = self.steps.saturating_add(used.get());
+        out
+    }
+
     fn merge(&mut self, outs: Vec<(Env<AVal>, bool, AVal)>, before: Env<AVal>) -> AVal {
         let mut acc: Option<(Env<AVal>, AVal)> = None;
         for (env, dead, v) in outs {
@@ -2595,7 +2697,7 @@ impl<'p> Prover<'p, '_, '_> {
             }
             acc = Some(match acc {
                 None => (env, v),
-                Some((e, x)) => (join_env(&e, &env), join(&x, &v)),
+                Some((e, x)) => (self.join_envs(&e, &env), self.join_vals(&x, &v)),
             });
         }
         let Some((env, v)) = acc else {
@@ -2704,7 +2806,7 @@ impl<'p> Prover<'p, '_, '_> {
                 assigned_in_expr(guard, &mut effects);
                 place_changed |= root.is_some_and(|r| effects.contains(&r));
                 if !effects.is_empty() && !self.dead && tri(&g) != Tri::True {
-                    fall = join_env(&fall, &self.env);
+                    fall = self.join_envs(&fall, &self.env.clone());
                 }
                 if tri(&g) == Tri::False || self.dead {
                     continue;
@@ -2986,7 +3088,9 @@ impl<'p> Prover<'p, '_, '_> {
                 Shape::Int(r_lo, r_hi),
             ) => from_tri(compare(op, (*l_lo, *l_hi), (*r_lo, *r_hi))),
             (BinOp::Eq | BinOp::NotEq, _, _) => {
-                let eq = equal(l, r);
+                let work = Work::with_cap(self.fact_cap());
+                let eq = equal_in(l, r, &work);
+                self.charge(&work);
                 let result = if op == BinOp::Eq { eq } else { not(eq) };
                 if result == Tri::False {
                     self.note_blame(l, r, &left.ty, &right.ty, op == BinOp::Eq);
@@ -3598,7 +3702,53 @@ const fn flip(op: BinOp) -> BinOp {
     }
 }
 
-fn equal(l: &AVal, r: &AVal) -> Tri {
+/// Whether `a` and `b` are the same facts; `false` when that takes more than
+/// [`FACT_WORK`] nodes to tell.
+fn same(a: &AVal, b: &AVal) -> bool {
+    same_in(a, b, &Work::default())
+}
+
+fn same_in(a: &AVal, b: &AVal, work: &Work) -> bool {
+    if !work.spend() || a.tags != b.tags || a.defaulted != b.defaulted {
+        return false;
+    }
+    match (&a.shape, &b.shape) {
+        (Shape::Top, Shape::Top) => true,
+        (Shape::Bool(x), Shape::Bool(y)) => x == y,
+        (Shape::Int(l1, h1), Shape::Int(l2, h2)) => l1 == l2 && h1 == h2,
+        (Shape::Str(x), Shape::Str(y)) => x == y,
+        (
+            Shape::Record {
+                fields: f1,
+                site: s1,
+            },
+            Shape::Record {
+                fields: f2,
+                site: s2,
+            },
+        ) => s1 == s2 && PVec::equal_by(f1, f2, &|x, y| same_in(x, y, work)),
+        (Shape::Items(x), Shape::Items(y)) => match (x, y) {
+            (Some(x), Some(y)) => Rc::ptr_eq(x, y) || same_in(x, y, work),
+            (None, None) => true,
+            _ => false,
+        },
+        (Shape::Map(x), Shape::Map(y)) => match (x, y) {
+            (Some(x), Some(y)) => {
+                Rc::ptr_eq(x, y) || (same_in(&x.0, &y.0, work) && same_in(&x.1, &y.1, work))
+            }
+            (None, None) => true,
+            _ => false,
+        },
+        (Shape::Variant(x), Shape::Variant(y)) => Variants::same(x, y, &|p, q| same_in(p, q, work)),
+        _ => false,
+    }
+}
+
+/// Whether values with facts `l` and `r` are equal.
+fn equal_in(l: &AVal, r: &AVal, work: &Work) -> Tri {
+    if !work.spend() {
+        return Tri::Unknown;
+    }
     match (&l.shape, &r.shape) {
         (Shape::Int(l_lo, l_hi), Shape::Int(r_lo, r_hi)) => {
             if l_lo == l_hi && r_lo == r_hi && l_lo == r_lo {
@@ -3640,11 +3790,11 @@ fn equal(l: &AVal, r: &AVal) -> Tri {
             }
             // Same variant: equal exactly when every payload value is. An unknown payload
             // (`None`) is never assumed equal.
-            match (lp, rp) {
+            memo(&work.equal, Variants::pair_key(m1, m2), || match (lp, rp) {
                 (Some(lp), Some(rp)) if lp.len() == rp.len() => {
                     let mut out = Tri::True;
                     for (lx, rx) in lp.iter().zip(rp) {
-                        match equal(lx, rx) {
+                        match equal_in(lx, rx, work) {
                             Tri::False => return Tri::False,
                             Tri::Unknown => out = Tri::Unknown,
                             Tri::True => {}
@@ -3653,7 +3803,7 @@ fn equal(l: &AVal, r: &AVal) -> Tri {
                     out
                 }
                 _ => Tri::Unknown,
-            }
+            })
         }
         _ => Tri::Unknown,
     }

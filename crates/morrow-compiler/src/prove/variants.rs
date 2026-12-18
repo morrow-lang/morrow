@@ -2,8 +2,15 @@
 //!
 //! The sets are bits, and only known payload facts take space (shared between copies), so
 //! copying, narrowing and joining a value cost the same whatever the size of its enum.
-use super::{AVal, join};
+use super::{AVal, Work, addr, join_in, memo};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+
+/// Facts about the payload values of variants, by variant.
+pub(super) type Payloads = Rc<BTreeMap<u8, Vec<AVal>>>;
+
+/// Identity of a pair of variant sets for [`Work`]'s memo: their shared payload facts and
+/// the variants they hold.
+pub(super) type PairKey = (usize, usize, [u64; 4], [u64; 4]);
 
 /// A set of variant indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,17 +82,27 @@ impl Bits {
 /// Possible variants (by index), each with facts about its payload: known payload values
 /// (none for a payload-free variant) or nothing, when the variant was narrowed from an
 /// unknown value. An unknown payload never compares equal to anything.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct Variants {
     possible: Bits,
     /// Possible variants known to carry no payload.
     bare: Bits,
     /// Facts about the payload values of possible variants that carry some. A possible
     /// variant in neither `bare` nor here has an unknown payload.
-    payloads: Rc<BTreeMap<u8, Vec<AVal>>>,
+    payloads: Payloads,
 }
 
 impl Variants {
+    /// The identity of the pair `(a, b)` for a memo.
+    pub(super) fn pair_key(a: &Self, b: &Self) -> PairKey {
+        (
+            addr(&a.payloads),
+            addr(&b.payloads),
+            a.possible.0,
+            b.possible.0,
+        )
+    }
+
     /// One possible variant with payload facts `payload` (`None`: unknown).
     pub(super) fn one(idx: u8, payload: Option<Vec<AVal>>) -> Self {
         Self::from_pairs([(idx, payload)])
@@ -199,8 +216,22 @@ impl Variants {
         Some(values)
     }
 
+    /// Whether `a` and `b` are the same facts, comparing payload facts by `same`.
+    pub(super) fn same(a: &Self, b: &Self, same: &dyn Fn(&AVal, &AVal) -> bool) -> bool {
+        a.possible == b.possible
+            && a.bare == b.bare
+            && (Rc::ptr_eq(&a.payloads, &b.payloads)
+                || (a.payloads.len() == b.payloads.len()
+                    && a.payloads
+                        .iter()
+                        .zip(b.payloads.iter())
+                        .all(|((i, p), (j, q))| {
+                            i == j && p.len() == q.len() && p.iter().zip(q).all(|(x, y)| same(x, y))
+                        })))
+    }
+
     /// Facts that hold for a value with facts `a` or `b`.
-    pub(super) fn join(a: &Self, b: &Self) -> Self {
+    pub(super) fn join(a: &Self, b: &Self, work: &Work) -> Self {
         let possible = a.possible.zip(b.possible, |x, y| x | y);
         // Bare where every side that may hold the variant knows it is bare.
         let bare = a
@@ -214,31 +245,40 @@ impl Variants {
         let payloads = if Rc::ptr_eq(&a.payloads, &b.payloads) {
             Rc::clone(&a.payloads)
         } else {
-            let mut out = BTreeMap::new();
-            for (idx, p) in a.payloads.iter() {
-                match b.payloads.get(idx) {
-                    Some(q) if p.len() == q.len() => {
-                        out.insert(*idx, p.iter().zip(q).map(|(x, y)| join(x, y)).collect());
-                    }
-                    // Facts on one side only, or different shapes: unknown.
-                    Some(_) => {}
-                    None if b.possible.contains(*idx) => {}
-                    None => {
-                        out.insert(*idx, p.clone());
-                    }
-                }
-            }
-            for (idx, q) in b.payloads.iter() {
-                if !a.possible.contains(*idx) {
-                    out.insert(*idx, q.clone());
-                }
-            }
-            Rc::new(out)
+            memo(&work.variants, Self::pair_key(a, b), || {
+                Self::join_payloads(a, b, work)
+            })
         };
         Self {
             possible,
             bare,
             payloads,
         }
+    }
+
+    fn join_payloads(a: &Self, b: &Self, work: &Work) -> Payloads {
+        let mut out = BTreeMap::new();
+        for (idx, p) in a.payloads.iter() {
+            match b.payloads.get(idx) {
+                Some(q) if p.len() == q.len() => {
+                    out.insert(
+                        *idx,
+                        p.iter().zip(q).map(|(x, y)| join_in(x, y, work)).collect(),
+                    );
+                }
+                // Facts on one side only, or different shapes: unknown.
+                Some(_) => {}
+                None if b.possible.contains(*idx) => {}
+                None => {
+                    out.insert(*idx, p.clone());
+                }
+            }
+        }
+        for (idx, q) in b.payloads.iter() {
+            if !a.possible.contains(*idx) {
+                out.insert(*idx, q.clone());
+            }
+        }
+        Rc::new(out)
     }
 }

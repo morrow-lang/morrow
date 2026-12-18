@@ -3100,3 +3100,41 @@ fn conditions_that_change_a_place_do_not_narrow_it() {
         "{decls}\npub fn d(y: Int) -> Int {{\n    let r = R(n: y)\n    if let 1 = r.n {{\n        let o: One = r.n\n        o\n    }} else {{\n        0\n    }}\n}}"
     ));
 }
+
+/// Joining or comparing recursive facts visits each pair of shared facts once, and at
+/// most a fixed number of fact nodes in all. Two trees of eight-way enum values built
+/// from copies of one value, six levels deep, took 181 MiB to join; comparing an
+/// eight-level tree with itself took 2.5 s.
+#[test]
+fn recursive_facts_join_and_compare_in_bounded_time() {
+    use core::fmt::Write as _;
+    let source = |depth: usize| {
+        let mut text = String::from(
+            "enum E { L(Int), P(E, E, E, E, E, E, E, E) }\npub fn main(b: Bool) -> Positive {\n",
+        );
+        for (name, leaf) in [("x", 1), ("y", 2)] {
+            writeln!(text, "    let mut {name} = E::L({leaf})").unwrap();
+            for _ in 0..depth {
+                writeln!(text, "    {name} = E::P({})", [name; 8].join(", ")).unwrap();
+            }
+        }
+        text.push_str(
+            "    let z = if b { x } else { y }\n    if x == x && z != y { 1 } else { 2 }\n}\n",
+        );
+        text
+    };
+    let shallow = best_check_time(&source(2));
+    let deep = best_check_time(&source(12));
+    assert!(
+        deep < shallow * 4 + std::time::Duration::from_millis(20),
+        "depth 12 took {deep:?} against {shallow:?} for depth 2"
+    );
+    // Facts past the work limit are unknown, never wrong: `z` may be `y`.
+    assert_code(
+        &source(12).replace(
+            "if x == x && z != y { 1 } else { 2 }",
+            "if z != y { 1 } else { 0 }",
+        ),
+        "E0410",
+    );
+}

@@ -277,6 +277,14 @@ impl<V: Clone> PVec<V> {
         self.len
     }
 
+    /// The address of the shared contents (0 when empty): equal for copies.
+    pub(super) fn id(&self) -> usize {
+        self.map
+            .root
+            .as_ref()
+            .map_or(0, |root| Rc::as_ptr(root).addr())
+    }
+
     pub(super) fn get(&self, i: usize) -> Option<&V> {
         self.map.get(u32::try_from(i).ok()?)
     }
@@ -302,6 +310,13 @@ impl<V: Clone> PVec<V> {
         let mut out = alloc::vec::Vec::with_capacity(self.len);
         values(self.map.root.as_ref(), &mut out);
         out
+    }
+}
+
+impl<V: Clone> PVec<V> {
+    /// Whether `a` and `b` have the same items by `eq`, skipping what they share.
+    pub(super) fn equal_by(a: &Self, b: &Self, eq: &dyn Fn(&V, &V) -> bool) -> bool {
+        a.len == b.len && equal(a.map.root.as_ref(), b.map.root.as_ref(), eq)
     }
 }
 
