@@ -280,7 +280,8 @@ fn parse_expect(value: &str) -> Result<Expect, String> {
     }
 }
 
-/// Parse `name(arg, ...)` with scalar and list literal arguments.
+/// Parse `name(arg, ...)` with scalar, list, and record literal arguments. A record is
+/// written like its canonical value: `Name(field, ...)` with fields in declaration order.
 pub fn parse_call(value: &str) -> Result<CallSpec, String> {
     let open = value
         .find('(')
@@ -385,15 +386,38 @@ impl ArgParser {
             _ => {
                 let mut word = String::new();
                 while let Some(c) = self.peek() {
-                    if c == ',' || c == ']' || c.is_whitespace() {
+                    if matches!(c, ',' | ']' | ')' | '(') || c.is_whitespace() {
                         break;
                     }
                     word.push(c);
                     self.pos = self.pos.saturating_add(1);
                 }
+                if self.eat('(') {
+                    return self.record(word);
+                }
                 scalar_arg(&word)
             }
         }
+    }
+
+    /// The fields of record `type_name` after its `(`.
+    fn record(&mut self, type_name: String) -> Result<HostValue, String> {
+        let mut fields = Vec::new();
+        self.skip_ws();
+        if !self.eat(')') {
+            loop {
+                fields.push(self.value()?);
+                self.skip_ws();
+                if self.eat(',') {
+                    continue;
+                }
+                if self.eat(')') {
+                    break;
+                }
+                return Err(format!("expected `,` or `)` in record `{type_name}`"));
+            }
+        }
+        Ok(HostValue::Record { type_name, fields })
     }
 
     fn string(&mut self) -> Result<HostValue, String> {
@@ -931,6 +955,23 @@ mod tests {
             ]
         );
         assert_eq!(parse_call("main()").unwrap().args, Vec::new());
+        let record = |type_name: &str, fields| HostValue::Record {
+            type_name: String::from(type_name),
+            fields,
+        };
+        assert_eq!(
+            parse_call("main(R(0, [S(1)]), T())").unwrap().args,
+            vec![
+                record(
+                    "R",
+                    vec![
+                        HostValue::Int(0),
+                        HostValue::List(vec![record("S", vec![HostValue::Int(1)])]),
+                    ]
+                ),
+                record("T", Vec::new()),
+            ]
+        );
     }
 
     #[test]
