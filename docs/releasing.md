@@ -27,7 +27,7 @@ jq -e --arg v "${tag#v}" '.version == $v and .total_failures == 0 and .coverage_
 Set `tag` to the release you want to check. Run these commands from the repository root in Bash.
 
 ```sh
-tag=v1.4.1
+tag=v1.5.0
 version=${tag#v}
 dist=$(mktemp -d)
 gh release download "$tag" --dir "$dist" || exit 1

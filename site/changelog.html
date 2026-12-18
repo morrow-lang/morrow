@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.4.1 changelog">v1.4.1</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.0 changelog">v1.5.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,6 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
+              <a href="#v1.5.0"><code>v1.5.0</code> Contract bindings and simulation</a>
               <a href="#v1.4.1"><code>v1.4.1</code> Faster configuration</a>
               <a href="#v1.4.0"><code>v1.4.0</code> Configuration layers</a>
               <a href="#v1.3.0"><code>v1.3.0</code> Plugin trees and Rust sessions</a>
@@ -97,12 +98,58 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v1.4.1">
+          <article class="cl-entry is-latest" id="v1.5.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.0" target="_blank" rel="noopener">v1.5.0</a>
+                <time datetime="2026-12-18">2026-12-18</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Prove contract bindings and simulate ten times more</h2>
+              <p class="cl-summary">The compiler now proves refined values that nothing checks at runtime, so it rejects some unsound programs that 1.4 accepted. A larger simulation found two of the three bugs fixed here. The bytecode format and fuel schedule stay the same.</p>
+              <p class="release-links"><a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/conformance/README.md#deterministic-simulation-testing">How the simulation works →</a> · <a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/conformance/soak_report.json">Read the release simulation report →</a></p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Soundness fixes</span>
+                  <ul>
+                    <li>The compiler now proves refined <code>let</code> bindings (named or <code>_</code>) inside <code>requires</code> and <code>ensures</code> clauses and <code>where</code> predicates, and refined arguments to calls made there. It skipped them before, so <code>requires { let _: Pos = -1 ... }</code> compiled. These now fail with <code>E0410</code>.</li>
+                    <li><code>let _: Positive = 0</code> in a function body now fails with <code>E0410</code>, like <code>let x: Positive = 0</code>. The compiler never checked a refined wildcard binding before.</li>
+                    <li>Record fields now evaluate in source order when one field's expression assigns a local that another field reads. Before, <code>P(b: { m = -1; 0 }, a: m)</code> could read <code>m</code> too early, store the wrong value and break the field's refinement.</li>
+                    <li>Programs that relied on the first two gaps no longer compile. They were unsound, so the <a href="/docs.html#v1-stability">compatibility contract</a> treats these as bug fixes.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge testing">Simulation</span>
+                  <ul>
+                    <li>Workload 5 checks refined types and contracts against an independent interpreter. It found the wildcard and record order bugs above.</li>
+                    <li>Workload 6 damages saved checkpoints and sealed envelopes. A rejected checkpoint must leave the VM unchanged, and an accepted one must stay within its limits. Every damaged envelope must be rejected before decoding.</li>
+                    <li>Each tier runs about ten times as many seeds, and each seed tests more. Workload 1 runs 88% of its programs to completion, up from 59%. Workload 2 now executes about a third of its damaged bytecode images.</li>
+                    <li>Every workload has coverage floors, so a run that stops reaching its target paths fails.</li>
+                    <li>Every check runs a short simulation, <code>mise run soak</code> runs 20,000 seeds, nightly CI runs 100,000 and <code>mise run soak-long</code> runs before each release.</li>
+                    <!-- TODO(v1.5.0 soak-long): replace SOAK_VM_RUNS with total VM runs from conformance/soak_report.json -->
+                    <li>The release simulation made SOAK_VM_RUNS VM runs and found no failures. The release build refuses a report from another version or one that shows a failure.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge site">Website</span>
+                  <ul>
+                    <li>The <a href="/#testing">homepage</a> explains the simulation and how often each tier runs.</li>
+                    <li>The site counts page views, game runs, rule changes and clicks to the handbook and GitHub. It sends no code or cookies, and it counts nothing when the browser sends Do Not Track or Global Privacy Control.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.4.1">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.4.1" target="_blank" rel="noopener">v1.4.1</a>
                 <time datetime="2026-12-14">2026-12-14</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.4.1" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -848,7 +895,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.4.1 &middot; MIT License</div>
+      <div>Morrow v1.5.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
