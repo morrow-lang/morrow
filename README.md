@@ -15,7 +15,7 @@ Morrow is a small, statically typed programming language you embed in your app. 
 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
-[Morrow 1.5.0](https://github.com/morrow-lang/morrow/releases/tag/v1.5.0) proves refined `let` bindings inside contracts and `where` predicates, so the compiler rejects some unsound programs that 1.4 accepted. The simulation runs about ten times as many seeds, and its new refinement workload found two of the three bugs this release fixes. See the [changelog](https://morrow-lang.org/changelog.html#v1.5.0) and [how Morrow is tested](#how-morrow-is-tested).
+[Morrow 1.5.0](https://github.com/morrow-lang/morrow/releases/tag/v1.5.0) proves refined values in more places, including `let` bindings inside contracts and `where` predicates, and closes several rare gaps where an invalid refined value got through. The compiler therefore rejects some unsound programs that 1.4 accepted. The simulation runs about ten times as many seeds, and its new refinement workload found two of the bugs this release fixes. See the [changelog](https://morrow-lang.org/changelog.html#v1.5.0) and [how Morrow is tested](#how-morrow-is-tested).
 
 [Morrow 1.4.1](https://github.com/morrow-lang/morrow/releases/tag/v1.4.1) cuts the time to compile the fleet example by 74% and compose 64 configuration layers by 57% compared with 1.4.0. See the [measurements and tradeoffs](benchmarks/config/performance.md).
 

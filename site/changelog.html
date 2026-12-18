@@ -110,7 +110,7 @@
             </div>
             <div class="cl-body">
               <h2>Prove contract bindings and simulate ten times more</h2>
-              <p class="cl-summary">The compiler now proves refined values that nothing checks at runtime, so it rejects some unsound programs that 1.4 accepted. A larger simulation found two of the three bugs fixed here. The bytecode format and fuel schedule stay the same.</p>
+              <p class="cl-summary">The compiler now proves refined values in more places, and it no longer lets an invalid refined value through in several rare cases. A ten times larger simulation and repeated code review found these bugs. The bytecode format and fuel schedule stay the same.</p>
               <p class="release-links"><a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/conformance/README.md#deterministic-simulation-testing">How the simulation works →</a> · <a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/conformance/soak_report.json">Read the release simulation report →</a></p>
               <div class="cl-groups">
                 <div class="cl-group">
@@ -119,13 +119,31 @@
                     <li>The compiler now proves refined <code>let</code> bindings (named or <code>_</code>) inside <code>requires</code> and <code>ensures</code> clauses and <code>where</code> predicates, and refined arguments to calls made there. It skipped them before, so <code>requires { let _: Pos = -1 ... }</code> compiled. These now fail with <code>E0410</code>.</li>
                     <li><code>let _: Positive = 0</code> in a function body now fails with <code>E0410</code>, like <code>let x: Positive = 0</code>. The compiler never checked a refined wildcard binding before.</li>
                     <li>Record fields now evaluate in source order when one field's expression assigns a local that another field reads. Before, <code>P(b: { m = -1; 0 }, a: m)</code> could read <code>m</code> too early, store the wrong value and break the field's refinement.</li>
-                    <li>Programs that relied on the first two gaps no longer compile. They were unsound, so the <a href="/docs.html#v1-stability">compatibility contract</a> treats these as bug fixes.</li>
+                    <li>A <code>match</code> guard that changes the matched field no longer lets a later arm assume the field's old value. Before, a function could return a refined value that broke its predicate without a trap.</li>
+                    <li>A chain of more than 64 refined aliases now fails with <code>E0111</code> in any declaration order. Before, some declaration orders silently dropped the innermost predicate.</li>
+                    <li>Programs that relied on these gaps no longer compile. They were unsound, so the <a href="/docs.html#v1-stability">compatibility contract</a> treats these as bug fixes.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge lang">Runtime checks</span>
+                  <ul>
+                    <li>Values from the host are now checked inside out: refined record fields and enum payloads first, then refined elements, then the value's own <code>where</code> predicate. A predicate can now rely on the refined fields of <code>self</code>.</li>
+                    <li>Valid inputs keep the same result, fuel and memory use. Recompiling a program that takes such nested values from the host can change its bytecode, and an invalid input may now trap at the field check instead of inside the predicate. Existing images run as before.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge perf">Compiler</span>
+                  <ul>
+                    <li>A predicate that reaches its own type through a function result no longer crashes the compiler with a stack overflow.</li>
+                    <li>Checking many <code>Type.of</code> calls, branches or record fields now takes close to linear time. A function with 16,000 <code>let _ = Pos.of(x)</code> statements took 70 seconds to check and now takes 0.14 seconds.</li>
+                    <li>Results no longer depend on the order of type declarations. A new test checks this on generated programs.</li>
+                    <li>The compiler accepts some correct programs it rejected before, such as <code>A2.of(x)</code> when the predicate of <code>A2</code> calls a function that takes <code>A1</code>.</li>
                   </ul>
                 </div>
                 <div class="cl-group">
                   <span class="cl-badge testing">Simulation</span>
                   <ul>
-                    <li>Workload 5 checks refined types and contracts against an independent interpreter. It found the wildcard and record order bugs above.</li>
+                    <li>Workload 5 checks refined types and contracts against an independent interpreter. It found the wildcard and record order bugs above, and it now also generates the shapes behind the other fixes.</li>
                     <li>Workload 6 damages saved checkpoints and sealed envelopes. A rejected checkpoint must leave the VM unchanged, and an accepted one must stay within its limits. Every damaged envelope must be rejected before decoding.</li>
                     <li>Each tier runs about ten times as many seeds, and each seed tests more. Workload 1 runs 88% of its programs to completion, up from 59%. Workload 2 now executes about a third of its damaged bytecode images.</li>
                     <li>Every workload has coverage floors, so a run that stops reaching its target paths fails.</li>
