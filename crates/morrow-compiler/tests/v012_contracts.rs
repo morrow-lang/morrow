@@ -2554,7 +2554,7 @@ fn functions_past_the_step_budget_keep_earlier_facts_and_check_the_rest() {
         .collect();
     let big = |tail: &str| {
         format!(
-            "{POSITIVE}\npub fn big(x: Int) -> Int {{\n    if x > 0 {{\n        let mut a = 0\n{filler}        {tail} + a\n    }} else {{\n        0\n    }}\n}}\n"
+            "{POSITIVE}\ntype Name = String where self.byte_len() > 0\nfn named(n: Name) -> Int {{ 1 }}\npub fn big(x: Int, s: String) -> Int {{\n    if x > 0 {{\n        let mut a = 0\n{filler}        {tail} + a\n    }} else {{\n        0\n    }}\n}}\n"
         )
     };
     let start = std::time::Instant::now();
@@ -2571,11 +2571,11 @@ fn functions_past_the_step_budget_keep_earlier_facts_and_check_the_rest() {
     let diags = errors_in(&[("main", &text)]);
     assert_eq!(diags.len(), 1, "{diags:#?}");
     assert_eq!(cut(&text, diags[0].span), "0");
-    // Past the budget, a condition or pattern that only reads locals, fields and literals
-    // still narrows, but one that needs evaluating (`2 + 3`) does not, and the diagnostic
-    // says why.
+    // Past the budget, a condition or pattern that only reads locals, fields, lengths and
+    // literals still narrows, but one that needs evaluating (`2 + 3`) does not, and the
+    // diagnostic says why.
     let text = big(
-        "take(0) + (if x > 5 { take(x - 5) } else { 1 }) + (match x { 6..20 => take(x - 5), _ => 1 })",
+        "take(0) + (if x > 5 { take(x - 5) } else { 1 }) + (match x { 6..20 => take(x - 5), _ => 1 }) + (if s.byte_len() > 0 { named(s) } else { 1 })",
     );
     let diags = errors_in(&[("main", &text)]);
     assert_eq!(diags.len(), 1, "{diags:#?}");

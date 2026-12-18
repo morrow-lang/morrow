@@ -445,6 +445,10 @@ fn cheap_operand(e: &HirExpr) -> bool {
             op: UnaryOp::Neg,
             expr,
         } => matches!(expr.kind, HirExprKind::Int(_) | HirExprKind::Float(_)),
+        HirExprKind::CallBuiltin {
+            builtin: BuiltinId::StringByteLen | BuiltinId::StringCharLen,
+            args,
+        } => args.iter().all(cheap_operand),
         _ => false,
     }
 }
