@@ -571,6 +571,8 @@ struct Prover<'p, 'g, 'a> {
     consulted: BTreeSet<u32>,
     /// How often a re-entry guard in [`Self::assume_refined`] skipped a predicate.
     guard_hits: u32,
+    /// Span of each refined alias's predicate, which its inlined checks keep.
+    pred_spans: BTreeMap<Span, u32>,
     out: Vec<Diagnostic>,
 }
 
@@ -612,6 +614,11 @@ pub fn prove_program(
         assumed: BTreeMap::new(),
         consulted: BTreeSet::new(),
         guard_hits: 0,
+        pred_spans: g
+            .refines
+            .iter()
+            .map(|(idx, entry)| (entry.refinement.pred.span, *idx))
+            .collect(),
         out: Vec::new(),
     };
     prover.prove_element_defaults();
@@ -2712,6 +2719,9 @@ impl<'p> Prover<'p, '_, '_> {
                 let saved_env = self.env.clone();
                 let saved_dead = self.dead;
                 self.assume(left, op == BinOp::And);
+                if op == BinOp::And {
+                    self.tag_checked_self(right);
+                }
                 let rt = if self.dead {
                     // The right side never runs: the left side alone decides.
                     short
@@ -2736,6 +2746,34 @@ impl<'p> Prover<'p, '_, '_> {
                 let l = self.eval(left, false);
                 let r = self.eval(right, false);
                 self.binary_values(op, &l, &r, left, right)
+            }
+        }
+    }
+
+    /// When `right` is an inlined check of an alias's predicate that runs only once the
+    /// checks of the alias's whole inner chain held (see [`HirContracts::chain_checks`]),
+    /// give its `self` the innermost of those aliases, as the predicate's own walk does.
+    fn tag_checked_self(&mut self, right: &HirExpr) {
+        let (Some(&alias), Some(contracts)) = (self.pred_spans.get(&right.span), self.contracts)
+        else {
+            return;
+        };
+        let mut selves = BTreeMap::new();
+        visit_expr(right, &mut |e| {
+            if let HirExprKind::Local(slot) = e.kind
+                && let Some(&inner) = contracts
+                    .chain_checks
+                    .get(&slot)
+                    .and_then(|checks| checks.get(&alias))
+            {
+                selves.insert(slot, inner);
+            }
+        });
+        for (slot, inner) in selves {
+            if let Some(v) = self.env.get(slot) {
+                let mut v = v.clone();
+                add_tag(&mut v, inner);
+                self.env.insert(slot, v);
             }
         }
     }

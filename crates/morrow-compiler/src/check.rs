@@ -1621,6 +1621,8 @@ struct Fcx<'g, 'a, 'x, 'd> {
     wildcard_refines: BTreeMap<Span, (u32, Span)>,
     /// `Type.of(x)` sites: call span to alias index.
     of_sites: BTreeMap<Span, u32>,
+    /// See [`HirContracts::chain_checks`].
+    chain_checks: BTreeMap<u32, BTreeMap<u32, u32>>,
 }
 
 /// Debug-local collection state of one function body.
@@ -1662,6 +1664,7 @@ impl<'g, 'a, 'x, 'd> Fcx<'g, 'a, 'x, 'd> {
             let_refines: BTreeMap::new(),
             wildcard_refines: BTreeMap::new(),
             of_sites: BTreeMap::new(),
+            chain_checks: BTreeMap::new(),
         }
     }
 
@@ -9072,25 +9075,44 @@ impl Fcx<'_, '_, '_, '_> {
         base.let_refines = core::mem::take(&mut self.let_refines);
         base.wildcard_refines = core::mem::take(&mut self.wildcard_refines);
         base.of_sites = core::mem::take(&mut self.of_sites);
+        base.chain_checks = core::mem::take(&mut self.chain_checks);
         (!base.is_empty()).then(|| bx(base))
     }
 
     /// Runtime checks that the value in `slot` (of erased type `ty`) satisfies refinement
     /// `refine`, outermost declared alias last.
+    ///
+    /// Callers run the checks in order and each only once the earlier ones held, so each
+    /// predicate after the first sees a `self` whose inner chain holds; that is recorded in
+    /// `chain_checks` up to the first alias whose check is missing.
     fn refine_checks(&mut self, refine: u32, slot: u32, ty: &TypeRef) -> Vec<HirClause> {
         let g = self.g;
         let mut out = Vec::new();
+        // The last alias checked so far, while every alias before it was checked.
+        let mut checked: Option<Option<u32>> = Some(None);
         for alias in g.refine_chain(refine).into_iter().rev() {
             let Some(entry) = g.refines.get(&alias) else {
+                checked = None;
                 continue;
             };
-            if let Some(cond) = self.inline_pred(alias, slot, ty) {
-                out.push(HirClause {
-                    cond,
-                    span: entry.refinement.span,
-                    message: entry.refinement.message.as_ref().map(|m| m.text.clone()),
-                    text: expr_text(&entry.refinement.pred),
-                });
+            let Some(cond) = self.inline_pred(alias, slot, ty) else {
+                checked = None;
+                continue;
+            };
+            out.push(HirClause {
+                cond,
+                span: entry.refinement.span,
+                message: entry.refinement.message.as_ref().map(|m| m.text.clone()),
+                text: expr_text(&entry.refinement.pred),
+            });
+            if let Some(prev) = checked {
+                if let Some(prev) = prev {
+                    self.chain_checks
+                        .entry(slot)
+                        .or_default()
+                        .insert(alias, prev);
+                }
+                checked = Some(Some(alias));
             }
         }
         out

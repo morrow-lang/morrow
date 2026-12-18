@@ -1913,6 +1913,72 @@ fn facts_of_alias_chains_with_calls_are_assumed_once() {
     );
 }
 
+/// A refinement check runs the chain inside out and each predicate only once the inner
+/// ones held, so a predicate's `self` may be passed where an inner alias is expected:
+/// at `Type.of`, in element checks of decoded JSON (list items, map keys, payloads), and
+/// with `self` copied into a local first. Nothing beyond the inner chain is assumed.
+#[test]
+fn inlined_checks_give_self_the_inner_chain() {
+    let chain = "fn p1(x: Int) -> Bool { x > 0 }
+type A1 = Int where p1(self)
+fn p2(x: A1) -> Bool { x > 1 }
+type A2 = A1 where p2(self)
+fn p3(x: A2) -> Bool { x > 2 }
+type A3 = A2 where {
+    let y = self
+    p3(y) && p2(self)
+}
+fn s1(x: String) -> Bool { !x.is_empty() }
+type K1 = String where s1(self)
+fn s2(x: K1) -> Bool { x != \"a\" }
+type K2 = K1 where s2(self)
+";
+    for body in [
+        "pub fn m(x: Int) -> Int { match A2.of(x) { Some(v) => v, None => 0 } }",
+        "pub fn m(x: Int) -> Int { match A3.of(x) { Some(v) => v, None => 0 } }",
+        "pub fn m(t: String) -> Int {
+    let r: Result<A3, String> = t.parse_json()
+    match r { Ok(v) => v, Err(_) => 0 }
+}",
+        "pub fn m(t: String) -> Int {
+    let r: Result<List<A3>, String> = t.parse_json()
+    match r { Ok(xs) => xs.len(), Err(_) => 0 }
+}",
+        "pub fn m(t: String) -> Int {
+    let r: Result<Map<K2, Option<A2>>, String> = t.parse_json()
+    match r { Ok(xs) => xs.len(), Err(_) => 0 }
+}",
+    ] {
+        assert_clean(&format!("{chain}{body}"));
+    }
+    let program = compile(&format!(
+        "{chain}pub fn m(x: Int) -> Int {{ match A3.of(x) {{ Some(v) => v, None => 0 }} }}"
+    ));
+    for (n, want) in [(5, 5), (3, 3), (2, 0), (0, 0), (-4, 0)] {
+        assert_eq!(run(&program, "m", vec![V::Int(n)]), Ok(V::Int(want)));
+    }
+    // `self` is the inner chain, not the alias being checked or anything unrelated.
+    for pred in ["q(self)", "p2(self) && q(self)"] {
+        assert_code(
+            &format!(
+                "{chain}fn q(x: B) -> Bool {{ x > 3 }}
+type B = A2 where {pred}
+pub fn m(x: Int) -> Int {{ match B.of(x) {{ Some(v) => v, None => 0 }} }}"
+            ),
+            "E0410",
+        );
+    }
+    assert_code(
+        &format!(
+            "{chain}type Big = Int where self > 100
+fn q(x: Big) -> Bool {{ x > 3 }}
+type B = A2 where q(self)
+pub fn m(x: Int) -> Int {{ match B.of(x) {{ Some(v) => v, None => 0 }} }}"
+        ),
+        "E0410",
+    );
+}
+
 /// A call inside a clause or predicate must prove its arguments' refinements like any call.
 #[test]
 fn refined_call_arguments_in_clauses_and_predicates_are_proven() {

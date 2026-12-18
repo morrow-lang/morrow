@@ -122,6 +122,10 @@ pub struct HirContracts {
     pub wildcard_refines: BTreeMap<Span, (u32, Span)>,
     /// `Type.of(x)` sites: span of the call to alias index.
     pub of_sites: BTreeMap<Span, u32>,
+    /// Inlined refinement checks: for the slot each check binds as `self`, each checked
+    /// alias to the alias checked just before it, whose whole chain is checked by then.
+    /// The prover gives `self` that alias while proving the later predicate.
+    pub chain_checks: BTreeMap<u32, BTreeMap<u32, u32>>,
 }
 
 impl HirContracts {
