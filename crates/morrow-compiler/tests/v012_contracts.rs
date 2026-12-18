@@ -1499,6 +1499,34 @@ fn predicates_that_reach_their_own_alias_terminate() {
     );
 }
 
+/// An export prologue (and an extern result or a decode) evaluates a record alias's
+/// predicate before the record's refined fields, so a predicate binding may not rely on
+/// them.
+#[test]
+fn predicate_bindings_do_not_trust_unvalidated_fields() {
+    let record = "record R { n: Positive, xs: List<Positive> = [] }\nenum E { P(Positive), N }\n";
+    for body in [
+        "type Q = R where {\n    let v: Positive = self.n\n    1 / v > 0\n}\npub fn main(x: Q) -> Int { x.n }",
+        "type Q = R where {\n    let _: Positive = self.n\n    true\n}\npub fn main(x: Q) -> Int { x.n }",
+        "type Q = R where self.xs.all(|x| take(x) > 0)\npub fn main(x: Q) -> Int { x.n }",
+        "type Q = E where match self {\n    E::P(n) => take(n) > 0,\n    E::N => true,\n}\npub fn main(x: Q) -> Int { 1 }",
+    ] {
+        assert_code(&format!("{record}{body}"), "E0410");
+    }
+    // A guard in the predicate itself, or a refined alias it is declared over, establishes
+    // the fact; the runtime checks the inner alias first.
+    assert_clean(&format!(
+        "{record}type Q = R where self.n > 0 && {{\n    let v: Positive = self.n\n    1 / v > 0\n}}\npub fn main(x: Q) -> Int {{ x.n }}"
+    ));
+    assert_clean(&format!(
+        "{record}type P = R where self.n > 2\ntype Q = P where {{\n    let v: Positive = self.n\n    1 / v > 0\n}}\npub fn main(x: Q) -> Int {{ x.n }}"
+    ));
+    // Function bodies still trust validated fields.
+    assert_clean(&format!(
+        "{record}pub fn main(x: R) -> Int {{\n    let v: Positive = x.n\n    take(v)\n}}"
+    ));
+}
+
 /// Each wildcard binding finds its annotation by span in constant time: checking grows
 /// linearly with the number of bindings.
 #[test]
