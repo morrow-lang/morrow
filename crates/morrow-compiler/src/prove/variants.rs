@@ -232,16 +232,7 @@ impl Variants {
 
     /// Facts that hold for a value with facts `a` or `b`.
     pub(super) fn join(a: &Self, b: &Self, work: &Work) -> Self {
-        let possible = a.possible.zip(b.possible, |x, y| x | y);
-        // Bare where every side that may hold the variant knows it is bare.
-        let bare = a
-            .bare
-            .zip(a.possible, |bare, possible| bare | !possible)
-            .zip(
-                b.bare.zip(b.possible, |bare, possible| bare | !possible),
-                |x, y| x & y,
-            )
-            .zip(possible, |x, y| x & y);
+        let (possible, bare) = Self::join_bits(a, b);
         let payloads = if Rc::ptr_eq(&a.payloads, &b.payloads) {
             Rc::clone(&a.payloads)
         } else {
@@ -254,6 +245,21 @@ impl Variants {
             bare,
             payloads,
         }
+    }
+
+    /// The possible and bare variants of the join of `a` and `b`.
+    fn join_bits(a: &Self, b: &Self) -> (Bits, Bits) {
+        let possible = a.possible.zip(b.possible, |x, y| x | y);
+        // Bare where every side that may hold the variant knows it is bare.
+        let bare = a
+            .bare
+            .zip(a.possible, |bare, possible| bare | !possible)
+            .zip(
+                b.bare.zip(b.possible, |bare, possible| bare | !possible),
+                |x, y| x & y,
+            )
+            .zip(possible, |x, y| x & y);
+        (possible, bare)
     }
 
     fn join_payloads(a: &Self, b: &Self, work: &Work) -> Payloads {

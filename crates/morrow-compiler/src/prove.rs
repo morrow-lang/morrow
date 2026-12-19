@@ -1977,10 +1977,7 @@ impl<'p> Prover<'p, '_, '_> {
             } => {
                 let s = self.eval(start, false);
                 let e = self.eval(end, false);
-                let var = match (&s.shape, &e.shape) {
-                    (Shape::Int(lo, _), Shape::Int(_, hi)) => int(*lo, hi.saturating_sub(1)),
-                    _ => top(),
-                };
+                let var = range_var(&s, &e, false);
                 self.loop_body(body, None, &[(*var_slot, var)]);
             }
             HirStmtKind::ForRangeInclusive {
@@ -1991,10 +1988,7 @@ impl<'p> Prover<'p, '_, '_> {
             } => {
                 let s = self.eval(start, false);
                 let e = self.eval(end, false);
-                let var = match (&s.shape, &e.shape) {
-                    (Shape::Int(lo, _), Shape::Int(_, hi)) => int(*lo, *hi),
-                    _ => top(),
-                };
+                let var = range_var(&s, &e, true);
                 self.loop_body(body, None, &[(*var_slot, var)]);
             }
             HirStmtKind::While { cond, body } => {
@@ -2316,12 +2310,7 @@ impl<'p> Prover<'p, '_, '_> {
                 let v = self.eval(expr, false);
                 match (op, &v.shape) {
                     (UnaryOp::Not, _) => from_tri(not(tri(&v))),
-                    (UnaryOp::Neg, Shape::Int(lo, hi)) => {
-                        match (hi.checked_neg(), lo.checked_neg()) {
-                            (Some(a), Some(b)) => int(a, b),
-                            _ => top(),
-                        }
-                    }
+                    (UnaryOp::Neg, Shape::Int(lo, hi)) => int_neg((*lo, *hi)),
                     _ => top(),
                 }
             }
@@ -2879,30 +2868,8 @@ impl<'p> Prover<'p, '_, '_> {
                     top()
                 }
             }
-            BuiltinId::StringByteLen => facts(0).map_or_else(
-                || int(0, i64::MAX),
-                |f| {
-                    int(
-                        i64::try_from(f.min_len).unwrap_or(i64::MAX),
-                        f.max_len
-                            .and_then(|m| i64::try_from(m).ok())
-                            .unwrap_or(i64::MAX),
-                    )
-                },
-            ),
-            BuiltinId::StringCharLen => match facts(0) {
-                Some(StrFacts { exact: Some(s), .. }) => {
-                    let n = i64::try_from(s.chars().count()).unwrap_or(i64::MAX);
-                    int(n, n)
-                }
-                Some(f) => int(
-                    i64::try_from(f.min_len.div_ceil(4)).unwrap_or(i64::MAX),
-                    f.max_len
-                        .and_then(|m| i64::try_from(m).ok())
-                        .unwrap_or(i64::MAX),
-                ),
-                None => int(0, i64::MAX),
-            },
+            BuiltinId::StringByteLen => byte_len(facts(0).as_ref()),
+            BuiltinId::StringCharLen => char_len(facts(0).as_ref()),
             BuiltinId::StringStartsWith => {
                 let (Some(recv), Some(StrFacts { exact: Some(p), .. })) = (facts(0), facts(1))
                 else {
@@ -3737,19 +3704,14 @@ impl<'p> Prover<'p, '_, '_> {
     /// Narrow `target` (an `Int` place or a `String` place's `byte_len()`) by `target op k`
     /// for some `k` in `[lo, hi]`.
     fn narrow_int_cmp(&mut self, target: &HirExpr, op: BinOp, lo: i64, hi: i64) {
-        let (new_lo, new_hi) = match op {
-            BinOp::Lt => (i64::MIN, hi.saturating_sub(1)),
-            BinOp::LtEq => (i64::MIN, hi),
-            BinOp::Gt => (lo.saturating_add(1), i64::MAX),
-            BinOp::GtEq => (lo, i64::MAX),
-            BinOp::Eq => (lo, hi),
-            BinOp::NotEq => {
-                if lo == hi {
-                    self.exclude_int(target, lo);
-                }
-                return;
+        if op == BinOp::NotEq {
+            if lo == hi {
+                self.exclude_int(target, lo);
             }
-            _ => return,
+            return;
+        }
+        let Some((new_lo, new_hi)) = cmp_bounds(op, (lo, hi)) else {
+            return;
         };
         if let HirExprKind::CallBuiltin {
             builtin: BuiltinId::StringByteLen,
@@ -3757,8 +3719,6 @@ impl<'p> Prover<'p, '_, '_> {
         } = &target.kind
             && let [recv] = args.as_slice()
         {
-            let min = u64::try_from(new_lo.max(0)).unwrap_or(0);
-            let max = u64::try_from(new_hi).ok();
             let mut empty = false;
             self.update_place(recv, &mut |v| {
                 let mut f = match &v.shape {
@@ -3766,12 +3726,7 @@ impl<'p> Prover<'p, '_, '_> {
                     Shape::Top => StrFacts::default(),
                     _ => return,
                 };
-                f.min_len = f.min_len.max(min);
-                f.max_len = match (f.max_len, max) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-                if f.max_len.is_some_and(|m| m < f.min_len) {
+                if narrow_len(&mut f, (new_lo, new_hi)) {
                     empty = true;
                 }
                 v.shape = Shape::Str(f);
@@ -3795,11 +3750,9 @@ impl<'p> Prover<'p, '_, '_> {
                 Shape::Top => (i64::MIN, i64::MAX),
                 _ => return,
             };
-            let (a, b) = (cur_lo.max(lo), cur_hi.min(hi));
-            if a > b {
-                empty = true;
-            } else {
-                v.shape = Shape::Int(a, b);
+            match int_meet((cur_lo, cur_hi), (lo, hi)) {
+                Some((a, b)) => v.shape = Shape::Int(a, b),
+                None => empty = true,
             }
         });
         if empty {
@@ -3816,17 +3769,9 @@ impl<'p> Prover<'p, '_, '_> {
             let Shape::Int(lo, hi) = v.shape else {
                 return;
             };
-            let (mut a, mut b) = (lo, hi);
-            if a == k {
-                a = a.saturating_add(1);
-            }
-            if b == k {
-                b = b.saturating_sub(1);
-            }
-            if a > b || (lo == k && hi == k) {
-                empty = true;
-            } else {
-                v.shape = Shape::Int(a, b);
+            match int_exclude((lo, hi), k) {
+                Some((a, b)) => v.shape = Shape::Int(a, b),
+                None => empty = true,
             }
         });
         if empty {
@@ -4239,6 +4184,103 @@ fn div_rem(op: BinOp, (lo, hi): (i64, i64), (k_lo, k_hi): (i64, i64)) -> AVal {
         } else {
             int(bound.saturating_neg(), bound)
         }
+    }
+}
+
+/// `-[lo, hi]`; unknown when a bound may overflow.
+const fn int_neg((lo, hi): (i64, i64)) -> AVal {
+    match (hi.checked_neg(), lo.checked_neg()) {
+        (Some(a), Some(b)) => int(a, b),
+        _ => top(),
+    }
+}
+
+/// The loop variable of `for i in s..e` (or `s..=e` when `inclusive`).
+const fn range_var(s: &AVal, e: &AVal, inclusive: bool) -> AVal {
+    match (&s.shape, &e.shape) {
+        (Shape::Int(lo, _), Shape::Int(_, hi)) if inclusive => int(*lo, *hi),
+        (Shape::Int(lo, _), Shape::Int(_, hi)) => int(*lo, hi.saturating_sub(1)),
+        _ => top(),
+    }
+}
+
+/// `s.byte_len()` for a string with facts `f` (`None`: unknown).
+fn byte_len(f: Option<&StrFacts>) -> AVal {
+    f.map_or_else(
+        || int(0, i64::MAX),
+        |f| {
+            int(
+                i64::try_from(f.min_len).unwrap_or(i64::MAX),
+                f.max_len
+                    .and_then(|m| i64::try_from(m).ok())
+                    .unwrap_or(i64::MAX),
+            )
+        },
+    )
+}
+
+/// `s.char_len()` for a string with facts `f` (`None`: unknown).
+fn char_len(f: Option<&StrFacts>) -> AVal {
+    match f {
+        Some(StrFacts { exact: Some(s), .. }) => {
+            let n = i64::try_from(s.chars().count()).unwrap_or(i64::MAX);
+            int(n, n)
+        }
+        Some(f) => int(
+            i64::try_from(f.min_len.div_ceil(4)).unwrap_or(i64::MAX),
+            f.max_len
+                .and_then(|m| i64::try_from(m).ok())
+                .unwrap_or(i64::MAX),
+        ),
+        None => int(0, i64::MAX),
+    }
+}
+
+/// The bounds `x` must lie in for `x op k` to hold for some `k` in `[lo, hi]`; `None` for an
+/// operator that does not bound `x` to an interval.
+const fn cmp_bounds(op: BinOp, (lo, hi): (i64, i64)) -> Option<(i64, i64)> {
+    match op {
+        BinOp::Lt => Some((i64::MIN, hi.saturating_sub(1))),
+        BinOp::LtEq => Some((i64::MIN, hi)),
+        BinOp::Gt => Some((lo.saturating_add(1), i64::MAX)),
+        BinOp::GtEq => Some((lo, i64::MAX)),
+        BinOp::Eq => Some((lo, hi)),
+        _ => None,
+    }
+}
+
+/// Narrow string facts `f` by `byte_len` lying in `[lo, hi]`; `true` when no string fits.
+fn narrow_len(f: &mut StrFacts, (lo, hi): (i64, i64)) -> bool {
+    let min = u64::try_from(lo.max(0)).unwrap_or(0);
+    let max = u64::try_from(hi).ok();
+    f.min_len = f.min_len.max(min);
+    f.max_len = match (f.max_len, max) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    f.max_len.is_some_and(|m| m < f.min_len)
+}
+
+/// The intersection of two intervals; `None` when it is empty.
+const fn int_meet((a_lo, a_hi): (i64, i64), (b_lo, b_hi): (i64, i64)) -> Option<(i64, i64)> {
+    let lo = if a_lo > b_lo { a_lo } else { b_lo };
+    let hi = if a_hi < b_hi { a_hi } else { b_hi };
+    if lo > hi { None } else { Some((lo, hi)) }
+}
+
+/// `[lo, hi]` without `k` where that keeps it an interval; `None` when it is empty.
+const fn int_exclude((lo, hi): (i64, i64), k: i64) -> Option<(i64, i64)> {
+    let (mut a, mut b) = (lo, hi);
+    if a == k {
+        a = a.saturating_add(1);
+    }
+    if b == k {
+        b = b.saturating_sub(1);
+    }
+    if a > b || (lo == k && hi == k) {
+        None
+    } else {
+        Some((a, b))
     }
 }
 
