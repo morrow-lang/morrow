@@ -526,9 +526,11 @@ jobs:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
       VSCE_TRUSTED_PUBLISHING: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      OVSX_TRUSTED_PUBLISHING: ${{ vars.OVSX_TRUSTED_PUBLISHING }}
     steps:
-      # The VS Code Marketplace uses Trusted Publishing (OIDC) when the repository sets the
-      # variable VSCE_TRUSTED_PUBLISHING to true, otherwise VSCE_PAT when it is set.
+      # The VS Code Marketplace and Open VSX use Trusted Publishing (OIDC) when the repository
+      # sets VSCE_TRUSTED_PUBLISHING or OVSX_TRUSTED_PUBLISHING to true, otherwise VSCE_PAT or
+      # OVSX_PAT when it is set.
       - name: Check credentials
         id: creds
         run: |
@@ -536,8 +538,8 @@ jobs:
           if [ "${VSCE_TRUSTED_PUBLISHING}" = "true" ] || [ -n "${VSCE_PAT}" ]; then enabled=true; else
             echo "::notice title=VS Code Marketplace::Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is set; skipping the VS Code Marketplace."
           fi
-          if [ -n "${OVSX_PAT}" ]; then enabled=true; else
-            echo "::notice title=Open VSX::OVSX_PAT is not set; skipping Open VSX."
+          if [ "${OVSX_TRUSTED_PUBLISHING}" = "true" ] || [ -n "${OVSX_PAT}" ]; then enabled=true; else
+            echo "::notice title=Open VSX::Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is set; skipping Open VSX."
           fi
           echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
@@ -558,8 +560,14 @@ jobs:
             npx --yes @vscode/vsce@4.1.1 publish "${auth[@]}" --packagePath "${vsix}" --skip-duplicate
           done
       - name: Publish to Open VSX
-        if: steps.creds.outputs.enabled == 'true' && env.OVSX_PAT != ''
+        if: steps.creds.outputs.enabled == 'true' && (env.OVSX_TRUSTED_PUBLISHING == 'true' || env.OVSX_PAT != '')
         run: |
           for vsix in dist/*.vsix; do
-            npx --yes ovsx@1.5.0 publish --packagePath "${vsix}" --skip-duplicate
+            # With no OVSX_PAT, ovsx 1.5 exchanges the job's OIDC token on its own; the flag makes
+            # that explicit.
+            if [ "${OVSX_TRUSTED_PUBLISHING}" = "true" ]; then
+              npx --yes ovsx@1.5.0 publish --trusted-publishing --packagePath "${vsix}" --skip-duplicate
+            else
+              npx --yes ovsx@1.5.0 publish --packagePath "${vsix}" --skip-duplicate
+            fi
           done
