@@ -520,17 +520,21 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     permissions:
+      id-token: write
       contents: read
     env:
       VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      VSCE_TRUSTED_PUBLISHING: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
+      # The VS Code Marketplace uses Trusted Publishing (OIDC) when the repository sets the
+      # variable VSCE_TRUSTED_PUBLISHING to true, otherwise VSCE_PAT when it is set.
       - name: Check credentials
         id: creds
         run: |
           enabled=false
-          if [ -n "${VSCE_PAT}" ]; then enabled=true; else
-            echo "::notice title=VS Code Marketplace::VSCE_PAT is not set; skipping the VS Code Marketplace."
+          if [ "${VSCE_TRUSTED_PUBLISHING}" = "true" ] || [ -n "${VSCE_PAT}" ]; then enabled=true; else
+            echo "::notice title=VS Code Marketplace::Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is set; skipping the VS Code Marketplace."
           fi
           if [ -n "${OVSX_PAT}" ]; then enabled=true; else
             echo "::notice title=Open VSX::OVSX_PAT is not set; skipping Open VSX."
@@ -546,10 +550,12 @@ jobs:
         with:
           node-version: "22"
       - name: Publish to the VS Code Marketplace
-        if: steps.creds.outputs.enabled == 'true' && env.VSCE_PAT != ''
+        if: steps.creds.outputs.enabled == 'true' && (env.VSCE_TRUSTED_PUBLISHING == 'true' || env.VSCE_PAT != '')
         run: |
+          auth=()
+          if [ "${VSCE_TRUSTED_PUBLISHING}" = "true" ]; then auth=(--oidc); fi
           for vsix in dist/*.vsix; do
-            npx --yes @vscode/vsce@3.9.2 publish --packagePath "${vsix}" --skip-duplicate
+            npx --yes @vscode/vsce@4.1.1 publish "${auth[@]}" --packagePath "${vsix}" --skip-duplicate
           done
       - name: Publish to Open VSX
         if: steps.creds.outputs.enabled == 'true' && env.OVSX_PAT != ''
