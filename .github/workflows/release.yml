@@ -27,7 +27,7 @@ jobs:
     name: Check the simulation report
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Require a passing soak report for this version
@@ -97,7 +97,7 @@ jobs:
             pylib: morrow_ffi.dll
             plat: win_amd64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -158,7 +158,7 @@ jobs:
           Copy-Item "crates/morrow-std/std/*.mr" "$stage/std/"
           Copy-Item LICENSE,README.md "$stage/"
           Compress-Archive -Path "$stage" -DestinationPath "dist/$name.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}
           path: |
@@ -169,7 +169,7 @@ jobs:
         run: |
           mkdir -p "pylib/${{ matrix.plat }}"
           cp "target/${{ matrix.target }}/size/${{ matrix.pylib }}" "pylib/${{ matrix.plat }}/"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pylib-${{ matrix.target }}
           path: pylib/
@@ -180,9 +180,10 @@ jobs:
     needs: [soak-report]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Build .vsix
         run: |
@@ -194,7 +195,7 @@ jobs:
           npm ci
           npm run package
           cp morrow-*.vsix "../../dist/morrow-vscode-${VER}.vsix"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-vscode
           path: dist/*.vsix
@@ -204,25 +205,26 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: dist-*
           merge-multiple: true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           clean: false
           path: source
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: source/pylib
           pattern: pylib-*
           merge-multiple: true
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Generate SHA256SUMS
         run: cd dist && sha256sum * > SHA256SUMS
@@ -305,7 +307,7 @@ jobs:
             echo "::notice title=crates.io::CARGO_REGISTRY_TOKEN is not set; skipping crates.io publishing."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.creds.outputs.enabled == 'true'
       - uses: dtolnay/rust-toolchain@master
         if: steps.creds.outputs.enabled == 'true'
@@ -399,16 +401,17 @@ jobs:
             echo "::notice title=npm::Neither NPM_TRUSTED_PUBLISHING=true nor NPM_TOKEN is set; skipping npm publishing."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.creds.outputs.enabled == 'true'
       - uses: dtolnay/rust-toolchain@master
         if: steps.creds.outputs.enabled == 'true'
         with:
           toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.creds.outputs.enabled == 'true'
         with:
+          package-manager-cache: false
           # Trusted Publishing needs npm 11.5.1 or later, which Node 24 ships.
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -462,13 +465,13 @@ jobs:
             echo "::notice title=PyPI::Neither PYPI_API_TOKEN nor PYPI_TRUSTED_PUBLISHING=true is set; skipping PyPI publishing."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.creds.outputs.enabled == 'true'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.creds.outputs.enabled == 'true'
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.creds.outputs.enabled == 'true'
         with:
           path: pylib
@@ -542,14 +545,15 @@ jobs:
             echo "::notice title=Open VSX::Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is set; skipping Open VSX."
           fi
           echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: steps.creds.outputs.enabled == 'true'
         with:
           name: dist-vscode
           path: dist
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.creds.outputs.enabled == 'true'
         with:
+          package-manager-cache: false
           node-version: "22"
       - name: Publish to the VS Code Marketplace
         if: steps.creds.outputs.enabled == 'true' && (env.VSCE_TRUSTED_PUBLISHING == 'true' || env.VSCE_PAT != '')
