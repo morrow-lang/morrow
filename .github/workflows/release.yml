@@ -381,17 +381,22 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     permissions:
+      id-token: write
       contents: read
     env:
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
+      # Publishing uses npm Trusted Publishing (OIDC) when the repository sets the variable
+      # NPM_TRUSTED_PUBLISHING to true, otherwise NPM_TOKEN when it is set.
       - name: Check credentials
         id: creds
+        env:
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
         run: |
-          if [ -n "${NODE_AUTH_TOKEN}" ]; then
+          if [ "${NPM_TRUSTED_PUBLISHING}" = "true" ] || [ -n "${NODE_AUTH_TOKEN}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice title=npm::NPM_TOKEN is not set; skipping npm publishing."
+            echo "::notice title=npm::Neither NPM_TRUSTED_PUBLISHING=true nor NPM_TOKEN is set; skipping npm publishing."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v4
@@ -404,7 +409,8 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.creds.outputs.enabled == 'true'
         with:
-          node-version: "22"
+          # Trusted Publishing needs npm 11.5.1 or later, which Node 24 ships.
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - name: Bundle morrow.wasm and test the package as published
         if: steps.creds.outputs.enabled == 'true'
