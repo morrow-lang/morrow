@@ -5,6 +5,9 @@
 use super::{AVal, Work, addr, join_in, memo};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 
+#[cfg(kani)]
+mod proofs;
+
 /// Facts about the payload values of variants, by variant.
 pub(super) type Payloads = Rc<BTreeMap<u8, Vec<AVal>>>;
 

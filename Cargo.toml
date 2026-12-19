@@ -44,6 +44,8 @@ morrow-ffi = { path = "crates/morrow-ffi", version = "1.5.0", default-features =
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+# Kani proof harnesses (`cargo kani`) live behind `cfg(kani)`; see `crates/morrow-compiler/src/prove/proofs.rs`.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

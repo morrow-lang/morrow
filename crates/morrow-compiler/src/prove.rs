@@ -42,6 +42,8 @@ use crate::hir::{
 use crate::resolve::{Diags, Globals, RefinedShape};
 mod env;
 mod nested;
+#[cfg(kani)]
+mod proofs;
 mod variants;
 use env::{Env, PVec};
 use nested::{item, items};
