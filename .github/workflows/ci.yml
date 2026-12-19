@@ -20,7 +20,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -35,21 +35,22 @@ jobs:
     name: FFI Core (C99, C++20, Zig, Go, Python, C#, Java, WASM)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
+          package-manager-cache: false
           node-version: "22"
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v5
         with:
           install: false
       - run: cargo build -p morrow-ffi
@@ -102,11 +103,11 @@ jobs:
     name: FFI Extra (Ruby, Julia, Crystal, Odin, D, Nim, Ada)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
-      - uses: jdx/mise-action@v2
+      - uses: jdx/mise-action@v5
         with:
           install: false
       - name: Install GNAT and gprbuild (Ada 2012)
@@ -145,7 +146,7 @@ jobs:
     name: FFI (Swift macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -153,13 +154,25 @@ jobs:
       - run: swift test --package-path swift -Xlinker "-L$PWD/target/debug" -Xlinker -lmorrow_ffi
 
   editors:
-    name: Editors (Tree-sitter)
+    name: Editors (Tree-sitter, Zed)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
         with:
           install: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: wasm32-wasip2
+          components: clippy
+      # Zed compiles the extension for wasm32-wasip2 when it installs it, so a
+      # break here would otherwise surface only in the extension registry.
+      - name: Build the Zed extension
+        run: |
+          cd editors/zed
+          cargo build --locked --release --target wasm32-wasip2
+          cargo clippy --locked --release --target wasm32-wasip2 -- -D warnings
       - name: Tree-sitter corpus and parse check
         run: |
           cd editors/tree-sitter-morrow

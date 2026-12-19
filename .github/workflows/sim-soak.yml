@@ -34,7 +34,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -67,7 +67,7 @@ jobs:
         run: cat dist/soak/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload soak artifacts
         if: always() && hashFiles('dist/soak/summary.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dst-soak-${{ steps.range.outputs.start_seed }}-${{ github.run_id }}
           path: dist/soak
