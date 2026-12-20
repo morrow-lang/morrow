@@ -31,7 +31,7 @@ No harness found a soundness bug. To check that the harnesses can fail, I put se
 ## Cost
 
 - Setup: `cargo install --locked kani-verifier`, then `cargo kani setup`. Setup downloads a 485 MB bundle and Kani's own nightly toolchain (`nightly-2026-08-21`, 1.5 GB). It does not conflict with the pinned 1.100.1 toolchain: run `cargo kani` from `crates/morrow-compiler` and it uses its own compiler.
-- Run time on a 16-core workstation with `cargo kani -j 4`: the 24 fast harnesses take 78 seconds (about 2.5 CPU minutes, 3.2 GB of memory at peak). Bounded `/` and `%` take 5 to 8 minutes each, and the UTF-8 harness about 2; the full suite took about 8 minutes, 17 CPU minutes. Keep `-j` at 4: each solver can take gigabytes. I estimate 5 to 10 minutes for a fast run on a 4-core GitHub runner and 20 to 30 for the weekly full run, including setup. I did not measure those.
+- Run time on a 16-core workstation with `cargo kani -j 4`: the 24 fast harnesses take 78 seconds (about 2.5 CPU minutes, 3.2 GB of memory at peak). Bounded `/` and `%` take 5 to 8 minutes each, and the UTF-8 harness about 2; the full suite took about 8 minutes, 17 CPU minutes. Keep `-j` at 4: each solver can take gigabytes. On a GitHub `ubuntu-24.04` runner, including installing Kani (about 15 seconds), the fast run took 1 minute 37 seconds and the full run 8 minutes 17 seconds.
 - Code: no new dependency. The harnesses compile only under `cfg(kani)`, and the workspace declares that cfg so the `unexpected_cfgs` lint stays quiet. The spike moved eight small pieces of `Prover` methods and one of `Variants::join` into plain functions so harnesses can call them. Behavior is unchanged; a review compared each against the original.
 
 ## Limits
