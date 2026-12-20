@@ -1,7 +1,12 @@
 //! Kani proof harnesses for the prover's arithmetic core.
 //!
-//! Run them from `crates/morrow-compiler` with `cargo kani` (Kani 0.68.0). Normal builds,
-//! tests and Clippy never compile this module.
+//! Run them with `mise run kani` (Kani 0.68.0). Normal builds, tests and Clippy never
+//! compile this module.
+//!
+//! The three slowest harnesses (bounded `/` and `%`, and the UTF-8 bound, several minutes
+//! each) also need `cfg(kani_full)`. `mise run kani` skips them; `mise run kani-full` sets
+//! `RUSTFLAGS="--cfg kani_full"` and runs all of them. CI runs the fast set when the prover
+//! changes and the full set weekly.
 //!
 //! Each harness states a soundness property over every input within its bounds: whatever
 //! concrete values a fact describes, the fact the prover derives from it still describes the
@@ -20,7 +25,7 @@
 //!   did not finish even division by the constant `2`. Kani checks that the bound suffices.
 //!
 //! Not covered: interval `*` (no harness finished within 9 minutes, even with interval ends
-//! within `2^7`), `/` and `%` with a symbolic divisor beyond `2^15` (see [`SMALL`]), string
+//! within `2^7`), `/` and `%` with a symbolic divisor beyond `2^15` (see `SMALL`), string
 //! prefixes and exact values, and every part of the prover that walks programs (effects,
 //! loops, branch joins of environments, refinement tags).
 
@@ -143,9 +148,11 @@ fn sub_is_sound() {
 /// a symbolic divisor over the full range within 9 minutes (64-bit division is hard for SAT
 /// solvers); these cover every sign combination with smaller magnitudes. Interval `*` is
 /// not verified at all: it did not finish within 9 minutes even with ends within `2^7`.
+#[cfg(kani_full)]
 const SMALL: i64 = 1 << 15;
 
 /// `arith_sound` with every interval end within `SMALL` of zero.
+#[cfg(kani_full)]
 fn arith_sound_small(op: BinOp) {
     let a = any_interval();
     let b = any_interval();
@@ -155,12 +162,14 @@ fn arith_sound_small(op: BinOp) {
     check_result(int_arith(op, a, b), vm_int(op, x, y));
 }
 
+#[cfg(kani_full)]
 #[kani::proof]
 #[kani::unwind(6)]
 fn div_is_sound_small() {
     arith_sound_small(BinOp::Div);
 }
 
+#[cfg(kani_full)]
 #[kani::proof]
 #[kani::unwind(6)]
 fn rem_is_sound_small() {
@@ -344,6 +353,7 @@ fn char_len_is_sound() {
 
 /// The UTF-8 fact [`char_len_is_sound`] assumes, for every valid string of up to
 /// `N` bytes.
+#[cfg(kani_full)]
 #[kani::proof]
 #[kani::unwind(5)]
 fn utf8_char_count_bounds() {

@@ -81,6 +81,17 @@ run = [
   "swift test --package-path swift -Xlinker \"-L$PWD/target/debug\" -Xlinker -lmorrow_ffi",
 ]
 
+[tasks.kani]
+description = "Prove the prover's fast Kani harnesses (needs Kani 0.68.0: cargo install --locked kani-verifier@0.68.0 && cargo kani setup)"
+dir = "crates/morrow-compiler"
+run = "cargo kani --output-format terse -j 4"
+
+[tasks."kani-full"]
+description = "Prove every Kani harness, including the slow bounded division and UTF-8 ones"
+dir = "crates/morrow-compiler"
+env = { RUSTFLAGS = "--cfg kani_full" }
+run = "cargo kani --output-format terse -j 4"
+
 [tasks."ci-linux"]
 description = "Run full Linux CI suite (Rust checks, all Linux host bindings, and editors)"
 depends = ["check", "test-ffi", "test-ffi-extra", "test-editors"]

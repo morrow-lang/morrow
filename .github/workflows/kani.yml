@@ -1,0 +1,65 @@
+name: Kani Proofs
+
+# Model-checks the static prover's interval and variant-set operations. Not a required
+# check: changes to the prover run the 24 fast harnesses (a few CPU minutes), and the
+# weekly run adds the three slow ones (`cfg(kani_full)`, several minutes each). See
+# decisions/2026-12-19_232422294_keep-kani-proofs-of-prover-arithmetic.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/morrow-compiler/src/prove.rs
+      - crates/morrow-compiler/src/prove/**
+      - .github/workflows/kani.yml
+  pull_request:
+    paths:
+      - crates/morrow-compiler/src/prove.rs
+      - crates/morrow-compiler/src/prove/**
+      - .github/workflows/kani.yml
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Also prove the slow harnesses"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kani-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kani:
+    name: Kani proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      KANI_VERSION: "0.68.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - name: Install Kani
+        run: |
+          cargo install --locked "kani-verifier@${KANI_VERSION}"
+          cargo kani setup
+      - name: Prove the harnesses
+        working-directory: crates/morrow-compiler
+        env:
+          FULL: ${{ github.event_name == 'schedule' || inputs.full == true }}
+        run: |
+          if [ "$FULL" = "true" ]; then
+            echo "Proving every harness, including cfg(kani_full)."
+            export RUSTFLAGS="--cfg kani_full"
+          fi
+          cargo kani --output-format terse -j 4
