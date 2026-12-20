@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--plat",
         required=True,
-        help="wheel platform tag, e.g. manylinux_2_39_x86_64, macosx_11_0_arm64, win_amd64",
+        help="wheel platform tag, e.g. manylinux_2_28_x86_64, macosx_11_0_arm64, win_amd64",
     )
     parser.add_argument("--out-dir", type=Path, default=Path("dist"), help="output directory")
     args = parser.parse_args(argv)

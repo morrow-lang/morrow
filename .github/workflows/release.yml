@@ -70,17 +70,21 @@ jobs:
       matrix:
         include:
           # `plat` is the Python wheel platform tag for the bundled `pylib` shared library.
-          # The Linux runners ship glibc 2.39; Rust targets macOS 11.0 (arm64) and 10.12 (x86_64).
+          # Linux targets build inside PyPA manylinux_2_28 containers (AlmaLinux 8, glibc 2.28)
+          # so both the CLI binaries and PyPI wheels run on Debian 12, Ubuntu 22.04 and RHEL 8/9.
+          # Rust targets macOS 11.0 (arm64) and 10.12 (x86_64).
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
             pylib: libmorrow_ffi.so
-            plat: manylinux_2_39_x86_64
+            plat: manylinux_2_28_x86_64
+            manylinux_image: quay.io/pypa/manylinux_2_28_x86_64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             ext: tar.gz
             pylib: libmorrow_ffi.so
-            plat: manylinux_2_39_aarch64
+            plat: manylinux_2_28_aarch64
+            manylinux_image: quay.io/pypa/manylinux_2_28_aarch64
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: tar.gz
@@ -102,7 +106,47 @@ jobs:
         with:
           toolchain: "1.100.1"
           targets: ${{ matrix.target }}
+      - name: Build CLI and FFI (Linux manylinux_2_28)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          RUSTUP_DIR="${RUSTUP_HOME:-${HOME}/.rustup}"
+          CARGO_DIR="${CARGO_HOME:-${HOME}/.cargo}"
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "${GITHUB_WORKSPACE}:/morrow" \
+            -v "${RUSTUP_DIR}:/rustup:ro" \
+            -v "${CARGO_DIR}:/cargo" \
+            -w /morrow \
+            -e HOME=/tmp \
+            -e RUSTUP_HOME=/rustup \
+            -e CARGO_HOME=/cargo \
+            -e PATH="/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e RUSTFLAGS="--remap-path-prefix=/morrow=/morrow --remap-path-prefix=/cargo=/cargo" \
+            "${{ matrix.manylinux_image }}" \
+            cargo build --locked --profile size --target "${TARGET}" -p morrow-lang-cli -p morrow-ffi --features morrow-ffi/config
+          # Verify neither the CLI nor the shared library requires glibc newer than 2.28.
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+          target = os.environ["TARGET"]
+          for path in (
+              f"target/{target}/size/morrow",
+              f"target/{target}/size/libmorrow_ffi.so",
+          ):
+              out = subprocess.check_output(["readelf", "--version-info", "-W", path], text=True)
+              versions = sorted(
+                  {tuple(int(p) for p in m.split(".")) for m in re.findall(r"GLIBC_(\d+\.\d+(?:\.\d+)?)", out)}
+              )
+              too_new = [v for v in versions if v > (2, 28)]
+              print(f"{path}: max GLIBC = {versions[-1] if versions else 'none'}")
+              if too_new:
+                  sys.exit(f"{path} requires GLIBC newer than 2.28: {too_new}")
+          PY
       - name: Build CLI and FFI
+        if: runner.os != 'Linux'
         shell: bash
         run: |
           REMAP="--remap-path-prefix=${GITHUB_WORKSPACE}=/morrow"
