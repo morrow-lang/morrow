@@ -10,7 +10,7 @@ In a virtual environment, install `morrow` from [PyPI](https://pypi.org/project/
 python -m pip install morrow
 ```
 
-The published wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.28 or newer from the next release; 1.5.0 wheels require glibc 2.39), macOS (Apple silicon and Intel) and Windows (x86-64). You can also install wheels directly from [GitHub Releases](https://github.com/morrow-lang/morrow/releases/latest).
+The published wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.28 or newer), macOS (Apple silicon and Intel) and Windows (x86-64). You can also install wheels directly from [GitHub Releases](https://github.com/morrow-lang/morrow/releases/latest).
 
 On other platforms, run `python -m pip install ./python` and `cargo build --release -p morrow-ffi` from the repository root. Set `MORROW_LIB` to the path of the library you built.
 

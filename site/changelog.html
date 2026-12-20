@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.0 changelog">v1.5.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.1 changelog">v1.5.1</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,6 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
+              <a href="#v1.5.1"><code>v1.5.1</code> Packaging, JS replay and Kani</a>
               <a href="#v1.5.0"><code>v1.5.0</code> Contract bindings and simulation</a>
               <a href="#v1.4.1"><code>v1.4.1</code> Faster configuration</a>
               <a href="#v1.4.0"><code>v1.4.0</code> Configuration layers</a>
@@ -98,12 +99,47 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v1.5.0">
+          <article class="cl-entry is-latest" id="v1.5.1">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.1" target="_blank" rel="noopener">v1.5.1</a>
+                <time datetime="2026-12-20">2026-12-20</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.1" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Broader Linux wheels, JS replay and Kani proofs</h2>
+              <p class="cl-summary">Morrow 1.5.1 lowers Linux binaries and Python wheels to glibc 2.28 (<code>manylinux_2_28</code>), updates <code>morrow init</code> and the docs to install from npm, PyPI and release archives, adds checkpoint and replay APIs to <code>@morrow-lang/morrow</code>, and adds 27 Kani formal proofs for the prover's arithmetic in CI. Existing programs and bytecode run unchanged.</p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Bindings &amp; tooling</span>
+                  <ul>
+                    <li><code>@morrow-lang/morrow</code> now exposes <code>session.snapshot()</code>, <code>program.restore()</code> and <code>program.replay()</code>, with tagged 64-bit value decoding.</li>
+                    <li><code>morrow-lang</code> now exports <code>morrow::VERSION</code> so Rust hosts can report the compiled runtime version without hard-coding it.</li>
+                    <li>Added the <a href="https://github.com/morrow-lang/morrow/blob/v1.5.1/docs/host-manifests.md">host manifests guide</a> for shipping <code>morrow.toml</code> files.</li>
+                    <li><code>morrow init</code> and the JS, Python and Go docs now install from npm, PyPI and prebuilt GitHub release archives.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge perf">Packaging &amp; verification</span>
+                  <ul>
+                    <li>Linux release CLI binaries and Python wheels now build inside PyPA <code>manylinux_2_28</code> containers (glibc 2.28) so they run on Debian 12, Ubuntu 22.04 and RHEL 8/9, verified with <code>readelf</code>.</li>
+                    <li>Enabled <code>morrow-ffi/config</code> in the Nix flake package so Nix builds ship strict configuration symbols.</li>
+                    <li>Added 27 Kani model-checking proofs for the static prover's interval and variant-set operations in CI (24 fast proofs on prover changes, all 27 weekly).</li>
+                    <li>Documented Ruby, Julia, Crystal, Odin, D, Nim and Ada wrappers as experimental in <code>spec/compatibility.md</code> while keeping them on the stable C ABI v1.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.5.0">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.0" target="_blank" rel="noopener">v1.5.0</a>
                 <time datetime="2026-12-18">2026-12-18</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -912,7 +948,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.5.0 &middot; MIT License</div>
+      <div>Morrow v1.5.1 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

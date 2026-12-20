@@ -6,7 +6,7 @@
   <title>Morrow handbook | Language, libraries and embedding</title>
   <meta name="description" content="Install Morrow, write your first script and embed it in an app. Look up language features, command-line tools, libraries and host APIs.">
   <meta property="og:title" content="Morrow handbook | Language, libraries and embedding">
-  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.5.0.">
+  <meta property="og:description" content="Everything you need to write, test, script, profile, and embed Morrow v1.5.1.">
   <meta property="og:image" content="https://morrow-lang.org/assets/morrow-1-social.png">
   <meta property="og:url" content="https://morrow-lang.org/docs.html">
   <meta property="og:type" content="website">
@@ -26,7 +26,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.0 changelog">v1.5.0</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.1 changelog">v1.5.1</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -200,7 +200,7 @@
 
     <main id="content" tabindex="-1" class="docs-content">
       <header class="handbook">
-        <span class="kicker">Documentation · v1.5.0</span>
+        <span class="kicker">Documentation · v1.5.1</span>
         <h1>Morrow <em>handbook</em></h1>
         <p>Write a typed script, give it access to your app and test what happens when you change it.</p>
         <a href="/playground.html#tour">Run autocomplete →</a>
@@ -216,7 +216,7 @@
         <h2 id="quickstart">1. Quickstart</h2>
         <p>The <code>morrow</code> command includes the compiler, standard library, formatter, test runner and language server.</p>
         <h3 id="install">Install Morrow</h3>
-        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.0">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
+        <p>Choose your platform or <a href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.1">download a release</a>. Run <code>morrow --version</code> to check your installation.</p>
         <div class="install-options">
           <details name="platform" open>
             <summary>Homebrew · macOS and Linux</summary>
@@ -242,19 +242,19 @@ curl -fsSL https://raw.githubusercontent.com/niklas-heer/arch-repo/main/scripts/
           </details>
           <details name="platform">
             <summary>Linux · x86_64 archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.5.0/morrow-1.5.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-./morrow-1.5.0-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.5.1/morrow-1.5.1-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+./morrow-1.5.1-x86_64-unknown-linux-gnu/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>macOS · Apple Silicon archive</summary>
-            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.5.0/morrow-1.5.0-aarch64-apple-darwin.tar.gz | tar -xz
-./morrow-1.5.0-aarch64-apple-darwin/bin/morrow --version</pre>
+            <pre data-lang="sh" data-title="Terminal">curl -fsSL https://github.com/morrow-lang/morrow/releases/download/v1.5.1/morrow-1.5.1-aarch64-apple-darwin.tar.gz | tar -xz
+./morrow-1.5.1-aarch64-apple-darwin/bin/morrow --version</pre>
           </details>
           <details name="platform">
             <summary>Build from source</summary>
             <p>Building from source requires Rust 1.97 or newer.</p>
             <pre data-lang="sh">
-git clone --branch v1.5.0 https://github.com/morrow-lang/morrow.git
+git clone --branch v1.5.1 https://github.com/morrow-lang/morrow.git
 cd morrow
 cargo install --path crates/morrow-cli
 morrow --version
@@ -2219,7 +2219,7 @@ for args in events {
     render(result.value);
 }
 </pre>
-        <p>For cancellation or deferred calls, use <code>session.invoke("update", &amp;args, limits)?.capture(TranscriptCapture::OnFailure)</code>. Resume in slices and take the transcript before propagating a trap. Dropping the invocation cancels unfinished work. See the <a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/crates/morrow/examples/session.rs">runnable Rust example</a> and <a href="https://github.com/morrow-lang/morrow/blob/v1.5.0/benchmarks/zeile.md">Zeile measurements</a>.</p>
+        <p>For cancellation or deferred calls, use <code>session.invoke("update", &amp;args, limits)?.capture(TranscriptCapture::OnFailure)</code>. Resume in slices and take the transcript before propagating a trap. Dropping the invocation cancels unfinished work. See the <a href="https://github.com/morrow-lang/morrow/blob/v1.5.1/crates/morrow/examples/session.rs">runnable Rust example</a> and <a href="https://github.com/morrow-lang/morrow/blob/v1.5.1/benchmarks/zeile.md">Zeile measurements</a>.</p>
 
         <h4 id="rust-config">Pure config evaluation and output</h4>
         <p>Enable <code>strict-config</code> to compile sources with <code>morrow::config::ConfigProgram</code>. Call <code>compose</code> with ordered layers and pass the arguments to <code>ConfigSession::eval</code> for full validation. Use capacity zero to reuse the VM without keeping results. Image-only hosts can enable just <code>config-cache</code>. For C, Python, Go and Zig, build the shared library with <a href="https://github.com/morrow-lang/morrow/blob/main/docs/configuration-bindings.md">the config feature</a>. See the <a href="https://github.com/morrow-lang/morrow/blob/main/docs/configuration.md">configuration guide</a>.</p>
@@ -2425,8 +2425,8 @@ for {
 </pre>
 
         <h3 id="python">Python</h3>
-        <p>In a virtual environment with Python 3.10 or later, install the matching wheel from GitHub Releases. It bundles the native library for Linux, macOS and Windows. Linux wheels require glibc 2.39 or later.</p>
-        <pre data-lang="sh">python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.5.0 morrow==1.5.0</pre>
+        <p>In a virtual environment with Python 3.10 or later, install <code>morrow</code> from PyPI. The published wheels bundle the native library for Linux (glibc 2.28 or later), macOS and Windows.</p>
+        <pre data-lang="sh">python -m pip install morrow</pre>
         <p>For other platforms, see the <a href="https://github.com/morrow-lang/morrow/blob/main/python/README.md#install">source installation instructions</a>.</p>
         <pre data-lang="python">
 import asyncio, morrow
@@ -2660,8 +2660,8 @@ end Main;
         <p>See <a href="https://github.com/morrow-lang/morrow/tree/main/ada">ada/README.md</a>.</p>
 
         <h3 id="javascript">JavaScript &amp; TypeScript (WASM)</h3>
-        <p>Run this command in your JavaScript or TypeScript project to install Morrow 1.5.0 with its WebAssembly runtime.</p>
-        <pre data-lang="sh">npm install https://github.com/morrow-lang/morrow/releases/download/v1.5.0/morrow-lang-morrow-1.5.0.tgz</pre>
+        <p>Run this command in your JavaScript or TypeScript project to install Morrow 1.5.1 with its WebAssembly runtime from npm.</p>
+        <pre data-lang="sh">npm install @morrow-lang/morrow</pre>
         <p>Pass JSON text to <code>runtime.evalConfigLayers(modules, [{ name: "host", json: '{"web":{"port":443}}' }], { explain: "web.port" })</code> for checked layers, schemas and the history of one input.</p>
         <p><code>js/</code> (<code>@morrow-lang/morrow</code>) is a zero-dependency ES module with strict TypeScript definitions running over Morrow's zero-import WebAssembly binary across Node.js, Bun, Deno, and browsers. 64-bit integers outside JS's safe integer range round-trip as <code>bigint</code>, or pass <code>{ bigInt: true }</code> to receive every <code>Int</code> as <code>bigint</code>.</p>
         <pre data-lang="js">
@@ -2692,7 +2692,7 @@ try {
         <p>The <a href="/playground.html">Playground</a> and <a href="/config.html#config-studio">Config Studio</a> run this module in a worker. <code>config_eval</code> takes a root module and a map of sources and returns rendered formats, schema, resource counts, and the digest from one evaluation. <code>config_diff</code> compares two canonical JSON snapshots.</p>
         <p>Version 0.9.0 added <code>profile_run</code> and <code>profile_diff</code> for <a href="#profile">profiles</a>, <code>checkpoint_seal</code>, <code>checkpoint_inspect_sealed</code>, and <code>checkpoint_open</code> for <a href="#sealed-checkpoints">sealed checkpoints</a>, <code>interface_from_mcp</code> for <a href="#interface-gen">interface generation</a>, and <code>replay_regression</code> for <a href="#regression-replay">regression replay</a>. <code>checkpoint_seal</code> takes <code>created_at_ms</code> from the caller, because the module never reads a clock.</p>
         <p>Versions 0.10.0 through 1.0.0 add <code>impact</code> and <code>generate_test</code> for <a href="#impact">behavioral impact analysis</a>, <code>debug_calls</code>, <code>debug_fork</code>, <code>debug_provide</code>, <code>debug_switch</code>, <code>debug_compare</code>, <code>debug_transcript</code>, and <code>debug_test</code> for <a href="#morrow-replay">Morrow Replay</a> (with a 32&nbsp;MiB checkpoint budget across open sessions), and <code>compare</code> and <code>explore</code> for <a href="#compare-explore">differential comparison and branch coverage</a> (without the symbolic engine, keeping the browser bundle lean).</p>
-        <p>The browser bundle <code>morrow_wasm-1.5.0.wasm</code> is 2,932,115 bytes, or 895,600 bytes (about 875 KiB) compressed with <code>gzip -9</code>.</p>
+        <p>The browser bundle <code>morrow_wasm-1.5.1.wasm</code> is 2,932,210 bytes, or 895,170 bytes (about 874 KiB) compressed with <code>gzip -9</code>.</p>
         <p>See the source for the full ABI and request fields. <a href="https://github.com/morrow-lang/morrow/tree/main/crates/morrow-wasm">Browser ABI reference</a></p>
       </section>
 
@@ -2723,7 +2723,7 @@ try {
         <h3 id="vscode">VS Code</h3>
         <p>Install <a href="https://marketplace.visualstudio.com/items?itemName=morrow-lang.morrow">Morrow from the VS Code Marketplace</a>.</p>
         <pre data-lang="sh">code --install-extension morrow-lang.morrow</pre>
-        <p>For an offline install, download the <a href="https://github.com/morrow-lang/morrow/releases/download/v1.5.0/morrow-vscode-1.5.0.vsix">1.5.0 extension</a> and run <code>code --install-extension morrow-vscode-1.5.0.vsix</code>. To build from source, run these commands from the repository root.</p>
+        <p>For an offline install, download the <a href="https://github.com/morrow-lang/morrow/releases/download/v1.5.1/morrow-vscode-1.5.1.vsix">1.5.1 extension</a> and run <code>code --install-extension morrow-vscode-1.5.1.vsix</code>. To build from source, run these commands from the repository root.</p>
         <pre data-lang="sh">
 cd editors/vscode
 npm ci
@@ -2817,7 +2817,7 @@ source = { git = "https://github.com/morrow-lang/morrow", rev = "&lt;commit on m
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.5.0 &middot; MIT License</div>
+      <div>Morrow v1.5.1 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>

@@ -4,6 +4,8 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 
 ## Unreleased
 
+## [1.5.1] - 2026-12-20
+
 ### Added
 - `morrow::VERSION` constant in the `morrow-lang` crate so Rust hosts can report the compiled runtime version without hard-coding it.
 - [Host manifests guide](docs/host-manifests.md) showing how to ship `morrow.toml` files so `morrow check`, `morrow test`, and the language server resolve host interfaces without `--lib` flags.
@@ -14,6 +16,9 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 - Marked the Ruby, Julia, Crystal, Odin, D, Nim, and Ada bindings as experimental in [spec/compatibility.md](spec/compatibility.md) and the [README](README.md). They still sit on the stable C ABI v1, but their wrapper APIs are outside the 1.x stability promise.
 - Updated `morrow init` and the JS, Python, and Go guides to install from npm (`@morrow-lang/morrow`), PyPI (`morrow`), and prebuilt release archives.
 - Lowered Linux release CLI and Python wheel builds in `release.yml` from `manylinux_2_39` to `manylinux_2_28` (glibc 2.28), verified with `readelf`, and enabled `morrow-ffi/config` in `nix/package.nix`.
+
+### Migration notes
+- Drop-in replacement for 1.5.0. Existing programs, bytecode images, fuel charges, and logical memory accounting stay unchanged.
 
 ## [1.5.0] - 2026-12-18
 

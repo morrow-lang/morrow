@@ -17,7 +17,7 @@ morrow bindgen --interface host.mr --mode stepped --out src/host_bindings.rs
 
 ## Repeated plugin calls
 
-Keep `Session::new(program.clone())` per worker. Use `session.call(&mut host, export, args, limits)?` or `session.invoke(export, args, limits)?.capture(TranscriptCapture::OnFailure)`. Pass the current host to `resume`, check permissions for each deferred call and take the transcript before propagating a trap. Cancelling discards the unfinished trace. A session binds one program. On reload, create another session or transfer capacity with `Session::with_vm(new_program, old.into_vm())`. See [the stepped Rust example](https://github.com/morrow-lang/morrow/blob/v1.5.0/crates/morrow/examples/session.rs).
+Keep `Session::new(program.clone())` per worker. Use `session.call(&mut host, export, args, limits)?` or `session.invoke(export, args, limits)?.capture(TranscriptCapture::OnFailure)`. Pass the current host to `resume`, check permissions for each deferred call and take the transcript before propagating a trap. Cancelling discards the unfinished trace. A session binds one program. On reload, create another session or transfer capacity with `Session::with_vm(new_program, old.into_vm())`. See [the stepped Rust example](https://github.com/morrow-lang/morrow/blob/v1.5.1/crates/morrow/examples/session.rs).
 
 ## Direct stepped execution pattern
 

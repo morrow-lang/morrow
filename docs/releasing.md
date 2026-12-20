@@ -18,7 +18,7 @@ The `soak_figures` test in `mise run check` lists each figure that no longer mat
 To check the report the way the workflow does, run this with the tag you are about to push:
 
 ```sh
-tag=v1.5.0
+tag=v1.5.1
 jq -e --arg v "${tag#v}" '.version == $v and .total_failures == 0 and .coverage_misses == 0' conformance/soak_report.json
 ```
 
@@ -27,7 +27,7 @@ jq -e --arg v "${tag#v}" '.version == $v and .total_failures == 0 and .coverage_
 Set `tag` to the release you want to check. Run these commands from the repository root in Bash.
 
 ```sh
-tag=v1.5.0
+tag=v1.5.1
 version=${tag#v}
 dist=$(mktemp -d)
 gh release download "$tag" --dir "$dist" || exit 1

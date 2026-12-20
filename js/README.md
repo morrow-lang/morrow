@@ -10,7 +10,7 @@ Install `@morrow-lang/morrow` from npm. This also works inside a TypeScript proj
 npm install @morrow-lang/morrow
 ```
 
-The package ships `morrow.wasm`, so `Morrow.load()` works with no arguments and no environment variables. If you prefer a release tarball without npm, install `https://github.com/morrow-lang/morrow/releases/download/v1.5.0/morrow-lang-morrow-1.5.0.tgz`.
+The package ships `morrow.wasm`, so `Morrow.load()` works with no arguments and no environment variables. If you prefer a release tarball without npm, install `https://github.com/morrow-lang/morrow/releases/download/v1.5.1/morrow-lang-morrow-1.5.1.tgz`.
 
 ## Quickstart from a checkout
 

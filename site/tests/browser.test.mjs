@@ -918,8 +918,8 @@ test("handbook: setup matches the browser runtime and standalone examples pass",
   })()`);
   assert.equal(await page.text(".nav-version"), `v${version}`);
   assert.ok((await section("manifest"))[0].includes(`morrow = "${series}"`));
-  assert.ok((await section("python"))[0].includes(`expanded_assets/v${version} morrow==${version}`));
-  assert.ok((await section("javascript"))[0].includes(`download/v${version}/morrow-lang-morrow-${version}.tgz`));
+  assert.ok((await section("python"))[0].includes("pip install morrow"));
+  assert.ok((await section("javascript"))[0].includes("npm install @morrow-lang/morrow"));
   for (const id of ["first-script", "records", "field-puns", "impl-methods", "generics", "std-unicode"]) {
     const source = (await section(id)).find((block) => block.includes('test "'));
     assert.ok(source, `missing example in ${id}`);
