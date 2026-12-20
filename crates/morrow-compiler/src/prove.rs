@@ -1,7 +1,11 @@
 //! Diagnostics-only static prover for refined types and function contracts.
 //!
-//! The prover never changes lowering: every runtime check is emitted regardless of what it
-//! proves, so fuel accounting stays exact. It only adds diagnostics:
+//! The prover never changes lowering: every boundary and contract runtime check (refined
+//! `extern fn` parameters and results, refined export parameters, `requires`, and `ensures`)
+//! is emitted regardless of what the prover proves, so fuel accounting stays exact. Internal
+//! refinements (internal calls, return values, `let` bindings, record fields, collection
+//! elements, and enum payloads) rely on the static proof and emit no runtime check (see
+//! `spec/compatibility.md`). The prover only adds diagnostics:
 //!
 //! - `E0410`: a value where a refined type is expected definitely violates its predicate, or
 //!   cannot be proven to satisfy it (the hint suggests the `Type.of(...)` smart constructor).

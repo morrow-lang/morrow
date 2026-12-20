@@ -52,6 +52,15 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
+/// The `morrow-lang` crate version compiled into this binary.
+///
+/// Hosts can report or check this string instead of hard-coding a release number.
+///
+/// ```
+/// assert!(!morrow::VERSION.is_empty());
+/// ```
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use cache::{
     CACHE_ENVELOPE_VERSION, CACHE_HEADER_LEN, CACHE_MAGIC, CacheEnvelope, CacheError,
     source_fingerprint,
