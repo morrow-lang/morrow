@@ -680,16 +680,20 @@ const fn host_docs(host: InitHost) -> HostDocs {
         InitHost::Go => HostDocs {
             title: "Go",
             app: "`go.mod`, `main.go`",
-            setup: "Build the C library in a Morrow checkout with `cargo build --release -p morrow-ffi`. \
-                    The downloaded Go module lacks the sibling C headers. Back in the generated \
-                    project, point cgo at both the header directory and the library. Replace \
-                    `/path/to/morrow` with the checkout path.\n\n\
-                    ```sh\n\
-                    export CGO_CFLAGS=-I/path/to/morrow/c/include\n\
-                    export CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a\n\
-                    export GOFLAGS=-tags=morrow_external\n\
-                    go mod tidy\n\
-                    ```\n",
+            setup: concat!(
+                "Download the matching release archive (`morrow-",
+                env!("CARGO_PKG_VERSION"),
+                "-<target>.tar.gz`) from GitHub Releases and unpack it, or build the C library \
+                 in a Morrow checkout with `cargo build --release -p morrow-ffi`. \
+                 The Go module needs the C header and static library from that archive. \
+                 Replace `/path/to/morrow-release` with the unpacked directory.\n\n\
+                 ```sh\n\
+                 export CGO_CFLAGS=-I/path/to/morrow-release/include\n\
+                 export CGO_LDFLAGS=/path/to/morrow-release/lib/libmorrow_ffi.a\n\
+                 export GOFLAGS=-tags=morrow_external\n\
+                 go mod tidy\n\
+                 ```\n",
+            ),
             run: "go run .",
             watch: "go run . --watch",
             check: "go vet ./...",
@@ -698,8 +702,8 @@ const fn host_docs(host: InitHost) -> HostDocs {
             title: "TypeScript",
             app: "`package.json`, `tsconfig.json`, `src/index.ts`",
             setup: "The host runs on Node.js 23.6 or newer, which runs TypeScript directly. \
-                    Run `npm install` in this directory. The dependency in `package.json` points \
-                    to the matching GitHub release and includes `morrow.wasm`.\n\n\
+                    Run `npm install` in this directory to install `@morrow-lang/morrow` from \
+                    npm, which includes `morrow.wasm`.\n\n\
                     ```sh\n\
                     npm install\n\
                     ```\n",
@@ -711,14 +715,11 @@ const fn host_docs(host: InitHost) -> HostDocs {
             title: "Python",
             app: "`pyproject.toml`, `main.py`",
             setup: concat!(
-                "In a virtual environment, install the matching wheel from GitHub Releases. ",
-                "It includes the native library for Linux, macOS and Windows. ",
+                "In a virtual environment, install `morrow` from PyPI. ",
+                "The published wheels include the native library for Linux, macOS and Windows. ",
                 "On other platforms, set `MORROW_LIB` to the library you built.\n\n",
                 "```sh\n",
-                "python3 -m pip install --no-index --find-links ",
-                "https://github.com/morrow-lang/morrow/releases/expanded_assets/v",
-                env!("CARGO_PKG_VERSION"),
-                " morrow==",
+                "python3 -m pip install morrow==",
                 env!("CARGO_PKG_VERSION"),
                 "\n```\n",
             ),

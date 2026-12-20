@@ -4,15 +4,17 @@ Package `morrow` wraps the Morrow C ABI (`c/include/morrow.h`) with cgo. Each ha
 
 ## Use the Go module in another project
 
-The downloaded Go module contains the bindings. You also need the matching C header and static library. Build the library in a Morrow checkout with `cargo build --release -p morrow-ffi`. In your Go project, replace `/path/to/morrow` with the checkout path and run
+The downloaded Go module contains the bindings. You also need the matching C header (`morrow.h`) and static library (`libmorrow_ffi.a`). Download and unpack the matching archive from [GitHub Releases](https://github.com/morrow-lang/morrow/releases/latest) (which bundles `include/morrow.h` and `lib/libmorrow_ffi.a`), replace `/path/to/morrow-release` with the unpacked directory, and run:
 
 ```sh
-export CGO_CFLAGS=-I/path/to/morrow/c/include
-export CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a
+export CGO_CFLAGS=-I/path/to/morrow-release/include
+export CGO_LDFLAGS=/path/to/morrow-release/lib/libmorrow_ffi.a
 export GOFLAGS=-tags=morrow_external
 go get github.com/morrow-lang/morrow/go@v1.5.0
 go build ./...
 ```
+
+To link against a local Morrow checkout instead, run `cargo build --release -p morrow-ffi` in that checkout and point `CGO_CFLAGS` to `c/include` and `CGO_LDFLAGS` to `target/release/libmorrow_ffi.a`.
 
 ## Run the tests
 

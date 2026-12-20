@@ -4,13 +4,13 @@ The `morrow` package embeds the Morrow language in Python. It uses only `ctypes`
 
 ## Install
 
-In a virtual environment, let pip select the matching wheel from the [1.5.0 release](https://github.com/morrow-lang/morrow/releases/tag/v1.5.0).
+In a virtual environment, install `morrow` from [PyPI](https://pypi.org/project/morrow/):
 
 ```sh
-python -m pip install --no-index --find-links https://github.com/morrow-lang/morrow/releases/expanded_assets/v1.5.0 morrow==1.5.0
+python -m pip install morrow
 ```
 
-The wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.39 or newer), macOS (Apple silicon and Intel) and Windows (x86-64).
+The published wheels bundle the native library for Linux (x86-64 and ARM64, glibc 2.28 or newer from the next release; 1.5.0 wheels require glibc 2.39), macOS (Apple silicon and Intel) and Windows (x86-64). You can also install wheels directly from [GitHub Releases](https://github.com/morrow-lang/morrow/releases/latest).
 
 On other platforms, run `python -m pip install ./python` and `cargo build --release -p morrow-ffi` from the repository root. Set `MORROW_LIB` to the path of the library you built.
 
@@ -33,7 +33,7 @@ On macOS the library is `libmorrow_ffi.dylib`; on Windows it is `morrow_ffi.dll`
 ```sh
 cargo build --release -p morrow-ffi
 python3 python/scripts/build_wheel.py --lib target/release/libmorrow_ffi.so \
-    --plat manylinux_2_39_x86_64 --out-dir dist
+    --plat manylinux_2_28_x86_64 --out-dir dist
 ```
 
 ## Finding the library

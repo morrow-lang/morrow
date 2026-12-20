@@ -298,7 +298,7 @@ fn every_host_and_template_scaffolds_a_complete_project() {
             let version = env!("CARGO_PKG_VERSION");
             assert!(readme.contains("morrow replay plugins/sample.mr traces/latest.json"));
             if host == "python" {
-                let install = format!("releases/expanded_assets/v{version} morrow=={version}");
+                let install = format!("python3 -m pip install morrow=={version}");
                 assert!(readme.contains(&install), "{name}: missing {install}");
                 let manifest = fs::read_to_string(project.join("pyproject.toml")).unwrap();
                 assert!(manifest.contains(&format!("\"morrow=={version}\"")));
@@ -306,17 +306,14 @@ fn every_host_and_template_scaffolds_a_complete_project() {
 
             if host == "typescript" {
                 let manifest = fs::read_to_string(project.join("package.json")).unwrap();
-                let url = format!(
-                    "https://github.com/morrow-lang/morrow/releases/download/v{version}/morrow-lang-morrow-{version}.tgz"
-                );
-                assert!(manifest.contains(&format!("\"@morrow-lang/morrow\": \"{url}\"")));
+                assert!(manifest.contains(&format!("\"@morrow-lang/morrow\": \"{version}\"")));
                 assert!(readme.contains("\nnpm install\n"));
             }
 
             if host == "go" {
                 for flag in [
-                    "CGO_CFLAGS=-I/path/to/morrow/c/include",
-                    "CGO_LDFLAGS=/path/to/morrow/target/release/libmorrow_ffi.a",
+                    "CGO_CFLAGS=-I/path/to/morrow-release/include",
+                    "CGO_LDFLAGS=/path/to/morrow-release/lib/libmorrow_ffi.a",
                     "GOFLAGS=-tags=morrow_external",
                 ] {
                     assert!(readme.contains(flag), "{name}: missing {flag}");

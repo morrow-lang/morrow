@@ -11,7 +11,7 @@
     "node": ">=23.6"
   },
   "dependencies": {
-    "@morrow-lang/morrow": "https://github.com/morrow-lang/morrow/releases/download/v{{morrow_release}}/morrow-lang-morrow-{{morrow_release}}.tgz"
+    "@morrow-lang/morrow": "{{morrow_release}}"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
