@@ -8,14 +8,14 @@
   <a href="#install">Install</a> ·
   <a href="#embedding">Embed in your app</a> ·
   <a href="https://morrow-lang.org/docs.html">Documentation</a> ·
-  <a href="https://morrow-lang.org/changelog.html">Changelog</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 Morrow is a small, statically typed programming language you embed in your app. You give a script a few functions it can call, set a budget for each run and let people change how your app behaves.
 
 **Record a run, change the code and replay it offline.** Morrow shows which calls and results changed, down to individual fields. You can debug a tool that sends messages without sending another one.
 
-[Morrow 1.5.0](https://github.com/morrow-lang/morrow/releases/tag/v1.5.0) proves refined values in more places, including `let` bindings inside contracts and `where` predicates, and closes several rare gaps where an invalid refined value got through. The compiler therefore rejects some unsound programs that 1.4 accepted. The simulation runs about ten times as many seeds, and its new refinement workload found two of the bugs this release fixes. See the [changelog](https://morrow-lang.org/changelog.html#v1.5.0) and [how Morrow is tested](#how-morrow-is-tested).
+[Morrow 1.5.0](https://github.com/morrow-lang/morrow/releases/tag/v1.5.0) proves refined values in more places, including `let` bindings inside contracts and `where` predicates, and closes several rare gaps where an invalid refined value got through. The compiler therefore rejects some unsound programs that 1.4 accepted. The simulation runs about ten times as many seeds, and its new refinement workload found two of the bugs this release fixes. See [CHANGELOG.md](CHANGELOG.md#150---2026-12-18) (or the [web changelog](https://morrow-lang.org/changelog.html#v1.5.0)) and [how Morrow is tested](#how-morrow-is-tested).
 
 [Morrow 1.4.1](https://github.com/morrow-lang/morrow/releases/tag/v1.4.1) cuts the time to compile the fleet example by 74% and compose 64 configuration layers by 57% compared with 1.4.0. See the [measurements and tradeoffs](benchmarks/config/performance.md).
 
@@ -115,14 +115,16 @@ The [project generator](https://morrow-lang.org/docs.html#morrow-init) also supp
 - **Python** needs the [matching wheel](python/README.md#install) in a virtual environment.
 - **TypeScript** needs the [JavaScript package](js/README.md#install) in the generated project directory.
 
-All **17 host bindings** support pausing for a host reply and replaying recorded runs.
+All 17 host bindings support pausing for a host reply and replaying recorded runs. The supported tier is covered by the [1.x compatibility contract](spec/compatibility.md#host-bindings); the experimental bindings wrap the stable C ABI v1 but their wrapper APIs are outside the 1.x stability promise.
 
 | Integration | Guides |
 | --- | --- |
 | Native Rust | [Rust](https://morrow-lang.org/docs.html#rust) · [crates.io](https://crates.io/crates/morrow-lang) · [docs.rs](https://docs.rs/morrow-lang) |
 | WebAssembly | [JavaScript and TypeScript](js/README.md) |
-| C interface | [C](c/include/morrow.h) · [C++](cpp/README.md) · [Zig](zig/README.md) · [Go](go/README.md) · [Swift](swift/README.md) · [C#](csharp/README.md) · [Java and Kotlin](java/README.md) |
-| Other bindings over the C interface | [Python](python/README.md) · [Ruby](ruby/README.md) · [Julia](julia/README.md) · [Odin](odin/README.md) · [Crystal](crystal/README.md) · [Nim](nim/README.md) · [D](d/README.md) · [Ada](ada/README.md) |
+| C interface (supported in 1.x) | [C](c/include/morrow.h) · [C++](cpp/README.md) · [Zig](zig/README.md) · [Go](go/README.md) · [Python](python/README.md) · [Swift](swift/README.md) · [C#](csharp/README.md) · [Java and Kotlin](java/README.md) |
+| Experimental (over C ABI v1) | [Ruby](ruby/README.md) · [Julia](julia/README.md) · [Odin](odin/README.md) · [Crystal](crystal/README.md) · [Nim](nim/README.md) · [D](d/README.md) · [Ada](ada/README.md) |
+
+To let `morrow check`, `morrow test`, and the language server resolve your host's `.mr` interface without `--lib` flags, ship a `morrow.toml` manifest next to your scripts (see [Host manifests](docs/host-manifests.md)).
 
 ## What can a script do?
 
@@ -156,6 +158,7 @@ The virtual machine limits instruction cost, logical memory and call depth. Your
 | Generate a typed interface from MCP tools or JSON Schema | [Agent examples](examples/README.md#interfaces-from-mcp-tools-and-json-schema) |
 | Run a standalone script with explicit permissions | [Standalone scripts](https://morrow-lang.org/docs.html#standalone) |
 | Inspect instruction costs and memory use | [Profiler](https://morrow-lang.org/docs.html#profile) |
+| Let `morrow check` and editors resolve host interfaces | [Host manifests (`morrow.toml`)](docs/host-manifests.md) |
 | Write plugins with completions and inline test results | [Editor setup](editors/README.md) · [Standard library](https://morrow-lang.org/docs.html#stdlib) |
 
 ## Benchmarks

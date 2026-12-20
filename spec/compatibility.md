@@ -19,6 +19,7 @@ Terms used here:
 | Sealed checkpoints | `MRSE` `1` | Envelope layout, HMAC-SHA256 tag, and verify-before-restore order. | Key storage, rotation, and replay protection (host duties). |
 | Transcripts | Transcript JSON `1` | A transcript replays strictly on any v1.x release against the same image. | Replay against a recompiled or changed program. |
 | C ABI | `MORROW_ABI_VERSION` `1` | Symbols, signatures, struct layouts, status codes, and ownership rules are additive only. | Behavior of symbols added after the host was built. |
+| Host bindings | Supported tier vs. experimental tier | Supported bindings keep backward-compatible wrapper APIs across v1.x (see [Host bindings](#host-bindings)). | Experimental wrapper APIs (Ruby, Julia, Crystal, Odin, D, Nim, Ada). |
 | Versioned JSON reports | See [Versioned JSON reports](#versioned-json-reports) | Additive changes within a version. Morrow's readers accept v1.0 output of the same version. | Byte-identical output across releases. Unversioned reports. |
 | Diagnostic codes | `E0xxx`, `W0xxx` | A code keeps its meaning and is never reused. | Message, label, note, hint, and fix text. |
 | Host policy trust boundary | Language v1.0 | Every refinement and contract is proven or checked at runtime, or the program is rejected. | Enforcement against hand-crafted or modified bytecode. |
@@ -28,7 +29,7 @@ Terms used here:
 - A program that compiles under v1.0 compiles under every later v1.x release and has the same observable behavior: the same values, traps, `fuel_used`, and `mem_peak` when run from the same image (see [MRBC bytecode](#mrbc-bytecode) for recompilation).
 - New syntax is added only through contextual keywords, like `where`, `requires`, and `ensures` in v0.12. A contextual keyword is a keyword only in one grammar position and stays a valid identifier everywhere else, so existing names never break. The reserved words in [language.md](language.md) Section 1 stay reserved.
 - **Deprecation policy:** A deprecated form keeps compiling for all of v1.x. The compiler reports a warning (a `W` code) that names the replacement, with a machine-applicable fix where one exists. Removal happens only in v2.0.
-- **Bug fixes:** If the compiler accepts a program that this specification rejects, a v1.x release may start rejecting it. Release notes list every such fix.
+- **Bug fixes and soundness tightening:** If the compiler accepts a program that this specification rejects (including unsound refined types, unchecked contract or wildcard bindings, or alias chains past the depth limit), a v1.x release may start rejecting it. Every such fix is listed in [CHANGELOG.md](../CHANGELOG.md) and the release notes.
 - **Static prover:** The prover behind `E0410`, `E0412`, `E0420`, and `E0421` may get stronger in v1.x. A stronger prover can remove `E0410` "cannot prove" errors. It can also report a definite violation that an earlier release missed. Such code fails its runtime check every time it runs, so the new error moves a guaranteed trap to compile time. Release notes list these changes.
 
 ## MRBC bytecode
@@ -127,6 +128,13 @@ Not guaranteed:
 - **Interface contracts:** Refinements erase to their base types in the program schema, `morrow bindgen` output, and the contract digest (`morrow-contract` v1 records `(Int) -> Int` for a `Percent` parameter). `requires` and `ensures` clauses are not part of the contract either. Contract verification therefore cannot detect a guest that dropped or weakened a predicate.
 - **Internal refinements:** Refined arguments to internal functions, refined return values, annotated `let` bindings, record fields, collection elements and enum payloads rely on the static proof and have no runtime check. Their correctness depends on the prover being sound. Host boundaries and exports are always checked at runtime.
 
+## Host bindings
+
+All host bindings sit on top of the frozen Rust core, WASM runtime, or C ABI v1, so compiled bytecode and C ABI behavior stay compatible across v1.x everywhere. Wrapper API stability is split into two tiers:
+
+- **Supported in v1.x:** Rust (`morrow-lang`), C (`c/include/morrow.h`), C++20, Zig, Go, Python, JavaScript/TypeScript (WASM), Swift, C#, and Java/Kotlin. Existing wrapper APIs stay backward-compatible across v1.x.
+- **Experimental (outside the v1.x wrapper promise):** Ruby, Julia, Crystal, Odin, D, Nim, and Ada. Their underlying C ABI v1 calls stay compatible, but their wrapper APIs may change in a v1.x minor release or lag new features.
+
 ## Surfaces outside this contract
 
-Anything not listed above may change in a v1.x minor release. This includes human-readable CLI output, LSP and DAP message details, the `morrow-wasm` JSON RPC (versioned separately through `morrow_abi()`), the `DebugSidecar` Rust structure, the Rust APIs of the internal crates (`morrow-core`, `morrow-syntax`, `morrow-compiler`, `morrow-bytecode`, `morrow-vm`), and the scaffolding that `morrow init` generates.
+Anything not listed above may change in a v1.x minor release. This includes human-readable CLI output, LSP and DAP message details, the `morrow-wasm` JSON RPC (versioned separately through `morrow_abi()`), the `DebugSidecar` Rust structure, the Rust APIs of the internal crates (`morrow-core`, `morrow-syntax`, `morrow-compiler`, `morrow-bytecode`, `morrow-vm`), experimental host binding wrappers (Ruby, Julia, Crystal, Odin, D, Nim, Ada), and the scaffolding that `morrow init` generates.
