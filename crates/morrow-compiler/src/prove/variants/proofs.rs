@@ -1,5 +1,7 @@
-//! Kani proof harnesses for the 256-bit variant sets: the bit operations match set
-//! semantics for every set and index, and a join keeps every possible variant.
+//! Kani proof harnesses for the 256-bit variant sets: `set`, `below`, `contains`, `len`,
+//! `is_empty` and `disjoint` match set semantics for every set and index; `indices` is
+//! checked on the empty set and on any set of up to two members (a whole symbolic
+//! 64-bit word needed about 10 GB of memory); and a join keeps every possible variant.
 //!
 //! Harnesses leak `Variants` values with `core::mem::forget`: their drop glue reaches
 //! `AVal`, whose recursive drop CBMC would otherwise unroll without bound (see
@@ -48,8 +50,11 @@ fn below_holds_indices_under_count() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn len_and_is_empty_match_members() {
+    assert!(Bits::default().len() == 0 && Bits::default().is_empty());
     let bits = any_bits();
     let idx: u8 = kani::any();
+    let [w0, w1, w2, w3] = bits.0;
+    assert!(bits.is_empty() == (w0 == 0 && w1 == 0 && w2 == 0 && w3 == 0));
     if bits.is_empty() {
         assert!(!bits.contains(idx));
         assert!(bits.len() == 0);
@@ -83,6 +88,7 @@ fn indices_yield_members_ascending() {
     } else {
         assert!(first == Some(lo.min(hi)) && second == Some(lo.max(hi)));
     }
+    assert!(Bits::default().indices().next().is_none());
 }
 
 fn any_variants() -> Variants {
@@ -117,16 +123,15 @@ fn join_over_approximates() {
     core::mem::forget((a, b));
 }
 
-/// `disjoint` holds exactly when no variant is possible in both.
+/// `disjoint` holds exactly when no variant is possible in both, checked against the words.
 #[kani::proof]
 #[kani::unwind(5)]
 fn disjoint_matches_intersection() {
     let a = any_variants();
     let b = any_variants();
     let idx: u8 = kani::any();
-    if a.disjoint(&b) {
-        assert!(!(a.contains(idx) && b.contains(idx)));
-    }
+    let words_disjoint = (0..4).all(|i| a.possible.0[i] & b.possible.0[i] == 0);
+    assert!(a.disjoint(&b) == words_disjoint);
     if a.contains(idx) && b.contains(idx) {
         assert!(!a.disjoint(&b));
     }

@@ -3,9 +3,10 @@
 //! Run them from `crates/morrow-compiler` with `cargo kani` (Kani 0.68.0). Normal builds,
 //! tests and Clippy never compile this module.
 //!
-//! Each harness states a soundness property over every input: whatever concrete values a
-//! fact describes, the fact the prover derives from it still describes the concrete result
-//! the VM computes. `Shape::Top` (unknown) describes every value.
+//! Each harness states a soundness property over every input within its bounds: whatever
+//! concrete values a fact describes, the fact the prover derives from it still describes the
+//! concrete result the VM computes. `Shape::Top` (unknown) describes every value, so the
+//! harnesses catch wrong facts, not lost precision.
 //!
 //! The VM semantics are restated here from `morrow-vm` (`int_binop`, `Op::NegI`,
 //! `StringByteLen`, `StringCharLen`): `Int` is `i64`, `+ - *` and `/` trap on overflow,
@@ -106,15 +107,23 @@ fn describes(v: AVal, x: i64) -> bool {
     holds
 }
 
-/// `x op y` for `x` in `a` and `y` in `b`: when the VM does not trap, the prover's result
-/// interval holds the VM's result.
+/// `x op y` for `x` in `a` and `y` in `b`: the prover never panics, and when the VM does
+/// not trap, the prover's result interval holds the VM's result.
 fn arith_sound(op: BinOp) {
     let a = any_interval();
     let b = any_interval();
     let x = any_in(a);
     let y = any_in(b);
-    if let Some(z) = vm_int(op, x, y) {
-        assert!(describes(int_arith(op, a, b), z));
+    check_result(int_arith(op, a, b), vm_int(op, x, y));
+}
+
+/// Asserts that `v` describes the VM's result `z`, if the VM produced one. The prover's
+/// result is computed before this call, so Kani also checks that it does not panic on
+/// inputs where the VM traps.
+fn check_result(v: AVal, z: Option<i64>) {
+    match z {
+        Some(z) => assert!(describes(v, z)),
+        None => core::mem::forget(v),
     }
 }
 
@@ -143,9 +152,7 @@ fn arith_sound_small(op: BinOp) {
     kani::assume(-SMALL <= a.0 && a.1 <= SMALL && -SMALL <= b.0 && b.1 <= SMALL);
     let x = any_in(a);
     let y = any_in(b);
-    if let Some(z) = vm_int(op, x, y) {
-        assert!(describes(int_arith(op, a, b), z));
-    }
+    check_result(int_arith(op, a, b), vm_int(op, x, y));
 }
 
 #[kani::proof]
@@ -185,9 +192,7 @@ fn div_rem_edge_divisors_are_sound() {
     let k: i64 = kani::any();
     kani::assume(-2 <= k && k <= 2);
     let x = any_in(a);
-    if let Some(z) = vm_int(op, x, k) {
-        assert!(describes(int_arith(op, a, (k, k)), z));
-    }
+    check_result(int_arith(op, a, (k, k)), vm_int(op, x, k));
 }
 
 /// `-x` for `x` in `a`.
@@ -195,9 +200,7 @@ fn div_rem_edge_divisors_are_sound() {
 fn neg_is_sound() {
     let a = any_interval();
     let x = any_in(a);
-    if let Some(z) = x.checked_neg() {
-        assert!(describes(int_neg(a), z));
-    }
+    check_result(int_neg(a), x.checked_neg());
 }
 
 /// A comparison the prover decides over intervals has that outcome for every pair of
