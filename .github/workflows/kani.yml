@@ -30,9 +30,11 @@ on:
 permissions:
   contents: read
 
+# A manual or weekly run must not cancel a push run on the same ref, so each event gets
+# its own group. Only a newer pull request push cancels an older run.
 concurrency:
-  group: kani-${{ github.ref }}
-  cancel-in-progress: true
+  group: kani-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   kani:
