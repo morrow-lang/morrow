@@ -113,18 +113,17 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          RUSTUP_DIR="${RUSTUP_HOME:-${HOME}/.rustup}"
+          TOOLCHAIN_DIR="$(dirname "$(dirname "$(rustup which cargo)")")"
           CARGO_DIR="${CARGO_HOME:-${HOME}/.cargo}"
           docker run --rm \
             -u "$(id -u):$(id -g)" \
             -v "${GITHUB_WORKSPACE}:/morrow" \
-            -v "${RUSTUP_DIR}:/rustup:ro" \
+            -v "${TOOLCHAIN_DIR}:/toolchain:ro" \
             -v "${CARGO_DIR}:/cargo" \
             -w /morrow \
             -e HOME=/tmp \
-            -e RUSTUP_HOME=/rustup \
             -e CARGO_HOME=/cargo \
-            -e PATH="/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e PATH="/toolchain/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
             -e RUSTFLAGS="--remap-path-prefix=/morrow=/morrow --remap-path-prefix=/cargo=/cargo" \
             "${{ matrix.manylinux_image }}" \
             cargo build --locked --profile size --target "${TARGET}" -p morrow-lang-cli -p morrow-ffi --features morrow-ffi/config
