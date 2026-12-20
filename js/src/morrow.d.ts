@@ -328,9 +328,27 @@ export interface Trapped extends TrapDetails {
 
 export type StepResult = Yielded | HostCall | Done | Trapped;
 
+export interface SnapshotResult {
+  readonly state: "yielded" | "host_call";
+  /** Base64-encoded `MRCK` checkpoint bytes. */
+  readonly checkpoint: string;
+  readonly checkpointBytes: number;
+}
+
+export interface RestoredSession {
+  readonly session: Session;
+  readonly step: Yielded | HostCall;
+}
+
+export type ReplayResult = {
+  readonly verified: true;
+  readonly callsReplayed: number;
+} & (Done | Trapped);
+
 export class Session {
   private constructor();
   step(sliceFuel?: number): StepResult;
+  snapshot(): SnapshotResult;
   provide(value: MorrowValue): Trapped | undefined;
   provideError(message: string): Trapped | undefined;
   cancel(): void;
@@ -347,6 +365,10 @@ export class Program {
   /** Check this program against a canonical contract from `morrow bindgen --lang contract`. */
   verifyContractReport(contractJson: string): VerifyContractResult;
   start(exportName: string, args?: readonly MorrowValue[], options?: StartOptions): Session;
+  /** Thaw a base64 `MRCK` checkpoint created by `session.snapshot()` into a new session. */
+  restore(checkpoint: string, options?: StartOptions): RestoredSession;
+  /** Replay a recorded Morrow transcript v1 JSON string or object offline without live host calls. */
+  replay(transcript: string | JsonObject, options?: ValueOptions): ReplayResult;
   call(exportName: string, args?: readonly MorrowValue[], options?: CallOptions): Promise<Done>;
   dispose(): void;
   [Symbol.dispose](): void;

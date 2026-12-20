@@ -716,11 +716,12 @@ fn replay(compiled: &Compiled, request: &Request<'_>) -> Result<String, String> 
         }
         _ => return Err("transcript_json must be a JSON string or object".to_owned()),
     };
+    let tagged = request.tagged()?;
     let transcript = Transcript::from_json(&text)?;
     let report =
         replay_transcript(&compiled.program, &transcript).map_err(|err| err.to_string())?;
     let mut response = match &report.outcome {
-        Ok(outcome) => done_response(outcome, false),
+        Ok(outcome) => done_response(outcome, tagged),
         Err(trap) => trap_response(trap, &compiled.sources),
     };
     response.raw("verified", "true");

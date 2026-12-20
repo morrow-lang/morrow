@@ -430,3 +430,76 @@ test("strict layers keep sparse edits and report input history", () => {
     assert.deepEqual(JSON.parse(edit.json), change);
   }
 });
+
+test("snapshots, restores across host calls, and replays recorded transcripts", async () => {
+  const program = runtime.compile({
+    host: "pub extern fn lookup(key: String) -> Int",
+    main: `
+      import host
+      pub fn run(key: String) -> Int uses [host.lookup] {
+          let mut total = host.lookup(key)
+          let mut i = 0
+          while i < 10 {
+              total = total + i
+              i = i + 1
+          }
+          total
+      }
+    `,
+  });
+  try {
+    // Pause at a host call, snapshot, restore into a new session, answer the host call,
+    // snapshot again while yielded, restore again, and finish.
+    const first = program.start("run", ["alpha"], { limits: { fuel: 10_000 } });
+    let step = first.step(100);
+    assert.equal(step.state, "host_call");
+    assert.equal(step.name, "host.lookup");
+    assert.deepEqual(step.args, ["alpha"]);
+
+    const snapHost = first.snapshot();
+    assert.equal(snapHost.state, "host_call");
+    assert.ok(snapHost.checkpointBytes > 0);
+    first.cancel();
+
+    const restoredHost = program.restore(snapHost.checkpoint, { limits: { fuel: 10_000 } });
+    assert.equal(restoredHost.step.state, "host_call");
+    assert.equal(restoredHost.step.name, "host.lookup");
+    assert.equal(restoredHost.session.provide(100), undefined);
+
+    const yielded = restoredHost.session.step(5);
+    assert.equal(yielded.state, "yielded");
+    const snapYielded = restoredHost.session.snapshot();
+    assert.equal(snapYielded.state, "yielded");
+    restoredHost.session.cancel();
+
+    const restoredYielded = program.restore(snapYielded.checkpoint, { limits: { fuel: 10_000 } });
+    assert.equal(restoredYielded.step.state, "yielded");
+    const done = restoredYielded.session.step(10_000);
+    assert.equal(done.state, "done");
+    assert.equal(done.value, 145);
+
+    // Replay a recorded v1 transcript offline without live host functions.
+    const transcript = {
+      version: 1,
+      program_sha256: program.sha256,
+      export: "run",
+      args: [{ string: "alpha" }],
+      limits: { fuel: 10_000, memory_bytes: 1_048_576, call_depth: 64 },
+      calls: [{ extern: "host.lookup", args: [{ string: "alpha" }], host_fuel: 0, reply: { ok: { int: 100 } } }],
+      outcome: { value: { int: 145 } },
+      stats: { fuel_used: done.fuelUsed, mem_peak: done.memPeak },
+    };
+    const replayed = program.replay(JSON.stringify(transcript));
+    assert.equal(replayed.verified, true);
+    assert.equal(replayed.callsReplayed, 1);
+    assert.equal(replayed.state, "done");
+    assert.equal(replayed.value, 145);
+    assert.equal(replayed.fuelUsed, done.fuelUsed);
+    assert.equal(replayed.memPeak, done.memPeak);
+
+    const replayedBigInt = program.replay(transcript, { bigInt: true });
+    assert.equal(replayedBigInt.value, 145n);
+  } finally {
+    program.dispose();
+  }
+});

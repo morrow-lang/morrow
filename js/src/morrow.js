@@ -163,6 +163,31 @@ export class Program {
     return new Session(this.#rpc, reply.session, this.schema, bigInt);
   }
 
+  restore(checkpoint, { limits, bigInt = this.#bigInt } = {}) {
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    const reply = checked(this.#rpc({
+      op: "vm_restore", handle: this.#handle, checkpoint, tagged: true, ...limitFields(limits),
+    }));
+    const { step, pending } = decodeStep(reply, this.schema, bigInt);
+    return { session: new Session(this.#rpc, reply.session, this.schema, bigInt, pending), step };
+  }
+
+  replay(transcript, { bigInt = this.#bigInt } = {}) {
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    const reply = checked(this.#rpc({
+      op: "replay", handle: this.#handle, transcript_json: transcript, tagged: true,
+    }));
+    const meta = { verified: Boolean(reply.verified), callsReplayed: reply.calls_replayed };
+    if (reply.state === "trap") return { ...meta, ...trapped(reply) };
+    return {
+      ...meta,
+      state: "done",
+      value: decode(reply.value_tagged, bigInt),
+      canonical: reply.value_canonical,
+      ...stats(reply),
+    };
+  }
+
   async call(name, args = [], { hosts = {}, limits, bigInt, sliceFuel = 1000, signal } = {}) {
     signal?.throwIfAborted();
     const session = this.start(name, args, { limits, bigInt });
@@ -232,6 +257,27 @@ async function hostReply(host, step, signal) {
 const stats = (reply) => ({ fuelUsed: reply.fuel_used, memPeak: reply.mem_peak });
 const trapped = (reply) => ({ state: "trap", trap: reply.trap, rendered: reply.rendered, ...stats(reply) });
 
+function decodeStep(reply, schema, bigInt) {
+  switch (reply.state) {
+    case "yielded":
+      return { step: { state: "yielded", fuelRemaining: reply.fuel_remaining, ...stats(reply) }, pending: undefined };
+    case "host_call": {
+      const pending = schema.externs.find((entry) => entry.name === reply.extern_name);
+      const args = reply.args_tagged.map((v) => decode(v, bigInt));
+      return { step: { state: "host_call", name: reply.extern_name, args, ...stats(reply) }, pending };
+    }
+    case "done":
+      return {
+        step: { state: "done", value: decode(reply.value_tagged, bigInt), canonical: reply.value_canonical, ...stats(reply) },
+        pending: undefined,
+      };
+    case "trap":
+      return { step: trapped(reply), pending: undefined };
+    default:
+      throw new Error(`Unknown Morrow session state ${reply.state}`);
+  }
+}
+
 export class Session {
   #rpc;
   #id;
@@ -239,33 +285,34 @@ export class Session {
   #bigInt;
   #pending;
 
-  constructor(request, id, schema, bigInt) {
+  constructor(request, id, schema, bigInt, pending) {
     this.#rpc = request;
     this.#id = id;
     this.#schema = schema;
     this.#bigInt = bigInt;
+    this.#pending = pending;
   }
 
   #request(op, fields = {}) {
     if (this.#id === undefined) throw new Error("Morrow session is closed");
     const reply = checked(this.#rpc({ op, session: this.#id, ...fields }));
-    if (op === "cancel" || reply.state === "done" || reply.state === "trap") this.#id = undefined;
+    if (op === "cancel" || (op !== "vm_snapshot" && (reply.state === "done" || reply.state === "trap"))) {
+      this.#id = undefined;
+    }
     return reply;
   }
 
   step(sliceFuel = 1000) {
     if (!Number.isSafeInteger(sliceFuel) || sliceFuel < 1) throw new RangeError("sliceFuel must be a positive safe integer");
     const reply = this.#request("step", { slice_fuel: sliceFuel });
-    switch (reply.state) {
-      case "yielded": return { state: "yielded", fuelRemaining: reply.fuel_remaining, ...stats(reply) };
-      case "host_call":
-        this.#pending = this.#schema.externs.find((entry) => entry.name === reply.extern_name);
-        return { state: "host_call", name: reply.extern_name, args: reply.args_tagged.map((v) => decode(v, this.#bigInt)), ...stats(reply) };
-      case "done":
-        return { state: "done", value: decode(reply.value_tagged, this.#bigInt), canonical: reply.value_canonical, ...stats(reply) };
-      case "trap": return trapped(reply);
-      default: throw new Error(`Unknown Morrow session state ${reply.state}`);
-    }
+    const { step, pending } = decodeStep(reply, this.#schema, this.#bigInt);
+    this.#pending = pending;
+    return step;
+  }
+
+  snapshot() {
+    const reply = this.#request("vm_snapshot");
+    return { state: reply.state, checkpoint: reply.checkpoint, checkpointBytes: reply.checkpoint_bytes };
   }
 
   #provide(fields) {
