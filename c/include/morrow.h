@@ -1,5 +1,5 @@
 /*
- * Morrow v0.2 C99 ABI
+ * Morrow C99 ABI (v1)
  *
  * Single source of truth for C, C++, Zig, Go, Python, and Swift host integrations.
  * All handles are opaque pointers with matching _free functions (NULL is a no-op).

@@ -67,7 +67,7 @@ Each surface below lists what an attacker controls, what could go wrong, what Mo
 
 Compilation has no access to the filesystem, network, clock, or environment. Modules arrive in memory through `SourceSet`.
 
-**Evidence (verified):** DST workload 1 generates well-typed programs per seed, formats, compiles, and runs them (`crates/morrow-conformance/src/dst.rs`). Compiler and syntax test suites cover each diagnostic (`crates/morrow-compiler/tests`, `crates/morrow-syntax/tests`). The conformance corpus checks 51 diagnostic cases (`conformance/check`).
+**Evidence (verified):** DST workload 1 generates well-typed programs per seed, formats, compiles, and runs them (`crates/morrow-conformance/src/dst.rs`). Compiler and syntax test suites cover each diagnostic (`crates/morrow-compiler/tests`, `crates/morrow-syntax/tests`). The conformance corpus checks 63 diagnostic cases (`conformance/check`).
 
 **Open:**
 

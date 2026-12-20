@@ -180,6 +180,9 @@ jobs:
           mise x tree-sitter@0.26.9 -- tree-sitter parse --quiet \
             ../../crates/morrow-std/std/*.mr \
             ../../examples/*.mr \
+            ../../examples/config/*.mr \
+            ../../examples/recipes/*.mr \
             ../../conformance/run/*.mr \
             ../../conformance/host/*.mr \
-            ../../conformance/limits/*.mr
+            ../../conformance/limits/*.mr \
+            ../../conformance/config/*.mr

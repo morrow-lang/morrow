@@ -23,6 +23,8 @@ rustPlatform.buildRustPackage {
     "morrow-lang-cli"
     "-p"
     "morrow-ffi"
+    "--features"
+    "morrow-ffi/config"
   ];
 
   postInstall = ''
