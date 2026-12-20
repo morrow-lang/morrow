@@ -1,9 +1,9 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "seed_start": 0,
   "seeds_per_workload": 5200000,
   "threads": 16,
-  "elapsed_seconds": 7640.21,
+  "elapsed_seconds": 5485.61,
   "total_failures": 0,
   "coverage_misses": 0,
   "first_failure": null,
@@ -32,7 +32,7 @@
     "vm_runs_method": "counted",
     "weight_percent": 100,
     "seed_start": 0,
-    "wall_seconds": 1677.25,
+    "wall_seconds": 1243.29,
     "coverage": "met",
     "failures": 0
   },
@@ -169,7 +169,7 @@
     "vm_runs_method": "counted",
     "weight_percent": 200,
     "seed_start": 0,
-    "wall_seconds": 981.39,
+    "wall_seconds": 710.23,
     "coverage": "met",
     "failures": 0
   },
@@ -195,7 +195,7 @@
     "vm_runs_method": "counted",
     "weight_percent": 25,
     "seed_start": 0,
-    "wall_seconds": 2059.17,
+    "wall_seconds": 1520.21,
     "coverage": "met",
     "failures": 0
   },
@@ -210,7 +210,7 @@
     "vm_runs_method": "estimated",
     "weight_percent": 50,
     "seed_start": 0,
-    "wall_seconds": 673.76,
+    "wall_seconds": 458.60,
     "coverage": "met",
     "failures": 0
   },
@@ -257,7 +257,7 @@
     "vm_runs_method": "counted",
     "weight_percent": 200,
     "seed_start": 0,
-    "wall_seconds": 1530.80,
+    "wall_seconds": 1050.64,
     "coverage": "met",
     "failures": 0
   },
@@ -401,7 +401,7 @@
     "vm_runs_method": "counted",
     "weight_percent": 10,
     "seed_start": 0,
-    "wall_seconds": 717.84,
+    "wall_seconds": 502.64,
     "coverage": "met",
     "failures": 0
   }

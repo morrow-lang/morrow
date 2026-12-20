@@ -186,14 +186,14 @@ workloads get more seeds, and workloads that replay fixed program templates get 
 
 | Workload | Weight | Wall time in the 5,200,000-seed run |
 | --- | ---: | ---: |
-| 1 (oracle + `FastPlan` + faults) | 100% | 28 min |
-| 2 (bytecode mutation fuzzer) | 200% | 16 min |
-| 3 (slicing + cancel + lockstep) | 25% | 34 min |
-| 4 (checkpoint freeze + thaw) | 50% | 11 min |
-| 5 (refinements and contracts) | 200% | 26 min |
-| 6 (checkpoint and envelope mutation) | 10% | 12 min |
+| 1 (oracle + `FastPlan` + faults) | 100% | 21 min |
+| 2 (bytecode mutation fuzzer) | 200% | 12 min |
+| 3 (slicing + cancel + lockstep) | 25% | 25 min |
+| 4 (checkpoint freeze + thaw) | 50% | 8 min |
+| 5 (refinements and contracts) | 200% | 18 min |
+| 6 (checkpoint and envelope mutation) | 10% | 8 min |
 
-The times come from the committed `soak_report.json` run on 16 threads (127 minutes in all).
+The times come from the committed `soak_report.json` run on 16 threads (91 minutes in all).
 
 Change them for one run with `--weights 3=100,4=100`, and pick workloads with
 `--only 1,3`. Workload 4 runs the corpus once per campaign, not once per thread.
