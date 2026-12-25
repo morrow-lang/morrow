@@ -49,7 +49,7 @@ Replay, stepped runs, strict configuration, debugging, schemas and `Reaches` are
 
 ## Limits
 
-- **Memory.** Each engine has 256 MiB for all the scripts it runs. There is one engine per CPU at most. A script that uses up this memory ends every run on its engine with `ErrEngine`, and later calls get a new engine. With the default limit of 1 MiB per run this takes very many runs at once. A single run worked with a limit of 32 MiB and failed with 64 MiB.
+- **Memory.** Morrow caps every run at 64 MiB, whatever limit you pass. Each engine has 1 GiB for all the scripts it runs, and there is one engine per CPU at most. The largest single run we measured used 297 MiB of it. If several large runs share an engine and use it up, they all end with `ErrEngine`, and later calls get a new engine. An idle engine that holds more than 64 MiB of freed memory is replaced, which returns the memory to the system.
 - **Garbage collection.** Go can't interrupt Morrow's code, so garbage collection waits for it. A running script pauses after every 100,000 units of fuel, about 0.1 ms. Compiling doesn't pause.
 - **Stack.** Morrow has its own 8 MiB stack. Running out of it stops the process. The compiler's nesting limits prevent this in every test we have.
 - **Signed Mac apps.** Notarized apps use Apple's hardened runtime. They need the entitlement `com.apple.security.cs.allow-jit`, or `Compile` returns an error. We tested this on macOS 27.0 on an M4 with local signatures, not with a notarized app. To check your Mac, run `./hardened.sh`.

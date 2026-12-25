@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -22,6 +24,7 @@ type request struct {
 	fuel, memory, depth uint64
 	host                [2]uint64 // written by enter
 	entry               [2]uint64 // written by the image
+	spare               uint64    // freed bytes the arena holds, written by the image
 }
 
 const (
@@ -49,11 +52,15 @@ const (
 
 const (
 	stackSize = 8 << 20
-	arenaSize = 256 << 20 // reserved address space, committed by the OS as it is used
+	keepSpare = 64 << 20 // an idle engine that holds more freed memory than this is discarded
 	reqSpace  = 1024
 )
 
-// ErrEngine reports that Morrow's engine ran out of its 256 MiB of memory or failed
+// arenaSize is reserved address space, which the OS commits as it is used. Morrow caps every
+// run at 64 MiB, and the largest such run we measured used 297 MiB here. Tests lower it.
+var arenaSize = 1 << 30
+
+// ErrEngine reports that Morrow's engine ran out of its 1 GiB of memory or failed
 // internally. Every run on that engine ends with this error. Later calls use a new engine.
 var ErrEngine = errors.New("morrow: engine out of memory or failed internally")
 
@@ -66,11 +73,19 @@ type engine struct {
 	req          *request
 	maps         [][]byte
 	runs         int // guarded by pool
+	spare        atomic.Uint64
 }
 
-var pool struct {
+type engines struct {
 	sync.Mutex
 	engines []*engine
+}
+
+var pool engines
+
+// remove needs the lock.
+func (p *engines) remove(e *engine) {
+	p.engines = slices.DeleteFunc(p.engines, func(other *engine) bool { return other == e })
 }
 
 // acquire picks the least busy engine. It starts another one when all are busy, up to one
@@ -97,10 +112,24 @@ func acquire() (*engine, error) {
 	return best, nil
 }
 
+// release ends one use. The arena keeps freed memory, so an engine that holds much of it is
+// discarded once nothing runs there. That returns the memory to the OS.
 func (e *engine) release() {
 	pool.Lock()
 	e.runs--
+	discard := e.runs == 0 && e.spare.Load() > keepSpare
+	if discard {
+		pool.remove(e)
+	}
 	pool.Unlock()
+	if discard {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if !e.stopped {
+			e.stopped = true
+			e.unmap()
+		}
+	}
 }
 
 func newEngine() (*engine, error) {
@@ -130,7 +159,7 @@ func (e *engine) start() (err error) {
 	}
 	e.req = (*request)(unsafe.Pointer(&stack[stackSize-reqSpace]))
 	e.stack = uintptr(unsafe.Pointer(e.req)) &^ 15
-	*e.req = request{op: opInit, input: uintptr(unsafe.Pointer(&arena[0])), inputLen: arenaSize}
+	*e.req = request{op: opInit, input: uintptr(unsafe.Pointer(&arena[0])), inputLen: uintptr(arenaSize)}
 	enter(e.stack, uintptr(unsafe.Pointer(e.req)), e.entry)
 	return nil
 }
@@ -172,6 +201,7 @@ func (e *engine) do(q request, input []byte) (request, uint32, []byte, error) {
 		return request{}, status, nil, ErrEngine
 	}
 	r := *e.req
+	e.spare.Store(r.spare)
 	if r.output == 0 {
 		return r, status, nil, nil
 	}
@@ -187,10 +217,12 @@ func (e *engine) stop() {
 	e.unmap()
 	pool.Lock()
 	defer pool.Unlock()
-	for i, other := range pool.engines {
-		if other == e {
-			pool.engines = append(pool.engines[:i:i], pool.engines[i+1:]...)
-			return
-		}
-	}
+	pool.remove(e)
+}
+
+// gone reports whether e was stopped or discarded.
+func (e *engine) gone() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stopped
 }

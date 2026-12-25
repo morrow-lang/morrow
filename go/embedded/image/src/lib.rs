@@ -84,6 +84,8 @@ pub struct Request {
     /// Written by `morrow_entry` for the panic handler.
     entry_stack: u64,
     entry_return: u64,
+    /// Freed bytes the arena holds.
+    spare: u64,
 }
 
 struct Loaded {
@@ -275,7 +277,7 @@ unsafe extern "C" fn serve(request: *mut Request) -> u32 {
         // SAFETY: the host pins `input_len` readable bytes at `input`.
         unsafe { core::slice::from_raw_parts(q.input, q.input_len) }
     };
-    match q.op {
+    let status = match q.op {
         0 => {
             // SAFETY: the first request hands over the arena before anything allocates.
             unsafe { ARENA.init(q.input as usize, q.input_len) };
@@ -305,5 +307,8 @@ unsafe extern "C" fn serve(request: *mut Request) -> u32 {
         // Tests use this to prove that a panic stays inside the image.
         9 => panic!(),
         _ => BAD_REQUEST,
-    }
+    };
+    // SAFETY: the host's lock covers this call.
+    q.spare = unsafe { ARENA.spare() } as u64;
+    status
 }

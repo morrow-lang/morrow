@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 )
@@ -152,6 +153,7 @@ func (p *Program) open(e *engine) (uint64, error) {
 	}
 	handle, ok := p.loaded[e]
 	if !ok {
+		maps.DeleteFunc(p.loaded, func(e *engine, _ uint64) bool { return e.gone() })
 		r, status, _, err := e.do(request{op: opLoad}, p.bytecode)
 		if err != nil {
 			return 0, err
@@ -169,10 +171,7 @@ func (p *Program) done(e *engine) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.runs--
-	e.mu.Lock()
-	stopped := e.stopped
-	e.mu.Unlock()
-	if stopped {
+	if e.gone() {
 		delete(p.loaded, e)
 	}
 	p.free()

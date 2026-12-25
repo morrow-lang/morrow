@@ -170,16 +170,37 @@ func TestEngineFailure(t *testing.T) {
 		e.release()
 		working(t, p)
 	}
+	pool.engines, arenaSize = nil, 64<<20
+	defer func() { pool.engines, arenaSize = nil, 1<<30 }()
 	_, err := p.Call(ctx, "hoard", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 1 << 40, CallDepth: 9})
 	if !errors.Is(err, ErrEngine) {
 		t.Fatal(err)
 	}
 	working(t, p)
-	_, err = p.Call(ctx, "hoard", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 32 << 20, CallDepth: 9})
-	var trap *Trap
-	if !errors.As(err, &trap) || trap.Kind != "OutOfMemory" {
-		t.Fatal(err)
+}
+
+// An idle engine returns a large run's memory, and its programs load again elsewhere.
+func TestLargeRun(t *testing.T) {
+	p, idle := compile(t), compile(t)
+	defer p.Close()
+	for range 3 {
+		working(t, idle)
+		_, err := p.Call(ctx, "hoard", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 1 << 40, CallDepth: 9})
+		var trap *Trap
+		if !errors.As(err, &trap) || trap.Kind != "OutOfMemory" {
+			t.Fatal(err)
+		}
+		for _, e := range pool.engines {
+			if e.spare.Load() > keepSpare {
+				t.Errorf("kept an idle engine with %d MiB free", e.spare.Load()>>20)
+			}
+		}
+		working(t, p)
+		if len(p.loaded) > len(pool.engines) {
+			t.Error("the program remembers discarded engines")
+		}
 	}
+	idle.Close() // its engine may be gone
 }
 
 // Runs overlap: each call waits in its host function until all of them have started.

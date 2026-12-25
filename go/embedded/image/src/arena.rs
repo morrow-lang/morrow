@@ -4,6 +4,7 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
 struct State {
+    spare: usize,
     next: usize,
     end: usize,
     free: [usize; 64],
@@ -25,14 +26,20 @@ const fn class(l: &Layout) -> usize {
 impl Arena {
     pub const fn new() -> Self {
         Self(UnsafeCell::new(State {
+            spare: 0,
             next: 0,
             end: 0,
             free: [0; 64],
         }))
     }
+    /// Freed bytes waiting for reuse.
+    pub unsafe fn spare(&self) -> usize {
+        unsafe { (*self.0.get()).spare }
+    }
     pub unsafe fn init(&self, start: usize, len: usize) {
         unsafe {
             *self.0.get() = State {
+                spare: 0,
                 next: start,
                 end: start + len,
                 free: [0; 64],
@@ -49,6 +56,7 @@ unsafe impl GlobalAlloc for Arena {
         if *list != 0 {
             let p = *list as *mut usize;
             *list = unsafe { *p };
+            s.spare -= n;
             return p.cast();
         }
         let align = l.align().max(16);
@@ -61,7 +69,9 @@ unsafe impl GlobalAlloc for Arena {
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let s = unsafe { &mut *self.0.get() };
-        let list = &mut s.free[class(&l).trailing_zeros() as usize];
+        let n = class(&l);
+        s.spare += n;
+        let list = &mut s.free[n.trailing_zeros() as usize];
         unsafe { *p.cast::<usize>() = *list };
         *list = p as usize;
     }

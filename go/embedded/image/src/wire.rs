@@ -1,5 +1,5 @@
 //! Little-endian encoding of Morrow values shared with `wire.go`.
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use morrow_core::{HostValue, MapKey};
 
 pub struct Reader<'a>(pub &'a [u8]);
@@ -80,7 +80,7 @@ fn put_int(out: &mut Vec<u8>, n: i64) {
     out.push(2);
     out.extend_from_slice(&n.to_le_bytes());
 }
-fn put_string(out: &mut Vec<u8>, s: &String) {
+fn put_string(out: &mut Vec<u8>, s: &str) {
     out.push(4);
     put_str(out, s);
 }
