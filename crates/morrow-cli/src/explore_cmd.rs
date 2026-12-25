@@ -1,24 +1,26 @@
 //! `morrow compare` (differential comparison of one export across two program versions)
-//! and `morrow explore` (branch-coverage exploration of one export).
+//! and `morrow explore` (branch-coverage exploration of one export, or a search over the
+//! reachable states of a state machine).
 //!
 //! Both commands only read files, print, and (for `--save-test`) write one test file; the
 //! search itself runs in the deterministic core (`morrow::compare_exports`,
-//! `morrow::explore_export`).
+//! `morrow::explore_export`, `morrow::search_states`).
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use morrow::testgen::display_value;
+use morrow::testgen::{GeneratedTest, TestGenError, display_value};
 use morrow::{
-    BranchCoverageItem, BranchKind, BranchStatus, CompareOptions, CompareReport, CompileOptions,
-    DebugSidecar, ExploreOptions, ExploreReport, HostValue, InputDomain, Limits, ParamDomain,
-    Program, VerificationStatus,
+    ActionSource, BranchCoverageItem, BranchKind, BranchStatus, CompareOptions, CompareReport,
+    CompileOptions, DebugSidecar, ExploreOptions, ExploreReport, HostValue, InputDomain, Limits,
+    ParamDomain, Program, StateFailure, StateFailureKind, StateSearchOptions, StateSearchReport,
+    VerificationStatus,
 };
 use morrow_lsp::json::JsonValue;
 
-use crate::args::{CompareArgs, ExploreArgs, Lib, SeedArg};
+use crate::args::{CompareArgs, ExploreArgs, Lib, SeedArg, StateArgs};
 use crate::commands::{self, discover, read_text};
 use crate::report::{self, Failure};
 
@@ -418,6 +420,18 @@ fn save_compare_test(
     new: &Side,
     report: &CompareReport,
 ) -> Result<String, String> {
+    let base = format!("{} matches the previous version", report.export);
+    save_generated_test(path, &base, |name| {
+        morrow::generate_compare_test(&old.program, &new.program, report, name)
+    })
+}
+
+/// Append the test `generate` builds to `path`, under `base` or the first free name after it.
+fn save_generated_test(
+    path: &Path,
+    base: &str,
+    generate: impl FnOnce(&str) -> Result<GeneratedTest, TestGenError>,
+) -> Result<String, String> {
     let existing = if path.exists() {
         read_text(path).map_err(|f| match f {
             Failure::Error(message) => message,
@@ -426,10 +440,9 @@ fn save_compare_test(
     } else {
         String::new()
     };
-    let base = format!("{} matches the previous version", report.export);
-    let test_name = commands::TestNames::from_source(&existing).claim(&base);
-    let generated = morrow::generate_compare_test(&old.program, &new.program, report, &test_name)
-        .map_err(|err| format!("cannot generate a regression test: {err}"))?;
+    let test_name = commands::TestNames::from_source(&existing).claim(base);
+    let generated =
+        generate(&test_name).map_err(|err| format!("cannot generate a regression test: {err}"))?;
     save_tests(path, std::slice::from_ref(&generated.source)).map_err(|f| match f {
         Failure::Error(message) => message,
         _ => format!("cannot write `{}`", path.display()),
@@ -544,6 +557,9 @@ fn render_compare(
 /// `morrow explore FILE`: exit 0 when exploration finished, 1 when it was inconclusive, 2 for
 /// usage and load errors.
 pub fn explore(args: &ExploreArgs) -> Result<(), Failure> {
+    if let Some(states) = &args.states {
+        return explore_states(args, states);
+    }
     let setup = || -> Result<(Side, String, ExploreOptions), Failure> {
         let side = load_side(&args.input, &args.libs, args.json)?;
         let export = pick_export(
@@ -726,6 +742,170 @@ fn render_explore(args: &ExploreArgs, side: &Side, export: &str, report: &Explor
     }
     if !args.symbolic && uncovered > 0 && report.status == VerificationStatus::Searched {
         text.push_str("Try --symbolic to prove which uncovered edges are unreachable.\n");
+    }
+    text
+}
+
+// -------------------------------------------------------------------------------------------
+// morrow explore: state search
+// -------------------------------------------------------------------------------------------
+
+/// `morrow explore --step ... FILE`: exit 0 when every reachable state is fine, 1 for a
+/// failing path or an inconclusive search, 2 for usage and load errors.
+fn explore_states(args: &ExploreArgs, states: &StateArgs) -> Result<(), Failure> {
+    let setup = || -> Result<(Side, StateSearchReport), Failure> {
+        let side = load_side(&args.input, &args.libs, args.json)?;
+        let actions = match (&states.actions, args.domain.as_deref()) {
+            (Some(export), _) => ActionSource::Export(export.clone()),
+            (None, Some(spec)) => ActionSource::Domain(parse_domain(spec)?),
+            (None, None) => ActionSource::EveryValue,
+        };
+        let defaults = StateSearchOptions::default();
+        let options = StateSearchOptions {
+            init: states.init.clone().unwrap_or(defaults.init),
+            step: states.step.clone().unwrap_or(defaults.step),
+            rule: states.rule.clone(),
+            actions,
+            max_states: args.max_states.unwrap_or(defaults.max_states),
+            limits: args.limits.resolve(side.limits),
+        };
+        let report = morrow::search_states(&side.program, &options)
+            .map_err(|err| Failure::Error(err.to_string()))?;
+        Ok((side, report))
+    };
+    let (side, report) = setup().map_err(|f| setup_failure(f, args.json))?;
+    let saved = match (&states.save_test, &report.failure) {
+        (Some(path), Some(_)) => Some(save_state_test(path, &side, &report)),
+        _ => None,
+    };
+    if args.json {
+        let mut text = report.to_json();
+        text.push('\n');
+        report::stdout(&text)?;
+    } else {
+        let mut text = render_states(args, states, &side, &report);
+        if let Some(Ok(message)) = &saved {
+            let _ = writeln!(text, "\n{message}");
+        }
+        report::stdout(&text)?;
+    }
+    match &saved {
+        Some(Ok(message)) if args.json => report::stderr(&format!("{message}\n")),
+        Some(Err(message)) => report::stderr(&format!("error: {message}\n")),
+        _ => {}
+    }
+    if report.status == VerificationStatus::ExhaustiveWithinDomain {
+        Ok(())
+    } else {
+        Err(Failure::Exit(1))
+    }
+}
+
+fn save_state_test(path: &Path, side: &Side, report: &StateSearchReport) -> Result<String, String> {
+    save_generated_test(
+        path,
+        &morrow::state_search::default_test_name(report),
+        |name| morrow::generate_state_test(&side.program, report, name),
+    )
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The path as numbered actions, each followed by the state it leads to.
+fn path_table(failure: &StateFailure, types: &morrow::TypeTable) -> String {
+    let mut out = String::new();
+    if let Some(start) = &failure.start {
+        let _ = writeln!(out, "  start  {}", display_value(start, types));
+    }
+    for (i, step) in failure.path.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "  {:>5}  {}",
+            i.saturating_add(1),
+            display_value(&step.action, types)
+        );
+        let _ = match &step.state {
+            Some(state) => writeln!(out, "         {}", display_value(state, types)),
+            None => writeln!(out, "         (trapped)"),
+        };
+    }
+    out
+}
+
+fn render_states(
+    args: &ExploreArgs,
+    states: &StateArgs,
+    side: &Side,
+    report: &StateSearchReport,
+) -> String {
+    let file = args.input.display();
+    let mut text = format!(
+        "Exploring the states of `{}` in {file} ({} tried in every state).\n\n",
+        report.step,
+        count(report.actions, "action"),
+    );
+    let reached = format!(
+        "{} and {} transition{}",
+        count(report.states, "state"),
+        report.transitions,
+        if report.transitions == 1 { "" } else { "s" }
+    );
+    if let Some(failure) = &report.failure {
+        let after = count(failure.path.len(), "action");
+        let _ = match (&failure.kind, &report.rule) {
+            (StateFailureKind::Trapped { export, trap }, _) => {
+                let at = trap.frames.first().map_or_else(String::new, |f| {
+                    format!(" in {}, line {}", f.func_name, f.line)
+                });
+                writeln!(
+                    text,
+                    "`{export}` traps after {after}: {} ({}{at}).",
+                    trap.message, trap.kind
+                )
+            }
+            (StateFailureKind::RuleBroken, rule) => writeln!(
+                text,
+                "`{}` is false after {after}.",
+                rule.as_deref().unwrap_or("rule")
+            ),
+        };
+        if !failure.path.is_empty() {
+            text.push_str("No shorter path fails.\n");
+        }
+        text.push('\n');
+        text.push_str(&path_table(failure, &side.program.types));
+        let _ = writeln!(text, "\nSearched {reached} before this one.");
+        // Only source files can take a test block.
+        if states.save_test.is_none() && side.root.is_some() {
+            let _ = writeln!(
+                text,
+                "Add --save-test {file} to keep this path as a regression test."
+            );
+        }
+        return text;
+    }
+    let held = report.rule.as_ref().map_or_else(
+        || String::from("No action traps"),
+        |rule| format!("`{rule}` holds and no action traps"),
+    );
+    if report.status == VerificationStatus::ExhaustiveWithinDomain {
+        let _ = writeln!(
+            text,
+            "{held} in every reachable state: {reached}.\n\
+             This is exhaustive for the actions tried. Other actions were not checked."
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "Inconclusive: the search stopped at its limit of {}.\n\
+             {held} on any path of up to {}. Longer paths were not all checked.\n\n\
+             Raise --max-states, or make the state space smaller: try fewer actions, or let\n\
+             the step return None past a small bound. A counter that only grows never ends.",
+            count(report.states, "state"),
+            count(report.complete_depth, "action"),
+        );
     }
     text
 }

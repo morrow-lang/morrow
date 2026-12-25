@@ -410,6 +410,98 @@ fn explore_exhaustive_domain_and_usage_errors() {
 }
 
 // -------------------------------------------------------------------------------------------
+// morrow explore: state search
+// -------------------------------------------------------------------------------------------
+
+const RELEASE_FLOW: &str = include_str!("../../../examples/release_flow.mr");
+
+/// The example without the check that a retried version was approved.
+fn buggy_release_flow() -> String {
+    let buggy = RELEASE_FLOW.replace(" && s.approved == s.version", "");
+    assert_ne!(buggy, RELEASE_FLOW);
+    buggy
+}
+
+#[test]
+fn explore_visits_every_state_of_a_correct_machine() {
+    let dir = scratch("explore_states_ok");
+    fs::write(dir.join("flow.mr"), RELEASE_FLOW).unwrap();
+    let rule = ["explore", "--rule", "only_approved_goes_live"];
+    let out = morrow(&dir, &[&rule[..], &["flow.mr"]].concat());
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    assert!(
+        text.contains("in every reachable state: 40 states and 49 transitions."),
+        "{text}"
+    );
+
+    let out = morrow(
+        &dir,
+        &[&rule[..], &["--max-states", "10", "flow.mr"]].concat(),
+    );
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(
+        text.contains("Inconclusive: the search stopped at its limit of 10 states."),
+        "{text}"
+    );
+}
+
+#[test]
+fn explore_prints_and_saves_the_shortest_failing_path() {
+    let dir = scratch("explore_states_bug");
+    fs::write(dir.join("flow.mr"), buggy_release_flow()).unwrap();
+    let rule = ["explore", "--rule", "only_approved_goes_live"];
+    let out = morrow(&dir, &[&rule[..], &["flow.mr"]].concat());
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("is false after 8 actions."), "{text}");
+    assert!(text.contains("      6  Action::Retry\n"), "{text}");
+    assert!(text.contains("Add --save-test flow.mr"), "{text}");
+
+    let saving = [&rule[..], &["--json", "--save-test", "flow.mr", "flow.mr"]].concat();
+    let out = morrow(&dir, &saving);
+    assert_exit(&out, 1);
+    let json = stdout(&out);
+    assert!(
+        json.starts_with("{\"mode\":\"states\",\"status\":\"counterexample\""),
+        "{json}"
+    );
+    assert_eq!(json.lines().count(), 1, "{json}");
+    assert!(
+        stderr(&out).contains("Saved regression test"),
+        "{}",
+        stderr(&out)
+    );
+    let out = morrow(&dir, &["test", "--filter", "after 8 actions", "flow.mr"]);
+    assert_exit(&out, 1);
+
+    let fixed = fs::read_to_string(dir.join("flow.mr")).unwrap().replace(
+        "if s.phase == Phase::Failed =>",
+        "if s.phase == Phase::Failed && s.approved == s.version =>",
+    );
+    fs::write(dir.join("flow.mr"), fixed).unwrap();
+    let out = morrow(&dir, &["test", "flow.mr"]);
+    assert_exit(&out, 0);
+}
+
+#[test]
+fn explore_state_options_do_not_mix_with_branch_options() {
+    let dir = scratch("explore_states_usage");
+    fs::write(dir.join("flow.mr"), RELEASE_FLOW).unwrap();
+    for args in [
+        &["--step", "step", "--fn", "step"][..],
+        &["--rule", "only_approved_goes_live", "--symbolic"],
+        &["--actions", "init", "--domain", "[\"bool\"]"],
+        &["--step", "nope"],
+        &["--rule", "init"],
+    ] {
+        let out = morrow(&dir, &[&["explore"], args, &["flow.mr"]].concat());
+        assert_exit(&out, 2);
+    }
+}
+
+// -------------------------------------------------------------------------------------------
 // morrow test: selecting tests
 // -------------------------------------------------------------------------------------------
 

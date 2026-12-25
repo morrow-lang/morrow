@@ -149,6 +149,7 @@
               <li><a href="#morrow-replay">Morrow Replay</a></li>
               <li><a href="#impact">morrow impact</a></li>
               <li><a href="#compare-explore">compare and explore</a></li>
+              <li><a href="#explore-states">explore every state</a></li>
             </ol>
           </li>
           <li><a class="group" href="#embedding">6. Embedding</a>
@@ -355,7 +356,7 @@ depth = 64                   # call frames
               <tr><td><code>disasm</code></td><td><code>morrow disasm [--lib ...] &lt;file.mr|file.mrb&gt;</code></td><td>Print a deterministic disassembly.</td></tr>
               <tr><td><code>test</code></td><td><code>morrow test [--filter &lt;text&gt;] [--require-tests] [--fuzz] [--cases N] [--seed N|0xHEX|random] [--shrink-limit N] [--fuzz-out &lt;dir&gt;] [--json] [--lib ...] &lt;file.mr&gt;</code><br><code>morrow test --replay &lt;trace.json|dir&gt; [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] [file]</code></td><td>Run every <code>test</code> block on a fresh VM, including deterministic shrinking fuzzing for parameterized tests, or <a href="#regression-replay">replay recorded production traces</a> against changed code.</td></tr>
               <tr><td><code>compare</code></td><td><code>morrow compare [--fn &lt;export&gt;] [--cases N] [--domain &lt;json|@path&gt;] [--save-test &lt;path.mr&gt;] [--json] &lt;old&gt; &lt;new&gt;</code></td><td><a href="#compare-explore">Find a small input</a> where two versions disagree.</td></tr>
-              <tr><td><code>explore</code></td><td><code>morrow explore [--fn &lt;export&gt;] [--cases N] [--domain &lt;json|@path&gt;] [--exhaustive] [--symbolic] [--json] &lt;file&gt;</code></td><td><a href="#compare-explore">Check branch coverage</a> and find inputs that reach each branch.</td></tr>
+              <tr><td><code>explore</code></td><td><code>morrow explore [--fn &lt;export&gt;] [--cases N] [--domain &lt;json|@path&gt;] [--exhaustive] [--symbolic] [--json] &lt;file&gt;</code><br><code>morrow explore [--init &lt;export&gt;] [--step &lt;export&gt;] [--rule &lt;export&gt;] [--actions &lt;export&gt;] [--max-states N] [--save-test &lt;path.mr&gt;] [--json] &lt;file&gt;</code></td><td><a href="#compare-explore">Check branch coverage</a> and find inputs that reach each branch, or <a href="#explore-states">check a rule in every state</a>.</td></tr>
               <tr><td><code>schema</code></td><td><code>morrow schema [--json] [--lib ...] &lt;file&gt;</code></td><td>Print exports, externs, types, limits, and the bytecode SHA-256. Computed without running code.</td></tr>
               <tr><td><code>reach</code></td><td><code>morrow reach [--json] [--lib ...] &lt;file&gt; [export]</code><br><code>morrow reach --diff [--fail-on added|removed|any] &lt;old&gt; &lt;new&gt;</code></td><td>List the host functions each export may call, or compare two versions (<code>.mr</code>, <code>.mrb</code>, or JSON lockfile).</td></tr>
               <tr><td><code>replay</code></td><td><code>morrow replay [--debug] [--tests] [--json] [--lib ...] &lt;file&gt; &lt;transcript.json&gt;</code><br><code>morrow replay --diff [--allow-output-change] [--max-fuel-regression-pct P] [--max-memory-regression-pct P] &lt;old&gt; &lt;new&gt;</code></td><td>Re-run a recorded transcript bit for bit, step forwards and backwards interactively with <code>--debug</code>, or compare two transcripts (or a program against one) with <code>--diff</code>.</td></tr>
@@ -2072,6 +2073,30 @@ Coverage: 2/2 edges reached, 0 proven unreachable, 0 uncovered
           <li><code>--domain '[{"int":[0,10000]}]'</code> gives a finite input domain. A domain that fits <code>--cases</code> is enumerated smallest first, so <code>compare</code> reports the smallest disagreeing input and <code>explore --exhaustive</code> covers every input.</li>
           <li><code>explore --symbolic</code> runs a bounded interval explorer over <code>Int</code> and <code>Bool</code> parameters to prove edges unreachable. An uncovered edge only means the bounded search did not reach it.</li>
           <li><code>compare --save-test</code> appends a test that pins the old result on the disagreeing input. Both commands accept <code>--json</code>. No disagreement after a bounded search is not a proof of equivalence.</li>
+        </ul>
+
+        <h3 id="explore-states">Check every state: morrow explore --rule</h3>
+        <p>Approval flows, retries and modal key layers are state machines. Their bugs often need one particular sequence of actions, which random tests can miss. Describe the machine with pure functions and <code>morrow explore</code> tries every action in every state it can reach.</p>
+        <pre data-lang="morrow">
+pub pure fn init() -> Release { Release() }
+
+/// The release after `action`, or `None` when the action is not possible in this phase.
+pub pure fn step(s: Release, action: Action) -> Option&lt;Release&gt; { ... }
+
+pub pure fn only_approved_goes_live(s: Release) -> Bool { s.live == 0 || s.live == s.approved }
+</pre>
+        <pre data-lang="text" data-title="terminal">
+$ morrow explore --rule only_approved_goes_live release_flow.mr
+Exploring the states of `step` in release_flow.mr (8 actions tried in every state).
+
+`only_approved_goes_live` holds and no action traps in every reachable state: 40 states and 49 transitions.
+This is exhaustive for the actions tried. Other actions were not checked.</pre>
+        <ul>
+          <li>When a rule breaks or an action traps, the report shows the shortest sequence of actions that gets there. <code>--save-test</code> appends it as a regression test.</li>
+          <li><code>--init</code> and <code>--step</code> name the functions when they are not called <code>init</code> and <code>step</code>. A step returns <code>State</code> or <code>Option&lt;State&gt;</code>.</li>
+          <li>Enum actions without numbers or text are listed automatically. For other types, pass <code>--actions &lt;export&gt;</code>, a pure function that returns the list of actions to try.</li>
+          <li>A counter that only grows creates new states forever. Return <code>None</code> past a small bound. At <code>--max-states</code> (10,000 by default) the search ends as <code>inconclusive</code> and says how many actions deep it checked every path.</li>
+          <li>Functions that call the host are refused, because the state would no longer decide what happens next. <a class="card-link" href="https://github.com/morrow-lang/morrow/blob/main/examples/release_flow.mr">Read the full example &rarr;</a></li>
         </ul>
 
         <h2 id="embedding">6. Host embedding</h2>

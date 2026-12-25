@@ -30,6 +30,7 @@ morrow impact --against traces/ --baseline reach.json file.mr  # replay recorded
 morrow impact --against traces/ --save-test g1 --out file.mr file.mr  # turn one change group into a regression test
 morrow compare old.mr new.mr                    # shrunk counterexample where two versions of a pure export disagree
 morrow explore --symbolic file.mr               # branch coverage with witnesses; bounded proofs of unreachable edges
+morrow explore --rule ok --save-test file.mr file.mr  # visit every state of pure init/step functions; shortest failing path
 morrow replay --fork 0 --reply @r.json --compare file.mr trace.json  # what-if: answer host call #0 differently
 morrow interface from-mcp tools.json --expect run --out tools.mr  # generate typed host interface from MCP tools/list
 morrow interface from-json-schema schema.json --out types.mr      # generate records/enums from JSON Schema (--check for drift)
@@ -196,6 +197,7 @@ Run `morrow explain <code>` for a broken and fixed example of each.
 - **`morrow impact --against traces/ [--baseline old.mr|reach.json] new.mr`** replays recorded runs with their recorded host replies and groups changes by kind, call site, and field path. It traces a changed field that came from an omitted default back to its constructor. `--baseline` adds a permission diff; without it permissions are unknown. `--inspect g1` shows one group, `--save-test g1` writes a regression test, and `--fail-on behavior|permissions|any|none` gates CI.
 - **`morrow compare old.mr new.mr [--fn f] [--domain json]`** runs both versions of a pure export and shrinks the first disagreement. With a finite `--domain` that fits `--cases`, inputs are enumerated smallest first. `--save-test` pins the old result.
 - **`morrow explore file.mr [--exhaustive] [--symbolic]`** reports each branch edge as reached (with the simplest input), proven unreachable, or uncovered.
+- **`morrow explore --init init --step step --rule ok [--actions list] file.mr`** checks a state machine. All functions are pure: `init() -> S`, `step(S, A) -> S` or `Option<S>` (`None`: not possible), `ok(S) -> Bool`, and `list() -> List<A>` when `A` holds numbers, text, or lists. It runs every action in every reachable state and prints the shortest failing path. Bound counters in the model so the search can finish. `inconclusive` means the state limit was hit, not that the rule holds.
 - **Status vocabulary:** reports use exactly `counterexample`, `searched`, `exhaustive_within_domain`, `proven`, and `inconclusive`. Never describe a `searched` result or an uncovered edge as a proof.
 - **Morrow Replay:** `morrow replay --fork <call> --reply <json|@file>` (or `--reply-error`) re-runs a recorded transcript with one host reply changed, offline. `--provide` answers calls the recording cannot, `--compare` shows both timelines, `--out` saves a transcript, and `--save-test` writes a `test` block. The same actions exist in `morrow replay --debug`, `morrow dap`, and the VS Code Morrow Replay panel.
 

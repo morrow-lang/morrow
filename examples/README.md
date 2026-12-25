@@ -93,6 +93,21 @@ morrow test --fuzz --seed 42 --fuzz-out fuzz-out examples/hello.mr
 morrow replay --tests examples/hello.mr fuzz-out/<test>.transcript.json
 ```
 
+## Searching every state
+
+A property test tries some sequences of actions. When the logic is a state machine, `morrow explore` can try all of them. [`release_flow.mr`](release_flow.mr) describes a release workflow with three pure functions. `init` gives the first state and `step` applies an action. `only_approved_goes_live` is the rule that must always hold.
+
+```sh
+morrow explore --rule only_approved_goes_live examples/release_flow.mr
+```
+
+The search visits all 40 states and confirms the rule. Remove the `s.approved == s.version` check from `Retry` and it prints the shortest way to release an unapproved version, which takes eight actions. Add `--save-test <file.mr>` to keep that path as a test.
+
+- **Function names:** `--init` and `--step` name the functions when they are not called `init` and `step`. A step may return `Option<State>`, where `None` means the action is not possible.
+- **Actions:** an enum without numbers or text is listed automatically. For other action types, write `pub pure fn actions() -> List<Action>` with the values worth trying and pass `--actions actions`.
+- **Keeping it finite:** a counter that only grows creates new states forever. Return `None` past a small bound, as `Edit` does after five versions, or keep the number of remaining actions in the state. At `--max-states` (10,000 by default) the search stops, reports `inconclusive` and says how many actions deep it checked every path.
+- **Testing a plugin:** the functions must be pure, but the plugin needs no changes. Import it in a separate file and wrap its functions there.
+
 ## Inspecting what a plugin can do
 
 `morrow schema` prints the capability manifest: every export, the host functions it may call, every extern signature, and every type. `morrow reach` lists only the host functions. Both read the bytecode and run nothing, so a host can vet a plugin before loading it.

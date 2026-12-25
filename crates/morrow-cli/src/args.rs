@@ -125,12 +125,7 @@ impl Sub {
                  [--lib|--old-lib|--new-lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
                  [--depth <N>] <old.mr|old.mrb> <new.mr|new.mrb>"
             }
-            Self::Explore => {
-                "morrow explore [--fn <export>] [--cases <N>] [--seed <N|random>] [--exhaustive] \
-                 [--symbolic] [--max-states <N>] [--domain <json|@path>] [--json] \
-                 [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>] \
-                 <file.mr|file.mrb>"
-            }
+            Self::Explore => EXPLORE_USAGE,
             Self::Schema => "morrow schema [--json] [--lib <name>=<path>]... <file.mr|file.mrb>",
             Self::Reach => {
                 "morrow reach [--json] [--lib <name>=<path>]... <file.mr|file.mrb> [export]\n       \
@@ -239,7 +234,8 @@ Commands:
   run       Run an exported function of a .mr or .mrb file
   test      Run the script's `test \"...\"` blocks in the sandbox
   compare   Find the smallest input on which two versions of an export disagree
-  explore   Map which branches of an export are reached, uncovered, or proven dead
+  explore   Map which branches of an export are reached, uncovered, or proven dead,
+            or check a rule in every state a state machine can reach
   schema    Print the capability manifest: exports, externs, and types
   reach     List the host functions each export may call
   replay    Replay a recorded transcript and verify it matches exactly
@@ -527,15 +523,27 @@ Exit codes: 0 no disagreement found, 1 disagreement or inconclusive,
 2 usage error.
 ";
 
+const EXPLORE_USAGE: &str = "morrow explore [--fn <export>] [--cases <N>] [--seed <N|random>] [--exhaustive] \
+                 [--symbolic] [--max-states <N>] [--domain <json|@path>] [--json] \
+                 [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] [--depth <N>] \
+                 <file.mr|file.mrb>\n       \
+                 morrow explore [--init <export>] [--step <export>] [--rule <export>] \
+                 [--actions <export> | --domain <json|@path>] [--max-states <N>] \
+                 [--save-test <path.mr>] [--json] [--lib <name>=<path>]... [--fuel <N>] \
+                 [--memory <N>] [--depth <N>] <file.mr|file.mrb>";
+
 const EXPLORE_HELP: &str = "\
-Explore which branches of an export inputs can reach. Each edge of every
-`if`, `match` arm, `while`, `&&`, and `||` is reported as reached (with the
-simplest input that takes it), proven unreachable, or uncovered.
+Explore which branches of an export inputs can reach, or which states a state
+machine can reach.
 
 Usage:
   morrow explore [options] <file.mr|file.mrb>
+  morrow explore --step <export> --rule <export> [options] <file.mr|file.mrb>
 
-Options:
+Branches: each edge of every `if`, `match` arm, `while`, `&&`, and `||` is
+reported as reached (with the simplest input that takes it), proven
+unreachable, or uncovered.
+
   --fn <export>         Export to explore (default: the program's only pure export)
   --cases <N>           Most concrete VM runs (default: 1024)
   --seed <N|random>     Seed for generated inputs (default: 0x5EED0007)
@@ -544,6 +552,24 @@ Options:
                         parameters to prove edges unreachable
   --max-states <N>      Most symbolic path states (default: 4096)
   --domain <json|@path> Finite input domain (see `morrow compare --help`)
+
+States: --init, --step, --rule, --actions, or --save-test starts a state search.
+It runs every action in every state that can be reached and prints the shortest
+path to a state that breaks the rule or to an action that traps. All exports
+must be pure.
+
+  --init <export>       Starting state, `fn() -> State` (default: init)
+  --step <export>       `fn(State, Action) -> State`, or `-> Option<State>` where
+                        None means the action is not possible (default: step)
+  --rule <export>       What must hold in every state, `fn(State) -> Bool`
+                        (default: none, look only for traps)
+  --actions <export>    Actions to try, `fn() -> List<Action>` (default: every
+                        value of an action type without numbers, text, or lists)
+  --domain <json|@path> Actions to try, as a domain with one entry
+  --max-states <N>      Most states visited (default: 10000)
+  --save-test <path.mr> Append the failing path as a regression test
+
+Common options:
   --json                Print the report as JSON on stdout
   --lib <name>=<path>   Add the module at <path> as `import <name>` (repeatable)
   --fuel, --memory, --depth
@@ -553,8 +579,12 @@ Options:
 An uncovered edge was not reached by a bounded search; that is not a claim
 that it is unreachable. Every reported witness is a real VM run.
 
-Exit codes: 0 explored (also with uncovered edges), 1 trap found or
-inconclusive, 2 usage error.
+A state search that visits every state proves the rule for the listed actions.
+One that hits --max-states is inconclusive, and says how many actions deep it
+checked every path.
+
+Exit codes: 0 explored (also with uncovered edges) or every state is fine,
+1 trap found, rule broken, or inconclusive, 2 usage error.
 ";
 
 const SCHEMA_HELP: &str = "\
@@ -1319,9 +1349,21 @@ pub struct ExploreArgs {
     pub max_states: Option<usize>,
     /// `--domain`: inline JSON or `@path`.
     pub domain: Option<String>,
+    /// Present when any state-search option was given.
+    pub states: Option<StateArgs>,
     pub libs: Vec<Lib>,
     pub limits: LimitArgs,
     pub input: PathBuf,
+}
+
+/// The state-search options of `morrow explore`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StateArgs {
+    pub init: Option<String>,
+    pub step: Option<String>,
+    pub rule: Option<String>,
+    pub actions: Option<String>,
+    pub save_test: Option<PathBuf>,
 }
 
 /// Regression gates shared by `morrow test --replay` and `morrow replay --diff`.
@@ -3843,6 +3885,7 @@ fn parse_explore(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut symbolic = false;
     let mut max_states = None;
     let mut domain = None;
+    let mut states: Option<StateArgs> = None;
     let mut libs = Vec::new();
     let mut limits = LimitArgs::default();
     let mut input = None;
@@ -3868,6 +3911,22 @@ fn parse_explore(t: &mut Tokens) -> Result<Command, UsageError> {
                     max_states = Some(parse_number(t.sub, &name, &t.value(&name, inline)?)?);
                 }
                 "--domain" => domain = Some(t.value(&name, inline)?),
+                "--init" => {
+                    states.get_or_insert_default().init = Some(t.value(&name, inline)?);
+                }
+                "--step" => {
+                    states.get_or_insert_default().step = Some(t.value(&name, inline)?);
+                }
+                "--rule" => {
+                    states.get_or_insert_default().rule = Some(t.value(&name, inline)?);
+                }
+                "--actions" => {
+                    states.get_or_insert_default().actions = Some(t.value(&name, inline)?);
+                }
+                "--save-test" => {
+                    states.get_or_insert_default().save_test =
+                        Some(PathBuf::from(t.value(&name, inline)?));
+                }
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fuel" | "--memory" | "--depth" => {
                     let value = t.value(&name, inline)?;
@@ -3880,6 +3939,22 @@ fn parse_explore(t: &mut Tokens) -> Result<Command, UsageError> {
         }
     }
     let input = t.require_input(input)?;
+    if let Some(states) = &states {
+        if export.is_some() || cases.is_some() || seed.is_some() || exhaustive || symbolic {
+            return Err(UsageError::new(
+                t.sub,
+                "`--fn`, `--cases`, `--seed`, `--exhaustive`, and `--symbolic` explore branches \
+                 and cannot be combined with a state search (`--init`, `--step`, `--rule`, \
+                 `--actions`, `--save-test`)",
+            ));
+        }
+        if states.actions.is_some() && domain.is_some() {
+            return Err(UsageError::new(
+                t.sub,
+                "`--actions` and `--domain` both list the actions; pass only one",
+            ));
+        }
+    }
     if exhaustive && domain.is_none() {
         return Err(UsageError::new(
             t.sub,
@@ -3895,6 +3970,7 @@ fn parse_explore(t: &mut Tokens) -> Result<Command, UsageError> {
         symbolic,
         max_states,
         domain,
+        states,
         libs,
         limits,
         input,

@@ -1,0 +1,66 @@
+/// A release needs approval before it goes live, and a failed rollout may be retried.
+///
+/// The workflow is a state machine made of three pure functions, so Morrow can visit every
+/// state it can reach and check a rule in each one:
+///
+///     morrow explore --rule only_approved_goes_live examples/release_flow.mr
+///
+/// Remove `&& s.approved == s.version` from `Retry` to see it find the shortest path to a
+/// version that goes live without approval.
+
+pub enum Phase {
+    Draft,
+    Waiting,
+    Approved,
+    Rolling,
+    Failed,
+    Live,
+}
+
+pub enum Action {
+    Edit,
+    Request,
+    Approve,
+    Reject,
+    Start,
+    Finish,
+    Timeout,
+    Retry,
+}
+
+/// `approved` and `live` hold the version that was approved or released, `0` for none.
+pub record Release {
+    phase: Phase = Phase::Draft,
+    version: Int = 1,
+    approved: Int = 0,
+    live: Int = 0,
+}
+
+pub pure fn init() -> Release { Release() }
+
+/// The release after `action`, or `None` when the action is not possible in this phase.
+pub pure fn step(s: Release, action: Action) -> Option<Release> {
+    match action {
+        // Five versions are enough to find mistakes and keep the number of states finite.
+        Action::Edit if (s.phase == Phase::Draft || s.phase == Phase::Failed) && s.version < 5 => Some(Release(..s, version: s.version + 1)),
+        Action::Request if s.phase == Phase::Draft => Some(Release(..s, phase: Phase::Waiting)),
+        Action::Approve if s.phase == Phase::Waiting => Some(Release(..s, phase: Phase::Approved, approved: s.version)),
+        Action::Reject if s.phase == Phase::Waiting => Some(Release(..s, phase: Phase::Draft)),
+        Action::Start if s.phase == Phase::Approved => Some(Release(..s, phase: Phase::Rolling)),
+        Action::Finish if s.phase == Phase::Rolling => Some(Release(..s, phase: Phase::Live, live: s.version)),
+        Action::Timeout if s.phase == Phase::Rolling => Some(Release(..s, phase: Phase::Failed)),
+        // An edit after the failed rollout needs a new approval.
+        Action::Retry if s.phase == Phase::Failed && s.approved == s.version => Some(Release(..s, phase: Phase::Approved)),
+        _ => None,
+    }
+}
+
+pub pure fn only_approved_goes_live(s: Release) -> Bool { s.live == 0 || s.live == s.approved }
+
+test "an approved release goes live" {
+    let mut s = init()
+    for action in [Action::Request, Action::Approve, Action::Start, Action::Finish] {
+        s = step(s, action).expect("the action is possible")
+    }
+    assert_eq(s, Release(phase: Phase::Live, version: 1, approved: 1, live: 1))
+}

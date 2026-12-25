@@ -40,6 +40,7 @@ pub mod replay_diff;
 pub mod schema;
 pub mod sealed;
 pub mod session;
+pub mod state_search;
 pub mod testgen;
 pub mod testing;
 pub mod transcript;
@@ -159,6 +160,10 @@ pub use sealed::{
 #[cfg(feature = "snapshot")]
 pub use sealed::{SealedCheckpointError, restore_sealed, snapshot_sealed};
 pub use session::{Invocation, Session, TranscriptCapture};
+pub use state_search::{
+    ActionSource, StateFailure, StateFailureKind, StatePathStep, StateSearchError,
+    StateSearchOptions, StateSearchReport, generate_state_test, search_states,
+};
 pub use testgen::{
     GeneratedTest, TestGenError, TestGenOptions, append_test_to_module, mr_literal,
     mr_value_literal, test_from_transcript,

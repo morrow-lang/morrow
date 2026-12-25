@@ -240,6 +240,7 @@ fn examples_are_canonically_formatted() {
         "lithra.mr",
         "lithra_package.mr",
         "durable_approval.mr",
+        "release_flow.mr",
     ] {
         let path = example(name);
         let out = morrow(&["fmt", "--check", &path]);
@@ -539,6 +540,7 @@ fn test_runs_every_example_suite() {
         (Some(zdeck_lib()), "zdeck_completer.mr", 6),
         (Some(lithra_lib()), "lithra_package.mr", 7),
         (None, "durable_approval.mr", 2),
+        (None, "release_flow.mr", 1),
     ] {
         let mut args = vec![String::from("test")];
         if let Some(lib) = &lib {

@@ -5,6 +5,7 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 ## Unreleased
 
 ### Added
+- `morrow explore` can check a state machine. Describe it with pure `init`, `step` and rule functions, and `morrow explore --rule <export> file.mr` visits every state it can reach. It prints the shortest sequence of actions that breaks the rule or traps, and `--save-test` keeps that sequence as a test. Rust hosts can call `morrow::search_states`. See [`examples/release_flow.mr`](examples/release_flow.mr).
 - `morrow test --filter <text>` runs only the tests whose name contains the text. It fails when no name matches.
 - `morrow test --require-tests` fails when a script has no tests.
 

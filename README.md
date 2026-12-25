@@ -154,6 +154,7 @@ The virtual machine limits instruction cost, logical memory and call depth. Your
 | --- | --- |
 | Change a recorded reply and follow both outcomes | [Morrow Replay](https://morrow-lang.org/playground.html#replay) |
 | Find an input where two versions disagree | [Compare and explore](https://morrow-lang.org/docs.html#compare-explore) |
+| Check a rule in every state a workflow can reach | [State search](examples/README.md#searching-every-state) |
 | Pause a deployment for approval and resume it later | [Sealed checkpoints](examples/durable_approval.mr) |
 | Compose profiles and explain a setting | [Configuration guide](docs/configuration.md) and [package recipes](examples/recipes/README.md) |
 | Check a config before deploying it | [Typed configuration](https://morrow-lang.org/config.html) |

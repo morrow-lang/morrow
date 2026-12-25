@@ -622,7 +622,7 @@ fn trap_text(trap: &Trap) -> String {
     format!("trapped {}: {}", trap.kind, trap.message)
 }
 
-fn write_trap(w: &mut JsonWriter, trap: &Trap) {
+pub(crate) fn write_trap(w: &mut JsonWriter, trap: &Trap) {
     w.push_raw("{\"kind\":");
     w.push_str(&trap.kind.to_string());
     w.push_raw(",\"message\":");
