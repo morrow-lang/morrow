@@ -191,7 +191,7 @@ export class Program {
   async call(name, args = [], { hosts = {}, limits, bigInt, sliceFuel = 1000, signal } = {}) {
     signal?.throwIfAborted();
     const session = this.start(name, args, { limits, bigInt });
-    let yields = 0;
+    let yielded = performance.now();
     try {
       for (;;) {
         signal?.throwIfAborted();
@@ -213,8 +213,11 @@ export class Program {
           const trap = session.provide(reply);
           if (trap) throw new MorrowTrapError(trap);
         }
-        // Yield to timers and UI events as well as promise callbacks.
-        if (++yields % 32 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+        // Let timers and UI events run at least every 8 ms, half a frame at 60 Hz.
+        if (performance.now() - yielded >= 8) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          yielded = performance.now();
+        }
       }
     } finally {
       session.cancel();

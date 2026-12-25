@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use morrow::{
-    ConfigError, ConfigFormat, Host, HostCtx, HostError, HostReply, HostValue, Limits, NoopHost,
-    Outcome, PendingCall, Program, ReachSnapshot, RenderOptions, RestoredState, RunStats,
+    ConfigError, ConfigFormat, FastPlan, Host, HostCtx, HostError, HostReply, HostValue, Limits,
+    NoopHost, Outcome, PendingCall, Program, ReachSnapshot, RenderOptions, RestoredState, RunStats,
     SEALED_FORMAT_VERSION, SEALED_MIN_LEN, SEALED_TAG_LEN, SealMeta, SourceSet, Step, Transcript,
     Trap, TypeRef, TypeTable, Vm, compile_single, diff_json, encode, eval_pure_value,
     export_output_type, format_value, inspect_sealed_checkpoint, install_std, json_schema_for_type,
@@ -27,6 +27,8 @@ thread_local! {
 
 struct Compiled {
     program: Arc<Program>,
+    /// Decoded once so every slice of every session takes the fast path.
+    plan: FastPlan,
     sources: SourceSet,
 }
 
@@ -305,9 +307,12 @@ impl Store {
             CompileOp::Store => {
                 let bytes = encode(&program);
                 let schema = program_schema_json(&program);
-                let id = self
-                    .programs
-                    .insert(Rc::new(Compiled { program, sources }))?;
+                let plan = FastPlan::compile(&program);
+                let id = self.programs.insert(Rc::new(Compiled {
+                    program,
+                    plan,
+                    sources,
+                }))?;
                 response.number("handle", id);
                 response.text("sha256", &sha256_hex(&bytes));
                 response.number("bytecode_bytes", count(bytes.len()));
@@ -357,7 +362,9 @@ impl Store {
         let mut host = BrowserHost {
             defer_all: session.defer_all,
         };
-        let step = session.vm.resume(program, &mut host, slice);
+        let step = session
+            .vm
+            .resume_planned(program, &session.compiled.plan, &mut host, slice);
         let (response, finished) = match step {
             Ok(Step::Yielded) => (session.yielded(), false),
             Ok(Step::HostCall(call)) => (session.host_call(&call)?, false),
