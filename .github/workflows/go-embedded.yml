@@ -1,0 +1,65 @@
+name: Go embedded experiment
+
+on:
+  push:
+    branches: [spike/go-embedded]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rust-src
+      - run: experiments/go-embedded/build.sh
+      - run: sha256sum experiments/go-embedded/image_*.elf
+      - uses: actions/upload-artifact@v7
+        with:
+          name: images
+          path: experiments/go-embedded/image_*.elf
+          retention-days: 5
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: image
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04-arm, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: experiments/go-embedded
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: images
+          path: experiments/go-embedded
+      - run: uname -a; go version; shasum -a 256 image_*.elf
+      - name: Without cgo
+        env: { CGO_ENABLED: "0" }
+        run: go vet . && go test -v -count=5 .
+      - name: With cgo enabled in the host program
+        env: { CGO_ENABLED: "1" }
+        run: go test -count=5 .
+      - name: Race detector
+        env: { CGO_ENABLED: "1" }
+        run: go test -race .
+      - name: Benchmarks
+        env: { CGO_ENABLED: "0" }
+        run: go test -run '^$' -bench . -count=3 .
+      - name: Hardened runtime
+        if: runner.os == 'macOS'
+        env: { CGO_ENABLED: "0" }
+        run: ./hardened.sh
