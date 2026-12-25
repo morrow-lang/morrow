@@ -26,4 +26,5 @@ CGO_ENABLED=0 go test -v .
 * Go can't pause a call into the image for garbage collection. `Limits.Slice` bounds each call to 100,000 fuel by default.
 * A Rust panic or an exhausted 256 MiB arena stops the process.
 * Reserving `x28` relies on a compiler flag that rustc 1.100 warns may become an error.
+* The hardened runtime is untested. GitHub's Mac runners don't enforce it. Run `./hardened.sh` on a Mac with System Integrity Protection on.
 * Replay, strict configuration, debugging and structured diagnostics aren't exposed yet.

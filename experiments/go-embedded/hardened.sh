@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 dir=$(mktemp -d)
 go test -c -o "$dir/plain" . || exit 1
 csrutil status
+if ! csrutil status | grep -q enabled; then
+  echo "WARNING: this Mac doesn't enforce the hardened runtime, so passing below proves nothing."
+fi
 echo 'int control(void) { return 1; }' >"$dir/lib.c"
 clang -shared -o "$dir/lib.dylib" "$dir/lib.c" && clang -x c -o "$dir/control" hardened_control.c.txt || exit 1
 echo "control without hardened runtime:"
