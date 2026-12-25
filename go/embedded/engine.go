@@ -116,7 +116,7 @@ func (e *engine) start() (err error) {
 	if e.entry, err = e.load(); err != nil {
 		return err
 	}
-	stack, err := e.reserve(stackSize)
+	stack, err := e.reserve(stackSize, 0)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (e *engine) start() (err error) {
 	if err = syscall.Mprotect(stack[:syscall.Getpagesize()], syscall.PROT_NONE); err != nil {
 		return err
 	}
-	arena, err := e.reserve(arenaSize)
+	arena, err := e.reserve(arenaSize, 0)
 	if err != nil {
 		return err
 	}
@@ -135,9 +135,9 @@ func (e *engine) start() (err error) {
 	return nil
 }
 
-func (e *engine) reserve(size int) ([]byte, error) {
+func (e *engine) reserve(size, flags int) ([]byte, error) {
 	mem, err := syscall.Mmap(-1, 0, size, syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_NORESERVE)
+		syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_NORESERVE|flags)
 	if err == nil {
 		e.maps = append(e.maps, mem)
 	}

@@ -3,6 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
 go test -c -o "$dir/plain" . || exit 1
 csrutil status
 if ! csrutil status | grep -q enabled; then

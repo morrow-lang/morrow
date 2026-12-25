@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -26,7 +28,14 @@ func (e *engine) load() (entry uintptr, err error) {
 			size = max(size, up(p.Vaddr+p.Memsz))
 		}
 	}
-	mem, err := e.reserve(int(size))
+	flags := 0
+	if runtime.GOOS == "darwin" {
+		flags = 0x800 // MAP_JIT, which signed apps need for code that isn't part of their signature
+	}
+	mem, err := e.reserve(int(size), flags)
+	if flags != 0 && errors.Is(err, syscall.EINVAL) {
+		return 0, fmt.Errorf("reserve image: %w (an app signed with the hardened runtime needs the entitlement com.apple.security.cs.allow-jit)", err)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("reserve image: %w", err)
 	}

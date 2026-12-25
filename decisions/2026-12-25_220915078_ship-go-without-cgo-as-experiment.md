@@ -20,4 +20,4 @@ Go developers expect `go get` to be enough, but the cgo package needs a C compil
 - Go programs on Linux and macOS (amd64 and arm64) build with `CGO_ENABLED=0`. Windows still needs cgo.
 - The release workflow builds the images and commits them only to the module's tag, so they stay out of `main`. Morrow v1.6.0 becomes module version v0.6.0.
 - Replay, stepping and strict configuration are missing until the image covers more of the C interface.
-- The arm64 build relies on a compiler flag that a later Rust version may reject. Signed Mac apps are untested.
+- The arm64 build relies on a compiler flag that a later Rust version may reject. Signed Mac apps need the entitlement `com.apple.security.cs.allow-jit`. We tested that with local signatures, not with a notarized app.
