@@ -1,4 +1,4 @@
-# Morrow v1.5 Bytecode Format & ISA
+# Morrow v1.6 Bytecode Format & ISA
 
 ## 1. Instruction Encoding
 

@@ -2,9 +2,9 @@
 
 ## Minimal vs full Cargo features
 
-The crate is published on crates.io as `morrow-lang` and imported as `morrow`: `morrow-lang = "1.5"`.
+The crate is published on crates.io as `morrow-lang` and imported as `morrow`: `morrow-lang = "1.6"`.
 
-- Precompiled `.mrb` VM only (smallest binary, `#![no_std]` core): `morrow-lang = { version = "1.5", default-features = false }`
+- Precompiled `.mrb` VM only (smallest binary, `#![no_std]` core): `morrow-lang = { version = "1.6", default-features = false }`
 - Compiler + granular stdlib: `features = ["compiler", "std-core", "std-json"]` (pick from `std-core`, `std-semver`, `std-ini`, `std-json`, `std-toml`, `std-yaml`, `std-kdl`, `std-units`, `std-net`, `std-url`, `std-time`, `std-cron`, `std-csv`, `std-rand`, `std-crypto`, `std-bits`, `std-args`, `std-template`, `std-glob`, `std-diff`, `regex`, `fmt`, `analysis`).
 
 ## Generate typed Rust bindings
@@ -17,7 +17,7 @@ morrow bindgen --interface host.mr --mode stepped --out src/host_bindings.rs
 
 ## Repeated plugin calls
 
-Keep `Session::new(program.clone())` per worker. Use `session.call(&mut host, export, args, limits)?` or `session.invoke(export, args, limits)?.capture(TranscriptCapture::OnFailure)`. Pass the current host to `resume`, check permissions for each deferred call and take the transcript before propagating a trap. Cancelling discards the unfinished trace. A session binds one program. On reload, create another session or transfer capacity with `Session::with_vm(new_program, old.into_vm())`. See [the stepped Rust example](https://github.com/morrow-lang/morrow/blob/v1.5.1/crates/morrow/examples/session.rs).
+Keep `Session::new(program.clone())` per worker. Use `session.call(&mut host, export, args, limits)?` or `session.invoke(export, args, limits)?.capture(TranscriptCapture::OnFailure)`. Pass the current host to `resume`, check permissions for each deferred call and take the transcript before propagating a trap. Cancelling discards the unfinished trace. A session binds one program. On reload, create another session or transfer capacity with `Session::with_vm(new_program, old.into_vm())`. See [the stepped Rust example](https://github.com/morrow-lang/morrow/blob/v1.6.0/crates/morrow/examples/session.rs).
 
 ## Direct stepped execution pattern
 

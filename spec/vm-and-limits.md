@@ -1,4 +1,4 @@
-# Morrow v1.5 VM Semantics, Determinism & Resource Limits
+# Morrow v1.6 VM Semantics, Determinism & Resource Limits
 
 ## Recursive values
 

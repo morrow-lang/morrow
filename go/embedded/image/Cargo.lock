@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "morrow-bytecode"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-compiler"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "morrow-core"
-version = "1.5.1"
+version = "1.6.0"
 
 [[package]]
 name = "morrow-go-image"
@@ -35,21 +35,21 @@ dependencies = [
 
 [[package]]
 name = "morrow-std"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-syntax"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "morrow-core",
 ]
 
 [[package]]
 name = "morrow-vm"
-version = "1.5.1"
+version = "1.6.0"
 dependencies = [
  "morrow-bytecode",
  "morrow-core",

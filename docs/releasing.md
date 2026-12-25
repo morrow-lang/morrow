@@ -6,7 +6,7 @@ A GitHub release can be live while the playground and package managers still ser
 
 Every release ships with a full simulation run on its own version. The release workflow stops before it builds anything when `conformance/soak_report.json` names another version or reports a failure or coverage miss.
 
-Bump the workspace version first, then run the simulation on the release commit:
+Bump the workspace version first. For a minor release, also update strings that name only the series, such as `morrow = "1.6"` and the `spec/` titles. Then run the simulation on the release commit:
 
 ```sh
 mise run soak-long   # about two hours on 16 cores; rewrites conformance/soak_report.json
@@ -18,7 +18,7 @@ The `soak_figures` test in `mise run check` lists each figure that no longer mat
 To check the report the way the workflow does, run this with the tag you are about to push:
 
 ```sh
-tag=v1.5.1
+tag=v1.6.0
 jq -e --arg v "${tag#v}" '.version == $v and .total_failures == 0 and .coverage_misses == 0' conformance/soak_report.json
 ```
 
@@ -27,7 +27,7 @@ jq -e --arg v "${tag#v}" '.version == $v and .total_failures == 0 and .coverage_
 Set `tag` to the release you want to check. Run these commands from the repository root in Bash.
 
 ```sh
-tag=v1.5.1
+tag=v1.6.0
 version=${tag#v}
 dist=$(mktemp -d)
 gh release download "$tag" --dir "$dist" || exit 1

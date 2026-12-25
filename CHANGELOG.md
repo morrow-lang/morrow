@@ -2,7 +2,7 @@
 
 All notable changes to Morrow 1.x are documented here, including migration notes for host applications. For earlier 0.x releases, see the [web changelog](site/changelog.html).
 
-## Unreleased
+## [1.6.0] - 2026-12-26
 
 ### Added
 - `morrow explore` can check a state machine. Describe it with pure `init`, `step` and rule functions, and `morrow explore --rule <export> file.mr` visits every state it can reach. It prints the shortest sequence of actions that breaks the rule or traps, and `--save-test` keeps that sequence as a test. Rust hosts can call `morrow::search_states`. See [`examples/release_flow.mr`](examples/release_flow.mr).
@@ -15,6 +15,10 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 - Function calls, returns and freeing memory take less work in the VM. A recursive test (`fib(22)`) runs about 25% faster and the completion plugin benchmark about 15% faster. Loading bytecode is faster too. Results, fuel and logical memory use are unchanged.
 - The WebAssembly runtime decodes each program once, as the native library does, so scripts run faster. `program.call` in `@morrow-lang/morrow` now pauses for timers and UI events every 8 ms instead of every 32 slices, starts and runs short calls in one step, and uses a default `sliceFuel` of 100,000 instead of 1,000. A compute-heavy test (`fib(25)`) fell from 176 ms to 13 ms in Node 26. Fuel and memory use are unchanged.
 - The [language spec](spec/language.md#evaluation-order) states the left-to-right evaluation order that the compiler already follows, and three conformance cases check it.
+
+### Migration notes
+- Drop-in replacement for 1.5.1. Existing programs, bytecode images, fuel charges, and logical memory accounting stay unchanged.
+- `morrow test` prints a new warning on stderr for scripts without tests. Scripts that compare its stderr may need an update.
 
 ## [1.5.1] - 2026-12-20
 

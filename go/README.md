@@ -12,7 +12,7 @@ The downloaded Go module contains the bindings. You also need the matching C hea
 export CGO_CFLAGS=-I/path/to/morrow-release/include
 export CGO_LDFLAGS=/path/to/morrow-release/lib/libmorrow_ffi.a
 export GOFLAGS=-tags=morrow_external
-go get github.com/morrow-lang/morrow/go@v1.5.1
+go get github.com/morrow-lang/morrow/go@v1.6.0
 go build ./...
 ```
 

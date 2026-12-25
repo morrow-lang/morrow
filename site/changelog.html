@@ -31,7 +31,7 @@
           <img src="/assets/morrow-logo-dark.svg" alt="" width="28" height="28">
           <span>Morrow</span>
         </a>
-        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.5.1 changelog">v1.5.1</a>
+        <a class="nav-version" href="/changelog.html" aria-label="Morrow v1.6.0 changelog">v1.6.0</a>
       </div>
       <nav class="nav-links" id="nav-links" aria-label="Primary">
         <a href="/playground.html">Playground</a>
@@ -69,6 +69,7 @@
         <details class="release-picker">
           <summary>Browse all releases</summary>
           <nav aria-label="Jump to release">
+              <a href="#v1.6.0"><code>v1.6.0</code> State search and Go without cgo</a>
               <a href="#v1.5.1"><code>v1.5.1</code> Packaging, JS replay and Kani</a>
               <a href="#v1.5.0"><code>v1.5.0</code> Contract bindings and simulation</a>
               <a href="#v1.4.1"><code>v1.4.1</code> Faster configuration</a>
@@ -99,12 +100,47 @@
       </div>
         <div class="timeline">
 
-          <article class="cl-entry is-latest" id="v1.5.1">
+          <article class="cl-entry is-latest" id="v1.6.0">
+            <div class="cl-rail">
+              <div class="cl-rail-inner">
+                <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.6.0" target="_blank" rel="noopener">v1.6.0</a>
+                <time datetime="2026-12-26">2026-12-26</time>
+                <span class="cl-status latest">Latest release</span>
+                <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.6.0" target="_blank" rel="noopener">GitHub release &rarr;</a>
+                <a class="back-releases" href="#releases">↑ All releases</a>
+              </div>
+            </div>
+            <div class="cl-body">
+              <h2>Check every state of a workflow</h2>
+              <p class="cl-summary"><code>morrow explore</code> can now visit every state a workflow can reach and print the shortest path to a broken rule. Go programs can try Morrow without cgo, and scripts run faster in the JavaScript package. Existing programs and bytecode run unchanged.</p>
+              <p class="release-links"><a href="https://github.com/morrow-lang/morrow/blob/v1.6.0/examples/release_flow.mr">See the example workflow →</a> · <a href="https://github.com/morrow-lang/morrow/blob/v1.6.0/go/embedded/README.md">Try Go without cgo →</a></p>
+              <div class="cl-groups">
+                <div class="cl-group">
+                  <span class="cl-badge lang">Testing</span>
+                  <ul>
+                    <li>Describe a workflow with pure <code>init</code>, <code>step</code> and rule functions, then run <code>morrow explore --rule &lt;export&gt; file.mr</code>. <code>--save-test</code> keeps a failing path as a test. Rust hosts can call <code>morrow::search_states</code>.</li>
+                    <li><code>morrow test --filter &lt;text&gt;</code> runs only the tests whose name contains the text.</li>
+                    <li><code>morrow test</code> now warns when a script has no tests. <code>--require-tests</code> makes that an error.</li>
+                    <li>The language spec now states the left-to-right evaluation order that the compiler already followed.</li>
+                  </ul>
+                </div>
+                <div class="cl-group">
+                  <span class="cl-badge perf">Go and JavaScript</span>
+                  <ul>
+                    <li>An experimental Go package runs Morrow on Linux and macOS without cgo, a C compiler or a separate library. Replay, stepping and strict configuration are only in the cgo package.</li>
+                    <li>A compute-heavy test in <code>@morrow-lang/morrow</code> fell from 176 ms to 13 ms in Node 26. <code>program.call</code> pauses for timers and UI events every 8 ms.</li>
+                    <li>Function calls and memory cleanup are faster everywhere. A recursive test runs about 25% faster, and a completion plugin about 15% faster.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.5.1">
             <div class="cl-rail">
               <div class="cl-rail-inner">
                 <a class="cl-version" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.1" target="_blank" rel="noopener">v1.5.1</a>
                 <time datetime="2026-12-20">2026-12-20</time>
-                <span class="cl-status latest">Latest release</span>
                 <a class="card-link" href="https://github.com/morrow-lang/morrow/releases/tag/v1.5.1" target="_blank" rel="noopener">GitHub release &rarr;</a>
                 <a class="back-releases" href="#releases">↑ All releases</a>
               </div>
@@ -948,7 +984,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <div>Morrow v1.5.1 &middot; MIT License</div>
+      <div>Morrow v1.6.0 &middot; MIT License</div>
       <div class="footer-links">
         <a href="/">Home</a>
         <a href="/scenarios.html">Scenarios</a>
