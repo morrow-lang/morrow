@@ -1,0 +1,6 @@
+//! call: main([1], 0)
+//! expect: trap IndexOutOfBounds
+// The leftmost failing operand decides the trap: the index fails before the division.
+pub fn main(xs: List<Int>, zero: Int) -> Int {
+    xs[5] + 1 / zero
+}

@@ -161,6 +161,24 @@ From highest to lowest precedence:
 10. Logical OR (left-assoc, short-circuit): `||`.
 11. Pipeline (left-assoc): `|>` (`a |> f(b)` desugars to `f(a, b)`; `a |> mod.f` to `mod.f(a)`).
 
+### Evaluation order
+
+Subexpressions are evaluated from left to right, each one completely before the next starts.
+Precedence decides how operands are grouped, not the order in which they run: `a() + b() * c()`
+calls `a`, then `b`, then `c`. The first subexpression that traps, or that returns through `?`
+or `return`, stops the evaluation. Later subexpressions do not run.
+
+- **Operators:** the left operand, then the right one. `&&` and `||` skip the right operand when the left one decides the result.
+- **Calls:** arguments in the order they are written. A method receiver, and the left side of `|>`, comes first.
+- **Indexing and ranges:** in `x[i]`, `x` and then `i`. In `a..b`, `a` and then `b`.
+- **Literals:** list elements, enum payloads, f-string parts, and map entries in written order, with each key before its value. Record fields also run in written order, not declaration order. The base of `R(..base, f: x)` comes first.
+- **Reading a variable:** an operand has the value the variable held when that operand was evaluated. In `m + { m = 10; m }` the left `m` is the old value.
+- **Assigning to a variable:** `x = e` evaluates `e` and stores it. `x += e` reads `x`, then evaluates `e`.
+- **Assigning to a field or element:** the indexes and keys of the target run from left to right, then the right side. The container is read and updated after that. In `xs[0] += e` the element is therefore read after `e` has run, so a change that `e` makes to `xs` is included. Mutating methods such as `xs.push(e)` also evaluate their arguments before they read `xs`.
+
+One case is left open. When a target like `xs[i]` or `m[k]` does not exist and the right side
+also traps, either trap may be the one reported.
+
 ### `if`, `if let`, and `match`
 
 - `if cond { a } else if cond2 { b } else { c }` and `if let pat = expr { a } [else { b }]` are expressions. `cond` must be `Bool`. An `if` without `else` must have a `Unit` body and has type `Unit`.

@@ -1,0 +1,57 @@
+//! call: main()
+//! expect: value [11, 51, 2, 11, 11, 11, 9, 3, 9, 7, 3]
+// An operand is read when it is evaluated, so a later operand cannot change it. `x += e`
+// reads `x` first. With a field or index target, the indexes and then `e` run first, and the
+// container is read after that.
+record P {
+    a: Int,
+}
+
+pub fn main() -> List<Int> {
+    let mut m = 1
+    let local = m + {
+        m = 10
+        m
+    }
+    let mut xs = [1, 2]
+    let element = xs[0] + {
+        xs[0] = 50
+        xs[0]
+    }
+
+    let mut n = 1
+    n += {
+        n = 10
+        1
+    }
+    let mut p = P(a: 1)
+    p.a += {
+        p.a = 10
+        1
+    }
+    let mut ys = [1]
+    ys[0] += {
+        ys[0] = 10
+        1
+    }
+    let mut ages = ["k": 1]
+    ages["k"] += {
+        ages["k"] = 10
+        1
+    }
+
+    // The index is evaluated before the right side changes `i`.
+    let mut i = 0
+    let mut zs = [1, 2, 3]
+    zs[i] = {
+        i = 2
+        9
+    }
+    // The element is stored in the list the right side assigned.
+    let mut ws = [1, 2]
+    ws[0] = {
+        ws = [7, 7, 7]
+        9
+    }
+    [local, element, n, p.a, ys[0], ages["k"], zs[0], zs[2], ws[0], ws[1], ws.len()]
+}

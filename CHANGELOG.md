@@ -4,6 +4,9 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 
 ## Unreleased
 
+### Changed
+- The [language spec](spec/language.md#evaluation-order) states the left-to-right evaluation order that the compiler already follows, and three conformance cases check it.
+
 ## [1.5.1] - 2026-12-20
 
 ### Added

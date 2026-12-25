@@ -1,0 +1,172 @@
+//! call: main()
+//! expect: value ["and": [1], "arguments": [1, 2, 3], "comparison": [1, 2], "index": [1, 2], "list": [1, 2], "map": [1, 2, 3, 4], "method": [1, 2], "operands": [1, 2, 3], "pipeline": [1, 2, 3], "range": [1, 2, 3], "spread": [1, 2, 3], "variant": [1, 2]]
+// Subexpressions run from left to right. Precedence groups them but does not reorder them:
+// the left operand of `+` runs before both operands of `*`.
+record P {
+    a: Int = 0,
+    b: Int = 0,
+}
+
+enum Pair {
+    Of(Int, Int),
+}
+
+fn three(a: Int, b: Int, c: Int) -> Int {
+    a + b + c
+}
+
+pub fn main() -> Map<String, List<Int>> {
+    let mut out: Map<String, List<Int>> = [:]
+    let mut l: List<Int> = []
+
+    let _ = {
+        l.push(1)
+        1
+    } + {
+        l.push(2)
+        2
+    } * {
+        l.push(3)
+        3
+    }
+    out.insert("operands", l)
+    l = []
+    let _ = {
+        l.push(1)
+        1
+    } < {
+        l.push(2)
+        2
+    }
+    out.insert("comparison", l)
+    l = []
+    let _ = {
+        l.push(1)
+        false
+    } && {
+        l.push(2)
+        true
+    }
+    out.insert("and", l)
+    l = []
+    let _ = three(
+        {
+            l.push(1)
+            1
+        },
+        {
+            l.push(2)
+            2
+        },
+        {
+            l.push(3)
+            3
+        },
+    )
+    out.insert("arguments", l)
+    l = []
+    let _ = {
+        l.push(1)
+        1
+    } |> three(
+        {
+            l.push(2)
+            2
+        },
+        {
+            l.push(3)
+            3
+        },
+    )
+    out.insert("pipeline", l)
+    l = []
+    let _ = {
+        l.push(1)
+        [5, 6]
+    }.get(
+        {
+            l.push(2)
+            0
+        },
+    )
+    out.insert("method", l)
+    l = []
+    let _ = {
+        l.push(1)
+        [5, 6]
+    }[{
+        l.push(2)
+        0
+    }]
+    out.insert("index", l)
+    l = []
+    let _ = [
+        {
+            l.push(1)
+            1
+        },
+        {
+            l.push(2)
+            2
+        },
+    ]
+    out.insert("list", l)
+    l = []
+    let _ = [
+        {
+            l.push(1)
+            "k"
+        }: {
+            l.push(2)
+            1
+        },
+        {
+            l.push(3)
+            "j"
+        }: {
+            l.push(4)
+            1
+        },
+    ]
+    out.insert("map", l)
+    l = []
+    let _ = Pair::Of(
+        {
+            l.push(1)
+            1
+        },
+        {
+            l.push(2)
+            2
+        },
+    )
+    out.insert("variant", l)
+    l = []
+    let _ = P(
+        ..{
+            l.push(1)
+            P()
+        },
+        b: {
+            l.push(2)
+            1
+        },
+        a: {
+            l.push(3)
+            1
+        },
+    )
+    out.insert("spread", l)
+    l = []
+    for _i in {
+        l.push(1)
+        0
+    }..{
+        l.push(2)
+        1
+    } {
+        l.push(3)
+    }
+    out.insert("range", l)
+    out
+}
