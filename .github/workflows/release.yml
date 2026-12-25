@@ -425,6 +425,71 @@ jobs:
             done
           done
 
+  # `go get` reads files from a Git tag, so the images live in a commit that only the module's
+  # tag points to. They stay out of `main`. Morrow v1.6.0 becomes go/embedded/v0.6.0, because
+  # the module is experimental and Go reserves v0 for APIs that may change.
+  go-embedded:
+    name: Build and test Go without cgo
+    needs: [soak-report]
+    uses: ./.github/workflows/go-embedded.yml
+    permissions:
+      contents: read
+
+  publish-go-embedded:
+    name: Tag the Go module without cgo
+    needs: [build, go-embedded]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-embedded-images
+          path: go/embedded
+      - name: Sign where the images came from
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: go/embedded/image_*.elf
+      - name: Tag the module
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          MODULE_TAG="go/embedded/v0.${TAG#v1.}"
+          if git rev-parse -q --verify "refs/tags/${MODULE_TAG}" >/dev/null; then
+            echo "::notice title=Go::${MODULE_TAG} already exists; skipping."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --force go/embedded/image_amd64.elf go/embedded/image_arm64.elf
+          git commit -m "release(go/embedded): add the images for ${TAG}"
+          git tag -a "${MODULE_TAG}" -m "Morrow ${TAG} for Go without cgo"
+          git push origin "refs/tags/${MODULE_TAG}"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Install the module as a user would
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          mkdir "${RUNNER_TEMP}/hello" && cd "${RUNNER_TEMP}/hello"
+          go mod init hello
+          GOPROXY=direct go get "github.com/morrow-lang/morrow/go/embedded@v0.${TAG#v1.}"
+          cp "${GITHUB_WORKSPACE}/go/embedded/testdata/hello.go.txt" main.go
+          test "$(go run .)" = "[map match max]"
+
   publish-npm:
     name: Publish to npm
     needs: [build]

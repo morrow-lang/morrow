@@ -1,0 +1,27 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	morrow "github.com/morrow-lang/morrow/go/embedded"
+)
+
+const plugin = `pub fn complete(prefix: String) -> List<String> {
+    let words = ["map", "match", "max", "print"]
+    words.filter(|word| word.starts_with(prefix))
+}`
+
+func main() {
+	program, err := morrow.Compile("main", map[string]string{"main": plugin})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer program.Close()
+	result, err := program.Call(context.Background(), "complete", []morrow.Value{"ma"}, nil, morrow.DefaultLimits)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(result.Value)
+}

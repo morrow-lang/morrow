@@ -113,7 +113,7 @@ Use `--template agent` for a support agent or `--template rules` for pricing rul
 
 The [project generator](https://morrow-lang.org/docs.html#morrow-init) also supports Go, Python and TypeScript. Before starting the host, follow the setup guide for your language.
 
-- **Go** needs the [C header and static library](go/README.md#use-the-go-module-in-another-project).
+- **Go** needs the [C header and static library](go/README.md#use-the-go-module-in-another-project). An [experimental package](go/embedded/README.md) works without cgo.
 - **Python** needs the [matching wheel](python/README.md#install) in a virtual environment.
 - **TypeScript** needs the [JavaScript package](js/README.md#install) in the generated project directory.
 
@@ -188,6 +188,7 @@ Run the baseline checks with `mise run check`. The other tasks exercise specific
 
 ```sh
 mise run check           # vrdx, fmt, check, no_std, strict clippy, nextest (with the fast simulation loop), doctests
+mise run test-go-embedded # Go without cgo (experimental)
 mise run test-ffi        # C99, C++20, Zig, Go -race, Python, C#, Java 22+ FFM, Node WASM
 mise run test-ffi-extra  # Ruby, Julia, Crystal, Odin, D (ldc2 -w), and Nim bindings
 mise run test-editors    # Tree-sitter corpus + parse check across all .mr files

@@ -2,6 +2,8 @@
 
 Package `morrow` wraps the Morrow C ABI (`c/include/morrow.h`) with cgo. Each handle type (`Sources`, `Program`, `Diagnostics`, `Linker`, `Instance`, `VM`, `Value`) owns its C handle and frees it with `Close()`.
 
+The experimental [embedded package](embedded/README.md) needs no cgo, C compiler or library. It compiles and runs scripts on Linux and macOS, but has no replay, stepping or strict configuration yet.
+
 ## Use the Go module in another project
 
 The downloaded Go module contains the bindings. You also need the matching C header (`morrow.h`) and static library (`libmorrow_ffi.a`). Download and unpack the matching archive from [GitHub Releases](https://github.com/morrow-lang/morrow/releases/latest) (which bundles `include/morrow.h` and `lib/libmorrow_ffi.a`), replace `/path/to/morrow-release` with the unpacked directory, and run:

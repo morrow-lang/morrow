@@ -1,0 +1,25 @@
+# The Morrow compiler, VM and standard library as one freestanding image for Go hosts.
+[package]
+name = "morrow-go-image"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+morrow-bytecode = { path = "../../../crates/morrow-bytecode" }
+morrow-compiler = { path = "../../../crates/morrow-compiler" }
+morrow-core = { path = "../../../crates/morrow-core" }
+morrow-std = { path = "../../../crates/morrow-std", features = ["all"] }
+morrow-vm = { path = "../../../crates/morrow-vm", features = ["regex", "snapshot"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+overflow-checks = true

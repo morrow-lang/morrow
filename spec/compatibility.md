@@ -19,7 +19,7 @@ Terms used here:
 | Sealed checkpoints | `MRSE` `1` | Envelope layout, HMAC-SHA256 tag, and verify-before-restore order. | Key storage, rotation, and replay protection (host duties). |
 | Transcripts | Transcript JSON `1` | A transcript replays strictly on any v1.x release against the same image. | Replay against a recompiled or changed program. |
 | C ABI | `MORROW_ABI_VERSION` `1` | Symbols, signatures, struct layouts, status codes, and ownership rules are additive only. | Behavior of symbols added after the host was built. |
-| Host bindings | Supported tier vs. experimental tier | Supported bindings keep backward-compatible wrapper APIs across v1.x (see [Host bindings](#host-bindings)). | Experimental wrapper APIs (Ruby, Julia, Crystal, Odin, D, Nim, Ada). |
+| Host bindings | Supported tier vs. experimental tier | Supported bindings keep backward-compatible wrapper APIs across v1.x (see [Host bindings](#host-bindings)). | Experimental wrapper APIs (Go without cgo, Ruby, Julia, Crystal, Odin, D, Nim, Ada). |
 | Versioned JSON reports | See [Versioned JSON reports](#versioned-json-reports) | Additive changes within a version. Morrow's readers accept v1.0 output of the same version. | Byte-identical output across releases. Unversioned reports. |
 | Diagnostic codes | `E0xxx`, `W0xxx` | A code keeps its meaning and is never reused. | Message, label, note, hint, and fix text. |
 | Host policy trust boundary | Language v1.0 | Every refinement and contract is proven or checked at runtime, or the program is rejected. | Enforcement against hand-crafted or modified bytecode. |
@@ -133,8 +133,8 @@ Not guaranteed:
 All host bindings sit on top of the frozen Rust core, WASM runtime, or C ABI v1, so compiled bytecode and C ABI behavior stay compatible across v1.x everywhere. Wrapper API stability is split into two tiers:
 
 - **Supported in v1.x:** Rust (`morrow-lang`), C (`c/include/morrow.h`), C++20, Zig, Go, Python, JavaScript/TypeScript (WASM), Swift, C#, and Java/Kotlin. Existing wrapper APIs stay backward-compatible across v1.x.
-- **Experimental (outside the v1.x wrapper promise):** Ruby, Julia, Crystal, Odin, D, Nim, and Ada. Their underlying C ABI v1 calls stay compatible, but their wrapper APIs may change in a v1.x minor release or lag new features.
+- **Experimental (outside the v1.x wrapper promise):** Ruby, Julia, Crystal, Odin, D, Nim, and Ada. Their underlying C ABI v1 calls stay compatible, but their wrapper APIs may change in a v1.x minor release or lag new features. The Go package without cgo (`go/embedded`) embeds the Rust core directly and has its own v0 version.
 
 ## Surfaces outside this contract
 
-Anything not listed above may change in a v1.x minor release. This includes human-readable CLI output, LSP and DAP message details, the `morrow-wasm` JSON RPC (versioned separately through `morrow_abi()`), the `DebugSidecar` Rust structure, the Rust APIs of the internal crates (`morrow-core`, `morrow-syntax`, `morrow-compiler`, `morrow-bytecode`, `morrow-vm`), experimental host binding wrappers (Ruby, Julia, Crystal, Odin, D, Nim, Ada), and the scaffolding that `morrow init` generates.
+Anything not listed above may change in a v1.x minor release. This includes human-readable CLI output, LSP and DAP message details, the `morrow-wasm` JSON RPC (versioned separately through `morrow_abi()`), the `DebugSidecar` Rust structure, the Rust APIs of the internal crates (`morrow-core`, `morrow-syntax`, `morrow-compiler`, `morrow-bytecode`, `morrow-vm`), experimental host binding wrappers (Go without cgo, Ruby, Julia, Crystal, Odin, D, Nim, Ada), and the scaffolding that `morrow init` generates.

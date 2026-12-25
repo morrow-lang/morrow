@@ -44,6 +44,14 @@ run = [
   "cargo build --target wasm32-unknown-unknown --profile size -p morrow-wasm && MORROW_WASM=\"$PWD/target/wasm32-unknown-unknown/size/morrow_wasm.wasm\" node --test js/test/smoke.test.mjs",
 ]
 
+[tasks."test-go-embedded"]
+description = "Build and test the experimental Go package without cgo"
+run = [
+  "go/embedded/build.sh",
+  "cd go/embedded && go vet . && CGO_ENABLED=0 go test -count=1 .",
+  "cd go/embedded && go test -race -count=1 .",
+]
+
 [tasks."test-ffi-config"]
 description = "Verify opt-in strict configuration on C, Python, Go and Zig"
 run = [

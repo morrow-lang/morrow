@@ -2430,6 +2430,7 @@ defer outcome.deinit();
         <h3 id="go">Go 1.27</h3>
         <p>Using the published Go module? Set <code>CGO_CFLAGS</code> to include the directory containing <code>morrow.h</code> and <code>CGO_LDFLAGS</code> to the static library path. Follow the <a href="https://github.com/morrow-lang/morrow/blob/main/go/README.md">Go setup guide</a>.</p>
         <p>The <code>go/</code> package uses cgo against the static library and passes <code>go test -race</code>. With <code>Linker.Defer</code>, host calls are answered from plain Go code, so C never calls back into Go.</p>
+        <p>The experimental <a href="https://github.com/morrow-lang/morrow/blob/main/go/embedded/README.md"><code>go/embedded</code></a> package needs no cgo, C compiler or library. It compiles and runs scripts on Linux and macOS, but has no replay, stepping or strict configuration yet.</p>
         <pre data-lang="go">
 linker := morrow.NewLinker()
 defer linker.Close()

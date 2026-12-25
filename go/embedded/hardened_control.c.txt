@@ -1,0 +1,38 @@
+// Control for hardened.sh: shows whether this Mac enforces the hardened runtime at all.
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <libkern/OSCacheControl.h>
+
+int csops(pid_t, unsigned int, void *, size_t);
+
+int main(int argc, char **argv) {
+  uint32_t flags = 0;
+  csops(getpid(), 0, &flags, sizeof flags); // CS_OPS_STATUS
+  printf("  runtime=%d hard=%d kill=%d enforcement=%d flags=%#x\n", !!(flags & 0x10000),
+         !!(flags & 0x100), !!(flags & 0x200), !!(flags & 0x1000), flags);
+  void *jit = mmap(0, 16384, 7, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+  printf("  mmap MAP_JIT rwx: %s\n", jit == MAP_FAILED ? strerror(errno) : "allowed");
+  void *lib = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;
+  printf("  dlopen ad-hoc library: %s\n", lib ? "allowed" : "refused");
+  fflush(stdout);
+  if (fork() == 0) {
+    uint32_t *p = mmap(0, 16384, 3, MAP_PRIVATE | MAP_ANON, -1, 0);
+    p[0] = 0x52800540, p[1] = 0xd65f03c0; // mov w0, #42; ret
+    if (mprotect(p, 16384, 5)) {
+      printf("  write then execute: mprotect %s\n", strerror(errno));
+      return 0;
+    }
+    sys_icache_invalidate(p, 8);
+    printf("  write then execute: returned %d\n", ((int (*)(void))p)());
+    return 0;
+  }
+  int status;
+  wait(&status);
+  if (WIFSIGNALED(status)) printf("  write then execute: killed by signal %d\n", WTERMSIG(status));
+}

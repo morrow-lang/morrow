@@ -6,6 +6,7 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 
 ### Added
 - `morrow explore` can check a state machine. Describe it with pure `init`, `step` and rule functions, and `morrow explore --rule <export> file.mr` visits every state it can reach. It prints the shortest sequence of actions that breaks the rule or traps, and `--save-test` keeps that sequence as a test. Rust hosts can call `morrow::search_states`. See [`examples/release_flow.mr`](examples/release_flow.mr).
+- An experimental [Go package without cgo](go/embedded/README.md). Install it with `go get github.com/morrow-lang/morrow/go/embedded`. It needs no C compiler or separate library and runs on Linux and macOS, on amd64 and arm64. Replay, stepping and strict configuration are only in the cgo package.
 - `morrow test --filter <text>` runs only the tests whose name contains the text. It fails when no name matches.
 - `morrow test --require-tests` fails when a script has no tests.
 

@@ -1,0 +1,76 @@
+name: Go without cgo
+
+# Builds the machine code images for `go/embedded` and tests them on every supported system.
+# The release workflow calls this and publishes the tested images.
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &paths
+      - "go/embedded/**"
+      - "conformance/**"
+      - "crates/morrow-bytecode/**"
+      - "crates/morrow-compiler/**"
+      - "crates/morrow-core/**"
+      - "crates/morrow-std/**"
+      - "crates/morrow-syntax/**"
+      - "crates/morrow-vm/**"
+      - ".github/workflows/go-embedded.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build images
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rust-src, rustfmt
+      - run: cd go/embedded/image && cargo fmt --check
+      - run: go/embedded/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: go-embedded-images
+          path: go/embedded/image_*.elf
+          if-no-files-found: error
+          retention-days: 5
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: [image]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    defaults:
+      run:
+        working-directory: go/embedded
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: go-embedded-images
+          path: go/embedded
+      - run: test -z "$(gofmt -l .)" && go vet .
+      - name: Without cgo
+        env: { CGO_ENABLED: "0" }
+        run: go test -count=5 -v .
+      - name: Race detector
+        env: { CGO_ENABLED: "1" }
+        run: go test -race -count=2 .
