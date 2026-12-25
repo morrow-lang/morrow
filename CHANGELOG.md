@@ -4,7 +4,12 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 
 ## Unreleased
 
+### Added
+- `morrow test --filter <text>` runs only the tests whose name contains the text. It fails when no name matches.
+- `morrow test --require-tests` fails when a script has no tests.
+
 ### Changed
+- `morrow test` now warns on stderr when a script has no tests. The exit code is still 0.
 - The [language spec](spec/language.md#evaluation-order) states the left-to-right evaluation order that the compiler already follows, and three conformance cases check it.
 
 ## [1.5.1] - 2026-12-20

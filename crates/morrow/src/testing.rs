@@ -403,9 +403,22 @@ pub fn run_tests(program: &Program, limits: Limits) -> TestReport {
 /// Plain tests run once. Property tests run `options.cases` generated cases; the first
 /// failing case is shrunk and recorded as a replayable transcript.
 pub fn run_tests_with(program: &Program, limits: Limits, options: &FuzzOptions) -> TestReport {
+    run_selected_tests(program, limits, options, |_| true)
+}
+
+/// Like [`run_tests_with`], but only the tests `select` accepts.
+///
+/// Leaving tests out changes nothing about the others: a property test generates the same
+/// cases, and transcripts still replay against [`runnable_view`] of the whole program.
+pub fn run_selected_tests(
+    program: &Program,
+    limits: Limits,
+    options: &FuzzOptions,
+    select: impl Fn(&TestDesc) -> bool,
+) -> TestReport {
     let view = runnable_view(program);
     let mut report = TestReport::default();
-    for test in &view.tests {
+    for test in view.tests.iter().filter(|test| select(test)) {
         let params = test_params(&view, test);
         let case = if params.is_empty() {
             plain_case(&view, test, limits)

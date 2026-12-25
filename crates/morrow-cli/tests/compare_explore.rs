@@ -410,6 +410,63 @@ fn explore_exhaustive_domain_and_usage_errors() {
 }
 
 // -------------------------------------------------------------------------------------------
+// morrow test: selecting tests
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn test_filter_selects_by_name_and_refuses_no_match() {
+    let dir = scratch("test_filter");
+    let source = "\
+test \"adds small numbers\" { assert_eq(1 + 1, 2) }
+test \"adds negatives\" { assert_eq(1 + -1, 0) }
+test \"fails\"(n: Int) { assert(false) }
+";
+    fs::write(dir.join("t.mr"), source).unwrap();
+    let out = morrow(&dir, &["test", "--filter", "adds", "t.mr"]);
+    assert_exit(&out, 0);
+    let text = stdout(&out);
+    assert!(
+        text.ends_with("test result: ok. 2 passed; 0 failed; 1 filtered out\n"),
+        "{text}"
+    );
+
+    // The details below the summary belong to the selected test.
+    let out = morrow(&dir, &["test", "--filter", "fails", "t.mr"]);
+    assert_exit(&out, 1);
+    let text = stdout(&out);
+    assert!(text.contains("---- fails ----"), "{text}");
+    assert!(text.contains("n = 0"), "{text}");
+
+    let out = morrow(&dir, &["test", "--filter", "ADDS", "t.mr"]);
+    assert_exit(&out, 1);
+    assert_eq!(
+        stderr(&out),
+        "error: no test name in `t.mr` contains `ADDS` (3 declared)\n"
+    );
+    assert_eq!(stdout(&out), "");
+}
+
+#[test]
+fn a_script_without_tests_warns_or_fails_on_request() {
+    let dir = scratch("test_none");
+    fs::write(dir.join("t.mr"), "pub fn main() -> Int { 1 }\n").unwrap();
+    let out = morrow(&dir, &["test", "t.mr"]);
+    assert_exit(&out, 0);
+    assert_eq!(stderr(&out), "warning: `t.mr` has no tests\n");
+    assert!(stdout(&out).contains("0 passed; 0 failed"));
+
+    let out = morrow(&dir, &["test", "--require-tests", "t.mr"]);
+    assert_exit(&out, 1);
+    assert_eq!(stderr(&out), "error: `t.mr` has no tests\n");
+
+    let out = morrow(
+        &dir,
+        &["test", "--replay", "x.json", "--require-tests", "t.mr"],
+    );
+    assert_exit(&out, 2);
+}
+
+// -------------------------------------------------------------------------------------------
 // morrow test
 // -------------------------------------------------------------------------------------------
 

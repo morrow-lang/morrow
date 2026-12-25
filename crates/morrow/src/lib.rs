@@ -164,7 +164,8 @@ pub use testgen::{
     mr_value_literal, test_from_transcript,
 };
 pub use testing::{
-    TestCaseResult, TestReport, record_test_case, run_tests, run_tests_with, runnable_view,
+    TestCaseResult, TestReport, record_test_case, run_selected_tests, run_tests, run_tests_with,
+    runnable_view,
 };
 pub use transcript::{
     RecordedCall, RecordedOutcome, Recorder, ReplayError, ReplayReport, Transcript, record_run,

@@ -20,6 +20,7 @@ morrow explain E0412                            # broken and fixed example for a
 morrow fmt --write file.mr                      # canonical formatting
 morrow test --json file.mr                      # run embedded tests (and 16 default fuzz cases for parameterized tests)
 morrow test --fuzz --seed 42 file.mr            # deterministic shrinking property fuzzing (256 cases)
+morrow test --filter parse --require-tests file.mr  # run matching tests; fail when there are none
 morrow test --replay traces/ file.mr            # regression-replay production traces (--max-fuel-regression-pct, --allow-output-change)
 morrow reach --json file.mr                     # inspect host functions reachable from each export
 morrow reach --diff old.mr new.mr --fail-on=added  # fail CI if an update adds new host capabilities

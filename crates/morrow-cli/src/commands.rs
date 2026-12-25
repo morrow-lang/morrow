@@ -1161,15 +1161,45 @@ fn case_summary(case: &TestCaseResult) -> String {
     )
 }
 
+/// A run that checks nothing should not look like a passing one: refuse a filter that
+/// matches no test, and refuse (`--require-tests`) or warn about a script without tests.
+fn check_selection(args: &TestArgs, declared: usize, any_selected: bool) -> Result<(), Failure> {
+    if any_selected {
+        return Ok(());
+    }
+    let input = args.input.display();
+    if declared == 0 {
+        if args.require_tests || args.filter.is_some() {
+            return Err(Failure::Error(format!("`{input}` has no tests")));
+        }
+        report::stderr(&format!("warning: `{input}` has no tests\n"));
+        return Ok(());
+    }
+    let filter = args.filter.as_deref().unwrap_or_default();
+    Err(Failure::Error(format!(
+        "no test name in `{input}` contains `{filter}` ({declared} declared)"
+    )))
+}
+
 pub fn test(args: &TestArgs) -> Result<(), Failure> {
     let loaded = load_program_with(&args.input, &args.libs, args.json, true)?;
     let program = &*loaded.program;
+    let selected = |test: &morrow::TestDesc| {
+        args.filter
+            .as_deref()
+            .is_none_or(|text| test.name.contains(text))
+    };
+    check_selection(
+        args,
+        program.tests.len(),
+        program.tests.iter().any(selected),
+    )?;
     let (options, random) = fuzz_options(args);
     if random {
         report::stderr(&format!("morrow test: random seed {}\n", options.seed));
     }
     let limits = args.limits.resolve(loaded.limits);
-    let report = morrow::run_tests_with(program, limits, &options);
+    let report = morrow::run_selected_tests(program, limits, &options, selected);
     let saved = match &args.fuzz_out {
         Some(dir) => save_fuzz_artifacts(dir, program, &report)?,
         None => BTreeMap::new(),
@@ -1196,7 +1226,11 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
         for case in &report.results {
             let _ = writeln!(text, "test {} ... {}", case.name, case_summary(case));
         }
-        for (case, test) in report.results.iter().zip(&view.tests) {
+        for (case, test) in report
+            .results
+            .iter()
+            .zip(view.tests.iter().filter(|test| selected(test)))
+        {
             let Some(trap) = &case.trap else {
                 continue;
             };
@@ -1228,9 +1262,15 @@ pub fn test(args: &TestArgs) -> Result<(), Failure> {
             }
         }
         let verdict = if report.all_passed() { "ok" } else { "FAILED" };
+        let skipped = program.tests.len().saturating_sub(report.results.len());
+        let skipped = if skipped > 0 {
+            format!("; {skipped} filtered out")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             text,
-            "\ntest result: {verdict}. {} passed; {} failed",
+            "\ntest result: {verdict}. {} passed; {} failed{skipped}",
             report.passed, report.failed
         );
         report::stdout(&text)?;

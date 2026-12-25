@@ -113,7 +113,8 @@ impl Sub {
             Self::Test => {
                 "morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>] \
                  [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>] \
-                 [--shrink-limit <N>] [--fuzz-out <dir>] [--save-test <path.mr>] <file.mr>\n       \
+                 [--shrink-limit <N>] [--fuzz-out <dir>] [--save-test <path.mr>] \
+                 [--filter <text>] [--require-tests] <file.mr>\n       \
                  morrow test --replay <trace.json|dir> [--json] [--lib <name>=<path>]... \
                  [--fuel <N>] [--memory <N>] [--depth <N>] [--allow-output-change] \
                  [--max-fuel-regression-pct <P>] [--max-memory-regression-pct <P>] [file.mr|file.mrb]"
@@ -432,9 +433,12 @@ Usage:
   morrow test [--json] [--lib <name>=<path>]... [--fuel <N>] [--memory <N>]
               [--depth <N>] [--fuzz] [--cases <N>] [--seed <N|random>]
               [--shrink-limit <N>] [--fuzz-out <dir>] [--save-test <path.mr>]
-              <file.mr>
+              [--filter <text>] [--require-tests] <file.mr>
 
 Options:
+  --filter <text>       Run only the tests whose name contains <text>; it is an error
+                        when none does
+  --require-tests       Fail when the script has no tests (default: only warn)
   --fuel <N>            Fuel budget per test run (default: [limits] or 100000)
   --memory <N>          Memory budget per test run in bytes (default: [limits] or 1048576)
   --depth <N>           Maximum call depth (default: [limits] or 64)
@@ -461,7 +465,7 @@ a property whose every case was discarded fails as inconclusive. The first
 failing case is shrunk to a minimal counterexample with the same failure. The same seed always generates the same
 cases, so failures reproduce; replay a saved transcript with
 `morrow replay --tests <file.mr> <transcript.json>`. Exit code 1 if any test
-fails.
+fails, if --filter matches no test, or if --require-tests finds none.
 
 Regression replay:
   morrow test --replay <trace.json|dir> [options] [file.mr|file.mrb]
@@ -1278,6 +1282,10 @@ pub struct TestArgs {
     pub fuzz_out: Option<PathBuf>,
     /// `--save-test`: append a regression test for each failing property here.
     pub save_test: Option<PathBuf>,
+    /// `--filter`: run only the tests whose name contains this text.
+    pub filter: Option<String>,
+    /// `--require-tests`: a script without tests fails.
+    pub require_tests: bool,
 }
 
 /// `morrow compare`: differential comparison of one export across two programs.
@@ -3665,6 +3673,8 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
     let mut shrink_limit = None;
     let mut fuzz_out = None;
     let mut save_test = None;
+    let mut filter = None;
+    let mut require_tests = false;
     let mut replay = None;
     let mut gate = GateArgs::default();
     while let Some(arg) = t.next_arg() {
@@ -3689,6 +3699,11 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
                 "--seed" => seed = Some(parse_seed(t.sub, &t.value(&name, inline)?)?),
                 "--fuzz-out" => fuzz_out = Some(PathBuf::from(t.value(&name, inline)?)),
                 "--save-test" => save_test = Some(PathBuf::from(t.value(&name, inline)?)),
+                "--filter" => filter = Some(t.value(&name, inline)?),
+                "--require-tests" => {
+                    t.switch(&name, inline.as_ref())?;
+                    require_tests = true;
+                }
                 "--lib" => libs.push(parse_lib(t.sub, &t.value(&name, inline)?)?),
                 "--fuel" | "--memory" | "--depth" => {
                     let value = t.value(&name, inline)?;
@@ -3707,10 +3722,13 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
             || shrink_limit.is_some()
             || fuzz_out.is_some()
             || save_test.is_some()
+            || filter.is_some()
+            || require_tests
         {
             return Err(UsageError::new(
                 t.sub,
-                "`--replay` cannot be combined with property-test options",
+                "`--replay` cannot be combined with property-test options, `--filter`, or \
+                 `--require-tests`",
             ));
         }
         return Ok(Command::TestReplay(TestReplayArgs {
@@ -3740,6 +3758,8 @@ fn parse_test(t: &mut Tokens) -> Result<Command, UsageError> {
         shrink_limit,
         fuzz_out,
         save_test,
+        filter,
+        require_tests,
     }))
 }
 
