@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use morrow::{
     Applicability, CompileError, CompileLimits, CompileOptions, DebugSidecar, Diagnostic, Program,
-    RenderOptions, SourceId, SourceSet, compile_with_debug_sidecar, compile_with_sources,
+    RenderOptions, SourceId, SourceSet, compile_with_debug_sidecar, compile_with_options,
     diagnostics_to_json, format_source, render_diagnostics,
 };
 
@@ -42,8 +42,9 @@ impl Sources<'_> {
 
     pub fn compile(&self, include_tests: bool) -> Result<(Arc<Program>, SourceSet), String> {
         let sources = self.source_set(None).map_err(|message| error(&message))?;
-        compile_with_sources(&sources, self.root, &options(include_tests))
-            .map_err(|err| compile_error(&err))
+        let program = compile_with_options(&sources, self.root, &options(include_tests))
+            .map_err(|err| compile_error(&err))?;
+        Ok((program, sources))
     }
 
     pub fn config(&self) -> Result<morrow::config::ConfigProgram, String> {
@@ -73,7 +74,7 @@ impl Sources<'_> {
             let Some(root) = sources.get_by_name(self.root) else {
                 break;
             };
-            let Err(err) = compile_with_sources(&sources, self.root, &options(true)) else {
+            let Err(err) = compile_with_options(&sources, self.root, &options(true)) else {
                 break;
             };
             let (edits, count) = plan_fixes(err.diagnostics(), root.id, &current);

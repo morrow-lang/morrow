@@ -754,13 +754,24 @@ fn done_response(outcome: &Outcome, tagged: bool) -> Response {
     response
 }
 
+fn render_trap(trap: &Trap, sources: &SourceSet) -> String {
+    let needs_std = trap
+        .frames
+        .iter()
+        .any(|f| f.module.as_deref().is_some_and(|m| m.starts_with("std.")));
+    if needs_std {
+        let mut full = sources.clone();
+        let _ = install_std(&mut full);
+        trap.render(Some(&full), RenderOptions::plain())
+    } else {
+        trap.render(Some(sources), RenderOptions::plain())
+    }
+}
+
 fn trap_response(trap: &Trap, sources: &SourceSet) -> Response {
     let mut response = state("trap", trap.stats);
     response.raw("trap", &trap.to_json());
-    response.text(
-        "rendered",
-        &trap.render(Some(sources), RenderOptions::plain()),
-    );
+    response.text("rendered", &render_trap(trap, sources));
     response
 }
 
@@ -945,10 +956,11 @@ fn config_result(
 fn config_error_response(err: &ConfigError, sources: &SourceSet) -> String {
     let mut response = Response::new(false);
     response.text("error", &err.to_string());
-    response.text(
-        "rendered",
-        &err.render(Some(sources), RenderOptions::plain()),
-    );
+    let rendered = match err {
+        ConfigError::Trap(trap) => render_trap(trap, sources),
+        _ => err.render(Some(sources), RenderOptions::plain()),
+    };
+    response.text("rendered", &rendered);
     if let ConfigError::ImpureExport { reaches, .. } = err {
         let w = response.field("reaches");
         w.push_char('[');
