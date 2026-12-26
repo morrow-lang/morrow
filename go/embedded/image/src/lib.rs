@@ -10,6 +10,7 @@ mod arena;
 mod wire;
 
 use alloc::{boxed::Box, vec::Vec};
+use core::cell::UnsafeCell;
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -24,6 +25,46 @@ use wire::{Reader, put, put_str, put_values};
 
 #[global_allocator]
 static ARENA: arena::Arena = arena::Arena::new();
+
+/// Single-threaded engine scratch storage; the Go host holds one lock around every entry.
+struct Scratch<T>(UnsafeCell<T>);
+// SAFETY: the Go host serialises every entry into this mapped copy of the image.
+unsafe impl<T> Sync for Scratch<T> {}
+
+impl<T> Scratch<T> {
+    const fn new(value: T) -> Self {
+        Self(UnsafeCell::new(value))
+    }
+    /// # Safety
+    /// Caller must hold the host engine lock and not create overlapping mutable references.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get_mut(&self) -> &mut T {
+        unsafe { &mut *self.0.get() }
+    }
+}
+
+/// Reusable reply buffer, which the host reads before it releases the engine.
+static REPLY: Scratch<Vec<u8>> = Scratch::new(Vec::new());
+/// Cached idle VM reused across calls so arena/stack/local capacities stay warm.
+static SPARE_VM: Scratch<Option<Vm>> = Scratch::new(None);
+
+fn take_vm() -> Vm {
+    // SAFETY: serialized by the host lock; no overlapping access.
+    unsafe { SPARE_VM.get_mut().take() }.unwrap_or_else(Vm::new)
+}
+
+/// A VM keeps its buffers, so only one that stayed within the default memory limit is kept.
+fn recycle_vm(mut vm: Vm) {
+    if vm.stats().mem_peak > Limits::default().memory_bytes {
+        return;
+    }
+    vm.cancel();
+    // SAFETY: serialized by the host lock; no overlapping access.
+    let slot = unsafe { SPARE_VM.get_mut() };
+    if slot.is_none() {
+        *slot = Some(vm);
+    }
+}
 
 /// The request being served, so that a panic can return to its caller.
 static CURRENT: AtomicPtr<Request> = AtomicPtr::new(null_mut());
@@ -125,18 +166,29 @@ const BAD_REQUEST: u32 = 5;
 const STOPPED: u32 = 6;
 
 impl Request {
-    fn reply(&mut self, bytes: Vec<u8>) {
-        let bytes = bytes.into_boxed_slice();
-        self.output_len = bytes.len();
-        self.output = Box::into_raw(bytes).cast();
+    fn reply_with(&mut self, fill: impl FnOnce(&mut Vec<u8>)) {
+        // SAFETY: serialized by the host lock; the host copies/decodes before releasing it.
+        let buf = unsafe { REPLY.get_mut() };
+        buf.clear();
+        fill(buf);
+        if buf.is_empty() {
+            self.output = null_mut();
+            self.output_len = 0;
+        } else {
+            self.output = buf.as_mut_ptr();
+            self.output_len = buf.len();
+        }
+    }
+    fn reply_bytes(&mut self, bytes: &[u8]) {
+        self.reply_with(|out| out.extend_from_slice(bytes));
     }
     fn trap(&mut self, trap: &Trap) -> u32 {
         self.fuel = trap.stats.fuel_used;
         self.memory = trap.stats.mem_peak;
-        let mut out = Vec::new();
-        put_str(&mut out, trap.kind.as_str());
-        put_str(&mut out, &trap.to_json());
-        self.reply(out);
+        self.reply_with(|out| {
+            put_str(out, trap.kind.as_str());
+            put_str(out, &trap.to_json());
+        });
         TRAP
     }
     fn load(&mut self, program: Program) -> u32 {
@@ -158,42 +210,77 @@ impl Request {
         Some(
             match compile_sources_with_options(&sources, root, &options) {
                 Ok(program) => {
-                    self.reply(morrow_bytecode::encode(&program));
+                    let encoded = morrow_bytecode::encode(&program);
+                    self.reply_bytes(&encoded);
                     OK
                 }
                 Err(diags) => {
-                    self.reply(diagnostics_to_json(&diags, Some(&sources)).into_bytes());
+                    let json = diagnostics_to_json(&diags, Some(&sources));
+                    self.reply_bytes(json.as_bytes());
                     DIAGNOSTICS
                 }
             },
         )
     }
-    fn start(&mut self, mut r: Reader<'_>) -> Option<u32> {
+    /// Start an export and execute its first fuel slice in one entry. When the run completes
+    /// or traps within the first slice, the VM is recycled immediately without boxing `Run`.
+    fn call(&mut self, mut r: Reader<'_>) -> Option<u32> {
         let loaded = self.handle as *const Loaded;
         // SAFETY: the host keeps a program alive while its runs exist.
-        let program = unsafe { &(*loaded).program };
-        let (export, _) = program.find_export(r.str()?)?;
+        let loaded_ref = unsafe { &*loaded };
+        let slice = r.u64()?;
+        let (export, _) = loaded_ref.program.find_export(r.str()?)?;
         let args = r.values(40)?;
         let limits = Limits {
             fuel: self.fuel,
             memory_bytes: self.memory,
             call_depth: u32::try_from(self.depth).ok()?,
         };
-        let mut vm = Vm::new();
-        if let Err(trap) = vm.start(program, export, &args, limits) {
-            return Some(self.trap(&trap));
+        let mut vm = take_vm();
+        if let Err(trap) = vm.start(&loaded_ref.program, export, &args, limits) {
+            let status = self.trap(&trap);
+            recycle_vm(vm);
+            return Some(status);
         }
-        self.handle = Box::into_raw(Box::new(Run { loaded, vm })) as u64;
-        Some(OK)
+        let step = vm.resume_planned(&loaded_ref.program, &loaded_ref.plan, &mut Defer, slice);
+        let stats = vm.stats();
+        (self.fuel, self.memory) = (stats.fuel_used, stats.mem_peak);
+        Some(match step {
+            Ok(Step::Done(done)) => {
+                (self.fuel, self.memory) = (done.stats.fuel_used, done.stats.mem_peak);
+                self.reply_with(|out| {
+                    put_str(out, &done.value.format_canonical());
+                    put(out, &done.value);
+                });
+                recycle_vm(vm);
+                OK
+            }
+            Err(trap) => {
+                let status = self.trap(&trap);
+                recycle_vm(vm);
+                status
+            }
+            Ok(Step::Yielded) => {
+                self.handle = Box::into_raw(Box::new(Run { loaded, vm })) as u64;
+                YIELDED
+            }
+            Ok(Step::HostCall(call)) => {
+                self.handle = Box::into_raw(Box::new(Run { loaded, vm })) as u64;
+                self.reply_with(|out| {
+                    let name = loaded_ref.program.externs.get(call.extern_idx as usize);
+                    put_str(out, name.map_or("", |e| &e.qualified_name));
+                    put_values(out, &call.args);
+                });
+                HOST_CALL
+            }
+        })
     }
-    /// Run for about `fuel` more units, then return control to the host.
+    /// Run for about `fuel` more units, then return control to the host. Frees `Run` and
+    /// recycles its VM when the run finishes (`OK`) or traps (`TRAP`).
     fn resume(&mut self) -> u32 {
-        // SAFETY: the handle came from `start`.
-        let (run, loaded) = unsafe {
-            let run = self.handle as *mut Run;
-            let loaded = (*run).loaded;
-            (&mut *run, &*loaded)
-        };
+        let run_ptr = self.handle as *mut Run;
+        // SAFETY: the handle came from `call` and is live until `resume`/`provide` finishes it or `opFreeRun`.
+        let (run, loaded) = unsafe { (&mut *run_ptr, &*(*run_ptr).loaded) };
         let step = run
             .vm
             .resume_planned(&loaded.program, &loaded.plan, &mut Defer, self.fuel);
@@ -203,30 +290,34 @@ impl Request {
             Ok(Step::Yielded) => YIELDED,
             Ok(Step::Done(done)) => {
                 (self.fuel, self.memory) = (done.stats.fuel_used, done.stats.mem_peak);
-                let mut out = Vec::new();
-                put_str(&mut out, &done.value.format_canonical());
-                put(&mut out, &done.value);
-                self.reply(out);
+                self.reply_with(|out| {
+                    put_str(out, &done.value.format_canonical());
+                    put(out, &done.value);
+                });
+                // SAFETY: `call` boxed this run; the host drops its handle on `OK`.
+                recycle_vm(unsafe { Box::from_raw(run_ptr) }.vm);
                 OK
             }
             Ok(Step::HostCall(call)) => {
-                let mut out = Vec::new();
-                let name = loaded.program.externs.get(call.extern_idx as usize);
-                put_str(&mut out, name.map_or("", |e| &e.qualified_name));
-                put_values(&mut out, &call.args);
-                self.reply(out);
+                self.reply_with(|out| {
+                    let name = loaded.program.externs.get(call.extern_idx as usize);
+                    put_str(out, name.map_or("", |e| &e.qualified_name));
+                    put_values(out, &call.args);
+                });
                 HOST_CALL
             }
-            Err(trap) => self.trap(&trap),
+            Err(trap) => {
+                let status = self.trap(&trap);
+                // SAFETY: `call` boxed this run; the host drops its handle on `TRAP`.
+                recycle_vm(unsafe { Box::from_raw(run_ptr) }.vm);
+                status
+            }
         }
     }
     fn provide(&mut self, mut r: Reader<'_>) -> Option<u32> {
-        // SAFETY: the handle came from `start`.
-        let (run, loaded) = unsafe {
-            let run = self.handle as *mut Run;
-            let loaded = (*run).loaded;
-            (&mut *run, &*loaded)
-        };
+        let run_ptr = self.handle as *mut Run;
+        // SAFETY: the handle came from `call`.
+        let (run, loaded) = unsafe { (&mut *run_ptr, &*(*run_ptr).loaded) };
         let reply = if r.u8()? == 0 {
             Ok(r.value(40)?)
         } else {
@@ -234,7 +325,12 @@ impl Request {
         };
         Some(match run.vm.provide(&loaded.program, reply, self.fuel) {
             Ok(()) => OK,
-            Err(trap) => self.trap(&trap),
+            Err(trap) => {
+                let status = self.trap(&trap);
+                // SAFETY: `call` boxed this run; the host drops its handle on `TRAP`.
+                recycle_vm(unsafe { Box::from_raw(run_ptr) }.vm);
+                status
+            }
         })
     }
 }
@@ -284,31 +380,26 @@ unsafe extern "C" fn serve(request: *mut Request) -> u32 {
             OK
         }
         1 => q.compile(Reader(input)).unwrap_or(BAD_REQUEST),
-        2 => q.start(Reader(input)).unwrap_or(BAD_REQUEST),
+        2 => q.call(Reader(input)).unwrap_or(BAD_REQUEST),
         3 => q.resume(),
         4 => q.provide(Reader(input)).unwrap_or(BAD_REQUEST),
         5 => {
-            let bytes = core::ptr::slice_from_raw_parts_mut(q.output, q.output_len);
-            // SAFETY: `reply` leaked this box.
-            drop(unsafe { Box::from_raw(bytes) });
+            // SAFETY: `call` leaked this box when it suspended.
+            recycle_vm(unsafe { Box::from_raw(q.handle as *mut Run) }.vm);
             OK
         }
         6 => {
-            // SAFETY: `start` leaked this box.
-            drop(unsafe { Box::from_raw(q.handle as *mut Run) });
-            OK
-        }
-        7 => {
             // SAFETY: `load` leaked this box, and the host has freed its runs.
             drop(unsafe { Box::from_raw(q.handle as *mut Loaded) });
             OK
         }
-        8 => morrow_bytecode::decode(input).map_or(BAD_REQUEST, |program| q.load(program)),
+        7 => morrow_bytecode::decode(input).map_or(BAD_REQUEST, |program| q.load(program)),
         // Tests use this to prove that a panic stays inside the image.
-        9 => panic!(),
+        8 => panic!(),
         _ => BAD_REQUEST,
     };
+    // The reply buffer is reused, so it counts as freed too.
     // SAFETY: the host's lock covers this call.
-    q.spare = unsafe { ARENA.spare() } as u64;
+    q.spare = unsafe { ARENA.spare() + REPLY.get_mut().capacity() } as u64;
     status
 }

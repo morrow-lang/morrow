@@ -153,7 +153,7 @@ func (p *Program) open(e *engine) (uint64, error) {
 	}
 	handle, ok := p.loaded[e]
 	if !ok {
-		maps.DeleteFunc(p.loaded, func(e *engine, _ uint64) bool { return e.gone() })
+		maps.DeleteFunc(p.loaded, func(e *engine, _ uint64) bool { return e.stopped.Load() })
 		r, status, _, err := e.do(request{op: opLoad}, p.bytecode)
 		if err != nil {
 			return 0, err
@@ -171,7 +171,7 @@ func (p *Program) done(e *engine) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.runs--
-	if e.gone() {
+	if e.stopped.Load() {
 		delete(p.loaded, e)
 	}
 	p.free()
@@ -195,8 +195,7 @@ func (p *Program) Call(ctx context.Context, export string, args []Value, hosts m
 }
 
 func (p *Program) call(ctx context.Context, export string, args []Value, hosts map[string]HostFunc, limits Limits, slice uint64) (*Result, error) {
-	b, err := putValues(putStr(nil, export), args)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	e, err := acquire()
@@ -209,47 +208,95 @@ func (p *Program) call(ctx context.Context, export string, args []Value, hosts m
 		return nil, err
 	}
 	defer p.done(e)
-	r, status, reply, err := e.do(request{op: opStart, handle: program,
-		fuel: limits.Fuel, memory: limits.MemoryBytes, depth: uint64(limits.CallDepth)}, b)
-	if err != nil {
+
+	var (
+		run      uint64
+		status   uint32
+		res      *Result
+		trapErr  error
+		hostName string
+		hostArgs []Value
+	)
+	decodeStep := func(r request, st uint32, reply []byte) {
+		status = st
+		switch st {
+		case statusYielded:
+			if run == 0 {
+				run = r.handle
+			}
+		case statusTrap:
+			run = 0
+			trapErr = trap(r, reply)
+		case statusOK:
+			run = 0
+			d := reader{reply}
+			text := d.str()
+			res = &Result{d.value(), text, Stats{r.fuel, r.memory}}
+		case statusHostCall:
+			if run == 0 {
+				run = r.handle
+			}
+			d := reader{reply}
+			hostName = d.str()
+			hostArgs = d.values()
+		}
+	}
+
+	if err := e.doEncodeView(request{op: opCall, handle: program,
+		fuel: limits.Fuel, memory: limits.MemoryBytes, depth: uint64(limits.CallDepth)},
+		func(dst []byte) ([]byte, error) {
+			return putValues(putStr(binary.LittleEndian.AppendUint64(dst, slice), export), args)
+		}, decodeStep); err != nil {
 		return nil, err
-	} else if status == statusTrap {
-		return nil, trap(r, reply)
-	} else if status != statusOK {
+	}
+	if status == statusBadRequest {
 		return nil, fmt.Errorf("morrow: no export %q, or an argument is not a Morrow value", export)
 	}
-	run := r.handle
-	defer e.do(request{op: opFreeRun, handle: run}, nil)
+	if status == statusOK {
+		return res, nil
+	}
+	if status == statusTrap {
+		return nil, trapErr
+	}
+	defer func() {
+		if run != 0 {
+			_ = e.doView(request{op: opFreeRun, handle: run}, nil, nil)
+		}
+	}()
 	for {
+		if status == statusHostCall {
+			answer, fuel, err := ask(ctx, hostName, hosts[hostName], hostArgs)
+			if err != nil {
+				return nil, err
+			}
+			var provStatus uint32
+			if err := e.doView(request{op: opProvide, handle: run, fuel: fuel}, answer, func(r request, st uint32, reply []byte) {
+				provStatus = st
+				if st == statusTrap {
+					run = 0
+					trapErr = trap(r, reply)
+				}
+			}); err != nil {
+				return nil, err
+			}
+			if provStatus == statusTrap {
+				return nil, trapErr
+			}
+			if provStatus != statusOK {
+				return nil, fmt.Errorf("morrow: host function %s returned an invalid value", hostName)
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		r, status, reply, err := e.do(request{op: opResume, handle: run, fuel: slice}, nil)
-		if err != nil {
+		if err := e.doView(request{op: opResume, handle: run, fuel: slice}, nil, decodeStep); err != nil {
 			return nil, err
 		}
-		d := reader{reply}
 		switch status {
-		case statusYielded:
-			continue
-		case statusTrap:
-			return nil, trap(r, reply)
 		case statusOK:
-			text := d.str()
-			return &Result{d.value(), text, Stats{r.fuel, r.memory}}, nil
-		}
-		name := d.str()
-		answer, fuel, err := ask(ctx, name, hosts[name], d.values())
-		if err != nil {
-			return nil, err
-		}
-		r, status, reply, err = e.do(request{op: opProvide, handle: run, fuel: fuel}, answer)
-		if err != nil {
-			return nil, err
-		} else if status == statusTrap {
-			return nil, trap(r, reply)
-		} else if status != statusOK {
-			return nil, fmt.Errorf("morrow: host function %s returned an invalid value", name)
+			return res, nil
+		case statusTrap:
+			return nil, trapErr
 		}
 	}
 }

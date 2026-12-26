@@ -30,10 +30,9 @@ type request struct {
 const (
 	opInit = iota
 	opCompile
-	opStart
+	opCall
 	opResume
 	opProvide
-	opFreeBuffer
 	opFreeRun
 	opFreeProgram
 	opLoad
@@ -53,8 +52,12 @@ const (
 const (
 	stackSize = 8 << 20
 	keepSpare = 64 << 20 // an idle engine that holds more freed memory than this is discarded
-	reqSpace  = 1024
+	reqSpace  = 4096
+	reqOffset = 128 // the request comes first, then a buffer for small inputs
 )
+
+// The request must fit in front of the input buffer.
+var _ [reqOffset - unsafe.Sizeof(request{})]byte
 
 // arenaSize is reserved address space, which the OS commits as it is used. Morrow caps every
 // run at 64 MiB, and the largest such run we measured used 297 MiB here. Tests lower it.
@@ -68,9 +71,10 @@ var ErrEngine = errors.New("morrow: engine out of memory or failed internally")
 // three, so an engine serves one request at a time.
 type engine struct {
 	mu           sync.Mutex
-	stopped      bool
+	stopped      atomic.Bool
 	stack, entry uintptr
 	req          *request
+	inBuf        []byte
 	maps         [][]byte
 	runs         int // guarded by pool
 	spare        atomic.Uint64
@@ -125,8 +129,8 @@ func (e *engine) release() {
 	if discard {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if !e.stopped {
-			e.stopped = true
+		if !e.stopped.Load() {
+			e.stopped.Store(true)
 			e.unmap()
 		}
 	}
@@ -158,6 +162,7 @@ func (e *engine) start() (err error) {
 		return err
 	}
 	e.req = (*request)(unsafe.Pointer(&stack[stackSize-reqSpace]))
+	e.inBuf = stack[stackSize-reqSpace+reqOffset : stackSize]
 	e.stack = uintptr(unsafe.Pointer(e.req)) &^ 15
 	*e.req = request{op: opInit, input: uintptr(unsafe.Pointer(&arena[0])), inputLen: uintptr(arenaSize)}
 	enter(e.stack, uintptr(unsafe.Pointer(e.req)), e.entry)
@@ -177,52 +182,100 @@ func (e *engine) unmap() {
 	for _, mem := range e.maps {
 		_ = syscall.Munmap(mem)
 	}
-	e.maps, e.req = nil, nil
+	e.maps, e.req, e.inBuf = nil, nil, nil
+}
+
+// doView sends one request and invokes view with a borrowed slice of the engine's reply
+// buffer while e.mu is held. The error is nil or ErrEngine.
+func (e *engine) doView(q request, input []byte, view func(r request, status uint32, reply []byte)) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopped.Load() {
+		return ErrEngine
+	}
+	if len(input) > 0 {
+		if len(input) <= len(e.inBuf) {
+			copy(e.inBuf, input)
+			q.input, q.inputLen = uintptr(unsafe.Pointer(&e.inBuf[0])), uintptr(len(input))
+		} else {
+			var pin runtime.Pinner
+			pin.Pin(&input[0])
+			defer pin.Unpin()
+			q.input, q.inputLen = uintptr(unsafe.Pointer(&input[0])), uintptr(len(input))
+		}
+	}
+	return e.enterLocked(q, view)
+}
+
+// doEncodeView encodes the request input directly into the engine's pinned scratch buffer
+// while e.mu is held, falling back to pinning if encoding grows past the scratch capacity.
+func (e *engine) doEncodeView(q request, encode func(dst []byte) ([]byte, error), view func(r request, status uint32, reply []byte)) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopped.Load() {
+		return ErrEngine
+	}
+	input, err := encode(e.inBuf[:0])
+	if err != nil {
+		return err
+	}
+	if len(input) > 0 {
+		if cap(input) == len(e.inBuf) && &input[0] == &e.inBuf[0] {
+			q.input, q.inputLen = uintptr(unsafe.Pointer(&e.inBuf[0])), uintptr(len(input))
+		} else {
+			var pin runtime.Pinner
+			pin.Pin(&input[0])
+			defer pin.Unpin()
+			q.input, q.inputLen = uintptr(unsafe.Pointer(&input[0])), uintptr(len(input))
+		}
+	}
+	return e.enterLocked(q, view)
+}
+
+func (e *engine) enterLocked(q request, view func(r request, status uint32, reply []byte)) error {
+	*e.req = q
+	status := enter(e.stack, uintptr(unsafe.Pointer(e.req)), e.entry)
+	if status == statusStopped {
+		e.stop()
+		return ErrEngine
+	}
+	r := *e.req
+	e.spare.Store(r.spare)
+	var reply []byte
+	if r.output != 0 {
+		reply = unsafe.Slice(*(**byte)(unsafe.Pointer(&r.output)), r.outputLen)
+	}
+	if view != nil {
+		view(r, status, reply)
+	}
+	return nil
 }
 
 // do sends one request and copies its reply out of the engine's memory. The error is nil
 // or ErrEngine.
 func (e *engine) do(q request, input []byte) (request, uint32, []byte, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.stopped {
-		return request{}, statusStopped, nil, ErrEngine
+	var (
+		r      request
+		status uint32
+		reply  []byte
+	)
+	err := e.doView(q, input, func(got request, st uint32, raw []byte) {
+		r, status = got, st
+		if len(raw) > 0 {
+			reply = append([]byte{}, raw...)
+		}
+	})
+	if err != nil {
+		return request{}, statusStopped, nil, err
 	}
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	if len(input) > 0 {
-		pin.Pin(&input[0])
-		q.input, q.inputLen = uintptr(unsafe.Pointer(&input[0])), uintptr(len(input))
-	}
-	*e.req = q
-	status := enter(e.stack, uintptr(unsafe.Pointer(e.req)), e.entry)
-	if status == statusStopped {
-		e.stop()
-		return request{}, status, nil, ErrEngine
-	}
-	r := *e.req
-	e.spare.Store(r.spare)
-	if r.output == 0 {
-		return r, status, nil, nil
-	}
-	reply := append([]byte{}, unsafe.Slice(*(**byte)(unsafe.Pointer(&r.output)), r.outputLen)...)
-	*e.req = request{op: opFreeBuffer, output: r.output, outputLen: r.outputLen}
-	enter(e.stack, uintptr(unsafe.Pointer(e.req)), e.entry)
 	return r, status, reply, nil
 }
 
 // stop discards an engine whose memory can no longer be trusted.
 func (e *engine) stop() {
-	e.stopped = true
+	e.stopped.Store(true)
 	e.unmap()
 	pool.Lock()
 	defer pool.Unlock()
 	pool.remove(e)
-}
-
-// gone reports whether e was stopped or discarded.
-func (e *engine) gone() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.stopped
 }

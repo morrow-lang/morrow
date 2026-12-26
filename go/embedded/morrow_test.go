@@ -29,6 +29,9 @@ pub fn spin() -> Int { let mut n = 0
 pub fn hoard() -> Int { let mut xs = ["x"]
     while true { xs.push(f"{xs.len()} is a string on the heap") }
     0 }
+pub fn big() -> String { let mut s = "x"
+    for _ in 0..24 { s = s + s }
+    s }
 `
 
 var (
@@ -188,6 +191,11 @@ func TestLargeRun(t *testing.T) {
 		_, err := p.Call(ctx, "hoard", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 1 << 40, CallDepth: 9})
 		var trap *Trap
 		if !errors.As(err, &trap) || trap.Kind != "OutOfMemory" {
+			t.Fatal(err)
+		}
+		// The reply buffer counts too. It holds 16 MiB twice, and the arena freed more.
+		r, err := p.Call(ctx, "big", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 1 << 40, CallDepth: 9})
+		if err != nil || len(r.Value.(string)) != 1<<24 {
 			t.Fatal(err)
 		}
 		for _, e := range pool.engines {
