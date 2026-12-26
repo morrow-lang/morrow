@@ -193,7 +193,7 @@ func TestLargeRun(t *testing.T) {
 		if !errors.As(err, &trap) || trap.Kind != "OutOfMemory" {
 			t.Fatal(err)
 		}
-		// The reply buffer counts too. It holds 16 MiB twice, and the arena freed more.
+		// The engine also keeps its reply buffer, so a large reply must not stay either.
 		r, err := p.Call(ctx, "big", nil, nil, Limits{Fuel: 1 << 60, MemoryBytes: 1 << 40, CallDepth: 9})
 		if err != nil || len(r.Value.(string)) != 1<<24 {
 			t.Fatal(err)

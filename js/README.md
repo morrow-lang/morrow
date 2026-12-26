@@ -60,12 +60,11 @@ Use arrays for lists and `Map` for maps. Use `Morrow.unit` for `Unit`, `Morrow.n
 const result = await program.call("complete", ["/tmp"], {
   hosts: { "host.lookup": async (cwd) => lookup(cwd) },
   limits: { fuel: 100_000, memoryBytes: 1_048_576, callDepth: 64 },
-  sliceFuel: 1000,
   signal: controller.signal,
 });
 ```
 
-A host function can return a value or a promise. A thrown error or rejected promise becomes a `MorrowTrapError` with `trap`, `rendered`, `fuelUsed`, and `memPeak`. Aborting cancels the VM and rejects with the signal’s reason. A pending host operation needs its own cancellation if it performs external work.
+A host function can return a value or a promise. A thrown error or rejected promise becomes a `MorrowTrapError` with `trap`, `rendered`, `fuelUsed`, and `memPeak`. Aborting cancels the VM and rejects with the signal’s reason. A pending host operation needs its own cancellation if it performs external work. `program.call` runs `sliceFuel` units of fuel at a time, 100,000 by default. Between slices it lets timers and UI events run about every 8 ms, then checks the signal. Lower `sliceFuel` if one slice takes too long on slow devices.
 
 Use `program.start` to control stepping yourself. Call `session.step(sliceFuel)` and inspect its `state`. On `host_call`, call `session.provide(value)` or `session.provideError(message)` before stepping again. Call `session.snapshot()` while yielded or waiting on a host call to freeze the run into a base64 `MRCK` checkpoint, and `program.restore(checkpoint)` to resume it in a new session. Call `program.replay(transcriptJson)` to verify and replay a recorded transcript offline without live host calls. Read `value` from `done` or `trap` from a trapped step. Call `session.cancel()` if you stop early. Dispose the program when you finish starting new sessions.
 

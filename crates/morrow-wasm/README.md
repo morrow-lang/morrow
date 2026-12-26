@@ -22,6 +22,7 @@ Every request has an `op`. Source-based operations take the entry module name in
 | `compile` | `root`, `sources` | Program `handle`, bytecode `sha256`, byte size, and `schema`. Each export lists reachable host functions in `may_call`. |
 | `run_tests` | `root`, `sources`, optional `fuel`, `memory`, and `depth` | Pass and fail counts and each test's result, counters, and trap if it failed. |
 | `start` | `handle`, `export`, optional `args_json` or `args_tagged`, `tagged`, `fuel`, `memory`, `depth`, and `defer_all` | A new `session`, or a trap if the VM cannot start within the budget. |
+| `start_step` | The fields of `start`, optional `slice_fuel` | Starts a call and runs its first slice. The reply is that of `step`, plus a `session` if the run hasn't finished. |
 | `step` | `session`, optional `slice_fuel` | One of `yielded`, `host_call`, `done`, or `trap`, with fuel and peak memory counters. |
 | `provide` | `session`, either `value_json`, `value_tagged`, or a host `error` string, optional `extra_fuel` | Acknowledgement or a terminal trap. |
 | `cancel` | `session` | Releases the session. |

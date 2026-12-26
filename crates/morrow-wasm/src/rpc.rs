@@ -83,7 +83,11 @@ impl Store {
         self.spare_vm.take().unwrap_or_default()
     }
 
+    /// Keep one idle VM for the next run. It keeps its buffers, so drop it after a large run.
     fn recycle_vm(&mut self, mut vm: Vm) {
+        if vm.stats().mem_peak > Limits::default().memory_bytes {
+            return;
+        }
         vm.cancel();
         if self.spare_vm.is_none() {
             self.spare_vm = Some(vm);
