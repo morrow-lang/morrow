@@ -94,7 +94,14 @@ async function assertClean(page, label) {
 
 async function assertNoOverflow(page, label) {
   const size = await page.evaluate("({ scroll: document.documentElement.scrollWidth, view: document.documentElement.clientWidth })");
-  assert.ok(size.scroll <= size.view, `${label}: page is ${size.scroll}px wide in a ${size.view}px viewport`);
+  if (size.scroll <= size.view) return;
+  // This failure is rare and hard to repeat, so name the elements that stick out.
+  const wide = await page.evaluate(`[...document.querySelectorAll("body *")]
+    .filter((el) => { while ((el = el.parentElement) !== document.body) if (getComputedStyle(el).overflowX !== "visible") return false; return true; })
+    .map((el) => [Math.round(el.getBoundingClientRect().right), el.tagName + "#" + el.id + "." + el.className, el.textContent.trim().slice(0, 40)])
+    .filter(([right]) => right > innerWidth).sort((a, b) => b[0] - a[0]).slice(0, 8)`);
+  const now = await page.evaluate("({ innerWidth, scroll: document.documentElement.scrollWidth, narrow: matchMedia('(max-width: 480px)').matches })");
+  assert.fail(`${label}: page is ${size.scroll}px wide in a ${size.view}px viewport; now ${js(now)}; widest: ${js(wide)}`);
 }
 
 const labSettled = {

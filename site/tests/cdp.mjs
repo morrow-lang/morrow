@@ -105,7 +105,10 @@ export async function launchChrome() {
       for (;;) {
         const value = await page.evaluate(expression);
         if (value) return value;
-        if (Date.now() > deadline) throw new Error(`timed out waiting for: ${label}`);
+        if (Date.now() > deadline) {
+          const state = await page.evaluate("({ data: [...document.querySelectorAll('main [id]')].filter((el) => Object.keys(el.dataset).length).map((el) => [el.id, { ...el.dataset }]), text: document.querySelector('main')?.innerText.slice(0, 2000) })");
+          throw new Error(`timed out waiting for: ${label}\nerrors: ${JSON.stringify(page.errors)}\npage: ${JSON.stringify(state)}`);
+        }
         await new Promise((resolve) => setTimeout(resolve, 40));
       }
     };
