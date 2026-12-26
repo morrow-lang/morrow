@@ -12,7 +12,8 @@ All notable changes to Morrow 1.x are documented here, including migration notes
 
 ### Changed
 - `morrow test` now warns on stderr when a script has no tests. The exit code is still 0.
-- The WebAssembly runtime decodes each program once, as the native library does, so scripts run faster. `program.call` in `@morrow-lang/morrow` now pauses for timers and UI events every 8 ms instead of every 32 slices. A compute-heavy test (`fib(25)`) fell from 176 ms to 19 ms in Node 26. Fuel and memory use are unchanged.
+- Function calls, returns and freeing memory take less work in the VM. A recursive test (`fib(22)`) runs about 25% faster and the completion plugin benchmark about 15% faster. Loading bytecode is faster too. Results, fuel and logical memory use are unchanged.
+- The WebAssembly runtime decodes each program once, as the native library does, so scripts run faster. `program.call` in `@morrow-lang/morrow` now pauses for timers and UI events every 8 ms instead of every 32 slices, starts and runs short calls in one step, and uses a default `sliceFuel` of 100,000 instead of 1,000. A compute-heavy test (`fib(25)`) fell from 176 ms to 13 ms in Node 26. Fuel and memory use are unchanged.
 - The [language spec](spec/language.md#evaluation-order) states the left-to-right evaluation order that the compiler already follows, and three conformance cases check it.
 
 ## [1.5.1] - 2026-12-20
