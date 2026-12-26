@@ -175,11 +175,12 @@ fn measure_host_value<'a>(
         }
     };
     for child in children {
-        if !matches!(
-            child,
-            HostValue::Unit | HostValue::Bool(_) | HostValue::Int(_) | HostValue::Float(_)
-        ) {
-            measure_host_value(child, depth.saturating_add(1), total, work);
+        match child {
+            HostValue::Unit | HostValue::Bool(_) | HostValue::Int(_) | HostValue::Float(_) => {}
+            HostValue::String(s) => {
+                *total = total.saturating_add(string_logical_bytes(len_u64(s.len())));
+            }
+            _ => measure_host_value(child, depth.saturating_add(1), total, work),
         }
     }
 }
@@ -219,18 +220,31 @@ fn import_rec_owned(
         (TypeRef::Bool, HostValue::Bool(b)) => Ok(Value::Bool(b)),
         (TypeRef::Int, HostValue::Int(n)) => Ok(Value::Int(n)),
         (TypeRef::Float, HostValue::Float(f)) => canonicalize_float(f).map(Value::Float),
-        (TypeRef::String, HostValue::String(s)) => {
-            ensure_alloc(heap, string_logical_bytes(len_u64(s.len())))?;
-            heap.alloc_string(s)
-        }
+        (TypeRef::String, HostValue::String(s)) => heap.alloc_string(s),
         (TypeRef::List(inner), HostValue::List(items)) => {
             let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                match import_rec_owned(item, inner.as_ref(), program, heap, next) {
-                    Ok(v) => out.push(v),
-                    Err(kind) => {
-                        release_all(heap, &out);
-                        return Err(kind);
+            if matches!(inner.as_ref(), TypeRef::String) && next <= MAX_TYPE_DEPTH {
+                for item in items {
+                    let res = match item {
+                        HostValue::String(s) => heap.alloc_string(s),
+                        _ => Err(TrapKind::HostTypeMismatch),
+                    };
+                    match res {
+                        Ok(v) => out.push(v),
+                        Err(kind) => {
+                            release_all(heap, &out);
+                            return Err(kind);
+                        }
+                    }
+                }
+            } else {
+                for item in items {
+                    match import_rec_owned(item, inner.as_ref(), program, heap, next) {
+                        Ok(v) => out.push(v),
+                        Err(kind) => {
+                            release_all(heap, &out);
+                            return Err(kind);
+                        }
                     }
                 }
             }

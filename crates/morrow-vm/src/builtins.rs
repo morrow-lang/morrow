@@ -121,11 +121,17 @@ pub(crate) fn retain_all(heap: &mut Heap, vals: &[Value]) -> Result<(), TrapKind
     Ok(())
 }
 
+/// Allocate a list sharing (retaining) the given borrowed elements after `ensure_alloc`
+/// has already verified the list's allocation budget.
+fn alloc_list_retaining_checked(heap: &mut Heap, items: Vec<Value>) -> Result<Value, TrapKind> {
+    retain_all(heap, &items)?;
+    alloc_owning(heap, HeapObj::List(items))
+}
+
 /// Allocate a list sharing (retaining) the given borrowed elements.
 fn alloc_list_retaining(heap: &mut Heap, items: Vec<Value>) -> Result<Value, TrapKind> {
     ensure_alloc(heap, list_logical_bytes(len_u64(items.len())))?;
-    retain_all(heap, &items)?;
-    alloc_owning(heap, HeapObj::List(items))
+    alloc_list_retaining_checked(heap, items)
 }
 
 /// `Option::None`.
@@ -1385,7 +1391,7 @@ fn list_sort(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, 
             pairs.into_iter().map(|(_, v)| v).collect()
         }
     };
-    alloc_list_retaining(heap, sorted).map(Out::fresh)
+    alloc_list_retaining_checked(heap, sorted).map(Out::fresh)
 }
 
 fn list_sort_by_keys(program: &Program, heap: &mut Heap, args: &[Value]) -> Result<Out, TrapKind> {
@@ -1441,7 +1447,7 @@ fn list_sort_by_keys(program: &Program, heap: &mut Heap, args: &[Value]) -> Resu
             gather(items, order.iter().map(|&(_, i)| i))?
         }
     };
-    alloc_list_retaining(heap, sorted).map(Out::fresh)
+    alloc_list_retaining_checked(heap, sorted).map(Out::fresh)
 }
 
 /// The elements of `items` at the positions `order` yields, in that order. Collecting
@@ -1639,44 +1645,51 @@ fn glob_closure(toks: &[GlobTok], states: &mut [bool]) {
     }
 }
 
-/// Whether `s` contains no glob metacharacters (`*`, `?`, `[`, `\`).
-fn is_plain_glob(s: &str) -> bool {
-    !s.as_bytes()
-        .iter()
-        .any(|&b| matches!(b, b'*' | b'?' | b'[' | b'\\'))
+/// Whether `b` is a glob metacharacter (`*`, `?`, `[`, `\`).
+const fn is_glob_meta(b: u8) -> bool {
+    matches!(b, b'*' | b'?' | b'[' | b'\\')
 }
 
 /// Deterministic glob match in `O(pattern_len * text_len)` time without recursion or
 /// backtracking.
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
-    // Zero-allocation fast paths for the most common glob shapes.
-    if is_plain_glob(pattern) {
-        return pattern == text;
-    }
-    if let Some(star_pos) = pattern.find('*')
-        && let Some((prefix, rest)) = pattern.split_at_checked(star_pos)
-        && is_plain_glob(prefix)
+    // Single-pass zero-allocation fast paths for plain literals and `prefix*+suffix` globs.
+    let pat = pattern.as_bytes();
+    let haystack = text.as_bytes();
+    let first_meta = pat.iter().position(|&b| is_glob_meta(b));
+    let Some(meta_pos) = first_meta else {
+        return pat == haystack;
+    };
+    if pat.get(meta_pos) == Some(&b'*')
+        && let Some(prefix) = pat.get(..meta_pos)
     {
-        let after_stars = rest.trim_start_matches('*');
-        let stars = rest.len().saturating_sub(after_stars.len());
-        if after_stars.is_empty() {
-            if stars >= 2 {
-                return text.starts_with(prefix);
-            }
-            return text
-                .strip_prefix(prefix)
-                .is_some_and(|tail| !tail.contains('/'));
+        let mut after_pos = meta_pos.saturating_add(1);
+        while pat.get(after_pos) == Some(&b'*') {
+            after_pos = after_pos.saturating_add(1);
         }
-        if is_plain_glob(after_stars) && !(stars >= 2 && after_stars.starts_with('/')) {
-            if stars >= 2 {
-                return text.len() >= prefix.len().saturating_add(after_stars.len())
-                    && text.starts_with(prefix)
-                    && text.ends_with(after_stars);
+        let stars = after_pos.saturating_sub(meta_pos);
+        if let Some(suffix) = pat.get(after_pos..) {
+            if suffix.is_empty() {
+                if stars >= 2 {
+                    return haystack.starts_with(prefix);
+                }
+                return haystack
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| !tail.contains(&b'/'));
             }
-            return text
-                .strip_prefix(prefix)
-                .and_then(|tail| tail.strip_suffix(after_stars))
-                .is_some_and(|mid| !mid.contains('/'));
+            if !(suffix.iter().any(|&b| is_glob_meta(b))
+                || (stars >= 2 && suffix.first() == Some(&b'/')))
+            {
+                if stars >= 2 {
+                    return haystack.len() >= prefix.len().saturating_add(suffix.len())
+                        && haystack.starts_with(prefix)
+                        && haystack.ends_with(suffix);
+                }
+                return haystack
+                    .strip_prefix(prefix)
+                    .and_then(|tail| tail.strip_suffix(suffix))
+                    .is_some_and(|mid| !mid.contains(&b'/'));
+            }
         }
     }
 

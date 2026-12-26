@@ -200,10 +200,11 @@ impl Meter {
 /// Reference-counted copy-on-write arena heap with exact logical byte accounting.
 #[derive(Debug, Clone)]
 pub struct Heap {
+    pub meter: Meter,
     slots: Vec<Option<Slot>>,
     free_list: Vec<u32>,
+    free_work: Vec<u32>,
     live_objects: u64,
-    pub meter: Meter,
 }
 
 impl Default for Heap {
@@ -217,6 +218,7 @@ impl Heap {
         Self {
             slots: Vec::new(),
             free_list: Vec::new(),
+            free_work: Vec::new(),
             live_objects: 0,
             meter: Meter::new(limits),
         }
@@ -226,6 +228,7 @@ impl Heap {
     pub fn reset(&mut self, limits: Limits) {
         self.slots.clear();
         self.free_list.clear();
+        self.free_work.clear();
         self.live_objects = 0;
         self.meter.reset(limits);
     }
@@ -260,6 +263,7 @@ impl Heap {
         Self {
             slots,
             free_list: Vec::new(),
+            free_work: Vec::new(),
             live_objects,
             meter,
         }
@@ -413,29 +417,36 @@ impl Heap {
 
     /// Reclaim the zero-count object `root` and every child whose count drops to zero.
     ///
-    /// Visits objects in exactly the order of a depth-first work stack seeded with `root`;
-    /// the work stack only allocates when a reclaimed container holds heap children.
+    /// Decrements shared children inline and only pushes zero-count children onto the
+    /// reusable `free_work` stack, avoiding per-reclamation heap allocations.
     #[cold]
     #[inline(never)]
     fn free_tree(&mut self, root: u32) {
-        let mut work: Vec<u32> = Vec::new();
-        self.free_slot(root, &mut work);
-        while let Some(idx) = work.pop() {
-            let Ok(slot_pos) = usize::try_from(idx) else {
-                continue;
-            };
-            let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
-                continue;
-            };
-            slot.rc = slot.rc.saturating_sub(1);
-            if slot.rc == 0 {
-                self.free_slot(idx, &mut work);
-            }
+        self.free_slot(root);
+        while let Some(idx) = self.free_work.pop() {
+            self.free_slot(idx);
         }
     }
 
-    /// Remove slot `idx`, credit its memory, and queue its heap children.
-    fn free_slot(&mut self, idx: u32, work: &mut Vec<u32>) {
+    /// Decrement a child reference count and queue it for reclamation only if it reaches zero.
+    #[inline]
+    fn dec_child(&mut self, idx: u32) {
+        let Ok(slot_pos) = usize::try_from(idx) else {
+            return;
+        };
+        let Some(Some(slot)) = self.slots.get_mut(slot_pos) else {
+            return;
+        };
+        if slot.rc > 1 {
+            slot.rc = slot.rc.wrapping_sub(1);
+        } else if slot.rc == 1 {
+            slot.rc = 0;
+            self.free_work.push(idx);
+        }
+    }
+
+    /// Remove slot `idx`, credit its memory, and decrement its heap children.
+    fn free_slot(&mut self, idx: u32) {
         let Ok(slot_pos) = usize::try_from(idx) else {
             return;
         };
@@ -452,17 +463,17 @@ impl Heap {
             | HeapObj::Variant { fields: items, .. } => {
                 for child in items {
                     if let Value::HeapRef(c) = child {
-                        work.push(c);
+                        self.dec_child(c);
                     }
                 }
             }
             HeapObj::Map(entries) => {
                 for (k, v) in entries {
                     if let Value::HeapRef(c) = k {
-                        work.push(c);
+                        self.dec_child(c);
                     }
                     if let Value::HeapRef(c) = v {
-                        work.push(c);
+                        self.dec_child(c);
                     }
                 }
             }

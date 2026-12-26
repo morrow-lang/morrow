@@ -700,3 +700,116 @@ fn fast_leaf_call_and_return_parity_across_slices() {
         assert_planned_parity(&edge, &[HostValue::Int(x)], BIG);
     }
 }
+
+#[test]
+fn glob_sort_and_reclaim_parity_across_slices() {
+    // Exercises single-pass `glob_match` (`*`, `**`, prefix/suffix, plain literal),
+    // `ListSort` / `ListSortByKeys`, and shared-child `Heap::free_tree` reclamation at
+    // slice sizes 1, 7, and unlimited, including OOM rollback on `List<String>` host import.
+    let mut p = P::new();
+    let ext =
+        p.b.add_extern(ExternSig {
+            qualified_name: "env.words".into(),
+            sig: sig(vec![], list_of(TypeRef::String)),
+        })
+        .unwrap();
+    let pat_double = p.str("f**");
+    let pat_single = p.str("f*");
+    let pat_mid = p.str("a**z");
+    let pat_lit = p.str("main");
+    let c0 = p.int(0);
+    let c1 = p.int(1);
+    let c2 = p.int(2);
+    // main() -> List<String>: fetch words via host, check glob patterns, sort, sort_by_keys.
+    p.main(
+        sig(vec![], list_of(TypeRef::String)),
+        3,
+        &[
+            (Op::CallHost, ext),
+            (Op::Store, 0),
+            // Exercise glob patterns on element 0 and discard bools
+            (Op::Load, 0),
+            c0,
+            op(Op::ListGet),
+            pat_double,
+            bi(BuiltinId::StringMatchesGlob),
+            op(Op::Pop),
+            (Op::Load, 0),
+            c0,
+            op(Op::ListGet),
+            pat_single,
+            bi(BuiltinId::StringMatchesGlob),
+            op(Op::Pop),
+            (Op::Load, 0),
+            c1,
+            op(Op::ListGet),
+            pat_mid,
+            bi(BuiltinId::StringMatchesGlob),
+            op(Op::Pop),
+            (Op::Load, 0),
+            c2,
+            op(Op::ListGet),
+            pat_lit,
+            bi(BuiltinId::StringMatchesGlob),
+            op(Op::Pop),
+            // Sort strings (retaining shared children), then sort by keys, then return.
+            (Op::Load, 0),
+            bi(BuiltinId::ListSort),
+            (Op::Store, 1),
+            (Op::Load, 1),
+            (Op::Load, 0),
+            bi(BuiltinId::ListSortByKeys),
+            (Op::Store, 2),
+            (Op::Load, 2),
+            op(Op::Ret),
+        ],
+    );
+    let prog = p.build();
+    let plan = FastPlan::compile(&prog);
+    let reply = strs(&["feat/a", "a/mid/z", "main", "fix/b"]);
+
+    let run_with = |planned: bool, limits: Limits, slice: u64| -> Result<Outcome, Trap> {
+        let mut vm = Vm::new();
+        let mut host =
+            common::FnHost(|_: u32, _: &[HostValue], _: &mut HostCtx<'_>| Ok(reply.clone()));
+        vm.start(&prog, 0, &[], limits)?;
+        loop {
+            let step = if planned {
+                vm.resume_planned(&prog, &plan, &mut host, slice)?
+            } else {
+                vm.resume(&prog, &mut host, slice)?
+            };
+            match step {
+                Step::Done(out) => {
+                    assert_empty(&vm, "glob_sort_reclaim");
+                    return Ok(out);
+                }
+                Step::Yielded => {}
+                Step::HostCall(_) => panic!("synchronous host"),
+            }
+        }
+    };
+
+    let expected = run_with(false, BIG, u64::MAX);
+    assert!(expected.is_ok());
+    for slice in [1u64, 7, u64::MAX] {
+        assert_eq!(run_with(true, BIG, slice), expected, "slice={slice}");
+    }
+    // Tight memory limit traps cleanly mid-import of `List<String>` without leaking.
+    let tight = Limits {
+        memory_bytes: 160,
+        ..BIG
+    };
+    let expected_oom = run_with(false, tight, u64::MAX);
+    assert_eq!(
+        expected_oom.as_ref().unwrap_err().kind,
+        TrapKind::OutOfMemory
+    );
+    for slice in [1u64, 7, u64::MAX] {
+        assert_eq!(
+            run_with(true, tight, slice),
+            expected_oom,
+            "oom slice={slice}"
+        );
+    }
+}
