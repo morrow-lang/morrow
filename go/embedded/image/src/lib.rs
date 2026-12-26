@@ -16,7 +16,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use morrow_bytecode::Program;
-use morrow_compiler::{CompileOptions, compile_sources_with_options};
+use morrow_compiler::{CompileOptions, compile_with_builtins};
 use morrow_core::{
     CompileLimits, HostError, HostValue, Limits, SourceSet, Trap, diagnostics_to_json,
 };
@@ -202,19 +202,19 @@ impl Request {
         for _ in 0..r.u32()? {
             sources.add(r.str()?, r.str()?).ok()?;
         }
-        morrow_std::install(&mut sources).ok()?;
         let options = CompileOptions {
             limits: CompileLimits::default(),
             include_tests: false,
         };
         Some(
-            match compile_sources_with_options(&sources, root, &options) {
+            match compile_with_builtins(&sources, morrow_std::modules(), root, &options) {
                 Ok(program) => {
                     let encoded = morrow_bytecode::encode(&program);
                     self.reply_bytes(&encoded);
                     OK
                 }
                 Err(diags) => {
+                    let _ = morrow_std::install(&mut sources);
                     let json = diagnostics_to_json(&diags, Some(&sources));
                     self.reply_bytes(json.as_bytes());
                     DIAGNOSTICS
