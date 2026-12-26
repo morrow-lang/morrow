@@ -95,7 +95,7 @@ At runtime every instruction charges fuel before it works, every allocation char
 
 **Open:**
 
-- The committed soak report was regenerated on v1.5.1 with `mise run soak-long` (5,200,000 base seeds, weighted per workload): `0` failures and `0` coverage misses across 349,539,447 VM runs of all six workloads, in 5,486 s on 16 threads. Workload 5 now covers refinements and contracts: an independent oracle checks every refined value at the site where it is introduced and compares each run with the VM. Dedicated DST coverage for v0.11 Replay forks remains open.
+- The committed soak report was regenerated on v1.6.0 with `mise run soak-long` (5,200,000 base seeds, weighted per workload): `0` failures and `0` coverage misses across 349,539,453 VM runs of all six workloads, in 7,178 s on 16 threads. Workload 5 now covers refinements and contracts: an independent oracle checks every refined value at the site where it is introduced and compares each run with the VM. Dedicated DST coverage for v0.11 Replay forks remains open.
 - Mutation fuzzing is random, not coverage-guided.
 
 ### 3. Hostile host values and typed JSON
@@ -221,6 +221,6 @@ A failing DST seed is reproducible on its own: `cargo run --release -p morrow-co
 ## Before the audit starts
 
 - Tag a release candidate and freeze `spec/`, `conformance/`, and the C ABI for the audit's duration.
-- The 5,200,000-base-seed soak report (`conformance/soak_report.json`) was regenerated on v1.5.1 (`0` failures); re-run `mise run soak-long` on any frozen audit candidate tag after further compiler or VM changes.
+- The 5,200,000-base-seed soak report (`conformance/soak_report.json`) was regenerated on v1.6.0 (`0` failures); re-run `mise run soak-long` on any frozen audit candidate tag after further compiler or VM changes.
 - Publish the tag, the commands above, and their output to the auditor.
 - After the audit, link the auditor's report from this document. Until then, Morrow must not claim a completed third-party audit.

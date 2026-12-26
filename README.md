@@ -174,7 +174,7 @@ The [benchmark suite](benchmarks/README.md) compares startup, plugin calls, JSON
 
 The [specification](spec/README.md) and [conformance cases](conformance/README.md) define the behavior shared across implementations.
 
-Morrow also tests itself with deterministic simulation. Each numbered seed generates programs and inputs, runs them in the VM and checks the results, often against an independent interpreter. The same seed always produces the same run, so any failure replays from its seed alone. The [latest full simulation](conformance/soak_report.json) made 349,539,447 VM runs across six workloads and found no failures. At 1,000 script runs a day, that equals about 960 years of use.
+Morrow also tests itself with deterministic simulation. Each numbered seed generates programs and inputs, runs them in the VM and checks the results, often against an independent interpreter. The same seed always produces the same run, so any failure replays from its seed alone. The [latest full simulation](conformance/soak_report.json) made 349,539,453 VM runs across six workloads and found no failures. At 1,000 script runs a day, that equals about 960 years of use.
 
 The six workloads attack generated programs, damaged bytecode, paused and cancelled runs, saved and restored runs, refined types and contracts, and damaged or sealed checkpoints. A short simulation runs in every `mise run check`, CI runs 100,000 new seeds each night, and the full simulation runs again before each release. The [conformance guide](conformance/README.md#deterministic-simulation-testing) describes each workload and tier.
 
