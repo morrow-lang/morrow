@@ -15,11 +15,14 @@ morrow-bytecode = { path = "../../../crates/morrow-bytecode" }
 morrow-compiler = { path = "../../../crates/morrow-compiler" }
 morrow-core = { path = "../../../crates/morrow-core" }
 morrow-std = { path = "../../../crates/morrow-std", features = ["all"] }
-morrow-vm = { path = "../../../crates/morrow-vm", features = ["regex", "snapshot"] }
+morrow-vm = { path = "../../../crates/morrow-vm", features = ["regex"] }
 
 [profile.release]
-opt-level = 3
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 overflow-checks = true
+
+[profile.release.package.morrow-vm]
+opt-level = 3
