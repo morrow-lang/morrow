@@ -5,9 +5,8 @@
 //! instruction operands, and abstract operand-stack heights.
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt::Display;
+use core::fmt::{self, Display};
 
 use morrow_core::limits::{MAX_FRAME_SLOTS, MAX_TYPE_DEPTH};
 use morrow_core::{
@@ -85,7 +84,7 @@ fn validate_pub_consts(program: &Program) -> Result<(), DecodeError> {
 
 fn validate_type_refs(program: &Program) -> Result<(), DecodeError> {
     for (i, ty) in program.type_refs.iter().enumerate() {
-        check_type_ref(&program.types, ty, &alloc::format!("type_ref #{i}"))?;
+        check_type_ref(&program.types, ty, TypeCtx::TypeRef(i))?;
     }
     Ok(())
 }
@@ -170,59 +169,114 @@ fn user_index(table: &TypeTable, id: TypeId) -> Option<usize> {
     (idx < table.defs().len()).then_some(idx)
 }
 
+/// Lazy error context for [`check_type_ref`] so valid programs never format strings.
+#[derive(Clone, Copy)]
+enum TypeCtx<'a> {
+    TypeRef(usize),
+    Field {
+        record: &'a str,
+        field: &'a str,
+    },
+    Variant {
+        enum_name: &'a str,
+        variant: &'a str,
+    },
+    Param {
+        is_extern: bool,
+        name: &'a str,
+        idx: usize,
+    },
+    Ret {
+        is_extern: bool,
+        name: &'a str,
+    },
+}
+
+impl Display for TypeCtx<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::TypeRef(i) => write!(f, "type_ref #{i}"),
+            Self::Field { record, field } => write!(f, "field `{record}.{field}`"),
+            Self::Variant { enum_name, variant } => write!(f, "variant `{enum_name}::{variant}`"),
+            Self::Param {
+                is_extern,
+                name,
+                idx,
+            } => {
+                let kind = if is_extern { "extern" } else { "function" };
+                write!(f, "{kind} `{name}` parameter {idx}")
+            }
+            Self::Ret { is_extern, name } => {
+                let kind = if is_extern { "extern" } else { "function" };
+                write!(f, "{kind} `{name}` return type")
+            }
+        }
+    }
+}
+
 /// Check that `ty` is well-formed: nominal references resolve to the right kind
 /// of definition and nesting stays within `MAX_TYPE_DEPTH`.
 fn check_type_ref(
     table: &TypeTable,
     ty: &TypeRef,
-    context: &dyn Display,
+    context: TypeCtx<'_>,
 ) -> Result<(), DecodeError> {
-    // Iterative walk with explicit depth so deep in-memory types cannot overflow
-    // the native stack.
-    let mut pending: Vec<(&TypeRef, u32)> = vec![(ty, 1)];
-    while let Some((ty, depth)) = pending.pop() {
-        if depth > MAX_TYPE_DEPTH {
-            return Err(err(alloc::format!(
-                "{context}: type nesting exceeds the maximum depth of {MAX_TYPE_DEPTH}"
-            )));
+    check_type_ref_depth(table, ty, 1, context)
+}
+
+fn check_type_ref_depth(
+    table: &TypeTable,
+    ty: &TypeRef,
+    depth: u32,
+    context: TypeCtx<'_>,
+) -> Result<(), DecodeError> {
+    if depth > MAX_TYPE_DEPTH {
+        return Err(err(alloc::format!(
+            "{context}: type nesting exceeds the maximum depth of {MAX_TYPE_DEPTH}"
+        )));
+    }
+    let next = depth.saturating_add(1);
+    match ty {
+        TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => Ok(()),
+        TypeRef::List(inner) | TypeRef::Map(_, inner) | TypeRef::Option(inner) => {
+            check_type_ref_depth(table, inner, next, context)
         }
-        let next = depth.saturating_add(1);
-        match ty {
-            TypeRef::Unit | TypeRef::Bool | TypeRef::Int | TypeRef::Float | TypeRef::String => {}
-            TypeRef::List(inner) | TypeRef::Map(_, inner) | TypeRef::Option(inner) => {
-                pending.push((inner, next));
+        TypeRef::Result(ok, e) => {
+            check_type_ref_depth(table, ok, next, context)?;
+            check_type_ref_depth(table, e, next, context)
+        }
+        TypeRef::Record(id) => {
+            let is_record = user_index(table, *id)
+                .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Record { .. })));
+            if is_record {
+                Ok(())
+            } else {
+                Err(err(alloc::format!(
+                    "{context}: type #{} is not a record",
+                    id.0
+                )))
             }
-            TypeRef::Result(ok, e) => {
-                pending.push((ok, next));
-                pending.push((e, next));
-            }
-            TypeRef::Record(id) => {
-                let is_record = user_index(table, *id)
-                    .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Record { .. })));
-                if !is_record {
-                    return Err(err(alloc::format!(
-                        "{context}: type #{} is not a record",
-                        id.0
-                    )));
-                }
-            }
-            TypeRef::Enum(id) => {
-                let is_enum = user_index(table, *id)
-                    .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Enum { .. })));
-                if !is_enum {
-                    return Err(err(alloc::format!(
-                        "{context}: type #{} is not an enum",
-                        id.0
-                    )));
-                }
+        }
+        TypeRef::Enum(id) => {
+            let is_enum = user_index(table, *id)
+                .is_some_and(|i| matches!(table.defs().get(i), Some(TypeDef::Enum { .. })));
+            if is_enum {
+                Ok(())
+            } else {
+                Err(err(alloc::format!(
+                    "{context}: type #{} is not an enum",
+                    id.0
+                )))
             }
         }
     }
-    Ok(())
 }
 
 fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
     let defs = table.defs();
+    if defs.is_empty() {
+        return Ok(());
+    }
     for def in defs {
         let name = def.name();
         if name.is_empty() {
@@ -231,8 +285,14 @@ fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
         match def {
             TypeDef::Record { fields, .. } => {
                 for field in fields {
-                    let ctx = alloc::format!("field `{name}.{}`", field.name);
-                    check_type_ref(table, &field.ty, &ctx)?;
+                    check_type_ref(
+                        table,
+                        &field.ty,
+                        TypeCtx::Field {
+                            record: name,
+                            field: &field.name,
+                        },
+                    )?;
                 }
             }
             TypeDef::Enum { variants, .. } => {
@@ -243,9 +303,12 @@ fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
                     )));
                 }
                 for variant in variants {
-                    let ctx = alloc::format!("variant `{name}::{}`", variant.name);
+                    let ctx = TypeCtx::Variant {
+                        enum_name: name,
+                        variant: &variant.name,
+                    };
                     for ty in &variant.payload {
-                        check_type_ref(table, ty, &ctx)?;
+                        check_type_ref(table, ty, ctx)?;
                     }
                 }
             }
@@ -261,13 +324,24 @@ fn validate_types(table: &TypeTable) -> Result<(), DecodeError> {
     Ok(())
 }
 
-fn validate_sig(table: &TypeTable, sig: &FnSig, owner: &dyn Display) -> Result<(), DecodeError> {
+fn validate_sig(
+    table: &TypeTable,
+    sig: &FnSig,
+    is_extern: bool,
+    name: &str,
+) -> Result<(), DecodeError> {
     for (i, p) in sig.params.iter().enumerate() {
-        let ctx = alloc::format!("{owner} parameter {i}");
-        check_type_ref(table, p, &ctx)?;
+        check_type_ref(
+            table,
+            p,
+            TypeCtx::Param {
+                is_extern,
+                name,
+                idx: i,
+            },
+        )?;
     }
-    let ctx = alloc::format!("{owner} return type");
-    check_type_ref(table, &sig.ret, &ctx)
+    check_type_ref(table, &sig.ret, TypeCtx::Ret { is_extern, name })
 }
 
 // ---------------------------------------------------------------------------
@@ -279,13 +353,13 @@ fn validate_externs(program: &Program) -> Result<(), DecodeError> {
         if ext.qualified_name.is_empty() {
             return Err(err(alloc::format!("extern e{i} has an empty name")));
         }
-        let owner = alloc::format!("extern `{}`", ext.qualified_name);
-        validate_sig(&program.types, &ext.sig, &owner)?;
+        validate_sig(&program.types, &ext.sig, true, &ext.qualified_name)?;
     }
     Ok(())
 }
 
 fn validate_funcs(program: &Program) -> Result<(), DecodeError> {
+    let mut scratch = BodyScratch::default();
     for (i, func) in program.funcs.iter().enumerate() {
         if func.name.is_empty() {
             return Err(err(alloc::format!("function f{i} has an empty name")));
@@ -300,9 +374,8 @@ fn validate_funcs(program: &Program) -> Result<(), DecodeError> {
                 return Err(err(alloc::format!("duplicate export `{}`", func.name)));
             }
         }
-        let owner = alloc::format!("function `{}`", func.name);
-        validate_sig(&program.types, &func.sig, &owner)?;
-        validate_func_body(program, func)?;
+        validate_sig(&program.types, &func.sig, false, &func.name)?;
+        validate_func_body(program, func, &mut scratch)?;
     }
     Ok(())
 }
@@ -318,7 +391,17 @@ pub fn stack_heights(program: &Program, func_idx: usize) -> Result<Vec<Option<u3
         .funcs
         .get(func_idx)
         .ok_or_else(|| err(alloc::format!("function f{func_idx} does not exist")))?;
-    validate_func_body(program, func)
+    let mut scratch = BodyScratch::default();
+    validate_func_body(program, func, &mut scratch)?;
+    Ok(scratch.heights)
+}
+
+/// Reusable scratch buffers for verifying function bodies without per-function allocations.
+#[derive(Default)]
+struct BodyScratch {
+    effects: Vec<Effect>,
+    heights: Vec<Option<u32>>,
+    worklist: Vec<usize>,
 }
 
 /// Stack effect of one instruction for the abstract verifier.
@@ -349,8 +432,13 @@ const fn effect(pops: u32, pushes: u32) -> Effect {
     }
 }
 
-/// Verify one function body and return the stack height at every reachable instruction.
-fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u32>>, DecodeError> {
+/// Verify one function body, filling `scratch.heights` with the stack height at every
+/// reachable instruction.
+fn validate_func_body(
+    program: &Program,
+    func: &FuncDesc,
+    scratch: &mut BodyScratch,
+) -> Result<(), DecodeError> {
     let name = &func.name;
     let fail = |msg: &dyn Display| err(alloc::format!("function `{name}`: {msg}"));
 
@@ -390,21 +478,26 @@ fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u
         })?;
 
     // Pass 1: decode every instruction and compute its stack effect.
-    let mut effects = Vec::with_capacity(code.len());
+    scratch.effects.clear();
+    scratch.effects.reserve(code.len());
     for (pc, &word) in code.iter().enumerate() {
         let eff = instruction_effect(program, func, word)
             .map_err(|msg| fail(&alloc::format!("pc {pc}: {msg}")))?;
-        effects.push(eff);
+        scratch.effects.push(eff);
     }
 
     // Pass 2: abstract stack-height propagation over reachable PCs.
-    let mut heights: Vec<Option<u32>> = vec![None; effects.len()];
-    if let Some(h) = heights.first_mut() {
+    scratch.heights.clear();
+    scratch.heights.resize(scratch.effects.len(), None);
+    if let Some(h) = scratch.heights.first_mut() {
         *h = Some(0);
     }
-    let mut worklist: Vec<usize> = vec![0];
-    while let Some(pc) = worklist.pop() {
-        let (Some(eff), Some(Some(height))) = (effects.get(pc), heights.get(pc).copied()) else {
+    scratch.worklist.clear();
+    scratch.worklist.push(0);
+    while let Some(pc) = scratch.worklist.pop() {
+        let (Some(eff), Some(Some(height))) =
+            (scratch.effects.get(pc), scratch.heights.get(pc).copied())
+        else {
             return Err(fail(&alloc::format!("internal verifier error at pc {pc}")));
         };
         let after_pop = height.checked_sub(eff.pops).ok_or_else(|| {
@@ -431,7 +524,7 @@ fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u
             Flow::Branch(t) => [Some(next), usize::try_from(t).ok()],
         };
         for succ in successors.into_iter().flatten() {
-            let Some(slot) = heights.get_mut(succ) else {
+            let Some(slot) = scratch.heights.get_mut(succ) else {
                 return Err(fail(&alloc::format!(
                     "pc {pc}: execution falls off the end of the function"
                 )));
@@ -439,7 +532,7 @@ fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u
             match *slot {
                 None => {
                     *slot = Some(after);
-                    worklist.push(succ);
+                    scratch.worklist.push(succ);
                 }
                 Some(existing) if existing == after => {}
                 Some(existing) => {
@@ -450,7 +543,7 @@ fn validate_func_body(program: &Program, func: &FuncDesc) -> Result<Vec<Option<u
             }
         }
     }
-    Ok(heights)
+    Ok(())
 }
 
 /// Stack effect `(pops, pushes)` of instructions whose operand must be `0`.
