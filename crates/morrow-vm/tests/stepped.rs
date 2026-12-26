@@ -19,7 +19,7 @@ mod common;
 use common::{BIG, P, bi, call, list_of, op, s, sig, strs};
 use morrow_bytecode::{BuiltinId, Op, Program};
 use morrow_core::{ExternSig, HostError, HostValue, Limits, Trap, TrapKind, TypeRef};
-use morrow_vm::{Host, HostCtx, HostReply, NoopHost, Outcome, Step, Vm};
+use morrow_vm::{FastPlan, Host, HostCtx, HostReply, NoopHost, Outcome, Step, Vm};
 
 const SLICES: [u64; 8] = [0, 1, 2, 3, 5, 17, 19, u64::MAX];
 
@@ -557,4 +557,146 @@ fn blocking_call_rejects_pending_host_replies() {
     p.main(sig(vec![], TypeRef::Int), 0, &[seven, op(Op::Ret)]);
     let out = vm.call(&p.build(), &mut NoopHost, 0, &[], BIG).unwrap();
     assert_eq!(out.value, HostValue::Int(7));
+}
+
+fn drive_planned(
+    vm: &mut Vm,
+    prog: &Program,
+    plan: &FastPlan,
+    args: &[HostValue],
+    limits: Limits,
+    slice: u64,
+) -> Result<Outcome, Trap> {
+    vm.start(prog, 0, args, limits)?;
+    loop {
+        match vm.resume_planned(prog, plan, &mut NoopHost, slice)? {
+            Step::Done(out) => {
+                assert_empty(vm, "planned done");
+                return Ok(out);
+            }
+            Step::Yielded => {}
+            Step::HostCall(_) => panic!("unexpected host call"),
+        }
+    }
+}
+
+fn assert_planned_parity(prog: &Program, args: &[HostValue], limits: Limits) {
+    let plan = FastPlan::compile(prog);
+    let mut raw_vm = Vm::new();
+    let expected = raw_vm.call(prog, &mut NoopHost, 0, args, limits);
+    assert_empty(&raw_vm, "raw baseline");
+    let mut vm = Vm::new();
+    for slice in [1u64, 7, u64::MAX] {
+        let got = drive_planned(&mut vm, prog, &plan, args, limits, slice);
+        assert_eq!(got, expected, "parity mismatch for slice={slice}");
+    }
+}
+
+#[test]
+fn fast_leaf_call_and_return_parity_across_slices() {
+    // Recursive fib exercises AddConstCall1, LeafPlan (Lt + JumpIfFalse -> ReturnArg / Enter),
+    // and AddIRet in-place return across slices 1, 7, and unlimited.
+    let mut p = P::new();
+    let c2 = p.int(2);
+    let c1 = p.int(1);
+    p.main(
+        sig(vec![TypeRef::Int], TypeRef::Int),
+        1,
+        &[
+            (Op::Load, 0),
+            c2,
+            op(Op::LtI),
+            (Op::JumpIfFalse, 6),
+            (Op::Load, 0),
+            op(Op::Ret),
+            (Op::Load, 0),
+            c1,
+            op(Op::SubI),
+            (Op::Call, 0),
+            (Op::Load, 0),
+            c2,
+            op(Op::SubI),
+            (Op::Call, 0),
+            op(Op::AddI),
+            op(Op::Ret),
+        ],
+    );
+    let fib = p.build();
+    for n in [0, 1, 2, 7] {
+        assert_planned_parity(&fib, &[HostValue::Int(n)], BIG);
+    }
+    // Exact fuel and call-depth traps along the fast leaf path.
+    assert_planned_parity(&fib, &[HostValue::Int(7)], Limits { fuel: 55, ..BIG });
+    assert_planned_parity(
+        &fib,
+        &[HostValue::Int(7)],
+        Limits {
+            call_depth: 4,
+            ..BIG
+        },
+    );
+
+    // LeafPlan edge cases: `<= i64::MAX` (always true) with JumpIfTrue -> ReturnImm,
+    // and `<= 0` with JumpIfFalse -> ReturnImm, plus multi-local + leftover-stack Ret.
+    let mut p = P::new();
+    let cmax = p.int(i64::MAX);
+    let c99 = p.int(99);
+    let c0 = p.int(0);
+    let c1 = p.int(1);
+    let c7 = p.int(7);
+    let s_hi = p.str("hi");
+    // fn 0: main(x: Int) -> Int
+    p.main(
+        sig(vec![TypeRef::Int], TypeRef::Int),
+        1,
+        &[
+            (Op::Load, 0),
+            (Op::Call, 1), // always returns 99 via `<= i64::MAX`
+            (Op::Load, 0),
+            (Op::Call, 2), // `<= 0` -> 7, else returns x + 1 with extra stack & multi-local
+            op(Op::AddI),
+            op(Op::Ret),
+        ],
+    );
+    // fn 1: always_99(x: Int) -> Int (1 local, `x <= i64::MAX` -> ReturnImm(99))
+    p.func(
+        "always_99",
+        sig(vec![TypeRef::Int], TypeRef::Int),
+        1,
+        &[
+            (Op::Load, 0),
+            cmax,
+            op(Op::LeI),
+            (Op::JumpIfTrue, 6),
+            (Op::Load, 0),
+            op(Op::Ret),
+            c99,
+            op(Op::Ret),
+        ],
+    );
+    // fn 2: helper(x: Int) -> Int (2 locals, leftover string on stack before Ret)
+    p.func(
+        "helper",
+        sig(vec![TypeRef::Int], TypeRef::Int),
+        2,
+        &[
+            s_hi,
+            (Op::Store, 1),
+            (Op::Load, 0),
+            c0,
+            op(Op::LeI),
+            (Op::JumpIfFalse, 8),
+            c7,
+            op(Op::Ret),
+            (Op::Load, 1), // leftover stack value released by Ret slow path
+            (Op::Load, 0),
+            c1,
+            op(Op::AddI),
+            op(Op::Ret),
+        ],
+    );
+    let edge = p.build();
+    for x in [i64::MIN, -1, 0, 1, 42, i64::MAX - 1] {
+        assert_planned_parity(&edge, &[HostValue::Int(x)], BIG);
+    }
 }

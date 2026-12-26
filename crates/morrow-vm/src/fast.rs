@@ -308,112 +308,133 @@ pub(crate) enum LeafPath {
     ReturnImm(Value),
 }
 
-/// Entry test of a one-argument, one-local callee:
+/// Entry test of a one-argument, one-local callee, normalized to `arg < threshold`:
 /// `LOAD 0; CONST imm; LT_I|LE_I; JUMP_IF_FALSE|TRUE target` (4 fuel).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LeafPlan {
-    pub(crate) cmp: IntCmp,
-    pub(crate) imm: i64,
-    pub(crate) jump_if: bool,
-    pub(crate) taken: LeafPath,
-    pub(crate) fallthrough: LeafPath,
+    pub(crate) threshold: i64,
+    pub(crate) below: LeafPath,
+    pub(crate) at_or_above: LeafPath,
 }
 
 impl LeafPlan {
     /// Path the callee takes for integer argument `arg`.
-    pub(crate) const fn path(&self, arg: i64) -> LeafPath {
-        let cond = match self.cmp {
-            IntCmp::Lt => arg < self.imm,
-            IntCmp::Le => arg <= self.imm,
-            IntCmp::Eq => arg == self.imm,
-        };
-        if cond == self.jump_if {
-            self.taken
+    #[inline]
+    pub(crate) const fn path(&self, arg: i64) -> &LeafPath {
+        if arg < self.threshold {
+            &self.below
         } else {
-            self.fallthrough
+            &self.at_or_above
         }
     }
 }
 
-/// Pre-validated frame layout for a compiled function.
+/// Sentinel [`FastFunc::leaf`] value when a function has no [`LeafPlan`].
+pub(crate) const NO_LEAF: u16 = u16::MAX;
+/// Sentinel [`FastFunc::max_stack`] value for invalid function descriptors (`MAX_FRAME_SLOTS < u16::MAX`).
+const INVALID_STACK: u16 = u16::MAX;
+
+/// Pre-validated 32-byte frame layout for a compiled function.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FastFunc {
-    pub(crate) code_start: usize,
-    pub(crate) code_end: usize,
-    pub(crate) argc: usize,
-    pub(crate) local_count: usize,
-    pub(crate) max_stack: usize,
-    /// `local_count` and `max_stack` as stored in the function table.
-    pub(crate) raw_local_count: u32,
-    pub(crate) raw_max_stack: u32,
     pub(crate) bytes: u64,
     pub(crate) alloc_fuel: u64,
-    pub(crate) leaf: Option<LeafPlan>,
-    pub(crate) valid: bool,
+    pub(crate) code_start: u32,
+    pub(crate) code_end: u32,
+    pub(crate) argc: u16,
+    pub(crate) local_count: u16,
+    pub(crate) max_stack: u16,
+    /// Index into [`FastPlan::leaves`], or [`NO_LEAF`] when absent.
+    pub(crate) leaf: u16,
 }
+
+const _: () = assert!(core::mem::size_of::<FastFunc>() == 32);
 
 impl FastFunc {
     const INVALID: Self = Self {
+        bytes: 0,
+        alloc_fuel: 0,
         code_start: 0,
         code_end: 0,
         argc: 0,
         local_count: 0,
-        max_stack: 0,
-        raw_local_count: 0,
-        raw_max_stack: 0,
-        bytes: 0,
-        alloc_fuel: 0,
-        leaf: None,
-        valid: false,
+        max_stack: INVALID_STACK,
+        leaf: NO_LEAF,
     };
 
-    fn from_desc(program: &Program, func: &FuncDesc) -> Self {
+    #[inline]
+    pub(crate) const fn is_valid(&self) -> bool {
+        self.max_stack != INVALID_STACK
+    }
+
+    #[inline]
+    pub(crate) fn code_range(&self) -> core::ops::Range<usize> {
+        usize::try_from(self.code_start).unwrap_or(usize::MAX)
+            ..usize::try_from(self.code_end).unwrap_or(usize::MAX)
+    }
+
+    fn from_desc(program: &Program, func: &FuncDesc, leaves: &mut Vec<LeafPlan>) -> Self {
         let argc = func.sig.params.len();
         let Some(slots) = func.local_count.checked_add(func.max_stack) else {
             return Self::INVALID;
         };
-        let Ok(local_count) = usize::try_from(func.local_count) else {
+        let Ok(local_count_usize) = usize::try_from(func.local_count) else {
             return Self::INVALID;
         };
-        if slots > MAX_FRAME_SLOTS || local_count < argc {
+        if slots > MAX_FRAME_SLOTS || local_count_usize < argc {
             return Self::INVALID;
         }
-        let Ok(code_start) = usize::try_from(func.code_start) else {
+        let Ok(argc_u16) = u16::try_from(argc) else {
+            return Self::INVALID;
+        };
+        let Ok(local_count) = u16::try_from(func.local_count) else {
+            return Self::INVALID;
+        };
+        let Ok(max_stack) = u16::try_from(func.max_stack) else {
+            return Self::INVALID;
+        };
+        if max_stack == INVALID_STACK {
+            return Self::INVALID;
+        }
+        let Ok(code_start_usize) = usize::try_from(func.code_start) else {
             return Self::INVALID;
         };
         let Ok(code_len_usize) = usize::try_from(func.code_len) else {
             return Self::INVALID;
         };
-        let Some(code_end) = code_start.checked_add(code_len_usize) else {
+        let Some(code_end_usize) = code_start_usize.checked_add(code_len_usize) else {
             return Self::INVALID;
         };
-        if code_end > program.code.len() {
+        if code_end_usize > program.code.len() {
             return Self::INVALID;
         }
-        let Ok(max_stack) = usize::try_from(func.max_stack) else {
+        let Ok(code_end) = u32::try_from(code_end_usize) else {
             return Self::INVALID;
         };
         let bytes = frame_logical_bytes(func.local_count, func.max_stack);
         let leaf = if argc == 1 && local_count == 1 && max_stack >= 2 {
             program
                 .code
-                .get(code_start..code_end)
+                .get(code_start_usize..code_end_usize)
                 .and_then(|code| leaf_plan(program, code))
+                .and_then(|plan| {
+                    let idx = u16::try_from(leaves.len()).ok().filter(|&i| i != NO_LEAF)?;
+                    leaves.push(plan);
+                    Some(idx)
+                })
+                .unwrap_or(NO_LEAF)
         } else {
-            None
+            NO_LEAF
         };
         Self {
-            code_start,
-            code_end,
-            argc,
-            local_count,
-            max_stack,
-            raw_local_count: func.local_count,
-            raw_max_stack: func.max_stack,
             bytes,
             alloc_fuel: alloc_fuel(bytes),
+            code_start: func.code_start,
+            code_end,
+            argc: argc_u16,
+            local_count,
+            max_stack,
             leaf,
-            valid: true,
         }
     }
 }
@@ -431,9 +452,9 @@ fn leaf_plan(program: &Program, code: &[u32]) -> Option<LeafPlan> {
         return None;
     }
     let imm = const_int(program, k)?;
-    let cmp = match split_word(w2).0 {
-        OP_LT_I => IntCmp::Lt,
-        OP_LE_I => IntCmp::Le,
+    let is_le = match split_word(w2).0 {
+        OP_LT_I => false,
+        OP_LE_I => true,
         _ => return None,
     };
     let (op3, target) = split_word(w3);
@@ -460,12 +481,27 @@ fn leaf_plan(program: &Program, code: &[u32]) -> Option<LeafPlan> {
             _ => LeafPath::Enter(pc),
         })
     };
+    let taken = path(target)?;
+    let fallthrough = path(4)?;
+    let jump_if = op3 == OP_JUMP_IF_TRUE;
+    let (when_true, when_false) = if jump_if {
+        (taken, fallthrough)
+    } else {
+        (fallthrough, taken)
+    };
+    let (threshold, below, at_or_above) = if is_le {
+        // `arg <= i64::MAX` holds for every `i64`.
+        imm.checked_add(1)
+            .map_or((i64::MIN, when_true, when_true), |next| {
+                (next, when_true, when_false)
+            })
+    } else {
+        (imm, when_true, when_false)
+    };
     Some(LeafPlan {
-        cmp,
-        imm,
-        jump_if: op3 == OP_JUMP_IF_TRUE,
-        taken: path(target)?,
-        fallthrough: path(4)?,
+        threshold,
+        below,
+        at_or_above,
     })
 }
 
@@ -642,6 +678,7 @@ pub struct FastPlan {
     pub(crate) funcs: Vec<FastFunc>,
     pub(crate) ops: Vec<FastOp>,
     pub(crate) consts: Vec<Value>,
+    pub(crate) leaves: Vec<LeafPlan>,
     pub(crate) loops: Vec<LoopPlan>,
     pub(crate) scans: Vec<ScanPlan>,
 }
@@ -649,23 +686,25 @@ pub struct FastPlan {
 impl FastPlan {
     /// Compile a [`FastPlan`] from `program` in a single linear pass.
     pub fn compile(program: &Program) -> Self {
+        let mut leaves = Vec::new();
         let funcs: Vec<FastFunc> = program
             .funcs
             .iter()
-            .map(|f| FastFunc::from_desc(program, f))
+            .map(|f| FastFunc::from_desc(program, f, &mut leaves))
             .collect();
         let mut ops = vec![FastOp::Slow; program.code.len()];
         let mut consts = Vec::new();
         let mut loops = Vec::new();
         let mut scans = Vec::new();
         for func in &funcs {
-            if !func.valid {
+            if !func.is_valid() {
                 continue;
             }
-            let Some(code) = program.code.get(func.code_start..func.code_end) else {
+            let range = func.code_range();
+            let Some(code) = program.code.get(range.clone()) else {
                 continue;
             };
-            let Some(dst) = ops.get_mut(func.code_start..func.code_end) else {
+            let Some(dst) = ops.get_mut(range) else {
                 continue;
             };
             decode_function(
@@ -683,6 +722,7 @@ impl FastPlan {
             funcs,
             ops,
             consts,
+            leaves,
             loops,
             scans,
         }
@@ -764,7 +804,7 @@ fn decode_function(
     scans: &mut Vec<ScanPlan>,
 ) {
     let len = code.len();
-    let local_count = func.local_count;
+    let local_count = usize::from(func.local_count);
     for pc in 0..len {
         let Some(&w0) = code.get(pc) else {
             break;
@@ -802,7 +842,7 @@ fn decode_function(
                     if target < pc {
                         try_fuse_back_edge(
                             program,
-                            func.local_count,
+                            local_count,
                             code,
                             out,
                             target,
@@ -839,7 +879,7 @@ fn decode_function(
                 if usize::try_from(arg0)
                     .ok()
                     .and_then(|i| funcs.get(i))
-                    .is_some_and(|f| f.valid)
+                    .is_some_and(FastFunc::is_valid)
                 {
                     FastOp::Call(arg0)
                 } else {
@@ -1010,7 +1050,7 @@ fn fuse_load(
                     && let Ok(f_idx) = usize::try_from(arg3)
                     && let Ok(func_idx) = u16::try_from(arg3)
                     && let Some(callee) = funcs.get(f_idx)
-                    && callee.valid
+                    && callee.is_valid()
                     && callee.argc == 1
                     && callee.local_count == 1
                 {

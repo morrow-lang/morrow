@@ -652,19 +652,39 @@ pub(crate) struct Frame {
     /// Instruction currently (or most recently) executing; reported in traps.
     pub(crate) last_pc: u32,
     /// Validated copies of the function's slot counts, kept for hot-path local and stack
-    /// bounds checks.
-    local_count: u32,
-    max_stack: u32,
+    /// bounds checks (`MAX_FRAME_SLOTS = 4096`, always fits in `u16`).
+    local_count: u16,
+    max_stack: u16,
     pub(crate) locals_base: usize,
     pub(crate) stack_base: usize,
 }
 
+const _: () = assert!(core::mem::size_of::<Frame>() <= 32);
+
 impl Frame {
     /// A frame for `func_idx` whose function table entry has `local_count` locals and
     /// `max_stack` operand slots.
-    pub(crate) const fn new(
+    pub(crate) fn new(
         func_idx: u32,
         (local_count, max_stack): (u32, u32),
+        locals_base: usize,
+        stack_base: usize,
+    ) -> Self {
+        Self {
+            func_idx,
+            pc: 0,
+            last_pc: 0,
+            local_count: u16::try_from(local_count).unwrap_or(u16::MAX),
+            max_stack: u16::try_from(max_stack).unwrap_or(u16::MAX),
+            locals_base,
+            stack_base,
+        }
+    }
+
+    pub(crate) const fn new_u16(
+        func_idx: u32,
+        local_count: u16,
+        max_stack: u16,
         locals_base: usize,
         stack_base: usize,
     ) -> Self {
@@ -681,17 +701,17 @@ impl Frame {
 
     /// Number of local slots.
     pub(crate) fn local_count(&self) -> usize {
-        usize::try_from(self.local_count).unwrap_or(usize::MAX)
+        usize::from(self.local_count)
     }
 
     /// Operand stack capacity.
     pub(crate) fn max_stack(&self) -> usize {
-        usize::try_from(self.max_stack).unwrap_or(usize::MAX)
+        usize::from(self.max_stack)
     }
 
     /// Logical bytes charged for this frame.
     pub(crate) fn bytes(&self) -> u64 {
-        frame_logical_bytes(self.local_count, self.max_stack)
+        frame_logical_bytes(u32::from(self.local_count), u32::from(self.max_stack))
     }
 }
 
@@ -711,7 +731,7 @@ fn plan_code_range(
     func_idx: u32,
 ) -> Option<core::ops::Range<usize>> {
     match plan.funcs.get(usize::try_from(func_idx).ok()?) {
-        Some(f) if f.valid => Some(f.code_start..f.code_end),
+        Some(f) if f.is_valid() => Some(f.code_range()),
         _ => code_range(program, func_idx),
     }
 }
@@ -1517,7 +1537,7 @@ impl<'a> Interp<'a> {
         deadline: u64,
     ) -> Result<Flow, Fault> {
         let program = self.program;
-        let max_depth = self.max_depth;
+        let max_depth = usize::try_from(self.max_depth).unwrap_or(usize::MAX);
         let limit = self.heap.meter.fuel_limit();
         let mut used = self.heap.meter.fuel_used();
         let entry_exhausted = used >= limit;
@@ -1581,19 +1601,9 @@ impl<'a> Interp<'a> {
                 frame_bytes = f.bytes();
             }};
         }
-        macro_rules! pop_nested_frame {
-            ($parent:expr, $ret_val:expr) => {{
+        macro_rules! pop_nested_frame_finish {
+            ($parent:expr) => {{
                 self.frames.pop();
-                if self.stack.len() > stack_base {
-                    if let Some(extra_stack) = self.stack.get(stack_base..) {
-                        for &sv in extra_stack {
-                            if sv.is_heap() {
-                                self.heap.release(sv);
-                            }
-                        }
-                    }
-                    self.stack.truncate(stack_base);
-                }
                 if local_count == 1 && self.locals.len() == locals_base.wrapping_add(1) {
                     if let Some(lv) = self.locals.pop()
                         && lv.is_heap()
@@ -1601,17 +1611,9 @@ impl<'a> Interp<'a> {
                         self.heap.release(lv);
                     }
                 } else {
-                    if let Some(frame_locals) = self.locals.get(locals_base..) {
-                        for &lv in frame_locals {
-                            if lv.is_heap() {
-                                self.heap.release(lv);
-                            }
-                        }
-                    }
-                    self.locals.truncate(locals_base);
+                    self.release_locals_from(locals_base);
                 }
                 self.heap.meter.release_mem(frame_bytes);
-                self.stack.push($ret_val);
                 pc = to_usize($parent.pc).unwrap_or(usize::MAX);
                 last_pc = to_usize($parent.last_pc).unwrap_or(usize::MAX);
                 if $parent.func_idx != cur_func_idx {
@@ -1627,12 +1629,21 @@ impl<'a> Interp<'a> {
                     };
                     fast_code = fc;
                     raw_code = rc;
+                    local_count = $parent.local_count();
+                    frame_bytes = $parent.bytes();
                 }
                 locals_base = $parent.locals_base;
-                local_count = $parent.local_count();
                 stack_base = $parent.stack_base;
                 stack_limit = $parent.stack_base.saturating_add($parent.max_stack());
-                frame_bytes = $parent.bytes();
+            }};
+        }
+        macro_rules! pop_nested_frame {
+            ($parent:expr, $ret_val:expr) => {{
+                if self.stack.len() > stack_base {
+                    self.release_stack_from(stack_base);
+                }
+                self.stack.push($ret_val);
+                pop_nested_frame_finish!($parent);
             }};
         }
 
@@ -1641,9 +1652,10 @@ impl<'a> Interp<'a> {
                 let callee: &FastFunc = $callee;
                 let new_locals_base: usize = $locals_base;
                 let new_stack_base: usize = $stack_base;
-                self.frames.push(Frame::new(
+                self.frames.push(Frame::new_u16(
                     $func_idx,
-                    (callee.raw_local_count, callee.raw_max_stack),
+                    callee.local_count,
+                    callee.max_stack,
                     new_locals_base,
                     new_stack_base,
                 ));
@@ -1651,20 +1663,21 @@ impl<'a> Interp<'a> {
                 last_pc = $last_pc;
                 if $func_idx != cur_func_idx {
                     cur_func_idx = $func_idx;
-                    let Some(fc) = plan.ops.get(callee.code_start..callee.code_end) else {
+                    let range = callee.code_range();
+                    let Some(fc) = plan.ops.get(range.clone()) else {
                         fail!(TrapKind::BadBytecode);
                     };
-                    let Some(rc) = program.code.get(callee.code_start..callee.code_end) else {
+                    let Some(rc) = program.code.get(range) else {
                         fail!(TrapKind::BadBytecode);
                     };
                     fast_code = fc;
                     raw_code = rc;
+                    local_count = usize::from(callee.local_count);
+                    frame_bytes = callee.bytes;
                 }
                 locals_base = new_locals_base;
-                local_count = callee.local_count;
                 stack_base = new_stack_base;
-                stack_limit = new_stack_base.saturating_add(callee.max_stack);
-                frame_bytes = callee.bytes;
+                stack_limit = new_stack_base.saturating_add(usize::from(callee.max_stack));
             }};
         }
 
@@ -2054,7 +2067,7 @@ impl<'a> Interp<'a> {
                         break 'f false;
                     };
                     if self.stack.len().saturating_add(2) > stack_limit
-                        || u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= max_depth
+                        || self.frames.len() >= max_depth
                     {
                         break 'f false;
                     }
@@ -2071,26 +2084,41 @@ impl<'a> Interp<'a> {
                     }) else {
                         break 'f false;
                     };
-                    let call_extra = 3u64.saturating_add(callee.alloc_fuel);
+                    let call_extra = 3u64.wrapping_add(callee.alloc_fuel);
                     let call_pc = cur_pc.wrapping_add(3);
-                    let path = callee.leaf.map(|leaf| leaf.path(r));
-                    if let Some(LeafPath::ReturnArg | LeafPath::ReturnImm(_)) = path
-                        && used.saturating_add(call_extra.saturating_add(LEAF_RETURN_FUEL)) <= stop
-                        && self.heap.meter.touch_mem(callee.bytes)
-                    {
-                        let result = match path {
-                            Some(LeafPath::ReturnImm(v)) => v,
-                            _ => Value::Int(r),
-                        };
-                        self.stack.push(result);
-                        used = used.wrapping_add(call_extra.wrapping_add(LEAF_RETURN_FUEL));
-                        last_pc = call_pc;
-                        pc = call_pc.wrapping_add(1);
-                        break 'f true;
-                    }
+                    let path = plan
+                        .leaves
+                        .get(usize::from(callee.leaf))
+                        .map(|leaf| leaf.path(r));
                     let (entry_pc, entry_last_pc, extra) = match path {
-                        Some(LeafPath::Enter(entry))
-                            if used.saturating_add(call_extra.saturating_add(LEAF_ENTRY_FUEL))
+                        Some(LeafPath::ReturnArg) => {
+                            let total = call_extra.wrapping_add(LEAF_RETURN_FUEL);
+                            if used.saturating_add(total) <= stop
+                                && self.heap.meter.touch_mem(callee.bytes)
+                            {
+                                self.stack.push(Value::Int(r));
+                                used = used.wrapping_add(total);
+                                last_pc = call_pc;
+                                pc = call_pc.wrapping_add(1);
+                                break 'f true;
+                            }
+                            (0, 0, call_extra)
+                        }
+                        Some(&LeafPath::ReturnImm(v)) => {
+                            let total = call_extra.wrapping_add(LEAF_RETURN_FUEL);
+                            if used.saturating_add(total) <= stop
+                                && self.heap.meter.touch_mem(callee.bytes)
+                            {
+                                self.stack.push(v);
+                                used = used.wrapping_add(total);
+                                last_pc = call_pc;
+                                pc = call_pc.wrapping_add(1);
+                                break 'f true;
+                            }
+                            (0, 0, call_extra)
+                        }
+                        Some(&LeafPath::Enter(entry))
+                            if used.saturating_add(call_extra.wrapping_add(LEAF_ENTRY_FUEL))
                                 <= stop =>
                         {
                             (
@@ -2175,9 +2203,8 @@ impl<'a> Interp<'a> {
                     true
                 }
                 FastOp::AddIRet => 'f: {
-                    if used.saturating_add(1) > stop
-                        || self.stack.len() < stack_base.saturating_add(2)
-                    {
+                    let stack_len = self.stack.len();
+                    if used.saturating_add(1) > stop || stack_len < stack_base.saturating_add(2) {
                         break 'f false;
                     }
                     let Some(&parent) = self
@@ -2199,8 +2226,15 @@ impl<'a> Interp<'a> {
                     };
                     used = used.wrapping_add(1);
                     self.stack.pop();
-                    self.stack.pop();
-                    pop_nested_frame!(parent, Value::Int(r));
+                    if stack_len == stack_base.wrapping_add(2) {
+                        if let Some(top) = self.stack.last_mut() {
+                            *top = Value::Int(r);
+                        }
+                        pop_nested_frame_finish!(parent);
+                    } else {
+                        self.stack.pop();
+                        pop_nested_frame!(parent, Value::Int(r));
+                    }
                     true
                 }
                 FastOp::ListGetLocal {
@@ -3007,40 +3041,52 @@ impl<'a> Interp<'a> {
                     else {
                         break 'f false;
                     };
+                    let argc = usize::from(callee.argc);
                     let Some(args_start) = self
                         .stack
                         .len()
-                        .checked_sub(callee.argc)
+                        .checked_sub(argc)
                         .filter(|&s| s >= stack_base)
                     else {
                         break 'f false;
                     };
-                    if u32::try_from(self.frames.len()).unwrap_or(u32::MAX) >= max_depth
+                    if self.frames.len() >= max_depth
                         || limit.saturating_sub(used) < callee.alloc_fuel
                     {
                         break 'f false;
                     }
-                    let path = match (callee.leaf, self.stack.last()) {
+                    let path = match (plan.leaves.get(usize::from(callee.leaf)), self.stack.last())
+                    {
                         (Some(leaf), Some(&Value::Int(n))) => Some(leaf.path(n)),
                         _ => None,
                     };
-                    if let Some(LeafPath::ReturnArg | LeafPath::ReturnImm(_)) = path
-                        && used.saturating_add(callee.alloc_fuel.saturating_add(LEAF_RETURN_FUEL))
-                            <= stop
-                        && self.heap.meter.touch_mem(callee.bytes)
-                    {
-                        if let (Some(LeafPath::ReturnImm(v)), Some(top)) =
-                            (path, self.stack.last_mut())
-                        {
-                            *top = v;
-                        }
-                        used = used.wrapping_add(callee.alloc_fuel.wrapping_add(LEAF_RETURN_FUEL));
-                        break 'f true;
-                    }
                     let (entry_pc, entry_last_pc, extra) = match path {
-                        Some(LeafPath::Enter(entry))
+                        Some(LeafPath::ReturnArg) => {
+                            let total = callee.alloc_fuel.wrapping_add(LEAF_RETURN_FUEL);
+                            if used.saturating_add(total) <= stop
+                                && self.heap.meter.touch_mem(callee.bytes)
+                            {
+                                used = used.wrapping_add(total);
+                                break 'f true;
+                            }
+                            (0, 0, callee.alloc_fuel)
+                        }
+                        Some(&LeafPath::ReturnImm(v)) => {
+                            let total = callee.alloc_fuel.wrapping_add(LEAF_RETURN_FUEL);
+                            if used.saturating_add(total) <= stop
+                                && self.heap.meter.touch_mem(callee.bytes)
+                            {
+                                if let Some(top) = self.stack.last_mut() {
+                                    *top = v;
+                                }
+                                used = used.wrapping_add(total);
+                                break 'f true;
+                            }
+                            (0, 0, callee.alloc_fuel)
+                        }
+                        Some(&LeafPath::Enter(entry))
                             if used.saturating_add(
-                                callee.alloc_fuel.saturating_add(LEAF_ENTRY_FUEL),
+                                callee.alloc_fuel.wrapping_add(LEAF_ENTRY_FUEL),
                             ) <= stop =>
                         {
                             (
@@ -3060,7 +3106,8 @@ impl<'a> Interp<'a> {
                         f.last_pc = u32::try_from(last_pc).unwrap_or(u32::MAX);
                     }
                     let new_locals_base = self.locals.len();
-                    if callee.argc == 1 && callee.local_count == 1 {
+                    let callee_locals = usize::from(callee.local_count);
+                    if argc == 1 && callee_locals == 1 {
                         if let Some(arg0) = self.stack.pop() {
                             self.locals.push(arg0);
                         }
@@ -3069,11 +3116,9 @@ impl<'a> Interp<'a> {
                             self.locals.extend_from_slice(args);
                         }
                         self.stack.truncate(args_start);
-                        if callee.local_count > callee.argc {
-                            self.locals.resize(
-                                new_locals_base.saturating_add(callee.local_count),
-                                Value::Unit,
-                            );
+                        if callee_locals > argc {
+                            self.locals
+                                .resize(new_locals_base.saturating_add(callee_locals), Value::Unit);
                         }
                     }
                     enter_frame!(
@@ -3087,6 +3132,7 @@ impl<'a> Interp<'a> {
                     true
                 }
                 FastOp::Ret => 'f: {
+                    let stack_len = self.stack.len();
                     let Some(&parent) = self
                         .frames
                         .len()
@@ -3095,15 +3141,19 @@ impl<'a> Interp<'a> {
                     else {
                         break 'f false;
                     };
-                    if self.stack.len() <= stack_base
+                    if stack_len <= stack_base
                         || stack_base >= parent.stack_base.saturating_add(parent.max_stack())
                     {
                         break 'f false;
                     }
-                    let Some(r) = self.stack.pop() else {
-                        break 'f false;
-                    };
-                    pop_nested_frame!(parent, r);
+                    if stack_len == stack_base.wrapping_add(1) {
+                        pop_nested_frame_finish!(parent);
+                    } else {
+                        let Some(r) = self.stack.pop() else {
+                            break 'f false;
+                        };
+                        pop_nested_frame!(parent, r);
+                    }
                     true
                 }
                 FastOp::Slow => false,
@@ -3126,6 +3176,33 @@ impl<'a> Interp<'a> {
                 load_frame!();
             }
         }
+    }
+
+    /// Release any leftover operand-stack values of a returning frame above `base`.
+    #[cold]
+    #[inline(never)]
+    fn release_stack_from(&mut self, base: usize) {
+        if let Some(extra_stack) = self.stack.get(base..) {
+            for &sv in extra_stack {
+                if sv.is_heap() {
+                    self.heap.release(sv);
+                }
+            }
+        }
+        self.stack.truncate(base);
+    }
+
+    /// Release all locals of a returning frame starting at `base`.
+    #[inline(never)]
+    fn release_locals_from(&mut self, base: usize) {
+        if let Some(frame_locals) = self.locals.get(base..) {
+            for &lv in frame_locals {
+                if lv.is_heap() {
+                    self.heap.release(lv);
+                }
+            }
+        }
+        self.locals.truncate(base);
     }
 
     /// Cold single-instruction fallback from `run_planned` so the hot dispatch loop keeps
