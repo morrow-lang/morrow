@@ -66,6 +66,7 @@ struct Store {
     programs: Handles<Rc<Compiled>>,
     sessions: Handles<Session>,
     debugs: Debugs,
+    spare_vm: Option<Vm>,
 }
 
 impl Store {
@@ -74,6 +75,18 @@ impl Store {
             programs: Handles::new(),
             sessions: Handles::new(),
             debugs: Debugs::new(),
+            spare_vm: None,
+        }
+    }
+
+    fn take_vm(&mut self) -> Vm {
+        self.spare_vm.take().unwrap_or_default()
+    }
+
+    fn recycle_vm(&mut self, mut vm: Vm) {
+        vm.cancel();
+        if self.spare_vm.is_none() {
+            self.spare_vm = Some(vm);
         }
     }
 
@@ -100,18 +113,19 @@ impl Store {
             "run_tests" => self.compile(request, CompileOp::Tests),
             "apply_fixes" => request.sources()?.apply_fixes(),
             "start" => self.start(request),
+            "start_step" => self.start_step(request),
             "step" => self.step(request),
             "provide" => self.provide(request),
             "vm_snapshot" => self.vm_snapshot(request),
             "vm_restore" => self.vm_restore(request),
             "cancel" => {
                 let id = request.id("session")?;
-                let mut session = self
+                let session = self
                     .sessions
                     .entries
                     .remove(&id)
                     .ok_or_else(|| format!("unknown session {id}"))?;
-                session.vm.cancel();
+                self.recycle_vm(session.vm);
                 Ok(Response::new(true).finish())
             }
             "drop" => {
@@ -324,6 +338,17 @@ impl Store {
     }
 
     fn start(&mut self, request: &Request<'_>) -> Result<String, String> {
+        self.start_inner(request, None)
+    }
+
+    /// Start an export and run its first fuel slice in one RPC, skipping session storage
+    /// when the run completes or traps within the first slice.
+    fn start_step(&mut self, request: &Request<'_>) -> Result<String, String> {
+        let slice = request.number("slice_fuel", Some(1000u64))?;
+        self.start_inner(request, Some(slice))
+    }
+
+    fn start_inner(&mut self, request: &Request<'_>, slice: Option<u64>) -> Result<String, String> {
         let compiled = Rc::clone(self.program(request.id("handle")?)?);
         let export = request.text("export")?;
         let (index, function) = compiled
@@ -334,21 +359,66 @@ impl Store {
         let limits = request.limits()?;
         let defer_all = request.flag("defer_all", true)?;
         let tagged = request.tagged()?;
-        let mut vm = Vm::new();
+        let mut vm = self.take_vm();
         if let Err(trap) = vm.start(&compiled.program, index, &args, limits) {
-            return Ok(trap_response(&trap, &compiled.sources).finish());
+            let reply = trap_response(&trap, &compiled.sources).finish();
+            self.recycle_vm(vm);
+            return Ok(reply);
         }
-        let id = self.sessions.insert(Session {
-            compiled,
-            vm,
-            limits,
-            defer_all,
-            tagged,
-            pending: None,
-        })?;
-        let mut response = Response::new(true);
-        response.number("session", id);
-        Ok(response.finish())
+        let Some(slice) = slice else {
+            let id = self.sessions.insert(Session {
+                compiled,
+                vm,
+                limits,
+                defer_all,
+                tagged,
+                pending: None,
+            })?;
+            let mut response = Response::new(true);
+            response.number("session", id);
+            return Ok(response.finish());
+        };
+        let mut host = BrowserHost { defer_all };
+        let step = vm.resume_planned(&compiled.program, &compiled.plan, &mut host, slice);
+        match step {
+            Ok(Step::Done(outcome)) => {
+                self.recycle_vm(vm);
+                Ok(done_response(&outcome, tagged).finish())
+            }
+            Err(trap) => {
+                let reply = trap_response(&trap, &compiled.sources).finish();
+                self.recycle_vm(vm);
+                Ok(reply)
+            }
+            Ok(Step::Yielded) => {
+                let session = Session {
+                    compiled,
+                    vm,
+                    limits,
+                    defer_all,
+                    tagged,
+                    pending: None,
+                };
+                let mut response = session.yielded();
+                let id = self.sessions.insert(session)?;
+                response.number("session", id);
+                Ok(response.finish())
+            }
+            Ok(Step::HostCall(call)) => {
+                let mut session = Session {
+                    compiled,
+                    vm,
+                    limits,
+                    defer_all,
+                    tagged,
+                    pending: None,
+                };
+                let mut response = session.host_call(&call)?;
+                let id = self.sessions.insert(session)?;
+                response.number("session", id);
+                Ok(response.finish())
+            }
+        }
     }
 
     fn step(&mut self, request: &Request<'_>) -> Result<String, String> {
@@ -371,8 +441,8 @@ impl Store {
             Ok(Step::Done(outcome)) => (done_response(&outcome, session.tagged), true),
             Err(trap) => (trap_response(&trap, &session.compiled.sources), true),
         };
-        if finished {
-            self.sessions.entries.remove(&id);
+        if finished && let Some(session) = self.sessions.entries.remove(&id) {
+            self.recycle_vm(session.vm);
         }
         Ok(response.finish())
     }
@@ -412,7 +482,9 @@ impl Store {
             Ok(()) => Ok(Response::new(true).finish()),
             Err(trap) => {
                 let response = trap_response(&trap, &session.compiled.sources).finish();
-                self.sessions.entries.remove(&id);
+                if let Some(session) = self.sessions.entries.remove(&id) {
+                    self.recycle_vm(session.vm);
+                }
                 Ok(response)
             }
         }
@@ -454,10 +526,14 @@ impl Store {
         let ceilings = request.limits()?;
         let defer_all = request.flag("defer_all", true)?;
         let tagged = request.tagged()?;
-        let mut vm = Vm::new();
-        let restored = vm
-            .restore(&compiled.program, bytes, ceilings)
-            .map_err(|err| format!("invalid checkpoint: {err}"))?;
+        let mut vm = self.take_vm();
+        let restored = match vm.restore(&compiled.program, bytes, ceilings) {
+            Ok(restored) => restored,
+            Err(err) => {
+                self.recycle_vm(vm);
+                return Err(format!("invalid checkpoint: {err}"));
+            }
+        };
         let limits = vm.suspended_limits().unwrap_or(ceilings);
         let mut session = Session {
             compiled,

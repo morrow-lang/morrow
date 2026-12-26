@@ -1825,3 +1825,105 @@ pub fn quote(units: Int, coupon: Int) -> Int {
     );
     Ok(())
 }
+
+#[test]
+fn start_step_handles_done_yield_host_call_and_trap() -> Result<(), String> {
+    let source = r"
+import host
+pub fn add(a: Int, b: Int) -> Int { a + b }
+pub fn spin() -> Int {
+    let mut i = 0
+    while i < 100 { i = i + 1 }
+    i
+}
+pub fn ask(x: Int) -> Int { host.bump(x) }
+";
+    let compiled = reply(&request(&[
+        ("op", r#""compile""#),
+        ("root", r#""main""#),
+        (
+            "sources",
+            &format!(
+                r#"{{"main":{},"host":{}}}"#,
+                quoted(source),
+                quoted("pub extern fn bump(x: Int) -> Int")
+            ),
+        ),
+    ]))?;
+    let handle = num(&compiled, &["handle"])
+        .ok_or("missing handle")?
+        .to_string();
+
+    // Completes in one slice without creating a session.
+    let done = reply(&request(&[
+        ("op", r#""start_step""#),
+        ("handle", &handle),
+        ("export", r#""add""#),
+        ("args_json", r#""[20, 22]""#),
+        ("slice_fuel", "1000"),
+    ]))?;
+    assert_eq!(text(&done, "state"), Some("done"));
+    assert!(done.get("session").is_none());
+    assert_eq!(text(&done, "value_canonical"), Some("42"));
+
+    // Yields and returns a session handle that finishes on subsequent steps.
+    let yielded = reply(&request(&[
+        ("op", r#""start_step""#),
+        ("handle", &handle),
+        ("export", r#""spin""#),
+        ("slice_fuel", "5"),
+    ]))?;
+    assert_eq!(text(&yielded, "state"), Some("yielded"));
+    let session = num(&yielded, &["session"])
+        .ok_or("missing session")?
+        .to_string();
+    let finished = reply(&request(&[
+        ("op", r#""step""#),
+        ("session", &session),
+        ("slice_fuel", "10000"),
+    ]))?;
+    assert_eq!(text(&finished, "state"), Some("done"));
+    assert_eq!(text(&finished, "value_canonical"), Some("100"));
+
+    // Suspends on a deferred host call and completes after provide + step.
+    let pending = reply(&request(&[
+        ("op", r#""start_step""#),
+        ("handle", &handle),
+        ("export", r#""ask""#),
+        ("args_json", r#""[7]""#),
+        ("slice_fuel", "1000"),
+    ]))?;
+    assert_eq!(text(&pending, "state"), Some("host_call"));
+    assert_eq!(text(&pending, "extern_name"), Some("host.bump"));
+    let host_session = num(&pending, &["session"])
+        .ok_or("missing host session")?
+        .to_string();
+    let provided = reply(&request(&[
+        ("op", r#""provide""#),
+        ("session", &host_session),
+        ("value_json", r#""8""#),
+    ]))?;
+    assert!(is_ok(&provided));
+    let after_host = reply(&request(&[
+        ("op", r#""step""#),
+        ("session", &host_session),
+        ("slice_fuel", "1000"),
+    ]))?;
+    assert_eq!(text(&after_host, "state"), Some("done"));
+    assert_eq!(text(&after_host, "value_canonical"), Some("8"));
+
+    // Traps within the first slice without leaking a session.
+    let trapped = reply(&request(&[
+        ("op", r#""start_step""#),
+        ("handle", &handle),
+        ("export", r#""spin""#),
+        ("fuel", "10"),
+        ("slice_fuel", "100"),
+    ]))?;
+    assert_eq!(text(&trapped, "state"), Some("trap"));
+    assert!(trapped.get("session").is_none());
+
+    let dropped = reply(&request(&[("op", r#""drop""#), ("handle", &handle)]))?;
+    assert!(is_ok(&dropped));
+    Ok(())
+}

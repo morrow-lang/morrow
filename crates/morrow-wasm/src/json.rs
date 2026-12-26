@@ -306,13 +306,47 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Result<String, String> {
         self.expect(b'"')?;
-        let mut out = Vec::new();
+        let rest = self.bytes.get(self.pos..).unwrap_or_default();
+        let Some(stop) = rest
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\' || b < 0x20)
+        else {
+            self.pos = self.bytes.len();
+            return Err(self.error("unterminated string"));
+        };
+        let start = self.pos;
+        let stop_pos = start.saturating_add(stop);
+        if self.bytes.get(stop_pos) == Some(&b'"') {
+            self.pos = stop_pos.saturating_add(1);
+            let slice = self.bytes.get(start..stop_pos).unwrap_or_default();
+            return std::str::from_utf8(slice)
+                .map(str::to_owned)
+                .map_err(|_| self.error("invalid UTF-8 in string"));
+        }
+        let mut out = Vec::with_capacity(stop.saturating_add(16));
+        if let Some(prefix) = self.bytes.get(start..stop_pos) {
+            out.extend_from_slice(prefix);
+        }
+        self.pos = stop_pos;
         loop {
             match self.next() {
                 Some(b'"') => break,
                 Some(b'\\') => self.escape(&mut out)?,
                 Some(b) if b < 0x20 => return Err(self.error("control character in string")),
-                Some(b) => out.push(b),
+                Some(b) => {
+                    out.push(b);
+                    let tail = self.bytes.get(self.pos..).unwrap_or_default();
+                    let run = tail
+                        .iter()
+                        .position(|&c| c == b'"' || c == b'\\' || c < 0x20)
+                        .unwrap_or(tail.len());
+                    if run > 0 {
+                        if let Some(chunk) = tail.get(..run) {
+                            out.extend_from_slice(chunk);
+                        }
+                        self.pos = self.pos.saturating_add(run);
+                    }
+                }
                 None => return Err(self.error("unterminated string")),
             }
         }

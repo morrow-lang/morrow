@@ -90,17 +90,18 @@ mod wasm {
                 dispatch,
             )
         });
-        let Ok(len) = u32::try_from(response.len()) else {
+        let mut bytes = response.into_bytes();
+        let Ok(len) = u32::try_from(bytes.len()) else {
             return 0;
         };
-        let ptr = morrow_alloc(len);
-        if ptr == 0 {
+        if bytes.is_empty() && bytes.try_reserve_exact(1).is_err() {
             return 0;
         }
+        let Ok(ptr) = u32::try_from(bytes.as_mut_ptr().addr()) else {
+            return 0;
+        };
         BUFFERS.with_borrow_mut(|buffers| {
-            if let Some(bytes) = buffers.get_mut(&ptr) {
-                bytes.copy_from_slice(response.as_bytes());
-            }
+            buffers.insert(ptr, bytes);
         });
         (u64::from(ptr) << 32) | u64::from(len)
     }

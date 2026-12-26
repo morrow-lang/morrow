@@ -7,12 +7,25 @@ function checked(reply) {
   throw new Error(reply.rendered || reply.error);
 }
 
-function limitFields({ fuel, memoryBytes, callDepth } = {}) {
-  const fields = { fuel, memory: memoryBytes, depth: callDepth };
-  for (const [name, value] of Object.entries(fields)) {
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
-      throw new RangeError(`Invalid Morrow limit ${name}`);
+function limitFields(limits) {
+  if (!limits) return undefined;
+  const { fuel, memoryBytes, callDepth } = limits;
+  const fields = {};
+  if (fuel !== undefined) {
+    if (!Number.isSafeInteger(fuel) || fuel < 0) throw new RangeError("Invalid Morrow limit fuel");
+    fields.fuel = fuel;
+  }
+  if (memoryBytes !== undefined) {
+    if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 0) {
+      throw new RangeError("Invalid Morrow limit memory");
     }
+    fields.memory = memoryBytes;
+  }
+  if (callDepth !== undefined) {
+    if (!Number.isSafeInteger(callDepth) || callDepth < 0) {
+      throw new RangeError("Invalid Morrow limit depth");
+    }
+    fields.depth = callDepth;
   }
   return fields;
 }
@@ -134,18 +147,26 @@ export class Program {
   #rpc;
   #handle;
   #bigInt;
+  #exports;
 
   constructor(request, handle, sha256, schema, bigInt) {
     this.#rpc = request;
     this.#handle = handle;
     this.#bigInt = bigInt;
+    this.#exports = new Map(schema.exports.map((entry) => [entry.name, entry]));
     this.sha256 = sha256;
     this.schema = schema;
   }
 
+  #signature(name) {
+    const entry = this.#exports.get(name);
+    if (!entry) throw new Error(`Unknown Morrow export ${name}`);
+    return entry;
+  }
+
   get consts() { return this.schema.consts; }
 
-  reaches(name) { return signature(this.schema, name).may_call; }
+  reaches(name) { return this.#signature(name).may_call; }
 
   verifyContract(contractJson) {
     if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
@@ -154,7 +175,7 @@ export class Program {
 
   start(name, args = [], { limits, bigInt = this.#bigInt } = {}) {
     if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
-    const { params } = signature(this.schema, name);
+    const { params } = this.#signature(name);
     const args_tagged = args.map((v, i) => encode(v, params[i], this.schema.types));
     const reply = checked(this.#rpc({
       op: "start", handle: this.#handle, export: name, tagged: true, args_tagged, ...limitFields(limits),
@@ -188,16 +209,25 @@ export class Program {
     };
   }
 
-  async call(name, args = [], { hosts = {}, limits, bigInt, sliceFuel = 1000, signal } = {}) {
+  async call(name, args = [], { hosts = {}, limits, bigInt = this.#bigInt, sliceFuel = 100_000, signal } = {}) {
     signal?.throwIfAborted();
-    const session = this.start(name, args, { limits, bigInt });
+    if (this.#handle === undefined) throw new Error("Morrow program has been disposed");
+    if (!Number.isSafeInteger(sliceFuel) || sliceFuel < 1) {
+      throw new RangeError("sliceFuel must be a positive safe integer");
+    }
+    const { params } = this.#signature(name);
+    const args_tagged = args.map((v, i) => encode(v, params[i], this.schema.types));
+    const firstReply = checked(this.#rpc({
+      op: "start_step", handle: this.#handle, export: name, tagged: true, args_tagged,
+      slice_fuel: sliceFuel, ...limitFields(limits),
+    }));
+    let { step, pending } = decodeStep(firstReply, this.schema, bigInt);
+    if (step.state === "done") return step;
+    if (step.state === "trap") throw new MorrowTrapError(step);
+    const session = new Session(this.#rpc, firstReply.session, this.schema, bigInt, pending);
     let yielded = performance.now();
     try {
       for (;;) {
-        signal?.throwIfAborted();
-        const step = session.step(sliceFuel);
-        if (step.state === "done") return step;
-        if (step.state === "trap") throw new MorrowTrapError(step);
         if (step.state === "host_call") {
           const host = Object.hasOwn(hosts, step.name) ? hosts[step.name] : undefined;
           let reply;
@@ -218,6 +248,10 @@ export class Program {
           await new Promise((resolve) => setTimeout(resolve, 0));
           yielded = performance.now();
         }
+        signal?.throwIfAborted();
+        step = session.step(sliceFuel);
+        if (step.state === "done") return step;
+        if (step.state === "trap") throw new MorrowTrapError(step);
       }
     } finally {
       session.cancel();

@@ -34,7 +34,7 @@ export function encode(value, type, types) {
       if (!Number.isFinite(value)) throw new RangeError("Morrow numbers must be finite");
       if (type === "Float" || !Number.isInteger(value)) return { $t: "float", v: value };
       if (!Number.isSafeInteger(value)) throw new RangeError("Use bigint for Int outside the safe integer range");
-      return int(value);
+      return { $t: "int", v: String(value) };
     case "boolean": return { $t: "bool", v: value };
     case "string": return { $t: "str", v: value };
   }
@@ -71,6 +71,7 @@ export function decode(value, bigInt) {
     case "float":
     case "str": return value.v;
     case "int": {
+      if (!bigInt && value.v.length <= 15) return Number(value.v);
       const exact = BigInt(value.v);
       const number = Number(exact);
       return bigInt || !Number.isSafeInteger(number) ? exact : number;
